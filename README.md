@@ -31,7 +31,7 @@ when the model slowed.
 - **Every platform:** macOS, Linux (x86_64 and ARM64) and Windows, with Apple,
   NVIDIA and AMD GPUs. One binary, no sudo.
 - **17 inference engines:** Ollama, llama.cpp, vLLM, LM Studio, LocalAI,
-  Strata, Jan, SGLang, oMLX, KoboldCpp, Magnitude, MLX-LM and more,
+  Strata, Jan, SGLang, oMLX, KoboldCpp, Magnitude, MLX-LM, Splash and more,
   [detected automatically](#supported-inference-engines).
 - **Live inference:** generation and prefill speed, prompt sizes, cached
   tokens, queues and prefill progress from the engine itself, never
