@@ -1,9 +1,11 @@
 name: Release
 
 # Builds every release asset on GitHub-hosted runners. A pushed vX.Y.Z tag
-# creates a draft GitHub release for review, and a vX.Y.Z-rc.N tag a draft
-# prerelease, which `mlxtop update --rc` installs once published. Pull requests
-# that touch packaging and manual runs build the assets without publishing.
+# publishes a GitHub release once every asset is attached, then opens the
+# Homebrew tap's bump pull request; the tap builds and publishes its bottles.
+# A vX.Y.Z-rc.N tag creates a draft prerelease for review, which
+# `mlxtop update --rc` installs once published. Pull requests that touch
+# packaging and manual runs build the assets without publishing.
 on:
   push:
     tags:
@@ -15,6 +17,7 @@ on:
       - scripts/collect_licenses.py
       - scripts/package-release.sh
       - scripts/package-dmg.sh
+      - scripts/bump-homebrew-tap.sh
       - scripts/install.ps1
   workflow_dispatch:
 
@@ -186,13 +189,13 @@ jobs:
           done
           test -f "dist/mlxtop-$version-aarch64-apple-darwin.dmg"
           test -f "dist/mlxtop-$version-x86_64-pc-windows-msvc.zip"
-      - name: Create draft release
+      - name: Create the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          # The changelog section for this version seeds the notes for review.
+          # The changelog section for this version is the release's notes.
           awk -v heading="## $version " 'index($0, heading) == 1 {found=1; next} found && /^## / {exit} found' CHANGELOG.md > notes.md
           flags=(--draft --verify-tag --title "mlxtop $GITHUB_REF_NAME" --notes-file notes.md)
           if [[ "$version" != *-rc.* && ! -s notes.md ]]; then
@@ -206,8 +209,43 @@ jobs:
             [[ -s notes.md ]] || printf 'Release candidate for mlxtop %s. Install it with `mlxtop update --rc`.\n' "${version%-rc.*}" > notes.md
           fi
           gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/mlxtop-* dist/SHA256SUMS
+          # A final release is published only now, with every asset attached:
+          # the install scripts and `mlxtop update` never see a partial one.
+          # A release candidate stays a draft for review.
+          if [[ "$version" != *-rc.* ]]; then
+            # Latest is the highest version, so a patch to an older line
+            # does not take it from a newer one.
+            newest="$({ gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | sort -V | tail -n 1)"
+            if [[ "$newest" == "$GITHUB_REF_NAME" ]]; then
+              gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+            else
+              gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
+            fi
+          fi
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: release-assets
           path: dist/
+
+  homebrew:
+    # A final release also goes to the Homebrew tap: this opens the bump pull
+    # request, and the tap builds the bottles and publishes them itself.
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open the tap's bump pull request
+        env:
+          # A token that can push branches and open pull requests on the tap.
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set, so the Homebrew tap was not bumped. Run scripts/bump-homebrew-tap.sh $GITHUB_REF_NAME by hand."
+            exit 0
+          fi
+          scripts/bump-homebrew-tap.sh "$GITHUB_REF_NAME"
