@@ -36,8 +36,12 @@ changed when the model slowed.
   sends prompts or touches your models or runtime settings.
 
 **What's new in 3.5.0:** mlxtop supports
-[Magnitude](https://github.com/magnitudedev/magnitude): it detects the app,
-CLI or inference service and reads its model catalogue on port 10100.
+[Basalt](https://github.com/jesdga95/basalt), with live decode and prefill
+rates, queues and prefix-cache reuse, and
+[Magnitude](https://github.com/magnitudedev/magnitude), whose model catalogue
+it reads on port 10100. Every runtime adapter was checked against its current
+release: llama.cpp's `llama serve`, sushi's port, oMLX's prefill progress on a
+cached prompt, and Strata's, Jan's and KoboldCpp's readings are fixed.
 **3.4.1:** a runtime bound to one of this machine's own LAN or
 Thunderbolt addresses counts as local, not as a remote API.
 **3.4.0:** mlxtop knows what fast means for your machine. It

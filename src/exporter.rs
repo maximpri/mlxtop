@@ -33,7 +33,7 @@ use crate::logging::{diagnostics_log, log_field};
 use crate::sampler::Sampler;
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -53,6 +53,8 @@ const HEAD_LIMIT: usize = 8 * 1024;
 
 /// How often the listener looks for a connection, and `serve` for a stop.
 const POLL: Duration = Duration::from_millis(50);
+/// How long a connection refused mid-request is drained before it closes.
+const LINGER: Duration = Duration::from_millis(250);
 
 /// The text format Prometheus 3 requires a scrape to name.
 pub(crate) const METRICS_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -249,13 +251,36 @@ fn answer(mut stream: TcpStream, latest: &Latest) {
     // An accepted socket keeps the listener's non-blocking mode on macOS.
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_write_timeout(Some(TIMEOUT));
-    let reply = match read_head(&mut stream, Instant::now() + TIMEOUT) {
-        Head::Complete(head) => respond(&head, latest.get().as_deref(), Instant::now()),
-        Head::TooLarge => Reply::text(Status::TooLarge, "a request head is 8 KiB at most\n"),
-        Head::Late => Reply::text(Status::Timeout, "a request head must arrive within 2 s\n"),
+    let (reply, unread) = match read_head(&mut stream, Instant::now() + TIMEOUT) {
+        Head::Complete(head) => (
+            respond(&head, latest.get().as_deref(), Instant::now()),
+            false,
+        ),
+        Head::TooLarge => (
+            Reply::text(Status::TooLarge, "a request head is 8 KiB at most\n"),
+            true,
+        ),
+        Head::Late => (
+            Reply::text(Status::Timeout, "a request head must arrive within 2 s\n"),
+            true,
+        ),
         Head::Closed => return,
     };
     let _ = stream.write_all(&reply.bytes());
+    if unread {
+        // Closing with request bytes still unread resets the connection,
+        // which can discard the reply before the client reads it. End the
+        // reply, then take what the client still sends, briefly.
+        let _ = stream.shutdown(Shutdown::Write);
+        let deadline = Instant::now() + LINGER;
+        let mut sink = [0; 1024];
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            let _ = stream.set_read_timeout(Some(left.max(Duration::from_millis(1))));
+            if !matches!(stream.read(&mut sink), Ok(n) if n > 0) {
+                break;
+            }
+        }
+    }
 }
 
 /// How reading a request head ended.
