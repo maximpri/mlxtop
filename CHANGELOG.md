@@ -1,5 +1,56 @@
 # Changelog
 
+## 3.5.0 — 2026-11-28
+
+### Runtimes
+
+- **Basalt.** mlxtop detects [Basalt](https://github.com/jesdga95/basalt), the
+  Strata fork for NVIDIA Blackwell, by its `basalt` executable, or selects it
+  with `MLXTOP_PROVIDER=basalt` (default port 8080). It reads Basalt's
+  `basalt_*` Prometheus series and `/v1/models`: live decode and prefill
+  rates, running and waiting requests, prefix-cache reuse, first-token time,
+  GPU memory, and whether the model is unloaded, loading or asleep. The
+  usage recorder accepts `basalt`.
+- **Magnitude.** mlxtop detects [Magnitude](https://github.com/magnitudedev/magnitude)
+  by its `magnitude` CLI, desktop app, the `magnitude-service` that serves
+  its API or its `magnitude-inference` engine, or selects it with
+  `MLXTOP_PROVIDER=magnitude` (default port 10100). It reads the model
+  catalogue at `/inference/v1/models`; Magnitude publishes no live rates or
+  queues, so request history comes from the usage recorder, which now
+  accepts `magnitude`.
+- **oMLX without authentication.** With "Disable all authentication" on a
+  loopback bind, oMLX serves its admin statistics without a login, but
+  mlxtop needed a key to log in first, so speeds, requests and cache stayed
+  `not observed`. Now mlxtop asks for the statistics without a credential
+  when it has no key, or when oMLX answers a login with `No API key
+  configured`. `mlxtop doctor` names that answer instead of suggesting the
+  endpoint is disabled. A login oMLX refuses with that answer or with its
+  lockout (429) is retried once a minute, not on every poll. Thanks to
+  jetnet (#69).
+- **Adapters checked against each runtime's current release.**
+  - llama.cpp's combined `llama serve` binary is detected.
+  - Sushi is found on its own port, 12345, after mlx-serve's 11234.
+  - oMLX's prefill progress counts the cached prefix as read; oMLX counts its
+    prefill over the uncached tokens, so a mostly cached prompt read near 0%.
+    A server preloading pinned models shows as `loading`, not down.
+  - Strata's prefill gauge counts as live only while the engine reads a
+    prompt; it keeps the prompt pass's mean through decode. Its `strata-hy4`
+    and `strata-inkling` engines are detected, and an unloaded model shows as
+    `unloaded`.
+  - Jan's catalogue leaves out its cloud models, and its `Jan-Desktop` app and
+    `jan-llama-worker` and `mlx-server` engines are detected.
+  - Magnitude's Linux `magnitude-desktop` app is detected.
+  - TensorFold restarts are noticed from its own start-time series.
+  - KoboldCpp shows its model name and queued requests.
+  - GPT4All's 401 says to enable its local API server, not to check a key.
+
+### Fixes
+
+- **`mlxtop serve` answers a refused request.** A client that sent its
+  request too slowly or too large could get a connection reset instead of
+  the 408 or 413 reply: the server closed with request bytes still unread.
+  It now ends the reply and drains the client briefly before closing.
+
 ## 3.4.1 — 2026-11-22
 
 ### Runtimes

@@ -517,6 +517,15 @@ Overview says `No live rates: oMLX admin key not set`, and the first time
 that happens in a session mlxtop opens Settings on the API key, ready to
 type (see [Settings](#settings)).
 
+oMLX can also run with **Disable all authentication**
+(`auth.skip_api_key_verification`) on a loopback bind. It then serves the
+admin statistics without a login, and needs no key. Without a key, mlxtop asks
+oMLX for the statistics without a credential first; if oMLX refuses, mlxtop
+asks again a minute later. When a key is set but oMLX has none, the login fails
+with `No API key configured`, and mlxtop then tries the statistics without a
+login as well. If oMLX still asks for a login, `mlxtop doctor` says that oMLX
+has no API key configured.
+
 When the local admin API is available, values are marked `LIVE`. If it is not,
 mlxtop may use the latest structured completion record from these logs and
 labels that fallback with its age:
@@ -2055,14 +2064,16 @@ sessions to monitor independent endpoints concurrently.
 | `vllm` | 8000 | `/metrics` |
 | `sglang` | 30000 | `/metrics` (requires `--enable-metrics`) |
 | `llama.cpp` | 9931, then 8080 | `/metrics` (requires `--metrics`), `/props`, `/v1/models`, and `/slots` only while a request runs; builds from October 2026 listen on 9931 |
-| `koboldcpp` | 5001 | `/api/extra/perf` |
-| `mlx-serve` | 11234 | `/metrics` (requires `--metrics`), `/metrics.json` |
+| `koboldcpp` | 5001 | `/api/extra/perf`, `/api/v1/model` |
+| `mlx-serve` | 11234, then 12345 (sushi) | `/metrics` (requires `--metrics`; sushi serves it by default), `/metrics.json` |
 | `splash` | 8000 | `/status` |
 | `tensorfold` | 8080 | `/metrics`, `/v1/models` |
 | `strata` | 8080, then 8095 | `/metrics?format=prometheus`, `/v1/models`; 8095 is a bare `strata serve` |
+| `basalt` | 8080 | `/metrics?format=prometheus`, `/v1/models` |
 | `mlx-lm`, `localai` | 8080 | `/v1/models` |
-| `jan` | 1337, then 6767 | `/v1/models`; the desktop app serves on 1337, `jan serve` on 6767 |
+| `jan` | 1337, then 6767 | `/v1/models` without the cloud models; the desktop app serves on 1337, older `jan serve` builds on 6767 |
 | `gpt4all` | 4891 | `/v1/models`; enable the local API server in GPT4All |
+| `magnitude` | 10100 | `/inference/v1/models` |
 
 ```sh
 MLXTOP_PROVIDER=ollama mlxtop
@@ -2095,6 +2106,9 @@ as for a server bound to its LAN or Thunderbolt address. Credentials still go
 only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
 
 - **oMLX:** reads active request IDs and prompt counts from admin statistics.
+  A prefill's progress counts the cached prefix as already read, since oMLX
+  counts its prefill over the uncached tokens. While oMLX preloads pinned
+  models its `/health` answers 503; mlxtop shows it as `loading`, not down.
   Some engines/phases do not expose counts; untokenized queued zeros are skipped
   in the request journal. Queue counts, rates and output cover every loaded
   model; concurrent request rates and output counts are summed, and stay
@@ -2104,10 +2118,12 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   For distributed (cluster) models, requests use rank zero's request IDs
   instead of oMLX's shared `rank0` placeholder, and stale rank-zero metrics are
   ignored.
-- **KoboldCpp:** reads `/api/extra/perf` last-result counts and rates. This is not
-  a complete request history, and a new active request does not make the previous
-  completion's rates live.
-- **llama-server:** reads `/metrics` first, when the server starts with
+- **KoboldCpp:** reads `/api/extra/perf` last-result counts and rates, and the
+  number of queued requests. This is not a complete request history, and a new
+  active request does not make the previous completion's rates live. The model
+  name comes from `/api/v1/model`; a password-protected server does not name it.
+- **llama-server:** detected by `llama-server` or llama.cpp's combined
+  `llama serve` (or `llama server`). Reads `/metrics` first, when the server starts with
   `--metrics`: aggregate average rates, active/deferred queue counts, prompt
   tokens served from its cache (the KV cache panel's hit rate), how many slots
   each decode step served on average, and its speculative-decoding counters.
@@ -2298,13 +2314,15 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
 
   Set `MLXTOP_PROVIDER_PORT` for a custom port or `MLXTOP_PROVIDER_URL` to the server
   root URL (without `/v1`). The existing remote-auth restrictions also apply.
-- **Strata:** detected by the `strata` or `strata-engine` executable,
-  or selected with `MLXTOP_PROVIDER=strata`. Reads `/metrics?format=prometheus` for active and waiting
+- **Strata:** detected by the `strata` or `strata-engine` executable (or the
+  `strata-hy4` and `strata-inkling` engines), or selected with `MLXTOP_PROVIDER=strata`. Reads `/metrics?format=prometheus` for active and waiting
   queues, KV occupancy, prefix-cache reuse, mean first-token time and engine GPU memory;
   `/v1/models` supplies model names beside the metric labels. Strata's own `strata:live_tok_s`
-  and `strata:live_prefill_tok_s_mean` gauges drive live decode and prefill speeds; without
-  them the completion counters give averages that are excluded from live throughput charts
-  and slowdown alarms. Request history and individual prompt/cache counts require the client
+  and `strata:live_prefill_tok_s_mean` gauges drive live decode and prefill speeds; the prefill
+  gauge counts as live only while `strata:live_state` says the engine reads a prompt, since it
+  keeps the prompt pass's mean through decode. Without the gauges the completion counters give
+  averages that are excluded from live throughput charts and slowdown alarms. An unloaded
+  model shows as `unloaded`. Request history and individual prompt/cache counts require the client
   usage recorder. No dashboard flag is required. For an authenticated local server, replace
   `/path/to/api-key` with the key file configured for that server:
 
@@ -2315,10 +2333,36 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
 
   Set `MLXTOP_PROVIDER_PORT` for a custom port or `MLXTOP_PROVIDER_URL` to the server
   root URL (without `/v1`). The existing remote-auth restrictions also apply.
+- **Basalt:** detected by the `basalt` executable (the `basalt serve` launcher and
+  the `basalt --serve` engine it starts), or selected with `MLXTOP_PROVIDER=basalt`.
+  Basalt forks Strata and serves the same routes under its own `basalt_` names:
+  `/metrics?format=prometheus` gives active and waiting requests, prefix-cache
+  reuse, mean first-token time, GPU memory in use, and the engine's live decode
+  and prefill rates, read as live while `basalt_model_state` says it generates or
+  reads a prompt. `/v1/models` names the model. Basalt has no KV occupancy gauge;
+  an unloaded, loading or asleep model shows as such. Request history needs the
+  client usage recorder with provider `basalt`. Set `MLXTOP_PROVIDER_PORT` to the
+  `server.port` in `basalt_config.json`, and a configured API key in
+  `MLXTOP_PROVIDER_API_KEY`.
+- **Magnitude:** detected by the `magnitude` CLI, the Magnitude desktop app
+  (`magnitude-desktop` on Linux), the `magnitude-service` that serves its API, or
+  its `magnitude-inference` engine, or selected with `MLXTOP_PROVIDER=magnitude`.
+  mlxtop reads the model catalogue at `/inference/v1/models` on port 10100.
+  Magnitude publishes no live rates, queues or cache counters there; its engine's
+  own routes are private to the app. Request history needs the client usage
+  recorder with provider `magnitude`; Magnitude's responses carry
+  `usage.prompt_tokens_details.cached_tokens`. Set `MLXTOP_PROVIDER_URL` to the
+  server root or to the same `…/inference` base your clients use. A server with
+  network access enabled needs its Network access key in `MLXTOP_PROVIDER_API_KEY`,
+  and the existing remote-auth restrictions apply.
 - **MLX-LM, LocalAI, Jan and GPT4All:** `/v1/models` supplies the available model
   catalogue. This is not proof that models are loaded or processing a request.
   Completion usage needs client integration, and missing counts/rates stay
   unavailable. LocalAI aggregate usage is not treated as individual requests.
+  Jan's catalogue leaves out the cloud providers' models it lists beside the
+  local ones. Jan is detected by its `Jan-Desktop` app and the `jan-llama-worker`
+  and `mlx-server` engines in its resources. GPT4All answers 401 while its local
+  API server is off; mlxtop says to enable it rather than asking for a key.
 
 ### Client-reported usage file
 
@@ -2349,7 +2393,8 @@ optional. Example shape (replace the timestamp with the completion time):
 
 Supported provider names: `omlx`, `mlx-lm` (also `mlx_lm.server`), `ollama`,
 `llama.cpp` (also `llama-server`), `lmstudio` (also `LM Studio`), `koboldcpp`,
-`localai`, `vllm`, `sglang`, `jan`, `gpt4all`, `mlx-serve`, `splash`, `tensorfold`, and `strata`.
+`localai`, `vllm`, `sglang`, `jan`, `gpt4all`, `mlx-serve`, `splash`, `tensorfold`, `strata`,
+`basalt`, and `magnitude`.
 
 Copy only usage counters from the response, with the required envelope above:
 
@@ -2610,5 +2655,6 @@ The adapters follow the documented read-only APIs:
 [LM Studio model inventory](https://lmstudio.ai/docs/developer/rest/list),
 [vLLM metrics](https://github.com/vllm-project/vllm/blob/main/vllm/v1/metrics/loggers.py),
 [SGLang production metrics](https://docs.sglang.io/docs/references/production_metrics),
-[Jan CLI](https://www.jan.ai/docs/desktop/cli), and
+[Jan CLI](https://www.jan.ai/docs/desktop/cli),
+[Magnitude API](https://docs.magnitude.dev/api/overview), and
 [GPT4All API server](https://docs.gpt4all.io/gpt4all_api_server/home.html).

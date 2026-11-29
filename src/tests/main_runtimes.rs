@@ -167,6 +167,8 @@ fn detects_strata_processes_without_matching_other_uses_of_the_name() {
         "/opt/strata/engines/cuda/strata-engine",
         r"C:\tools\Strata.exe",
         r"C:\tools\strata-engine.exe",
+        "/opt/strata/engines/cuda/strata-hy4",
+        "/opt/strata/engines/cuda/strata-inkling",
     ] {
         assert_eq!(
             process_provider("unknown", &format!("{executable} serve --port 8080")).as_deref(),
@@ -184,6 +186,67 @@ fn detects_strata_processes_without_matching_other_uses_of_the_name() {
         None
     );
     assert_eq!(process_provider("stratagem", "stratagem run"), None);
+}
+
+#[test]
+fn detects_basalt_processes_without_matching_other_uses_of_the_name() {
+    for executable in [
+        "basalt",
+        "bin/basalt",
+        "/opt/basalt-v0.6.0-linux-arm64/bin/basalt",
+        r"C:\basalt-v0.6.0-windows-x64\bin\basalt.exe",
+    ] {
+        for arguments in [
+            "serve --config basalt_config.json",
+            "--serve --model m.basalt",
+        ] {
+            assert_eq!(
+                process_provider("unknown", &format!("{executable} {arguments}")).as_deref(),
+                Some("Basalt"),
+                "command: {executable} {arguments}"
+            );
+        }
+    }
+    assert_eq!(process_provider("basalt", "").as_deref(), Some("Basalt"));
+    // The benchmark and probe tools hold no server, and a client naming a
+    // .basalt pack is not the runtime.
+    assert_eq!(process_provider("basalt-bench", "bin/basalt-bench"), None);
+    assert_eq!(
+        process_provider("python", "python convert.py models/Qwen3.8.basalt"),
+        None
+    );
+    assert_eq!(process_provider("basaltic", "basaltic run"), None);
+}
+
+#[test]
+fn detects_magnitude_processes_without_matching_other_uses_of_the_name() {
+    for executable in [
+        "magnitude",
+        "/Users/me/.magnitude/bin/magnitude",
+        "/Applications/Magnitude.app/Contents/MacOS/Magnitude",
+        "/Applications/Magnitude.app/Contents/Resources/magnitude-inference",
+        "/usr/bin/magnitude",
+        r"C:\Users\me\AppData\Local\Programs\Magnitude CLI\magnitude.exe",
+        r"C:\tools\magnitude-inference.exe",
+        "/Users/me/.magnitude/bin/magnitude-service",
+        "/usr/bin/magnitude-desktop",
+    ] {
+        assert_eq!(
+            process_provider("unknown", &format!("{executable} serve --bind 127.0.0.1:0"))
+                .as_deref(),
+            Some("Magnitude"),
+            "command executable: {executable}"
+        );
+    }
+    assert_eq!(
+        process_provider("magnitude-inference", "").as_deref(),
+        Some("Magnitude")
+    );
+    assert_eq!(
+        process_provider("python", "python /tmp/order_of_magnitude.py"),
+        None
+    );
+    assert_eq!(process_provider("magnitudes", "magnitudes run"), None);
 }
 
 #[test]

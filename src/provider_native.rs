@@ -548,6 +548,11 @@ pub(super) fn models(provider: &str, value: &Value) -> Option<LlmTelemetry> {
     let models = value.get("data")?.as_array()?;
     let names = models
         .iter()
+        // Jan lists its cloud providers' models beside the local ones, owned
+        // by "remote".
+        .filter(|m| {
+            !(provider == "Jan" && m.get("owned_by").and_then(Value::as_str) == Some("remote"))
+        })
         .map(|m| identifier(m, "id"))
         .collect::<Option<Vec<_>>>()?;
     // OpenAI's model catalogue is availability, not proof of RAM residency.
@@ -939,6 +944,8 @@ pub(super) struct MetricsHistory {
 
 /// The metric names one engine publishes, so `observe` has no per-engine branches.
 struct Series {
+    /// The namespace with its separator: `vllm:` in Prometheus's convention,
+    /// `basalt_` for an engine that writes plain names.
     prefix: &'static str,
     active: &'static str,
     waiting: &'static str,
@@ -956,6 +963,8 @@ struct Series {
     /// Strata's own live-rate gauges, present beside its vLLM-named counters.
     live_generation: String,
     live_prefill: String,
+    /// The engine-state gauge, one series per `state` label.
+    live_state: String,
 }
 
 fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
@@ -963,7 +972,7 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
     // serves the same gauges under `sushi:` instead of `mlx_serve:`.
     let (prefix, active, waiting, kv, native) = match provider {
         "TensorFold" => (
-            "tensorfold",
+            "tensorfold:",
             "requests_running",
             "requests_waiting",
             "kv_cache_usage_ratio",
@@ -972,21 +981,29 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
         // Strata serves vLLM's gauge names on /metrics?format=prometheus and adds
         // its own live-rate gauges under `strata:`.
         "Strata" => (
-            "vllm",
+            "vllm:",
             "num_requests_running",
             "num_requests_waiting",
             "kv_cache_usage_perc",
             None,
         ),
+        // Basalt, a fork of Strata, writes its own names with an underscore.
+        "Basalt" => (
+            "basalt_",
+            "requests_running",
+            "requests_waiting",
+            "kv_cache_usage_perc",
+            None,
+        ),
         "vLLM" => (
-            "vllm",
+            "vllm:",
             "num_requests_running",
             "num_requests_waiting",
             "kv_cache_usage_perc",
             None,
         ),
         "mlx-serve" => (
-            "vllm",
+            "vllm:",
             "num_requests_running",
             "num_requests_waiting",
             "kv_cache_usage_perc",
@@ -999,7 +1016,7 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
             ),
         ),
         "SGLang" => (
-            "sglang",
+            "sglang:",
             "num_running_reqs",
             "num_queue_reqs",
             "token_usage",
@@ -1007,7 +1024,7 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
         ),
         _ => return None,
     };
-    let key = |suffix: &str| format!("{prefix}:{suffix}");
+    let key = |suffix: &str| format!("{prefix}{suffix}");
     let mut series = Series {
         prefix,
         active,
@@ -1023,6 +1040,7 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
         mlx_active_bytes: String::new(),
         live_generation: String::new(),
         live_prefill: String::new(),
+        live_state: String::new(),
     };
     if provider == "TensorFold" {
         series.hits = key("prompt_tokens_cached_total");
@@ -1046,6 +1064,16 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
     if provider == "Strata" {
         series.live_generation = "strata:live_tok_s".into();
         series.live_prefill = "strata:live_prefill_tok_s_mean".into();
+        series.live_state = "strata:live_state".into();
+    }
+    if provider == "Basalt" {
+        // Basalt counts the reused prompt tokens beside every prompt token, and
+        // publishes Strata's live rates as plain gauges.
+        series.hits = key("prefix_cache_hit_tokens_total");
+        series.queries = key("prefix_cache_query_tokens_total");
+        series.live_generation = key("decode_tokens_per_second");
+        series.live_prefill = key("prefill_tokens_per_second");
+        series.live_state = key("model_state");
     }
     if let Some(namespace) = native {
         // Tokens generated so far by running requests, tokens prefilled so far by the
@@ -1065,11 +1093,13 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
 }
 
 /// The series that gives the server's start time: bare in Prometheus's
-/// convention, prefixed by mlx-serve. Sushi and multi-process vLLM have none.
+/// convention, prefixed by mlx-serve and TensorFold. Sushi and multi-process
+/// vLLM have none.
 fn start_series(metrics: &Metrics) -> Option<&'static str> {
     [
         "process_start_time_seconds",
         "mlx_serve:process_start_time_seconds",
+        "tensorfold:process_start_time_seconds",
     ]
     .into_iter()
     .find(|name| metrics.values.contains_key(*name))
@@ -1152,8 +1182,8 @@ impl MetricsHistory {
         let metrics = Metrics::parse(text);
         let series = series(provider, &metrics)?;
         let prefix = series.prefix;
-        let active = metrics.count(&format!("{prefix}:{}", series.active));
-        let waiting = metrics.count(&format!("{prefix}:{}", series.waiting));
+        let active = metrics.count(&format!("{prefix}{}", series.active));
+        let waiting = metrics.count(&format!("{prefix}{}", series.waiting));
         if active.is_none()
             && waiting.is_none()
             && metrics.sum(&series.generation).is_none()
@@ -1164,7 +1194,7 @@ impl MetricsHistory {
         let names = metrics
             .values
             .iter()
-            .filter(|(name, _)| name.starts_with(&format!("{prefix}:")))
+            .filter(|(name, _)| name.starts_with(prefix))
             .flat_map(|(_, series)| {
                 series
                     .keys()
@@ -1227,8 +1257,8 @@ impl MetricsHistory {
         }
         let mut details = vec!["throughput: server token deltas".to_owned()];
         if let Some(usage) = metrics
-            .max_fraction(&format!("{prefix}:{}", series.kv))
-            .or_else(|| metrics.max_fraction(&format!("{prefix}:gpu_cache_usage_perc")))
+            .max_fraction(&format!("{prefix}{}", series.kv))
+            .or_else(|| metrics.max_fraction(&format!("{prefix}gpu_cache_usage_perc")))
         {
             details.push(format!("KV occupancy max {:.1}%", usage * 100.0));
         }
@@ -1241,16 +1271,16 @@ impl MetricsHistory {
             // A single series is unambiguous; averaging ratios across engines isn't.
             if metrics
                 .values
-                .get(&format!("{prefix}:cache_hit_rate"))
+                .get(&format!("{prefix}cache_hit_rate"))
                 .is_some_and(|s| s.len() == 1)
             {
                 result.prefix_hit_rate = metrics
-                    .max_fraction(&format!("{prefix}:cache_hit_rate"))
+                    .max_fraction(&format!("{prefix}cache_hit_rate"))
                     .map(|v| v * 100.0);
             }
         }
-        let sum = metrics.sum(&format!("{prefix}:time_to_first_token_seconds_sum"));
-        let count = metrics.sum(&format!("{prefix}:time_to_first_token_seconds_count"));
+        let sum = metrics.sum(&format!("{prefix}time_to_first_token_seconds_sum"));
+        let count = metrics.sum(&format!("{prefix}time_to_first_token_seconds_count"));
         if let Some((sum, count)) = sum.zip(count).filter(|(_, count)| *count > 0.0) {
             details.push(format!(
                 "server mean TTFT {:.0} ms (cumulative)",
@@ -1288,19 +1318,42 @@ impl MetricsHistory {
             result.prefill_tps_live = false;
             details[0] = "throughput: completed-request token deltas".into();
         }
-        if provider == "Strata" {
-            // Strata's counters move when requests finish, but the engine also
-            // publishes live-rate gauges. A gauge wins; the completion deltas
-            // otherwise stay averages that never stand in for an in-flight request.
+        if provider == "Strata" || provider == "Basalt" {
+            // Strata's and Basalt's counters move when requests finish, but the
+            // engine also publishes live-rate gauges. A gauge wins; the completion
+            // deltas otherwise stay averages that never stand in for an in-flight
+            // request.
             let live_decode = metrics
                 .sum(&series.live_generation)
                 .filter(|rate| *rate > 0.0);
-            let live_prefill = metrics.sum(&series.live_prefill).filter(|rate| *rate > 0.0);
+            // The prefill gauge keeps the finished prompt pass's mean while the
+            // request generates; it is a live rate only while the engine reads.
+            let state = |name: &str| {
+                metrics.sum_by(&series.live_state, |labels| {
+                    labels.get("state").map(String::as_str) == Some(name)
+                })
+            };
+            let reading = state("reading").is_none_or(|reading| reading > 0.0);
+            let live_prefill = metrics
+                .sum(&series.live_prefill)
+                .filter(|rate| reading && *rate > 0.0);
+            // Both engines publish `unloaded`; Basalt also `loading` and `asleep`.
+            if let Some(engine) = ["unloaded", "loading", "asleep"]
+                .into_iter()
+                .find(|name| state(name).is_some_and(|on| on > 0.0))
+            {
+                result.status = Some(engine.into());
+            }
             result.generation_tps = live_decode.or(result.generation_tps);
             result.generation_tps_live = live_decode.is_some();
             result.prefill_tps = live_prefill.or(result.prefill_tps);
             result.prefill_tps_live = live_prefill.is_some();
-            result.model_memory = metrics.count("strata:gpu_mem_used_bytes");
+            result.model_memory = metrics.count(if provider == "Basalt" {
+                // One series per GPU.
+                "basalt_gpu_memory_used_bytes"
+            } else {
+                "strata:gpu_mem_used_bytes"
+            });
             if let Some(read) = metrics
                 .sum("strata:live_prompt_read")
                 .filter(|read| *read > 0.0)

@@ -1,0 +1,129 @@
+# HELP basalt_requests_running Number of requests currently running.
+# TYPE basalt_requests_running gauge
+basalt_requests_running{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 1
+# HELP basalt_requests_waiting Number of requests waiting to be processed.
+# TYPE basalt_requests_waiting gauge
+basalt_requests_waiting{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 1
+# HELP basalt_prompt_tokens_total Number of prefill tokens processed.
+# TYPE basalt_prompt_tokens_total counter
+basalt_prompt_tokens_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 30000
+# HELP basalt_generation_tokens_total Number of generation tokens processed.
+# TYPE basalt_generation_tokens_total counter
+basalt_generation_tokens_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 900
+# HELP basalt_prefix_cache_hit_tokens_total Number of prefix cache hit tokens.
+# TYPE basalt_prefix_cache_hit_tokens_total counter
+basalt_prefix_cache_hit_tokens_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 12000
+# HELP basalt_prefix_cache_query_tokens_total Number of prefix cache queried tokens.
+# TYPE basalt_prefix_cache_query_tokens_total counter
+basalt_prefix_cache_query_tokens_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 30000
+# HELP basalt_requests_finished_total Count of finished requests by finish reason.
+# TYPE basalt_requests_finished_total counter
+basalt_requests_finished_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K",finished_reason="stop"} 1
+# HELP basalt_draft_tokens_total Total number of speculative draft tokens proposed.
+# TYPE basalt_draft_tokens_total counter
+basalt_draft_tokens_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 150
+# HELP basalt_draft_tokens_accepted_total Total number of speculative draft tokens accepted.
+# TYPE basalt_draft_tokens_accepted_total counter
+basalt_draft_tokens_accepted_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 120
+# HELP basalt_time_to_first_token_seconds Histogram of time to first token in seconds.
+# TYPE basalt_time_to_first_token_seconds histogram
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.01"} 0
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.025"} 0
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.05"} 0
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.1"} 0
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.25"} 0
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.5"} 1
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="1"} 1
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="2.5"} 1
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="5"} 1
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="10"} 1
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="30"} 1
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="60"} 1
+basalt_time_to_first_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="+Inf"} 1
+basalt_time_to_first_token_seconds_sum{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 0.42
+basalt_time_to_first_token_seconds_count{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 1
+# HELP basalt_request_duration_seconds Histogram of end to end request latency in seconds.
+# TYPE basalt_request_duration_seconds histogram
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.1"} 0
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.25"} 0
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.5"} 0
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="1"} 0
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="2.5"} 0
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="5"} 0
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="10"} 1
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="30"} 1
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="60"} 1
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="120"} 1
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="300"} 1
+basalt_request_duration_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="+Inf"} 1
+basalt_request_duration_seconds_sum{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 6.1
+basalt_request_duration_seconds_count{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 1
+# HELP basalt_time_per_output_token_seconds Histogram of time per output token in seconds.
+# TYPE basalt_time_per_output_token_seconds histogram
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.002"} 0
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.005"} 0
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.01"} 0
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.02"} 0
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.05"} 1
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.1"} 1
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.25"} 1
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="0.5"} 1
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="1"} 1
+basalt_time_per_output_token_seconds_bucket{model_name="Qwen3.8-FN-NVFP4-DQ6_K",le="+Inf"} 1
+basalt_time_per_output_token_seconds_sum{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 0.026000000000000002
+basalt_time_per_output_token_seconds_count{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 1
+# HELP basalt_model_state Current model state (1 for active state).
+# TYPE basalt_model_state gauge
+basalt_model_state{model_name="Qwen3.8-FN-NVFP4-DQ6_K",state="idle"} 0
+basalt_model_state{model_name="Qwen3.8-FN-NVFP4-DQ6_K",state="reading"} 1
+basalt_model_state{model_name="Qwen3.8-FN-NVFP4-DQ6_K",state="generating"} 0
+basalt_model_state{model_name="Qwen3.8-FN-NVFP4-DQ6_K",state="loading"} 0
+basalt_model_state{model_name="Qwen3.8-FN-NVFP4-DQ6_K",state="asleep"} 0
+basalt_model_state{model_name="Qwen3.8-FN-NVFP4-DQ6_K",state="unloaded"} 0
+# HELP basalt_decode_tokens_per_second Current live decode throughput in tokens per second.
+# TYPE basalt_decode_tokens_per_second gauge
+basalt_decode_tokens_per_second{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 0
+# HELP basalt_prefill_tokens_per_second Current live prefill throughput in tokens per second.
+# TYPE basalt_prefill_tokens_per_second gauge
+basalt_prefill_tokens_per_second{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 1850.5
+# HELP basalt_max_context_tokens Configured maximum context length in tokens.
+# TYPE basalt_max_context_tokens gauge
+basalt_max_context_tokens{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 262144
+# HELP basalt_prompt_seconds_total Total time spent in prompt processing in seconds.
+# TYPE basalt_prompt_seconds_total counter
+basalt_prompt_seconds_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 21
+# HELP basalt_decode_seconds_total Total time spent in token generation in seconds.
+# TYPE basalt_decode_seconds_total counter
+basalt_decode_seconds_total{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 24
+# HELP basalt_experts_spilled Number of routed experts spilled to disk.
+# TYPE basalt_experts_spilled gauge
+basalt_experts_spilled{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 0
+# HELP basalt_experts Total number of routed experts.
+# TYPE basalt_experts gauge
+basalt_experts{model_name="Qwen3.8-FN-NVFP4-DQ6_K"} 512
+# HELP basalt_gpu_memory_used_bytes GPU memory used in bytes.
+# TYPE basalt_gpu_memory_used_bytes gauge
+basalt_gpu_memory_used_bytes{gpu="0",name="NVIDIA RTX PRO 6000 Blackwell"} 90000000000
+basalt_gpu_memory_used_bytes{gpu="1",name="NVIDIA RTX PRO 6000 Blackwell"} 60000000000
+# HELP basalt_gpu_memory_total_bytes GPU memory total in bytes.
+# TYPE basalt_gpu_memory_total_bytes gauge
+basalt_gpu_memory_total_bytes{gpu="0",name="NVIDIA RTX PRO 6000 Blackwell"} 102000000000
+basalt_gpu_memory_total_bytes{gpu="1",name="NVIDIA RTX PRO 6000 Blackwell"} 102000000000
+# HELP basalt_gpu_utilization_ratio GPU utilization ratio (0 to 1).
+# TYPE basalt_gpu_utilization_ratio gauge
+basalt_gpu_utilization_ratio{gpu="0",name="NVIDIA RTX PRO 6000 Blackwell"} 0.97
+basalt_gpu_utilization_ratio{gpu="1",name="NVIDIA RTX PRO 6000 Blackwell"} 0.4
+# HELP basalt_gpu_temperature_celsius GPU temperature in Celsius.
+# TYPE basalt_gpu_temperature_celsius gauge
+basalt_gpu_temperature_celsius{gpu="0",name="NVIDIA RTX PRO 6000 Blackwell"} 71
+basalt_gpu_temperature_celsius{gpu="1",name="NVIDIA RTX PRO 6000 Blackwell"} 63
+# HELP basalt_gpu_power_watts GPU power draw in Watts.
+# TYPE basalt_gpu_power_watts gauge
+basalt_gpu_power_watts{gpu="0",name="NVIDIA RTX PRO 6000 Blackwell"} 540.5
+basalt_gpu_power_watts{gpu="1",name="NVIDIA RTX PRO 6000 Blackwell"} 310
+# HELP basalt_ram_used_bytes Host RAM used in bytes.
+# TYPE basalt_ram_used_bytes gauge
+basalt_ram_used_bytes 180000000000
+# HELP basalt_ram_total_bytes Host RAM total in bytes.
+# TYPE basalt_ram_total_bytes gauge
+basalt_ram_total_bytes 256000000000
