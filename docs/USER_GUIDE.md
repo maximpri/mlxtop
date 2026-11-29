@@ -1245,7 +1245,7 @@ checks it against the release's `SHA256SUMS` and the new binary's reported
 version, and renames it over the running binary, so a failed update leaves the
 old one in place. `--rc` also considers release candidates, which are
 published as GitHub prereleases. Homebrew installs are pointed to
-`brew upgrade mlxtop`, and an install in a root-owned directory, such as the
+`brew upgrade maximpri/tap/mlxtop`, and an install in a root-owned directory, such as the
 macOS package in `/usr/local/bin`, needs `sudo mlxtop update`. Restart open
 sessions afterwards.
 

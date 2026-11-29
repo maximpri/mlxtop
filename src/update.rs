@@ -141,7 +141,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 pub(crate) fn managed_install(executable: &Path) -> Option<&'static str> {
     let in_dir = |name: &str| executable.components().any(|part| part.as_os_str() == name);
     if in_dir("Cellar") || in_dir(".linuxbrew") || in_dir("linuxbrew") {
-        Some("mlxtop was installed with Homebrew; run: brew upgrade mlxtop")
+        Some("mlxtop was installed with Homebrew; run: brew upgrade maximpri/tap/mlxtop")
     } else if executable
         .to_string_lossy()
         .replace('\\', "/")

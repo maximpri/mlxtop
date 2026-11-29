@@ -125,7 +125,7 @@ fn package_managed_installs_are_left_to_their_package_manager() {
     ] {
         assert!(managed_install(Path::new(path))
             .unwrap()
-            .contains("brew upgrade"));
+            .contains("brew upgrade maximpri/tap/mlxtop"));
     }
     assert!(managed_install(Path::new(
         "/Users/me/.local/share/mlxtop/rc/releases/3.1.0-rc.1-abc/mlxtop"
@@ -425,6 +425,8 @@ mod end_to_end {
         let brewed = dir.write("Cellar/mlxtop/3.0.0/bin/mlxtop", "old binary");
         let (result, _) =
             FakeRelease::new(&dir, "v3.1.0", "mlxtop 3.1.0").run(&brewed, "3.0.0", false);
-        assert!(result.unwrap_err().contains("brew upgrade mlxtop"));
+        assert!(result
+            .unwrap_err()
+            .contains("brew upgrade maximpri/tap/mlxtop"));
     }
 }
