@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **The Homebrew upgrade hint works on Homebrew 7.** `mlxtop update` and the
+  docs now say `brew upgrade maximpri/tap/mlxtop`. Homebrew 7 refuses the
+  short `brew upgrade mlxtop` for installs made before it began requiring
+  third-party taps to be trusted; the full name is accepted either way.
+
 ## 3.5.0 — 2026-11-28
 
 ### Runtimes

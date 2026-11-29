@@ -76,7 +76,7 @@ installer (`.dmg`, unsigned) or an archive from the
 [latest release](https://github.com/maximpri/mlxtop/releases/latest).
 
 To update, run `mlxtop update` (`--rc` for release candidates), or
-`brew upgrade mlxtop` if you installed with Homebrew. From 3.3.0, update with
+`brew upgrade maximpri/tap/mlxtop` if you installed with Homebrew. From 3.3.0, update with
 the install script or Homebrew instead, or
 [check what `mlxtop update` installed](CHANGELOG.md#updating-from-330-with-mlxtop-update).
 
