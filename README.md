@@ -29,15 +29,19 @@ changed when the model slowed.
 - **A plain verdict:** a single line reads `✓ Healthy`, or names the problem,
   such as heavy paging, a model partly on the CPU, a full card or heat
   throttling.
-- **16 runtimes:** oMLX, Splash, mlx-serve, vLLM, SGLang, llama.cpp,
-  Ollama, LM Studio, KoboldCpp, TensorFold, Strata, Magnitude and more, detected
+- **17 runtimes:** oMLX, Splash, mlx-serve, vLLM, SGLang, llama.cpp,
+  Ollama, LM Studio, KoboldCpp, TensorFold, Strata, Basalt, Magnitude and more, detected
   automatically.
 - **Local and read-only:** no sudo, no account, no usage tracking. It never
   sends prompts or touches your models or runtime settings.
 
 **What's new in 3.5.0:** mlxtop supports
-[Magnitude](https://github.com/magnitudedev/magnitude): it detects the app,
-CLI or inference service and reads its model catalogue on port 10100.
+[Basalt](https://github.com/jesdga95/basalt), with live decode and prefill
+rates, queues and prefix-cache reuse, and
+[Magnitude](https://github.com/magnitudedev/magnitude), whose model catalogue
+it reads on port 10100. Every runtime adapter was checked against its current
+release: llama.cpp's `llama serve`, sushi's port, oMLX's prefill progress on a
+cached prompt, and Strata's, Jan's and KoboldCpp's readings are fixed.
 **3.4.1:** a runtime bound to one of this machine's own LAN or
 Thunderbolt addresses counts as local, not as a remote API.
 **3.4.0:** mlxtop knows what fast means for your machine. It
@@ -141,8 +145,9 @@ where each reading comes from.
 | vLLM | ✓ | Active and waiting queues, server token rates, KV-cache occupancy and room left, preemptions, draft tokens per verify pass, queue wait and time between tokens, mean first-token time |
 | SGLang | ✓ | Active and waiting queues, live decode rate, KV-cache occupancy and room left, retractions, draft tokens per verify pass, where the scheduler's time goes, prefix-cache reuse |
 | [Strata](https://github.com/niko1221/strata) | ✓ | Live engine decode and prefill rates, active and waiting queues, KV-cache occupancy, prefix-cache reuse, mean first-token time, engine GPU memory |
+| [Basalt](https://github.com/jesdga95/basalt) | ✓ | Live engine decode and prefill rates, active and waiting requests, prefix-cache reuse, mean first-token time, GPU memory in use |
 | llama.cpp | ✓ | Active slots, output counts and live generation speed; average rates and queues when `/metrics` is enabled |
-| KoboldCpp | last request | Input and output counts and rates |
+| KoboldCpp | last request | Model name, queued requests, the last request's input and output counts and rates |
 | Ollama | after completion | Loaded models, VRAM, CPU/GPU placement, the runner, quantization, parameters and context size |
 | LM Studio | after completion | Loaded instances, quantization, experts per token, context size and parallel requests |
 | TensorFold | ✓ | Model catalogue, active/queued requests, live decode rate, draft tokens per verify pass, preemptions and refused requests, prefix-cache reuse and device memory |

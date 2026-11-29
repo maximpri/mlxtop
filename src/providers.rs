@@ -88,7 +88,6 @@ pub(crate) fn rate_span(floor: Duration) -> Duration {
 pub(crate) fn rate_span_for(floor: Duration, interval_secs: u64) -> Duration {
     floor.max(Duration::from_secs(interval_secs * 2 + 2))
 }
-const MLX_SERVE_PORT: u16 = 11234;
 const SPLASH_PORT: u16 = 8000;
 const MAGNITUDE_PORT: u16 = 10100;
 
@@ -153,6 +152,25 @@ pub(super) struct OmlxRequest {
     pub age: Option<Duration>,
     /// Seconds since the request last produced a token.
     pub idle: Option<f64>,
+}
+
+/// The prompt tokens a prefilling oMLX request holds, the cached prefix
+/// included. oMLX counts `processed` of `total` over the tokens the prefix
+/// cache did not hold (less the last one, which starts generation), beside
+/// the whole `prompt_tokens` and its `cached_tokens`.
+fn omlx_prefilled(row: &Value) -> Option<u64> {
+    let processed = counter(row, &["processed"])?;
+    let prompt = counter(row, &["prompt_tokens"]);
+    let cached = counter(row, &["cached_tokens"]).unwrap_or(0);
+    let total = counter(row, &["total"]);
+    let over_new_tokens = prompt
+        .zip(total)
+        .is_some_and(|(prompt, total)| cached > 0 && total + cached <= prompt + 1);
+    Some(if over_new_tokens {
+        (processed + cached).min(prompt.unwrap_or(u64::MAX))
+    } else {
+        processed
+    })
 }
 
 fn omlx_prefill_rate(progress: &Value) -> Option<f64> {
@@ -247,7 +265,7 @@ pub(super) fn omlx_model_requests(model: &Value) -> Vec<OmlxRequest> {
                     request_rate(request, rate_keys)
                 },
                 processed: (phase == OmlxPhase::Prefilling)
-                    .then(|| counter(request, &["processed"]))
+                    .then(|| omlx_prefilled(request))
                     .flatten(),
                 age,
                 idle: request
@@ -349,6 +367,7 @@ fn canonical_provider(name: &str) -> Option<&'static str> {
         "omlx" => Some("oMLX"),
         "tensorfold" => Some("TensorFold"),
         "strata" => Some("Strata"),
+        "basalt" => Some("Basalt"),
         "magnitude" => Some("Magnitude"),
         "mlx-lm" | "mlx_lm.server" | "mlx_lm" => Some("mlx-lm"),
         "ollama" => Some("Ollama"),
@@ -516,25 +535,11 @@ impl Adapter {
                     result
                 }
                 Some("Strata") => {
-                    // /metrics answers with JSON unless asked for the text format;
-                    // /metrics/prometheus holds llama-server's names, not vLLM's.
                     // The launcher listens on 8080, a bare `strata serve` on 8095.
                     let port = self.answering_port("Strata", "/v1/models");
-                    let mut result = self
-                        .get(port, "/metrics?format=prometheus")
-                        .and_then(|body| self.metrics.observe("Strata", &body, now));
-                    let models = self.poll_models("Strata", port);
-                    if let Some(result) = &mut result {
-                        // The catalogue wins, but a failed catalogue poll never
-                        // erases the name the metric labels carried.
-                        result.model = models
-                            .and_then(|models| models.model)
-                            .or_else(|| result.model.clone());
-                    } else {
-                        result = models;
-                    }
-                    result
+                    self.poll_strata("Strata", port, now)
                 }
+                Some("Basalt") => self.poll_strata("Basalt", 8080, now),
                 Some("mlx-serve") => self.poll_mlx_serve(now),
                 Some("Splash") => self
                     .get_json(SPLASH_PORT, "/status")
@@ -625,9 +630,11 @@ impl Adapter {
     }
 
     fn get(&self, port: u16, path: &str) -> Option<String> {
-        self.diagnostics
-            .borrow_mut()
-            .record(path, self.endpoint.get(self.port.unwrap_or(port), path))
+        let mut reply = self.endpoint.get(self.port.unwrap_or(port), path);
+        if self.selected.as_deref() == Some("GPT4All") && reply == Err(ProbeIssue::Http(401)) {
+            reply = Err(ProbeIssue::ApiServerOff);
+        }
+        self.diagnostics.borrow_mut().record(path, reply)
     }
 
     /// The first of a runtime's default ports that answers `path`, remembered
@@ -666,14 +673,16 @@ impl Adapter {
     /// optional so an older server still reports rates. Sushi serves the same
     /// endpoints and gauges under `sushi:` names, so it is read the same way.
     fn poll_mlx_serve(&mut self, now: Instant) -> Option<LlmTelemetry> {
-        let body = self.get(MLX_SERVE_PORT, "/metrics")?;
+        // mlx-serve listens on 11234, sushi on 12345.
+        let port = self.answering_port("mlx-serve", "/metrics");
+        let body = self.get(port, "/metrics")?;
         let mut result = self.metrics.observe("mlx-serve", &body, now)?;
         if self.metrics.sessions_known_missing() {
             return Some(result);
         }
         let reply = self
             .endpoint
-            .get(self.port.unwrap_or(MLX_SERVE_PORT), "/metrics.json");
+            .get(self.port.unwrap_or(port), "/metrics.json");
         if matches!(reply, Err(ProbeIssue::Http(404))) {
             self.metrics.note_sessions_missing();
         }
@@ -689,6 +698,26 @@ impl Adapter {
                 .apply_sessions(&mut result, &value, SystemTime::now(), Instant::now());
         }
         Some(result)
+    }
+
+    /// Strata and its fork Basalt: `/metrics` answers with JSON unless asked
+    /// for the text format (`/metrics/prometheus` holds llama-server's names),
+    /// and `/v1/models` names the model.
+    fn poll_strata(&mut self, provider: &str, port: u16, now: Instant) -> Option<LlmTelemetry> {
+        let mut result = self
+            .get(port, "/metrics?format=prometheus")
+            .and_then(|body| self.metrics.observe(provider, &body, now));
+        let models = self.poll_models(provider, port);
+        if let Some(result) = &mut result {
+            // The catalogue wins, but a failed catalogue poll never erases the
+            // name the metric labels carried.
+            result.model = models
+                .and_then(|models| models.model)
+                .or_else(|| result.model.clone());
+        } else {
+            result = models;
+        }
+        result
     }
 
     fn poll_models(&self, provider: &str, port: u16) -> Option<LlmTelemetry> {
@@ -714,7 +743,28 @@ impl Adapter {
 
     fn poll_kobold(&mut self) -> Option<LlmTelemetry> {
         let perf: Value = serde_json::from_str(&self.get(5001, "/api/extra/perf")?).ok()?;
-        self.kobold_result(&perf)
+        let mut result = self.kobold_result(&perf)?;
+        // `koboldcpp/<name>`; a password-protected server names no model.
+        let model = self
+            .get_json(5001, "/api/v1/model")
+            .and_then(|value| {
+                let name = value.get("result")?.as_str()?;
+                let name = name.strip_prefix("koboldcpp/").unwrap_or(name);
+                Some(
+                    name.chars()
+                        .filter(|c| !c.is_control())
+                        .take(120)
+                        .collect::<String>(),
+                )
+            })
+            .filter(|name| !name.is_empty() && name != "protected-model" && name != "inactive");
+        if let Some(model) = model {
+            for request in &mut result.requests {
+                request.model.clone_from(&model);
+            }
+            result.model = Some(model);
+        }
+        Some(result)
     }
 
     fn kobold_result(&mut self, perf: &Value) -> Option<LlmTelemetry> {
@@ -801,6 +851,8 @@ fn parse_kobold(perf: &Value) -> Option<LlmTelemetry> {
             }
             .into(),
         ),
+        // Requests queued behind the one running now.
+        waiting_requests: counter(perf, &["queue"]),
         prompt_tokens: prompt,
         output_tokens: output,
         requests,

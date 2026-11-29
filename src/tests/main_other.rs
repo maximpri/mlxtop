@@ -329,6 +329,37 @@ fn recognizes_new_server_processes_and_keeps_jan_worker_ownership() {
             "/Users/test/.jan/engines/llama-server --port 1337",
             "Jan",
         ),
+        ("Jan-Desktop", "/usr/bin/Jan-Desktop", "Jan"),
+        (
+            "jan-llama-worker.exe",
+            r"C:\Users\me\AppData\Local\Jan\resources\bin\jan-llama-worker.exe --port 50123",
+            "Jan",
+        ),
+        (
+            "mlx-server",
+            "/Applications/Jan.app/Contents/Resources/bin/mlx-server --port 50124",
+            "Jan",
+        ),
+        (
+            "mlx-server.exe",
+            r"C:\Users\me\AppData\Local\Jan\resources\bin\mlx-server.exe",
+            "Jan",
+        ),
+        (
+            "llama",
+            "llama serve -hf ggml-org/gemma-3-1b-it-GGUF",
+            "llama.cpp",
+        ),
+        (
+            "llama",
+            "/opt/llama.cpp/build/bin/llama server -m m.gguf",
+            "llama.cpp",
+        ),
+        (
+            "llama.exe",
+            r"C:\llama\llama.exe serve -m m.gguf",
+            "llama.cpp",
+        ),
     ] {
         assert_eq!(process_provider(name, command).as_deref(), Some(provider));
     }
@@ -337,4 +368,10 @@ fn recognizes_new_server_processes_and_keeps_jan_worker_ownership() {
         None
     );
     assert_eq!(process_provider("january", "january"), None);
+    // The combined binary's other commands serve nothing.
+    assert_eq!(process_provider("llama", "llama run model.gguf"), None);
+    assert_eq!(
+        process_provider("mlx-server", "/usr/local/bin/mlx-server"),
+        None
+    );
 }
