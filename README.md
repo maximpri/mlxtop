@@ -20,7 +20,7 @@ See whether memory, paging or the GPU is what's slowing your model down.
 mlxtop is one monitor for local inference wherever you run it: Apple Silicon
 Macs, Linux machines with NVIDIA or AMD cards, and Windows PCs. It began as
 a Mac tool for MLX, hence the name, and now reads 17 inference engines, among
-them llama.cpp, Ollama, vLLM, SGLang, LM Studio and oMLX.
+them Ollama, llama.cpp, vLLM, LM Studio, Strata and oMLX.
 
 When a local model slows down, the cause is usually the machine: memory
 pressure, swapping, a full GPU or a throttled card. mlxtop shows those
@@ -30,8 +30,8 @@ when the model slowed.
 
 - **Every platform:** macOS, Linux (x86_64 and ARM64) and Windows, with Apple,
   NVIDIA and AMD GPUs. One binary, no sudo.
-- **17 inference engines:** llama.cpp, Ollama, vLLM, SGLang, LM Studio, oMLX,
-  KoboldCpp, mlx-serve, Splash, TensorFold, Strata, Basalt and more,
+- **17 inference engines:** Ollama, llama.cpp, vLLM, LM Studio, LocalAI,
+  Strata, Jan, SGLang, oMLX, KoboldCpp, Magnitude, MLX-LM, Splash and more,
   [detected automatically](#supported-inference-engines).
 - **Live inference:** generation and prefill speed, prompt sizes, cached
   tokens, queues and prefill progress from the engine itself, never
