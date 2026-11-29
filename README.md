@@ -29,8 +29,8 @@ changed when the model slowed.
 - **A plain verdict:** a single line reads `✓ Healthy`, or names the problem,
   such as heavy paging, a model partly on the CPU, a full card or heat
   throttling.
-- **16 runtimes:** oMLX, Splash, mlx-serve, vLLM, SGLang, llama.cpp,
-  Ollama, LM Studio, KoboldCpp, TensorFold, Strata, Magnitude and more, detected
+- **17 runtimes:** oMLX, Splash, mlx-serve, vLLM, SGLang, llama.cpp,
+  Ollama, LM Studio, KoboldCpp, TensorFold, Strata, Basalt, Magnitude and more, detected
   automatically.
 - **Local and read-only:** no sudo, no account, no usage tracking. It never
   sends prompts or touches your models or runtime settings.
@@ -141,8 +141,9 @@ where each reading comes from.
 | vLLM | ✓ | Active and waiting queues, server token rates, KV-cache occupancy and room left, preemptions, draft tokens per verify pass, queue wait and time between tokens, mean first-token time |
 | SGLang | ✓ | Active and waiting queues, live decode rate, KV-cache occupancy and room left, retractions, draft tokens per verify pass, where the scheduler's time goes, prefix-cache reuse |
 | [Strata](https://github.com/niko1221/strata) | ✓ | Live engine decode and prefill rates, active and waiting queues, KV-cache occupancy, prefix-cache reuse, mean first-token time, engine GPU memory |
+| [Basalt](https://github.com/jesdga95/basalt) | ✓ | Live engine decode and prefill rates, active and waiting requests, prefix-cache reuse, mean first-token time, GPU memory in use |
 | llama.cpp | ✓ | Active slots, output counts and live generation speed; average rates and queues when `/metrics` is enabled |
-| KoboldCpp | last request | Input and output counts and rates |
+| KoboldCpp | last request | Model name, queued requests, the last request's input and output counts and rates |
 | Ollama | after completion | Loaded models, VRAM, CPU/GPU placement, the runner, quantization, parameters and context size |
 | LM Studio | after completion | Loaded instances, quantization, experts per token, context size and parallel requests |
 | TensorFold | ✓ | Model catalogue, active/queued requests, live decode rate, draft tokens per verify pass, preemptions and refused requests, prefix-cache reuse and device memory |

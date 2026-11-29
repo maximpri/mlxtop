@@ -771,6 +771,18 @@ fn configured_omlx_failure_is_not_mistaken_for_no_runtime() {
 }
 
 #[test]
+fn omlx_preloading_pinned_models_reads_as_loading_not_down() {
+    let loading = r#"{"status":"loading","default_model":"qwen","engine_pool":{"model_count":2,"loaded_count":1,"current_model_memory":1000,"final_ceiling":2000}}"#;
+    let (port, server) = serve(vec![reply("GET /health ", 503, loading)]);
+    let mut client = omlx_client(port, None);
+    let telemetry = client.poll_once().expect("a loading server still reports");
+    server.join().unwrap();
+    assert_eq!(telemetry.status.as_deref(), Some("loading"));
+    assert_eq!(telemetry.model.as_deref(), Some("qwen"));
+    assert_eq!(telemetry.model_memory, Some(1000));
+}
+
+#[test]
 fn omlx_client_logs_in_polls_stats_and_caches_metadata() {
     let home = TempDir::new("omlx-auth");
     home.write(

@@ -172,6 +172,7 @@ fn response_formats_preserve_full_prompt_and_cache_counts() {
         "localai",
         "tensorfold",
         "strata",
+        "basalt",
         "magnitude",
     ] {
         let telemetry = parse_usage(&record(
@@ -267,8 +268,22 @@ fn output_speeds_belong_to_individual_generating_requests() {
         {"id":"a","prefilling":[{"request_id":"9","prompt_tokens":65536,"processed":8192,"total":65535}]}
     ]}}));
     assert_eq!(prefilling[0].prefilled, Some(8192));
-    // The current oMLX reports a prefilling request's prompt as `total` alone;
-    // without reading it the row would vanish for the whole prefill.
+    // oMLX counts a prefill over the tokens its prefix cache did not hold:
+    // 10k of the 20k new tokens after an 80k cached prefix is 90k of 100k
+    // held, which the dashboard shows as half the new work done.
+    let cached = omlx_requests(&json!({"active_models":{"models":[
+        {"id":"a","prefilling":[{"request_id":"13","prompt_tokens":100000,"cached_tokens":80000,
+                                 "processed":10000,"total":19999}]}
+    ]}}));
+    assert_eq!(cached[0].prompt, 100000);
+    assert_eq!(cached[0].cached, Some(80000));
+    assert_eq!(cached[0].prefilled, Some(90000));
+    // An oMLX that reports `total` alone carries no cached count to add.
+    let prefilling = omlx_requests(&json!({"active_models":{"models":[
+        {"id":"a","prefilling":[{"request_id":"11","processed":4096,"total":65535,"speed":360.0}]}
+    ]}}));
+    assert_eq!(prefilling[0].prefilled, Some(4096));
+    // Without reading `total` the row would vanish for the whole prefill.
     let prefilling = omlx_requests(&json!({"active_models":{"models":[
         {"id":"a","prefilling":[{"request_id":"11","processed":4096,"total":65535,"speed":360.0}]}
     ]}}));
@@ -476,10 +491,11 @@ fn journal_deduplicates_polling_but_preserves_equal_sized_requests() {
 fn kobold_last_result_never_becomes_a_live_rate() {
     let result = parse_kobold(
         &json!({"total_gens":2,"last_input_count":1000,"last_token_count":20,
-        "last_eval_speed":30,"last_process_speed":500,"idle":0}),
+        "last_eval_speed":30,"last_process_speed":500,"idle":0,"queue":2}),
     )
     .unwrap();
     assert_eq!(result.prompt_tokens, Some(1000));
+    assert_eq!(result.waiting_requests, Some(2));
     assert_eq!(result.source, TelemetrySource::Report);
     assert_eq!(result.status.as_deref(), Some("last result"));
     assert!(!result.generation_tps_live);
@@ -605,7 +621,7 @@ fn native_poll_uses_get_and_preserves_last_result_age() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
-        for _ in 0..2 {
+        for path in ["/api/extra/perf", "/api/v1/model"].repeat(2) {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
@@ -613,9 +629,13 @@ fn native_poll_uses_get_and_preserves_last_result_age() {
             let mut bytes = [0; 2048];
             let n = stream.read(&mut bytes).unwrap();
             assert!(
-                String::from_utf8_lossy(&bytes[..n]).starts_with("GET /api/extra/perf HTTP/1.1")
+                String::from_utf8_lossy(&bytes[..n]).starts_with(&format!("GET {path} HTTP/1.1"))
             );
-            let body = r#"{"total_gens":1,"last_input_count":456}"#;
+            let body = if path == "/api/v1/model" {
+                r#"{"result":"koboldcpp/gemma-4-12b-it-Q4_K_M"}"#
+            } else {
+                r#"{"total_gens":1,"last_input_count":456}"#
+            };
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -647,6 +667,8 @@ fn native_poll_uses_get_and_preserves_last_result_age() {
     adapter.next_poll = Instant::now();
     let second = adapter.poll().unwrap();
     assert_eq!(first.prompt_tokens, Some(456));
+    assert_eq!(first.model.as_deref(), Some("gemma-4-12b-it-Q4_K_M"));
+    assert_eq!(first.requests[0].model, "gemma-4-12b-it-Q4_K_M");
     assert_eq!(first.observed_at, second.observed_at);
     server.join().unwrap();
 }
@@ -829,6 +851,13 @@ fn every_new_adapter_polls_its_native_read_only_endpoint() {
                 ("/v1/models", r#"{"data":[{"id":"strata-model"}]}"#),
             ],
         ),
+        (
+            "Basalt",
+            vec![
+                ("/metrics?format=prometheus", "basalt_requests_running 1\n"),
+                ("/v1/models", r#"{"data":[{"id":"basalt-model"}]}"#),
+            ],
+        ),
         ("vLLM", vec![("/metrics", "vllm:num_requests_running 1\n")]),
         ("SGLang", vec![("/metrics", "sglang:num_running_reqs 1\n")]),
     ] {
@@ -947,6 +976,22 @@ fn runtime_report_distinguishes_auth_schema_and_optional_endpoint_failures() {
         assert!(report.probes.iter().any(|p| p.issue == Some(issue.clone())));
         server.join().unwrap();
     }
+    // GPT4All has no API key: its 401 means the local API server is off, not
+    // that a key was refused.
+    let (port, server) = serve(vec![reply("GET /v1/models", 401, "")]);
+    let mut adapter = diagnostic_adapter("gpt4all", port);
+    assert!(adapter.selected(None));
+    assert!(adapter.poll().is_none());
+    let report = adapter.report();
+    assert!(report
+        .probes
+        .iter()
+        .any(|p| p.issue == Some(ProbeIssue::ApiServerOff)));
+    assert_eq!(report.key_need(), None);
+    assert!(ProbeIssue::ApiServerOff
+        .to_string()
+        .contains("Enable Local API Server"));
+    server.join().unwrap();
     // An idle llama-server is not asked for its slots; what it does not
     // describe is an optional endpoint missing, not a failure.
     let (port, server) = serve(vec![
@@ -1196,6 +1241,8 @@ fn runtimes_with_two_default_ports_use_the_one_that_answered() {
     assert_eq!(default_ports(Some("llama.cpp")), &[9931, 8080]);
     assert_eq!(default_ports(Some("Jan")), &[1337, 6767]);
     assert_eq!(default_ports(Some("Strata")), &[8080, 8095]);
+    // sushi serves mlx-serve's API on its own port.
+    assert_eq!(default_ports(Some("mlx-serve")), &[11234, 12345]);
     assert!(default_ports(Some("Ollama")).is_empty());
     let mut adapter = diagnostic_adapter("Jan", 1);
     adapter.port = None;

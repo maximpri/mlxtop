@@ -40,6 +40,7 @@ fn capabilities_preserve_sources_and_missing_or_stale_observations() {
         "GPT4All",
         "TensorFold",
         "Strata",
+        "Basalt",
         "Magnitude",
         "mlx-serve",
         "Splash",

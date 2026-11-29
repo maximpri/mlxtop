@@ -282,7 +282,15 @@ pub(crate) fn process_provider(name: &str, command: &str) -> Option<String> {
         .any(|token| {
             matches!(
                 normalize_process_token(token).as_str(),
-                "strata" | "strataexe" | "strataengine" | "strataengineexe"
+                "strata"
+                    | "strataexe"
+                    | "strataengine"
+                    | "strataengineexe"
+                    // Hy4-Flash and Inkling 2 Mini run their own engines.
+                    | "stratahy4"
+                    | "stratahy4exe"
+                    | "stratainkling"
+                    | "stratainklingexe"
             )
         })
     {
@@ -290,12 +298,31 @@ pub(crate) fn process_provider(name: &str, command: &str) -> Option<String> {
     } else if std::iter::once(name)
         .chain(command_tokens.first().copied())
         .any(|token| {
-            // The `magnitude` CLI or desktop app serves the API; its
-            // `magnitude-inference` service and that service's role children
-            // hold the model.
+            // `basalt serve` runs the server, which starts `basalt --serve`
+            // to hold the model.
             matches!(
                 normalize_process_token(token).as_str(),
-                "magnitude" | "magnitudeexe" | "magnitudeinference" | "magnitudeinferenceexe"
+                "basalt" | "basaltexe"
+            )
+        })
+    {
+        "Basalt"
+    } else if std::iter::once(name)
+        .chain(command_tokens.first().copied())
+        .any(|token| {
+            // `magnitude-service` serves the API on 10100 beside the
+            // `magnitude` CLI and the desktop app (`magnitude-desktop` on
+            // Linux); `magnitude-inference` and its role children hold the model.
+            matches!(
+                normalize_process_token(token).as_str(),
+                "magnitude"
+                    | "magnitudeexe"
+                    | "magnitudeservice"
+                    | "magnitudeserviceexe"
+                    | "magnitudedesktop"
+                    | "magnitudedesktopexe"
+                    | "magnitudeinference"
+                    | "magnitudeinferenceexe"
             )
         })
     {
@@ -314,14 +341,36 @@ pub(crate) fn process_provider(name: &str, command: &str) -> Option<String> {
         "SGLang"
     } else if has("gpt4all") {
         "GPT4All"
-    } else if candidates
-        .iter()
-        .any(|token| token == "jan" || token == "janexe")
-        || prefix.contains("/jan.app/")
+    } else if candidates.iter().any(|token| {
+        // The desktop binary is `Jan-Desktop` (`Jan-nightly`, `Jan-beta` for
+        // other channels); models run in `jan-llama-worker` and `mlx-server`
+        // under the app's resources.
+        matches!(
+            token.as_str(),
+            "jan"
+                | "janexe"
+                | "jandesktop"
+                | "jandesktopexe"
+                | "jannightly"
+                | "jannightlyexe"
+                | "janbeta"
+                | "janbetaexe"
+                | "janllamaworker"
+                | "janllamaworkerexe"
+        )
+    }) || prefix.contains("/jan.app/")
         || prefix.contains("/.jan/")
+        || prefix.replace('\\', "/").contains("/jan/resources/")
     {
         "Jan"
-    } else if has("llamaserver") || has("llamacpp") {
+    } else if has("llamaserver")
+        || has("llamacpp")
+        // llama.cpp's combined `llama` binary: `llama serve` (or `server`).
+        || command_tokens.first().is_some_and(|first| {
+            matches!(normalize_process_token(first).as_str(), "llama" | "llamaexe")
+                && matches!(command_tokens.get(1).copied(), Some("serve" | "server"))
+        })
+    {
         "llama.cpp"
     } else if candidates.iter().any(|token| token == "mlxserve") {
         "mlx-serve"

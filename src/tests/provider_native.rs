@@ -64,6 +64,18 @@ fn inventories_distinguish_loaded_models_from_catalogues_and_capacity() {
     .unwrap();
     assert_eq!(legacy.model.as_deref(), Some("loaded"));
     assert!(lm_studio_legacy(&json!({"data":[{}]})).is_none());
+    // Jan lists its cloud providers' models beside the local ones.
+    let jan = models(
+        "Jan",
+        &json!({"data":[
+            {"id":"qwen3.8-4b","owned_by":"llama.cpp"},
+            {"id":"gemma-4-mlx","owned_by":"mlx"},
+            {"id":"gpt-5","owned_by":"remote"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(jan.details.as_deref(), Some("2 available models"));
+    assert_eq!(jan.model.as_deref(), Some("2 models · gemma-4-mlx"));
     for provider in ["Jan", "GPT4All", "mlx-lm", "LocalAI", "Magnitude"] {
         let result = models(provider, &json!({"data":[{"id":"available"}]})).unwrap();
         assert_eq!(result.status.as_deref(), Some("available"));
@@ -1077,6 +1089,207 @@ fn strata_metrics_report_live_gauges_queues_cache_and_memory() {
 }
 
 #[test]
+fn basalt_metrics_report_live_gauges_queues_cache_and_memory() {
+    // The shape serve/prometheus.py renders: plain `basalt_` names, every
+    // engine series labelled with the model, one memory series per GPU.
+    let body = |state: &str, tok_s, prefill_s, output, prompt| {
+        let states: String = ["idle", "reading", "generating", "unloaded"]
+            .iter()
+            .map(|s| {
+                format!(
+                    "basalt_model_state{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\",state=\"{s}\"}} {}\n",
+                    u8::from(*s == state)
+                )
+            })
+            .collect();
+        states
+            + &format!(
+            "# HELP basalt_requests_running Number of requests currently running.\n\
+         # TYPE basalt_requests_running gauge\n\
+         basalt_requests_running{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} 1\n\
+         basalt_requests_waiting{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} 2\n\
+         basalt_prompt_tokens_total{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} {prompt}\n\
+         basalt_generation_tokens_total{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} {output}\n\
+         basalt_prefix_cache_hit_tokens_total{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} 40\n\
+         basalt_prefix_cache_query_tokens_total{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} {prompt}\n\
+         basalt_time_to_first_token_seconds_bucket{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\",le=\"+Inf\"}} 3\n\
+         basalt_time_to_first_token_seconds_sum{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} 1.5\n\
+         basalt_time_to_first_token_seconds_count{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} 3\n\
+         basalt_decode_tokens_per_second{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} {tok_s}\n\
+         basalt_prefill_tokens_per_second{{model_name=\"Qwen3.8-FN-NVFP4-DQ6_K\"}} {prefill_s}\n\
+         basalt_gpu_memory_used_bytes{{gpu=\"0\",name=\"NVIDIA RTX PRO 6000\"}} 4294967296\n\
+         basalt_gpu_memory_used_bytes{{gpu=\"1\",name=\"NVIDIA RTX PRO 6000\"}} 4294967296\n\
+         basalt_ram_used_bytes 68719476736\n"
+        )
+    };
+    let now = Instant::now();
+    let mut history = MetricsHistory::default();
+    let first = history
+        .observe("Basalt", &body("reading", 25.5, 200.0, 10, 100), now)
+        .unwrap();
+    assert_eq!(first.provider.as_deref(), Some("Basalt"));
+    assert_eq!(first.active_requests, Some(1));
+    assert_eq!(first.waiting_requests, Some(2));
+    assert_eq!(first.status.as_deref(), Some("processing"));
+    assert_eq!(first.model.as_deref(), Some("Qwen3.8-FN-NVFP4-DQ6_K"));
+    assert_eq!(first.model_memory, Some(2 * 4294967296));
+    assert_eq!(first.prefix_hit_rate, Some(40.0));
+    assert_eq!(first.generation_tps, Some(25.5));
+    assert!(first.generation_tps_live, "the engine gauge is a live rate");
+    assert_eq!(first.prefill_tps, Some(200.0));
+    assert!(first.prefill_tps_live);
+    let details = first.details.unwrap();
+    assert!(details.contains("engine live gauges"));
+    assert!(details.contains("server mean TTFT 500 ms"));
+    // An idle engine renders its rates as 0: the completion deltas stand in,
+    // never as live rates.
+    let next = history
+        .observe(
+            "Basalt",
+            &body("idle", 0.0, 0.0, 50, 300),
+            now + Duration::from_secs(2),
+        )
+        .unwrap();
+    assert_eq!(next.generation_tps, Some(20.0));
+    assert!(!next.generation_tps_live);
+    assert_eq!(next.prefill_tps, Some(100.0));
+    assert!(!next.prefill_tps_live);
+    // While the request generates, the prefill gauge still holds the prompt
+    // pass's mean: that is no live prefill.
+    let generating = MetricsHistory::default()
+        .observe("Basalt", &body("generating", 30.0, 200.0, 10, 100), now)
+        .unwrap();
+    assert!(generating.generation_tps_live);
+    assert!(!generating.prefill_tps_live);
+    assert_ne!(generating.prefill_tps, Some(200.0));
+    let unloaded = MetricsHistory::default()
+        .observe("Basalt", &body("unloaded", 0.0, 0.0, 10, 100), now)
+        .unwrap();
+    assert_eq!(unloaded.status.as_deref(), Some("unloaded"));
+    // Strata's names are not Basalt's, and Basalt's are not Strata's.
+    assert!(history
+        .observe("Basalt", "vllm:num_requests_running 1\n", now)
+        .is_none());
+    assert!(history
+        .observe("Strata", "basalt_requests_running 1\n", now)
+        .is_none());
+}
+
+/// Scrapes rendered by each engine's own exporter (serve/prometheus.py at the
+/// named commit): a request reading its prompt, the same request generating
+/// two seconds later, and the engine with its model unloaded.
+const BASALT_READING: &str = include_str!("fixtures/native_runtimes/basalt_148bc44_reading.prom");
+const BASALT_GENERATING: &str =
+    include_str!("fixtures/native_runtimes/basalt_148bc44_generating.prom");
+const BASALT_UNLOADED: &str = include_str!("fixtures/native_runtimes/basalt_148bc44_unloaded.prom");
+const STRATA_READING: &str = include_str!("fixtures/native_runtimes/strata_8db8753_reading.prom");
+const STRATA_GENERATING: &str =
+    include_str!("fixtures/native_runtimes/strata_8db8753_generating.prom");
+const STRATA_UNLOADED: &str = include_str!("fixtures/native_runtimes/strata_8db8753_unloaded.prom");
+
+#[test]
+fn basalt_and_strata_exporters_read_as_one_engine_through_a_request() {
+    for (provider, model, reading, generating, unloaded) in [
+        (
+            "Basalt",
+            "Qwen3.8-FN-NVFP4-DQ6_K",
+            BASALT_READING,
+            BASALT_GENERATING,
+            BASALT_UNLOADED,
+        ),
+        (
+            "Strata",
+            "Qwen3.8-27B-QUASAR-NVFP4",
+            STRATA_READING,
+            STRATA_GENERATING,
+            STRATA_UNLOADED,
+        ),
+    ] {
+        let now = Instant::now();
+        let mut history = MetricsHistory::default();
+        let read = history.observe(provider, reading, now).unwrap();
+        assert_eq!(read.provider.as_deref(), Some(provider));
+        assert_eq!(read.model.as_deref(), Some(model), "{provider}");
+        assert_eq!(read.status.as_deref(), Some("processing"), "{provider}");
+        assert_eq!(
+            (read.active_requests, read.waiting_requests),
+            (Some(1), Some(1))
+        );
+        // 12k of the 30k prompt tokens came from the prefix cache.
+        assert_eq!(read.prefix_hit_rate, Some(40.0), "{provider}");
+        // Two GPUs' memory in use.
+        assert_eq!(read.model_memory, Some(150_000_000_000), "{provider}");
+        assert_eq!(read.prefill_tps, Some(1850.5), "{provider}");
+        assert!(read.prefill_tps_live, "{provider} reads its prompt");
+        assert!(
+            !read.generation_tps_live,
+            "{provider} generates nothing yet"
+        );
+        let details = read.details.unwrap();
+        assert!(
+            details.contains("engine live gauges"),
+            "{provider}: {details}"
+        );
+        assert!(
+            details.contains("server mean TTFT 420 ms"),
+            "{provider}: {details}"
+        );
+
+        let decode = history
+            .observe(provider, generating, now + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(decode.generation_tps, Some(41.2), "{provider}");
+        assert!(decode.generation_tps_live);
+        // The prefill gauge still holds the prompt pass's mean: not live.
+        assert!(!decode.prefill_tps_live, "{provider}");
+        assert_ne!(decode.prefill_tps, Some(1850.5), "{provider}");
+
+        let parked = MetricsHistory::default()
+            .observe(provider, unloaded, now)
+            .unwrap();
+        assert_eq!(parked.status.as_deref(), Some("unloaded"), "{provider}");
+        assert!(!parked.prefill_tps_live && !parked.generation_tps_live);
+    }
+    // Strata alone reports how far the prompt has been read.
+    let read = MetricsHistory::default()
+        .observe("Strata", STRATA_READING, Instant::now())
+        .unwrap();
+    assert!(read.details.unwrap().contains("prefill 4096 tokens read"));
+    // Each engine's names are its own.
+    assert!(MetricsHistory::default()
+        .observe("Strata", BASALT_READING, Instant::now())
+        .is_none());
+    assert!(MetricsHistory::default()
+        .observe("Basalt", STRATA_READING, Instant::now())
+        .is_none());
+}
+
+#[test]
+fn tensorfold_restart_is_read_from_its_own_start_time() {
+    let body = |started, output| {
+        format!(
+            "tensorfold:process_start_time_seconds {started}\n\
+             tensorfold:requests_running 0\n\
+             tensorfold:requests_waiting 0\n\
+             tensorfold:generation_tokens_total {output}\n\
+             tensorfold:prompt_tokens_total {output}\n"
+        )
+    };
+    let now = Instant::now();
+    let mut history = MetricsHistory::default();
+    history.observe("TensorFold", &body(100, 10), now).unwrap();
+    let same = history
+        .observe("TensorFold", &body(100, 50), now + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(same.generation_tps, Some(20.0));
+    // A new process whose counters happen to be higher is no 245 tok/s.
+    let restarted = history
+        .observe("TensorFold", &body(200, 540), now + Duration::from_secs(4))
+        .unwrap();
+    assert_eq!(restarted.generation_tps, None);
+}
+
+#[test]
 fn tensorfold_on_a_mac_reports_model_memory_from_the_process_footprint() {
     let body = "tensorfold:requests_running 0\n\
                 tensorfold:requests_waiting 0\n\
@@ -2066,6 +2279,7 @@ fn no_adapter_asks_a_route_that_changes_state_or_generates() {
         "tensorfold" => TENSORFOLD_0.to_owned(),
         "mlx-serve" => "vllm:num_requests_running 1\nmlx_serve:generation_tokens_live 10\n".into(),
         "llama.cpp" => "llamacpp:requests_processing 0\n".into(),
+        "basalt" => "basalt_requests_running 1\n".into(),
         _ => "vllm:num_requests_running 1\n".into(),
     };
     for provider in [
@@ -2075,6 +2289,7 @@ fn no_adapter_asks_a_route_that_changes_state_or_generates() {
         "sglang",
         "tensorfold",
         "strata",
+        "basalt",
         "mlx-serve",
         "splash",
         "llama.cpp",

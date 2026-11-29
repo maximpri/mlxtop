@@ -220,6 +220,17 @@ impl LlmTelemetryClient {
                 return None;
             }
         };
+        // oMLX answers 503 while it preloads pinned models: starting up, not
+        // unreachable.
+        if health_response.status == 503 {
+            if let Some(health) = serde_json::from_str::<Value>(&health_response.body)
+                .ok()
+                .filter(|health| json_string(health, &["status"]).as_deref() == Some("loading"))
+            {
+                self.last_stats_available = None;
+                return Some(parse_omlx_telemetry(&health, None));
+            }
+        }
         if health_response.status != 200 {
             self.last_stats_available = None;
             diagnostics_log(
@@ -304,8 +315,8 @@ impl LlmTelemetryClient {
                 };
         }
         let mut telemetry = parse_omlx_telemetry(&health, stats.as_ref());
-        // The speed since the last poll, not oMLX's average since the request
-        // began, which hides a stall.
+        // The speed since the last poll, not oMLX's own rate over its last
+        // few seconds, so every runtime's rate covers the same interval.
         if let Some(rate) = self.decode.apply(&mut telemetry.requests, Instant::now()) {
             telemetry.generation_tps = Some(rate);
             telemetry.generation_tps_live = true;

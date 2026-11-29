@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Runtimes
+
+- **Basalt.** mlxtop detects [Basalt](https://github.com/jesdga95/basalt), the
+  Strata fork for NVIDIA Blackwell, by its `basalt` executable, or selects it
+  with `MLXTOP_PROVIDER=basalt` (default port 8080). It reads Basalt's
+  `basalt_*` Prometheus series and `/v1/models`: live decode and prefill
+  rates, running and waiting requests, prefix-cache reuse, first-token time,
+  GPU memory, and whether the model is unloaded, loading or asleep. The
+  usage recorder accepts `basalt`.
+- **Adapters checked against each runtime's current release.**
+  - llama.cpp's combined `llama serve` binary is detected.
+  - Sushi is found on its own port, 12345, after mlx-serve's 11234.
+  - oMLX's prefill progress counts the cached prefix as read; oMLX counts its
+    prefill over the uncached tokens, so a mostly cached prompt read near 0%.
+    A server preloading pinned models shows as `loading`, not down.
+  - Strata's prefill gauge counts as live only while the engine reads a
+    prompt; it keeps the prompt pass's mean through decode. Its `strata-hy4`
+    and `strata-inkling` engines are detected, and an unloaded model shows as
+    `unloaded`.
+  - Jan's catalogue leaves out its cloud models, and its `Jan-Desktop` app and
+    `jan-llama-worker` and `mlx-server` engines are detected.
+  - Magnitude's `magnitude-service`, which serves its API, and the Linux
+    `magnitude-desktop` app are detected.
+  - TensorFold restarts are noticed from its own start-time series.
+  - KoboldCpp shows its model name and queued requests.
+  - GPT4All's 401 says to enable its local API server, not to check a key.
+
 ## 3.5.0 — 2026-11-25
 
 ### Runtimes
