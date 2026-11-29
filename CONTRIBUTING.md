@@ -122,38 +122,46 @@ releases and for release candidates offered as prereleases.
    x86_64 and ARM64. `scripts/collect_licenses.py` bundles the dependency
    license texts once for all targets, `scripts/package-release.sh` assembles
    each archive with `BUILD-INFO.json`, and one `SHA256SUMS` covers all four
-   downloads. The workflow creates a **draft** release whose notes start from
-   the version's changelog section; a `vX.Y.Z-rc.N` tag makes a draft
-   prerelease.
-5. Review the draft's notes and assets, then publish it:
+   downloads. The release's notes are the version's changelog section, so
+   they are reviewed in the pull request of step 1.
+5. A final `vX.Y.Z` tag needs nothing more. The workflow publishes the
+   release once every asset is attached, as Latest when it is the highest
+   version, and opens the Homebrew tap's bump pull request; the tap builds
+   the bottles and publishes them (see [Homebrew](#homebrew)). A
+   `vX.Y.Z-rc.N` tag stays a draft prerelease; review it and publish it:
 
    ~~~sh
-   gh release edit vX.Y.Z --draft=false --latest
    gh release edit vX.Y.Z-rc.N --draft=false   # a candidate stays a prerelease
    ~~~
 
-6. For a final release, bump the Homebrew tap (see [Homebrew](#homebrew)) and
-   check that it delivers the new version:
+6. For a final release, check that Homebrew delivers the new version once
+   the tap's `brew pr-pull` run has finished:
 
    ~~~sh
    brew update && brew info --json=v2 maximpri/tap/mlxtop | jq -r '.formulae[0].versions.stable'
    ~~~
+
+Merged pull request branches are deleted by GitHub in both repositories, and
+the tap deletes a bump's branch after publishing it.
 
 ### When a release goes wrong
 
 - **A build or test job failed.** Re-run the failed jobs for a flaky
   failure. If code must change, fix it on `main`; move the tag
   (`git tag -d vX.Y.Z && git push --delete origin vX.Y.Z`, then tag again)
-  only if no draft was reviewed or published, otherwise bump the patch
-  version.
-- **The release job failed after creating a draft.** Delete the draft and
-  keep the tag (`gh release delete vX.Y.Z --yes`), then re-run the job.
+  only if nothing was published, otherwise bump the patch version.
+- **The release job failed after creating a draft.** A final release is
+  published only after its assets are attached, so a failed job leaves a
+  draft. Delete the draft and keep the tag
+  (`gh release delete vX.Y.Z --yes`), then re-run the job.
 - **A published release is bad.** Mark the previous release Latest
   (`gh release edit vPREV --latest`) so the install scripts fall back to it,
   then publish a fixed patch release. `mlxtop update` never installs an
   older version, so users who already updated need the patch; anyone can
   pin a version with `MLXTOP_VERSION=X.Y.Z` on either install script.
-- **Homebrew.** Revert the tap's bump commit.
+- **Homebrew.** Revert the tap's bump commit. If the `homebrew` job failed or
+  was skipped, run `scripts/bump-homebrew-tap.sh vX.Y.Z` by hand; it does
+  nothing when the tap already has that version or its branch.
 
 Pull requests that change the workflow or packaging scripts run the same
 builds without publishing; the assets are attached to the run as artifacts.
@@ -165,12 +173,26 @@ host's platform and verifies it against `SHA256SUMS` before installing.
 ### Homebrew
 
 The [maximpri/tap](https://github.com/maximpri/homebrew-tap) formula installs
-with `brew install maximpri/tap/mlxtop`. After a release, open a version bump
-on the tap, let its CI build bottles, then publish them:
+with `brew install maximpri/tap/mlxtop`. A final release bumps it without a
+manual step:
+
+1. The Release workflow's `homebrew` job runs
+   `scripts/bump-homebrew-tap.sh vX.Y.Z`: it points the formula at the tag's
+   source archive, drops the bottle block and opens a `mlxtop-X.Y.Z` pull
+   request on the tap.
+2. The tap's `brew test-bot` builds the bottles for macOS and Linux.
+3. When that passes, the tap's `publish bump` workflow starts `brew pr-pull`,
+   which uploads the bottles, pushes the formula to `main` and deletes the
+   branch.
+
+The job needs the repository secret `HOMEBREW_TAP_TOKEN`: a fine-grained
+personal access token for `maximpri/homebrew-tap` with read and write access
+to Contents and Pull requests. A pull request opened with the workflow's own
+token would not start the tap's CI. Without the secret the job warns and
+skips. To bump by hand, with `gh` logged in:
 
 ~~~sh
-brew bump-formula-pr --url https://github.com/maximpri/mlxtop/archive/refs/tags/vX.Y.Z.tar.gz maximpri/tap/mlxtop
-gh workflow run publish.yml --repo maximpri/homebrew-tap -f pull_request=PR_NUMBER
+scripts/bump-homebrew-tap.sh vX.Y.Z            # --dry-run shows the change
 ~~~
 
 `packaging/homebrew-core/` holds the formula and steps for submitting to
