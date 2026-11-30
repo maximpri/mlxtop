@@ -132,6 +132,9 @@ pub(crate) struct Collector {
     pub(crate) metal: MetalTelemetry,
     pub(crate) llm_client: LlmTelemetryClient,
     pub(crate) seen_requests: VecDeque<(String, u64)>,
+    /// Each prefilling request's progress when first seen: the tokens the
+    /// prefix cache restored, or what was read before mlxtop looked.
+    pub(crate) prefill_starts: Vec<(String, u64)>,
     pub(crate) correlation: CorrelationEngine,
     pub(crate) previous: Option<PreviousCounters>,
     pub(crate) previous_llm_cache: Option<CacheCounters>,
@@ -269,6 +272,7 @@ impl Collector {
             total_memory,
             metal,
             seen_requests: VecDeque::new(),
+            prefill_starts: Vec::new(),
             correlation: CorrelationEngine::default(),
             previous: None,
             previous_llm_cache: None,
@@ -738,20 +742,21 @@ impl Collector {
             self.history_limit,
             self.thresholds,
         );
-        // Weight reads are blue at the bottom of a bar, prompt-cache traffic
-        // cyan above them; the chart's legend names both.
+        // The engine's reads above the zero line, its writes (cache saves)
+        // below; a sample that read weights is blue, cache traffic cyan.
+        let tone = if sample.disk.weights > 0 {
+            Tone::Blue
+        } else {
+            Tone::Cyan
+        };
         push_split_history(
             &mut self.view.disk_history,
             sample.disk.rate(),
-            if sample.disk.weights > 0 {
-                Tone::Blue
-            } else {
-                Tone::Cyan
-            },
+            tone,
             crate::domain::Split {
-                lower: sample.disk.weights,
-                lower_tone: Tone::Blue,
-                upper_tone: Tone::Cyan,
+                lower: sample.disk.read.unwrap_or(0),
+                lower_tone: tone,
+                upper_tone: tone,
             },
             self.history_limit,
         );
@@ -971,6 +976,73 @@ impl Collector {
         }
     }
 
+    /// A prefill that ended since the last sample, charted at its own
+    /// speed: the tokens it computed over the time the polls saw it read.
+    /// A runtime that restores most of a prompt from its cache finishes the
+    /// rest within a poll or two, too soon to publish a live rate (oMLX's
+    /// stays at its zero sentinel until two chunks are done), so without
+    /// this the prefill chart of a well-cached session stays empty.
+    pub(crate) fn chart_finished_prefills(&mut self, previous: Option<&Sample>, sample: &Sample) {
+        for request in &sample.llm_requests {
+            if let Some(done) = request.prefilled {
+                if !self.prefill_starts.iter().any(|(id, _)| *id == request.id) {
+                    self.prefill_starts.push((request.id.clone(), done));
+                }
+            }
+        }
+        let Some(previous) = previous else {
+            return;
+        };
+        let (mut tokens, mut seconds) = (0_u64, 0.0_f64);
+        for request in previous
+            .llm_requests
+            .iter()
+            .filter(|r| r.prefilled.is_some())
+        {
+            let now = sample
+                .llm_requests
+                .iter()
+                .find(|now| crate::request_history::same_request(now, request));
+            if now.is_some_and(|now| now.prefilled.is_some()) {
+                continue;
+            }
+            let Some(at) = self
+                .prefill_starts
+                .iter()
+                .position(|(id, _)| *id == request.id)
+            else {
+                continue;
+            };
+            let (_, start) = self.prefill_starts.remove(at);
+            let Some(timing) = self.view.request_history.timing(now.unwrap_or(request)) else {
+                continue;
+            };
+            let computed = request.prompt.saturating_sub(start);
+            if computed > 0 && timing.prefill > 0.0 {
+                // Overlapping prefills share the machine: their tokens over
+                // the longest of their times.
+                tokens = tokens.saturating_add(computed);
+                seconds = seconds.max(timing.prefill);
+            }
+        }
+        // Requests that vanished unseen leave no start behind.
+        self.prefill_starts
+            .retain(|(id, _)| sample.llm_requests.iter().any(|request| request.id == *id));
+        // A live rate this sample is charted already.
+        if tokens == 0 || sample.llm_prefill_tps_live {
+            return;
+        }
+        if let Some(point) = self
+            .view
+            .prefill_history
+            .back_mut()
+            .filter(|point| point.value.is_none())
+        {
+            point.value = Some((tokens as f64 / seconds * 10.0).round() as u64);
+            point.tone = Tone::Green;
+        }
+    }
+
     pub(crate) fn record_journal_events(&mut self, previous: Option<&Sample>, sample: &Sample) {
         let mut events = Vec::new();
         let mut add = |state: &str, summary: String, tone: Tone| {
@@ -978,6 +1050,7 @@ impl Collector {
         };
 
         self.view.request_history.observe(&sample.llm_requests);
+        self.chart_finished_prefills(previous, sample);
         self.view
             .operator_history
             .observe(sample, self.history_limit);

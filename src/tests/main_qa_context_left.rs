@@ -287,6 +287,7 @@ fn at_80_by_24_the_forecast_fits_beside_ram_and_the_legend() {
             "9.0 GiB to GPU limit",
             "≈67k tokens at 1 request",
             "GPU 67% of 27.0 GiB",
+            // At this width the sizes fit only with the swatches tight.
             "█wired 3.2 █app 12.4 GiB",
             "█comp 1.6 █cache 3.3 GiB",
         ]

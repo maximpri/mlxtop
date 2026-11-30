@@ -1606,7 +1606,24 @@ impl CorrelationObservation {
             tokens_per_pass: None,
             pass_weights: None,
             kv_per_token: None,
-            context: (!readers.is_empty()).then(|| readers.iter().map(|r| r.prompt).sum()),
+            // How deep the prompts have been read, not how long they are:
+            // each chunk attends over all before it, so a prefill slows as
+            // it goes. Judged by prompt size, a long prompt's first chunks
+            // became its usual speed and its later ones a slowdown.
+            context: (!readers.is_empty()).then(|| {
+                readers
+                    .iter()
+                    .map(|r| r.prefilled.unwrap_or(0).min(r.prompt))
+                    .sum()
+            }),
+            // A prefill saves the blocks it computes to the SSD cache: that
+            // writing is its work showing, not a reason it slowed. Blocks
+            // loaded back are.
+            disk: crate::domain::DiskActivity {
+                write: None,
+                saves: 0,
+                ..self.disk
+            },
             writers: if readers.is_empty() {
                 self.writers.clone()
             } else {

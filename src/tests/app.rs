@@ -916,7 +916,7 @@ fn global_keys_pause_resize_interval_switch_tabs_and_reset() {
     press(&mut app, &[KeyCode::Char('p')]);
     assert!(app.paused);
     let paused = render_app(&app, 120, 32);
-    assert!(paused.contains("PAUSED every 1s"), "{paused}");
+    assert!(paused.contains("PAUSED"), "{paused}");
     press(&mut app, &[KeyCode::Char(' ')]);
     assert!(!app.paused);
     press(

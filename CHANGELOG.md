@@ -1,8 +1,34 @@
 # Changelog
 
-## 3.6.0-rc.1 — 2026-11-30
+## 3.6.0-rc.2 — 2026-11-30
 
 ### Overview
+
+- **Prefill is charted on a well-cached session.** oMLX publishes a live
+  prefill rate only after two chunks; a prompt mostly restored from its
+  cache finishes sooner, so the chart stayed empty. Each prefill is now
+  charted when it ends, at the tokens it computed over the time it took.
+- **A prefill is judged at the depth it has reached.** Every chunk attends
+  over all before it, so a long prompt reads slower as it goes; judged by
+  prompt size, its first chunks became its usual speed and the rest a
+  slowdown. And the blocks a prefill saves to the SSD cache are no longer a
+  reason it slowed: they are its work showing.
+- **The KV cache panel draws the engine's reads above zero and its writes
+  below**, as the paging panels do, and drops its "last" row, which
+  repeated prompt load's CACHED reading. Its weights row shows only once a
+  model is really read from disk while decoding.
+- **Paging panels give rows only to a direction with traffic**, each half
+  with its own ▲ or ▼ axis, so a window of reads is a plain bar chart.
+- **The memory history uses the bar's own colours**, and the legend spaces
+  each swatch from its name, so a band is matched to its name at a glance.
+- **The queue panel** puts its counts on the edge (`1 active · 0 waiting`)
+  over stacked bars of the window, running under waiting.
+- **The GPU chart is a line**, without the grey body a busy GPU filled the
+  plot with. **The top bar keeps only the heartbeat.**
+- **The terminal theme** keeps the terminal's own background and text
+  colour: information is its text colour, secondary text is dimmed, grades
+  are its red, yellow and green, and impact is magenta. It reads on a blue
+  or white terminal as well as a black one.
 
 - **Swap and file I/O are two panels.** "paging / I/O" drew swap and file
   paging as one bar, so a model reading its files looked like swapping. Now

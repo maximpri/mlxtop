@@ -1896,7 +1896,9 @@ fn a_slow_prefill_is_found_named_and_drawn_like_a_slow_answer() {
             request.output = None;
             request.output_tps = None;
             request.idle_for = None;
-            request.prefilled = Some(second * 180);
+            // Read deep into the prompt: prefill is judged at the depth it
+            // has reached, where every one of these polls stands.
+            request.prefilled = Some(15_000 + second * 100);
         }
         sample
     };

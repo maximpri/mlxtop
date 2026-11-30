@@ -96,19 +96,19 @@ fn chart_legend(
     };
     match metric {
         ChartMetric::Swap | ChartMetric::FileIo => crate::mirror_chart::legend(metric, tone),
-        // Weights are named only while the window holds any.
-        ChartMetric::Disk
+        // The engine's reads and writes; a bar is blue while it read weights,
+        // named only while the window holds any.
+        ChartMetric::Disk => {
+            let mut legend = crate::mirror_chart::legend(metric, Tone::Cyan);
             if history
                 .iter()
                 .rev()
                 .take(visible)
-                .any(|point| point.split.is_some_and(|split| split.lower > 0)) =>
-        {
-            [
-                swatch("█", Tone::Blue, "weights"),
-                swatch("█", Tone::Cyan, "KV cache"),
-            ]
-            .concat()
+                .any(|point| point.tone == Tone::Blue)
+            {
+                legend.extend(swatch("█", Tone::Blue, "weights"));
+            }
+            legend
         }
         _ => Vec::new(),
     }
@@ -488,25 +488,8 @@ impl App {
                 Style::default().fg(CYAN),
             )]
         };
-        status.push(Span::styled(
-            format!(" every {}s", self.interval.as_secs()),
-            Style::default().fg(MUTED),
-        ));
-        if let (0, false, Some(samples)) = (
-            self.tab,
-            self.charts.expanded,
-            self.charts.overview_samples.get(),
-        ) {
-            let window = Span::styled(
-                format!(" · {}", chart_window_label(samples, self.interval)),
-                Style::default().fg(MUTED),
-            );
-            // The window goes first when space is short; the heartbeat stays.
-            let used: usize = status.iter().map(Span::width).sum();
-            if used + window.width() < usize::from(chunks[2].width) {
-                status.push(window);
-            }
-        }
+        // The heartbeat alone: the interval and the charts' window are in
+        // Settings and the help, and a glance needs neither.
         status.push(Span::raw(" "));
         frame.render_widget(
             Paragraph::new(Line::from(status)).alignment(Alignment::Right),
@@ -963,7 +946,10 @@ impl App {
             current_tone
         };
         let rate_chart = matches!(metric, ChartMetric::Generation | ChartMetric::Prefill);
-        let label_width = if metric.is_byte_rate() {
+        let label_width = if crate::mirror_chart::directions(metric).is_some() {
+            // Room for a direction's arrow beside its rate.
+            14
+        } else if metric.is_byte_rate() {
             12
         } else if rate_chart {
             6
@@ -1302,12 +1288,14 @@ impl App {
 
         // Paging: what was read above the zero line, what was written below.
         if crate::mirror_chart::directions(metric).is_some() {
-            let top = crate::mirror_chart::half_scale(
-                history,
-                visible_count,
-                self.thresholds.swap_warn_rate,
-            );
-            crate::mirror_chart::draw(frame, inner, history, visible_count, label_width, top);
+            // Paging is judged against its warning rate; the engine's own
+            // disk traffic against a megabyte a second.
+            let floor = if metric == ChartMetric::Disk {
+                crate::domain::MIB
+            } else {
+                self.thresholds.swap_warn_rate
+            };
+            crate::mirror_chart::draw(frame, inner, history, visible_count, label_width, floor);
             return;
         }
         let plot_height = inner.height as usize;

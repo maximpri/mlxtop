@@ -42,21 +42,6 @@ pub(crate) fn session(sample: &Sample) -> Option<(u64, u64)> {
         .filter(|(prompt, cached)| *prompt > 0 && cached <= prompt)
 }
 
-/// The newest prompt whose cached share the runtime reported.
-pub(crate) fn last_prompt(sample: &Sample) -> Option<(u64, u64)> {
-    sample
-        .llm_requests
-        .iter()
-        .rev()
-        .filter(|request| request.prompt > 0)
-        .find_map(|request| {
-            request
-                .cached
-                .filter(|cached| *cached <= request.prompt)
-                .map(|cached| (request.prompt, cached))
-        })
-}
-
 /// Where the session's prompt tokens came from: held in memory, loaded back
 /// from the SSD, or computed. Known where the cache tier counts its own hits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,34 +117,20 @@ pub(crate) fn activity(sample: &Sample) -> Option<(&'static str, Tone)> {
 
 /// One reuse bar: the cached share green, the computed rest dim, and what it
 /// amounts to on the right.
-pub(crate) fn draw_reuse(
-    frame: &mut Frame,
-    row: Rect,
-    label: &str,
-    (prompt, cached): (u64, u64),
-    speed: Option<f64>,
-) {
+pub(crate) fn draw_reuse(frame: &mut Frame, row: Rect, label: &str, (prompt, cached): (u64, u64)) {
     if row.is_empty() {
         return;
     }
     let share = cached as f64 / prompt as f64;
     let percent = format!("{:.0}%", share * 100.0);
-    let saved = saved_seconds(cached, speed).map(|seconds| format!("≈{}", duration_label(seconds)));
     let width = usize::from(row.width);
     let prefix = format!("{label:<8}");
     // The longest note that still leaves a bar of eight cells.
     let note = [
-        saved
-            .as_ref()
-            .map(|saved| format!("{percent} of {} · {saved} saved", compact_tokens(prompt))),
-        saved
-            .as_ref()
-            .map(|saved| format!("{percent} · {saved} saved")),
-        Some(format!("{percent} of {}", compact_tokens(prompt))),
-        Some(percent.clone()),
+        format!("{percent} of {}", compact_tokens(prompt)),
+        percent.clone(),
     ]
     .into_iter()
-    .flatten()
     .find(|note| prefix.len() + Line::from(note.as_str()).width() + 10 <= width)
     .unwrap_or_default();
     let bar = width
@@ -178,8 +149,11 @@ pub(crate) fn draw_reuse(
 /// How decoding depended on the disk: the share of decoding samples that read
 /// weights from it, and the median speed with and without those reads.
 pub(crate) fn weights(reads: &VecDeque<DecodeRead>) -> Option<(f64, Option<f64>, Option<f64>)> {
+    // A few samples that read the disk while decoding are cache traffic
+    // that happened to coincide, not a model streamed from it: a row
+    // reading 0% is noise.
     let streamed = reads.iter().filter(|read| read.from_disk).count();
-    if streamed == 0 {
+    if streamed < 5 || streamed * 100 < reads.len() {
         return None;
     }
     let median = |from_disk: bool| {

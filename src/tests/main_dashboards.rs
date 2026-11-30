@@ -427,8 +427,8 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert_eq!(compression.x, queue.x);
         assert_eq!(compression.width, queue.width);
         assert!(compression.bottom() <= queue.y);
-        assert!(screen.contains("active 1"));
-        assert!(screen.contains("waiting 0"));
+        assert!(screen.contains("1 active"), "{screen}");
+        assert!(screen.contains("0 waiting"));
         assert!(!screen.contains("DIAGNOSIS"));
         assert!(!screen.contains("GPU / COMPUTE"));
         assert!(!screen.contains("0–100 log"));
@@ -1865,8 +1865,8 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     for label in [
         "PRESSURE normal",
         // A narrow panel wraps the kinds; it never drops their sizes.
-        "█wired 3.2 █app 12.4",
-        "█comp 1.6 █cache 3.3 GiB",
+        "█ wired 3.2  █ app 12.4",
+        "█ comp 1.6  █ cache 3.3 GiB",
         // The GPU limit is nearer than what RAM has left.
         "9.0 GiB to GPU limit",
     ] {
@@ -2019,9 +2019,9 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 
 #[test]
 fn levels_are_areas_and_bursty_rates_are_bars() {
-    for metric in [ChartMetric::Memory, ChartMetric::Gpu] {
-        assert_eq!(chart_form(metric), ChartForm::Area);
-    }
+    assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Area);
+    // A busy GPU fills its plot: a body there reads as a grey background.
+    assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
     for metric in [
         ChartMetric::Compression,
         ChartMetric::Swap,
@@ -2089,27 +2089,14 @@ fn bars_keep_a_gap_between_samples_when_there_is_room_and_show_raw_heights() {
 }
 
 #[test]
-fn areas_fill_beneath_their_graded_line_in_one_quiet_colour() {
+fn the_gpu_line_carries_its_grade_with_no_body_beneath() {
     let body = crate::theme::AREA_FILL;
-    // Busy samples flipping between the warning and critical grades: the line
-    // keeps each grade, the body stays one colour instead of striping.
-    let history: VecDeque<_> = (0..40)
-        .map(|i| {
-            if i % 2 == 0 {
-                ChartPoint::new(Some(100), Tone::Red)
-            } else {
-                ChartPoint::new(Some(88), Tone::Yellow)
-            }
-        })
-        .collect();
+    // A GPU busy all window: no slate fills the plot under its line.
+    let history = VecDeque::from(vec![ChartPoint::new(Some(99), Tone::Red); 40]);
     let buffer = render_chart(ChartMetric::Gpu, &history, 50);
-    let bottom = (0..12)
-        .rev()
-        .find(|y| buffer[(47, *y)].bg == body)
-        .expect("area body drawn");
     assert!(
-        (20..48).all(|x| buffer[(x, bottom)].bg == body),
-        "one body colour"
+        buffer.content().iter().all(|cell| cell.bg != body),
+        "no area body"
     );
 
     let history = VecDeque::from(vec![ChartPoint::new(Some(60), Tone::Yellow); 40]);
@@ -2123,16 +2110,7 @@ fn areas_fill_beneath_their_graded_line_in_one_quiet_colour() {
         YELLOW,
         "the line carries the grade"
     );
-    assert_eq!(
-        buffer[(column, line)].bg,
-        body,
-        "the line is the area's top edge"
-    );
-    assert!((line + 1..11).all(|y| buffer[(column, y)].bg == body));
-    assert!(
-        (0..line).all(|y| buffer[(column, y)].bg != body),
-        "nothing above it"
-    );
+    assert!((0..12).all(|y| buffer[(column, y)].bg != body));
 }
 
 #[test]
@@ -2297,7 +2275,7 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         // How near wired memory is to the GPU limit, in words beside it.
         "GPU at 63% of 32.0 GiB limit",
         // The legend is the breakdown: each kind with its size.
-        "█wired 20.0 █app 6.0 █comp 2.0 █cache 4.0 GiB",
+        "█ wired 20.0  █ app 6.0  █ comp 2.0  █ cache 4.0 GiB",
         // The same pool over time, against all of RAM.
         "│36.0 GiB ",
     ] {
@@ -2323,9 +2301,9 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.llm_model_memory = Some(16 * gib);
     let (buffer, text) = render(&app);
     for label in [
-        "█model 16.0",
-        "█KV cache & other 3.0",
-        "█other wired 1.0",
+        "█ model 16.0",
+        "█ KV cache & other 3.0",
+        "█ other wired 1.0",
         "GPU at 59% of 32.0 GiB limit",
         "28.0 / 36.0 GiB",
     ] {
@@ -2361,7 +2339,7 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.llm_model_memory = None;
     let (_, text) = render(&app);
     assert!(
-        text.contains("█wired 20.0") && !text.contains("other wired"),
+        text.contains("█ wired 20.0") && !text.contains("other wired"),
         "{text}"
     );
     assert!(text.contains("GPU at 75% of 32.0 GiB limit"), "{text}");
@@ -2418,7 +2396,7 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "RAM ",
         "28.0 / 36.0 GiB",
         "8.0 GiB left",
-        "█wired 20.0 █app 6.0 █comp 2.0 █cache 4.0 GiB",
+        "█ wired 20.0  █ app 6.0  █ comp 2.0  █ cache 4.0 GiB",
         // Each pool over time, against its own size.
         "24.0 GiB ",
         "    VRAM ",
@@ -2630,8 +2608,7 @@ fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
         "KV hit 90% · ≈30m 0s saved",
         "session",
         "90% of 1.2M",
-        "last",
-        "90% of 29.0k · ≈2m 10s saved",
+        "▲ read ▼ write",
         "loading prefixes from SSD",
         "SSD 120.0 GiB · 0 blocks loaded · 0 saved · 0 evicted",
     ] {
@@ -2653,7 +2630,7 @@ fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
 
 #[test]
 fn cache_impact_reads_activity_speed_and_shares() {
-    use crate::cache_impact::{activity, headline, last_prompt, prefill_speed, session};
+    use crate::cache_impact::{activity, headline, prefill_speed, session};
     let mut sample = Sample::default();
     let none = VecDeque::new();
     assert_eq!(prefill_speed(&none, &sample), None);
@@ -2731,7 +2708,6 @@ fn cache_impact_reads_activity_speed_and_shares() {
             ..RequestUsage::default()
         },
     ];
-    assert_eq!(last_prompt(&sample), Some((100, 40)));
     assert_eq!(activity(&sample), None);
     for (disk, state) in [
         (
@@ -2858,7 +2834,16 @@ fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
 
     let mut reads = VecDeque::new();
     assert_eq!(crate::cache_impact::weights(&reads), None);
+    // A few reads that coincided with decoding are not a streamed model.
     for (speed, from_disk) in [(42.0, false), (40.0, false), (18.0, true), (44.0, false)] {
+        reads.push_back(domain::DecodeRead { speed, from_disk });
+    }
+    assert_eq!(crate::cache_impact::weights(&reads), None);
+    for (speed, from_disk) in [(42.0, false), (40.0, false), (18.0, true), (44.0, false)]
+        .into_iter()
+        .cycle()
+        .take(16)
+    {
         reads.push_back(domain::DecodeRead { speed, from_disk });
     }
     assert_eq!(
@@ -2987,7 +2972,8 @@ fn the_enlarged_memory_view_gives_each_kinds_size() {
         app.render_indicator_chart(frame, frame.area(), "memory", &history, ChartMetric::Memory)
     });
     assert!(
-        narrow.contains("█wired 3.2 █app 12.4") && narrow.contains("█comp 1.6 █cache 3.3 GiB"),
+        narrow.contains("█ wired 3.2  █ app 12.4")
+            && narrow.contains("█ comp 1.6  █ cache 3.3 GiB"),
         "{narrow}"
     );
     assert!(
@@ -3508,11 +3494,26 @@ fn every_theme_keeps_text_readable_on_its_panels() {
                 continue;
             }
             if theme == Theme::Terminal {
-                // The terminal's own colours: never a fixed background.
+                // The terminal's own colours: never a fixed background, and
+                // text in its own colour unless it is a grade, so it reads
+                // on a blue or a white terminal as well as a black one.
                 assert!(
                     !matches!(cell.bg, Color::Rgb(..)),
                     "{theme:?} {:?}",
                     cell.bg
+                );
+                assert!(
+                    matches!(
+                        cell.fg,
+                        Color::Reset
+                            | Color::Green
+                            | Color::Yellow
+                            | Color::Red
+                            | Color::LightMagenta
+                            | Color::Black
+                    ),
+                    "text {symbol:?} in {:?}",
+                    cell.fg
                 );
                 continue;
             }

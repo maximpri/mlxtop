@@ -18,9 +18,12 @@ pub(crate) struct TraceCell {
 /// How a chart draws its samples, by what the data is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChartForm {
-    /// A level that persists between samples (RAM occupied, GPU busy): a line
-    /// with the area beneath it filled, so it reads as how full.
+    /// A level that persists between samples (RAM occupied): a line with the
+    /// area beneath it filled, so it reads as how full.
     Area,
+    /// A level whose height is the reading (GPU busy): the line alone. A
+    /// busy GPU fills the plot, and a fill there reads as a grey background.
+    Line,
     /// A per-interval rate or ratio that comes and goes in bursts: one bar per
     /// sample standing on zero, with idle samples left empty.
     Bars,
@@ -28,7 +31,8 @@ pub(crate) enum ChartForm {
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory | ChartMetric::Gpu => ChartForm::Area,
+        ChartMetric::Memory => ChartForm::Area,
+        ChartMetric::Gpu => ChartForm::Line,
         ChartMetric::Compression
         | ChartMetric::Swap
         | ChartMetric::FileIo

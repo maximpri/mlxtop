@@ -115,7 +115,10 @@ pub(crate) enum Theme {
     Contrast,
     /// Okabe–Ito hues: no grade relies on telling red from green.
     Colorblind,
-    /// The terminal's own sixteen colours and background.
+    /// The terminal's own background and text colour; its red, yellow and
+    /// green for grades and its colours for bars. Nothing assumes the
+    /// background is dark: information is the terminal's text colour, and
+    /// secondary text is dimmed rather than grey.
     Terminal,
 }
 
@@ -136,12 +139,15 @@ impl Theme {
 
     /// Recolours a drawn frame from the dark palette into this theme.
     pub(crate) fn apply(self, buffer: &mut ratatui::buffer::Buffer) {
-        if self == Self::Dark {
-            return;
-        }
-        for cell in buffer.content.iter_mut() {
-            cell.fg = self.color(cell.fg, false);
-            cell.bg = self.color(cell.bg, true);
+        match self {
+            Self::Dark => {}
+            Self::Terminal => buffer.content.iter_mut().for_each(terminal_cell),
+            _ => {
+                for cell in buffer.content.iter_mut() {
+                    cell.fg = self.color(cell.fg, false);
+                    cell.bg = self.color(cell.bg, true);
+                }
+            }
         }
     }
 
@@ -251,6 +257,40 @@ const TERMINAL: [(Color, Color); 20] = [
     (CACHED, Color::DarkGray),
     (SELECTED_ROW, Color::DarkGray),
 ];
+
+/// One cell in the terminal theme. Text takes the terminal's own colour
+/// unless it is a grade, so it reads on whatever background the terminal
+/// has; a filled block keeps a colour, which shows on any background.
+fn terminal_cell(cell: &mut ratatui::buffer::Cell) {
+    use ratatui::style::Modifier;
+    cell.bg = Theme::Terminal.color(cell.bg, true);
+    let (fg, dimmed) = match cell.fg {
+        GREEN => (Color::Green, false),
+        YELLOW => (Color::Yellow, false),
+        RED => (Color::Red, false),
+        // The terminal has no orange to set a warning apart from yellow:
+        // impact takes magenta here.
+        UNUSUAL => (Color::LightMagenta, false),
+        // Badge text on a coloured block.
+        Color::Black => (Color::Black, false),
+        MUTED | DIM | EDGE | COMPRESSED | CACHED => (Color::Reset, true),
+        // A bar's partial block keeps its colour, as a filled cell does.
+        other if is_block(cell.symbol()) => (Theme::Terminal.color(other, false), false),
+        _ => (Color::Reset, false),
+    };
+    cell.fg = fg;
+    if dimmed {
+        cell.modifier.insert(Modifier::DIM);
+    }
+}
+
+/// Whether a cell holds a bar's block rather than text.
+fn is_block(symbol: &str) -> bool {
+    symbol
+        .chars()
+        .all(|c| matches!(c, '▁'..='█' | '▔' | '━' | '┃' | '┏' | '┓' | '┗' | '┛' | '─'))
+        && !symbol.is_empty()
+}
 
 /// Whether a colour is dark enough to be a background in the dark palette.
 fn dark(color: Color) -> bool {

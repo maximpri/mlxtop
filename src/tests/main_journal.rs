@@ -461,3 +461,57 @@ fn the_journal_says_when_heat_begins_changes_and_ends_once_each() {
         ]
     );
 }
+
+#[test]
+fn a_prefill_too_short_for_a_live_rate_is_charted_when_it_ends() {
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let start = SystemTime::now();
+    let request = |prefilled, at| RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: "r".into(),
+        prompt: 68_598,
+        cached: None,
+        output: None,
+        output_tps: None,
+        completed: false,
+        queued: false,
+        prefilled,
+        ttft_ms: None,
+        idle_for: None,
+        observed_at: Some(start + Duration::from_secs(at)),
+    };
+    // oMLX's own picture: the cache restored 68,416 tokens, 182 were left,
+    // and its speed stayed at the zero sentinel.
+    let reading = Sample {
+        llm_requests: vec![request(Some(68_416), 0)],
+        ..Sample::default()
+    };
+    let answering = Sample {
+        llm_requests: vec![request(None, 1)],
+        ..Sample::default()
+    };
+    collector
+        .view
+        .request_history
+        .observe(&reading.llm_requests);
+    collector.chart_finished_prefills(None, &reading);
+    push_history_with_tone(&mut collector.view.prefill_history, None, Tone::Muted, 60);
+    collector
+        .view
+        .request_history
+        .observe(&answering.llm_requests);
+    collector.chart_finished_prefills(Some(&reading), &answering);
+    // 182 tokens over the second the polls saw it read: 182.0 tok/s.
+    assert_eq!(
+        collector.view.prefill_history.back().unwrap().value,
+        Some(1_820)
+    );
+    assert!(collector.prefill_starts.is_empty());
+}

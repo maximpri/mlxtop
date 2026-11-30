@@ -326,7 +326,7 @@ fn overview_queue_lists_each_running_request_with_its_own_rate() {
             enlarged.contains("41.0 tok/s") && enlarged.contains("━ active"),
             "{enlarged}"
         );
-        assert_eq!(enlarged.matches("waiting 1").count(), 1, "{enlarged}");
+        assert_eq!(enlarged.matches("1 waiting").count(), 1, "{enlarged}");
         // A short enlarged panel keeps the history.
         let short = queue_text(&history, 10, None);
         assert!(!short.contains("tok/s"), "{short}");
@@ -450,8 +450,8 @@ fn compact_queue_keeps_exact_counts_when_there_is_no_room_for_a_scale() {
             .map(|y| (0..20).map(|x| buffer[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("active 1234"), "height {height}: {text}");
-        assert!(text.contains("waiting 5678"), "height {height}: {text}");
+        assert!(text.contains("1234 active"), "height {height}: {text}");
+        assert!(text.contains("5678 waiting"), "height {height}: {text}");
         assert!(text.contains("queue"), "height {height}: {text}");
         assert!(!text.contains("0–"), "a compact summary has no fake axis");
         assert!(!text.contains("Enter: history"), "no filler line");
@@ -533,8 +533,8 @@ fn narrow_queue_preserves_both_counts_and_complete_window_labels() {
                 None,
             );
         });
-        assert!(text.contains(&format!("active {active}")), "{text}");
-        assert!(text.contains(&format!("waiting {waiting}")), "{text}");
+        assert!(text.contains(&format!("{active} active")), "{text}");
+        assert!(text.contains(&format!("{waiting} waiting")), "{text}");
         if active == 1 {
             assert!(text.contains("window 15s"), "{text}");
         }
@@ -683,23 +683,15 @@ fn swapping_active_and_waiting_draws_clean_connectors_without_ladder_ticks() {
 }
 
 #[test]
-fn compact_queue_marks_each_request_running_or_waiting() {
-    assert_eq!(request_icons(Some(3), '●', 10), "●●●");
-    assert_eq!(request_icons(Some(0), '○', 10), "");
-    assert_eq!(request_icons(None, '○', 10), "");
-    assert_eq!(
-        request_icons(Some(40), '○', 5),
-        "○○○○+",
-        "a long queue ends in +"
-    );
-    assert_eq!(request_icons(Some(5), '○', 0), "+");
-
+fn compact_queue_puts_counts_on_its_edge_and_stacks_waiting_over_active() {
     let mut history = History::default();
-    let mut sample = live();
-    sample.llm_active_requests = Some(1);
-    sample.llm_waiting_requests = Some(5);
-    history.observe(&sample, 80);
-    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 4)).unwrap();
+    for (active, waiting) in [(1, 0), (1, 0), (2, 0), (1, 3), (1, 5)] {
+        let mut sample = live();
+        sample.llm_active_requests = Some(active);
+        sample.llm_waiting_requests = Some(waiting);
+        history.observe(&sample, 80);
+    }
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 5)).unwrap();
     terminal
         .draw(|frame| {
             queue(
@@ -714,31 +706,25 @@ fn compact_queue_marks_each_request_running_or_waiting() {
         .unwrap();
     let buffer = terminal.backend().buffer();
     let line = |y: u16| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-    assert!(line(1).contains("active 1  ●"), "{}", line(1));
-    assert!(line(2).contains("waiting 5 ○○○○○"), "{}", line(2));
-    // Icons sit in one column for both rows, coloured by their state.
-    let x = line(2).chars().position(|c| c == '○').unwrap() as u16;
-    assert_eq!(buffer[(x, 1)].symbol(), "●");
-    assert_eq!(buffer[(x, 1)].fg, CYAN);
-    assert_eq!(buffer[(x, 2)].fg, YELLOW);
-
-    // Three rows: the waiting count and its marks move into the border.
-    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 3)).unwrap();
-    terminal
-        .draw(|frame| {
-            queue(
-                frame,
-                frame.area(),
-                &history,
-                Duration::from_secs(1),
-                1,
-                None,
-            )
-        })
-        .unwrap();
-    let buffer = terminal.backend().buffer();
-    let bottom = (0..40).map(|x| buffer[(x, 2)].symbol()).collect::<String>();
-    assert!(bottom.contains(" waiting 5 ○○○○○ "), "{bottom}");
+    // The counts are on the edge, in the colours of the bars below.
+    assert!(line(0).contains("1 active · 5 waiting"), "{}", line(0));
+    let at = |text: &str| line(0).find(text).unwrap();
+    let x = |text: &str| line(0)[..at(text)].chars().count() as u16;
+    assert_eq!(buffer[(x("1 active"), 0)].fg, CYAN);
+    assert_eq!(buffer[(x("5 waiting"), 0)].fg, YELLOW);
+    // The newest column: one running at the bottom, five waiting above it.
+    let column = 38;
+    let colours: Vec<_> = (1..4)
+        .rev()
+        .map(|y| &buffer[(column, y)])
+        .filter(|cell| cell.symbol() != " ")
+        .map(|cell| cell.fg)
+        .collect();
+    assert_eq!(colours.first(), Some(&CYAN), "active at the bottom");
+    assert_eq!(colours.last(), Some(&YELLOW), "waiting above it");
+    // An earlier, quieter sample is a shorter bar.
+    let height = |x: u16| (1..4).filter(|y| buffer[(x, *y)].symbol() != " ").count();
+    assert!(height(column - 4) < height(column));
 }
 
 #[test]
@@ -842,10 +828,20 @@ fn the_queue_colours_samples_that_were_unusual_beside_a_slowdown() {
     assert!(first > 30 && last < 58, "{unusual:?}");
     assert!((1..8).any(|y| plot[(first - 2, y)].fg == CYAN));
 
-    // The compact panel: its active row, while the latest sample is marked.
+    // The compact panel: its count on the edge and the newest bar, while
+    // the latest sample is marked.
+    let active_at = |buffer: &ratatui::buffer::Buffer| {
+        let edge: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
+        let x = edge[..edge.find(" active").unwrap()]
+            .chars()
+            .count()
+            .saturating_sub(1) as u16;
+        buffer[(x, 0)].fg
+    };
     let compact = buffer_of(&history, 40, 4);
-    assert_ne!(compact[(1, 1)].fg, Tone::Unusual.color());
+    assert_ne!(active_at(&compact), Tone::Unusual.color());
     history.points.back_mut().unwrap().unusual = true;
     let compact = buffer_of(&history, 40, 4);
-    assert_eq!(compact[(1, 1)].fg, Tone::Unusual.color());
+    assert_eq!(active_at(&compact), Tone::Unusual.color());
+    assert_eq!(compact[(38, 2)].fg, Tone::Unusual.color());
 }

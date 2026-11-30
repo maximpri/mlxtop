@@ -476,7 +476,8 @@ fn eventful(thresholds: Thresholds) -> Vec<Sample> {
         sample.llm_prefill_tps = Some(if slow { 80.0 } else { 300.0 });
         sample.llm_prefill_tps_live = true;
         sample.llm_requests[0].id = "prompt".into();
-        sample.llm_requests[0].prefilled = Some(step * 300);
+        // Deep into one prompt, where prefill is judged at its depth.
+        sample.llm_requests[0].prefilled = Some(15_000 + step * 100);
         samples.push(sample);
         at += 1;
     }

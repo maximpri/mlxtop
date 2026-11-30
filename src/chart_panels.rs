@@ -486,7 +486,6 @@ impl App {
             // The share of prompt tokens the cache served, over the session and
             // for the last prompt, each with the prefill time that saved. Each
             // bar needs a row of chart and the SSD row left beneath it.
-            let speed = cache_impact::prefill_speed(&self.collector.prefill_history, sample);
             let reserved = if sample.ssd_cache.is_some() { 2 } else { 1 };
             // Weights read while decoding come first: they cost every token.
             if let Some(weights) = cache_impact::weights(&self.collector.decode_reads) {
@@ -514,23 +513,17 @@ impl App {
                     inner.height -= 1;
                 }
             }
+            // The last prompt's reuse is prompt load's CACHED reading; here
+            // only the session's, where the tiers do not already give it.
+            // The runtime's lifetime share has no saved time beside it: the
+            // title counts only what mlxtop watched.
             let session = cache_impact::session(sample).filter(|_| tiers.is_none());
-            let bars = [
-                session.map(|reuse| ("session", reuse)),
-                cache_impact::last_prompt(sample).map(|reuse| ("last", reuse)),
-            ];
-            for (label, reuse) in bars.into_iter().flatten() {
-                if inner.height <= reserved {
-                    break;
-                }
-                // The runtime's lifetime share has no saved time beside it:
-                // the title counts only what mlxtop watched.
+            if let Some(reuse) = session.filter(|_| inner.height > reserved) {
                 cache_impact::draw_reuse(
                     frame,
                     Rect::new(inner.x, inner.y, inner.width, 1),
-                    label,
+                    "session",
                     reuse,
-                    speed.filter(|_| label == "last"),
                 );
                 inner.y += 1;
                 inner.height -= 1;

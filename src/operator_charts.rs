@@ -105,19 +105,6 @@ fn panel_area(
     )
 }
 
-/// One mark per request, as many as fit, so a queue reads at a glance:
-/// `●●` running, `○○○○` waiting. A queue longer than the room ends in `+`.
-fn request_icons(count: Option<u64>, icon: char, room: usize) -> String {
-    let count = usize::try_from(count.unwrap_or(0)).unwrap_or(usize::MAX);
-    if count <= room {
-        std::iter::repeat_n(icon, count).collect()
-    } else {
-        std::iter::repeat_n(icon, room.saturating_sub(1))
-            .chain(std::iter::once('+'))
-            .collect()
-    }
-}
-
 fn queue_tick(value: u64) -> String {
     if value < 10_000 {
         return value.to_string();
@@ -413,62 +400,62 @@ fn queue_history(
     let waiting = last.and_then(|p| p.waiting);
     // Yellow means "worth inspecting": an empty wait queue stays neutral.
     let waiting_color = |queued: bool| if queued { YELLOW } else { MUTED };
-    // A short terminal still gets a separate, selectable queue panel with
-    // both exact counts. Expanding it reveals the full history.
+    // A short panel: the counts on its edge, in the colours of the bars
+    // under them, and the window as stacked bars, active under waiting.
+    // Expanding it reveals the full history with its axis.
     if area.height <= 5 {
-        let queued_color = waiting_color(waiting.is_some_and(|n| n > 0));
-        let active_label = format!("active {}", count(active));
-        let waiting_label = format!("waiting {}", count(waiting));
-        let mut block = panel(
-            &if area.height <= 2 {
-                format!("queue {active_label}")
-            } else {
-                "queue".into()
-            },
-            Tone::Cyan,
-        );
-        let mut lines = Vec::new();
-        // Counts first, then a mark per request, starting in one column just
-        // past the longer label so both rows line up.
-        let start = active_label.len().max(waiting_label.len()) + 1;
-        let room = usize::from(area.width.saturating_sub(2)).saturating_sub(start);
-        let row = |label: &str, value: Option<u64>, icon: char, color: Color| {
-            Line::from(vec![
-                Span::styled(
-                    format!("{:<start$}", format!("{label} {}", count(value))),
-                    Style::default().fg(color),
-                ),
-                Span::styled(request_icons(value, icon, room), Style::default().fg(color)),
-            ])
-        };
-        if area.height >= 3 {
-            // Unusually many beside a slowdown: the anomaly colour.
-            let unusual = last.is_some_and(|point| point.unusual);
-            lines.push(row(
-                "active",
-                active,
-                '●',
-                if unusual { Tone::Unusual.color() } else { CYAN },
-            ));
-        }
-        if area.height >= 4 {
-            lines.push(row("waiting", waiting, '○', queued_color));
+        let queued = waiting.is_some_and(|n| n > 0);
+        // Unusually many beside a slowdown: the anomaly colour.
+        let active_color = if last.is_some_and(|point| point.unusual) {
+            Tone::Unusual.color()
         } else {
-            // In the border there is room for the marks after the label too.
-            let room =
-                usize::from(area.width.saturating_sub(4)).saturating_sub(waiting_label.len() + 3);
-            let icons = request_icons(waiting, '○', room);
-            block = block.title_bottom(Line::from(Span::styled(
-                if icons.is_empty() {
-                    format!(" {waiting_label} ")
-                } else {
-                    format!(" {waiting_label} {icons} ")
-                },
-                Style::default().fg(queued_color),
-            )));
+            CYAN
+        };
+        let counts = Line::from(vec![
+            Span::styled(
+                format!(" {} active", count(active)),
+                Style::default().fg(active_color),
+            ),
+            Span::styled(" · ", Style::default().fg(MUTED)),
+            Span::styled(
+                format!("{} waiting ", count(waiting)),
+                Style::default().fg(waiting_color(queued)),
+            ),
+        ])
+        .right_aligned();
+        let active_line = Line::from(Span::styled(
+            format!("{} active", count(active)),
+            Style::default().fg(active_color),
+        ));
+        let waiting_line = Line::from(Span::styled(
+            format!("{} waiting", count(waiting)),
+            Style::default().fg(waiting_color(queued)),
+        ));
+        // Too narrow for the counts beside the name: they take the rows.
+        if counts.width() + "queue".len() + 6 > usize::from(area.width) {
+            let mut block = panel("queue", Tone::Cyan);
+            let mut lines = vec![active_line.clone(), waiting_line.clone()];
+            if area.height < 4 {
+                // Too short for both rows: the waiting count on the edge.
+                block = block.title_bottom(waiting_line);
+                lines.pop();
+            }
+            if area.height < 3 {
+                block = panel(&format!("queue {} active", count(active)), Tone::Cyan).title_bottom(
+                    Line::from(Span::styled(
+                        format!(" {} waiting ", count(waiting)),
+                        Style::default().fg(waiting_color(queued)),
+                    )),
+                );
+                lines.clear();
+            }
+            frame.render_widget(Paragraph::new(lines).block(block), area);
+            return;
         }
-
-        frame.render_widget(Paragraph::new(lines).block(block), area);
+        let block = panel("queue", Tone::Cyan).title(counts);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        stacked_counts(frame, inner, history);
         return;
     }
     let narrow = area.width < 38;
@@ -483,7 +470,7 @@ fn queue_history(
             .any(|point| point.waiting.is_some_and(|n| n > 0)),
     );
     let ceiling_label = queue_tick(ceiling);
-    let counts = format!("active {} waiting {}", count(active), count(waiting));
+    let counts = format!("{} active {} waiting", count(active), count(waiting));
     let split_counts = narrow && counts.len() > usize::from(area.width.saturating_sub(2));
     let overview = window.is_some();
     let window = chart_window_label(
@@ -497,7 +484,7 @@ fn queue_history(
     // On the Overview the axis ticks give the range and the top bar the
     // window, so the plot gets the row; an expanded queue names its window.
     let subtitle = if split_counts {
-        format!("active {}", count(active))
+        format!("{} active", count(active))
     } else if overview {
         String::new()
     } else {
@@ -510,7 +497,7 @@ fn queue_history(
         if narrow {
             String::new()
         } else {
-            format!("active {} · waiting {} ", count(active), count(waiting))
+            format!("{} active · {} waiting ", count(active), count(waiting))
         },
         subtitle,
         None,
@@ -525,12 +512,12 @@ fn queue_history(
                 if split_counts {
                     String::new()
                 } else {
-                    format!("active {} ", count(active))
+                    format!("{} active ", count(active))
                 },
                 Style::default().fg(CYAN),
             ),
             Span::styled(
-                format!("waiting {}", count(waiting)),
+                format!("{} waiting", count(waiting)),
                 Style::default().fg(waiting_tone),
             ),
         ])
@@ -735,3 +722,46 @@ pub(super) fn latency(frame: &mut Frame, area: Rect, history: &History, zoom: u1
 #[cfg(test)]
 #[path = "tests/operator_charts.rs"]
 mod tests;
+
+/// The queue over the window as one column a sample, newest at the right:
+/// requests running stacked under those waiting, on a scale of the most
+/// at once, so one request is a short bar and a backlog a tall one.
+fn stacked_counts(frame: &mut Frame, area: Rect, history: &History) {
+    if area.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width);
+    let rows = usize::from(area.height);
+    let points: Vec<_> = history.points.iter().rev().take(width).collect();
+    let most = points
+        .iter()
+        .map(|point| point.active.unwrap_or(0) + point.waiting.unwrap_or(0))
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let cells_for = |n: u64| ((n * rows as u64 * 8).div_ceil(most) as usize).min(rows * 8);
+    let buffer = frame.buffer_mut();
+    for (offset, point) in points.iter().enumerate() {
+        let x = area.right() - 1 - offset as u16;
+        let active = point.active.unwrap_or(0);
+        let total = active + point.waiting.unwrap_or(0);
+        let (low, high) = (cells_for(active), cells_for(total));
+        for row in 0..rows {
+            let y = area.bottom() - 1 - row as u16;
+            let from = row * 8;
+            let filled = high.saturating_sub(from).min(8);
+            if filled == 0 {
+                break;
+            }
+            // A sample with unusually many running beside a slowdown takes
+            // the anomaly colour, that sample alone.
+            let color = match (low > from, point.unusual) {
+                (true, true) => Tone::Unusual.color(),
+                (true, false) => CYAN,
+                (false, _) => YELLOW,
+            };
+            let glyph = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][filled];
+            buffer[(x, y)].set_symbol(glyph).set_fg(color);
+        }
+    }
+}

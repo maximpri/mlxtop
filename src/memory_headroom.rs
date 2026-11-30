@@ -78,11 +78,12 @@ const GPU_OTHER: Color = Color::Rgb(170, 190, 255);
 /// Wired RAM the GPU does not hold: the kernel and locked pages.
 const OTHER_WIRED: Color = Color::Rgb(74, 96, 178);
 
-/// The history's band colours, dimmed: GPU memory, other wired RAM, app
-/// and compressed.
+/// The history's band colours: GPU memory, other wired RAM, app and
+/// compressed, exactly as the bar and its legend show them, so a band is
+/// matched to its name by colour alone.
 pub(crate) fn history_colors() -> [Color; 4] {
     let kinds = kind_colors();
-    [gpu_fill(), OTHER_WIRED, kinds[1], kinds[2]].map(dim)
+    [gpu_fill(), OTHER_WIRED, kinds[1], kinds[2]]
 }
 
 /// A colour two fifths of the way out of the panel's background.
@@ -194,6 +195,23 @@ struct Part {
 /// The breakdown as legend rows: one row where it fits, else two balanced
 /// rows of whole entries. `None` when the sizes cannot be shown whole.
 fn legend_rows(parts: &[Part], room: usize, rows: usize) -> Option<Vec<Vec<Span<'static>>>> {
+    // Room around each swatch to tell the entries apart, tighter only where
+    // that is what lets the sizes fit.
+    SPACINGS
+        .into_iter()
+        .find_map(|(swatch, gap)| legend_rows_spaced(parts, room, rows, swatch, gap))
+}
+
+/// A swatch with its space, and the gap between entries: roomy first.
+const SPACINGS: [(&str, usize); 3] = [("█ ", 2), ("█ ", 1), ("█", 1)];
+
+fn legend_rows_spaced(
+    parts: &[Part],
+    room: usize,
+    rows: usize,
+    swatch: &'static str,
+    gap: usize,
+) -> Option<Vec<Vec<Span<'static>>>> {
     let sizes: Vec<u64> = parts.iter().map(|part| part.size).collect();
     let unit = shared_unit(&sizes);
     let item = |index: usize, last: bool| {
@@ -204,7 +222,7 @@ fn legend_rows(parts: &[Part], room: usize, rows: usize) -> Option<Vec<Vec<Span<
             _ => format!("{} {size}", part.name),
         };
         vec![
-            Span::styled("█", Style::default().fg(part.color)),
+            Span::styled(swatch, Style::default().fg(part.color)),
             Span::styled(text, Style::default().fg(MUTED)),
         ]
     };
@@ -213,7 +231,7 @@ fn legend_rows(parts: &[Part], room: usize, rows: usize) -> Option<Vec<Vec<Span<
         let end = range.end;
         for index in range {
             if spans.len() > 1 {
-                spans.push(Span::raw(" "));
+                spans.push(Span::raw(" ".repeat(gap)));
             }
             spans.extend(item(index, index + 1 == end));
         }
@@ -548,15 +566,22 @@ pub(crate) fn draw_for(
         let legend = |free_rows: usize| -> Vec<Vec<Span<'static>>> {
             let names = || {
                 let parts = breakdowns.last()?;
-                [prefix, 0].into_iter().find_map(|indent| {
+                let indents = SPACINGS
+                    .into_iter()
+                    .flat_map(|spacing| [(prefix, spacing), (0, spacing)]);
+                indents.into_iter().find_map(|(indent, (swatch, gap))| {
                     let mut spans = vec![Span::raw(" ".repeat(indent))];
                     for (index, part) in parts.iter().enumerate() {
-                        spans.push(Span::styled("█", Style::default().fg(part.color)));
+                        spans.push(Span::styled(swatch, Style::default().fg(part.color)));
                         spans.push(Span::styled(
                             format!(
                                 "{}{}",
                                 part.name,
-                                if index + 1 < parts.len() { " " } else { "" }
+                                if index + 1 < parts.len() {
+                                    " ".repeat(gap)
+                                } else {
+                                    String::new()
+                                }
                             ),
                             Style::default().fg(MUTED),
                         ));
