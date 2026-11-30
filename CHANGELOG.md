@@ -1,8 +1,11 @@
 # Changelog
 
-## 3.6.0-rc.2 — 2026-11-30
+## 3.6.0-rc.3 — 2026-11-30
 
 ### Overview
+
+- **The queue's bars count requests.** One running request is one row, not
+  a full panel; a queue taller than the panel is scaled to it.
 
 - **Prefill is charted on a well-cached session.** oMLX publishes a live
   prefill rate only after two chunks; a prompt mostly restored from its
