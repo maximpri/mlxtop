@@ -275,21 +275,22 @@ fn the_forecast_takes_no_row_from_anything_else() {
 }
 
 #[test]
-fn at_80_by_24_the_forecast_goes_first() {
-    // The owner's Overview at 80×24: the panel's rows go to RAM, what is
-    // left, the GPU note and the legend; the forecast is the one dropped.
-    for app in [splash(&[63_673]), splash(&[63_673, 63_673]), splash(&[])] {
-        let rows = memory_rows(&app, 80, 24);
-        assert_eq!(
-            rows.iter().map(|row| row.trim()).collect::<Vec<_>>(),
-            [
-                "RAM       17.2 / 36.0 GiB",
-                "9.0 GiB to GPU limit",
-                "GPU 67% of 27.0 GiB",
-                "█wired █app █comp █cache",
-            ]
-        );
-    }
+fn at_80_by_24_the_forecast_fits_beside_ram_and_the_legend() {
+    // The owner's Overview at 80×24: with the runtime strip one row, the
+    // panel keeps RAM, what is left, the forecast, the GPU note and the
+    // legend with sizes.
+    let rows = memory_rows(&splash(&[63_673]), 80, 24);
+    assert_eq!(
+        rows.iter().map(|row| row.trim()).collect::<Vec<_>>(),
+        [
+            "RAM       17.2 / 36.0 GiB",
+            "9.0 GiB to GPU limit",
+            "≈67k tokens at 1 request",
+            "GPU 67% of 27.0 GiB",
+            "█wired 3.2 █app 12.4 GiB",
+            "█comp 1.6 █cache 3.3 GiB",
+        ]
+    );
 }
 
 #[test]

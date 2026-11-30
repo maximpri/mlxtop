@@ -21,6 +21,7 @@ pub(crate) fn summary(
     decode: &Record,
     paused: bool,
     stopped: bool,
+    right: Option<Line<'static>>,
 ) {
     // A verdict on the last sample would read as current; it is not.
     if stopped {
@@ -62,6 +63,31 @@ pub(crate) fn summary(
             .spans
             .push(Span::styled(evidence, Style::default().fg(MUTED)));
     }
+    // What the runtime uses, at the right of the verdict's row where it fits.
+    if let Some(right) = right {
+        let width = usize::from(area.width);
+        let right_width = right.width() + 1;
+        if headline.width() + right_width + 2 <= width {
+            frame.render_widget(
+                Paragraph::new(right),
+                Rect::new(
+                    area.right() - right_width as u16,
+                    area.y,
+                    right_width as u16 - 1,
+                    1,
+                ),
+            );
+            let left = Rect::new(area.x, area.y, area.width - right_width as u16, 1);
+            frame.render_widget(Paragraph::new(headline.clone()), left);
+            if area.height < 2 {
+                return;
+            }
+            let mut rest = area;
+            rest.y += 1;
+            rest.height -= 1;
+            return advice(frame, rest, &finding);
+        }
+    }
     let mut lines = vec![headline];
     if !finding.next.is_empty() {
         // Advice that does not fit ends at a word, marked, never mid-word.
@@ -80,6 +106,27 @@ pub(crate) fn summary(
         });
     }
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// The verdict's advice on its own row: what to do, or what it means.
+fn advice(frame: &mut Frame, area: Rect, finding: &diagnosis::Finding) {
+    if finding.next.is_empty() || area.is_empty() {
+        return;
+    }
+    let room = usize::from(area.width).saturating_sub(3);
+    let next = fit_words(&finding.next, room);
+    let line = if finding.actionable {
+        Line::from(Span::styled(
+            format!(" → {next}"),
+            Style::default().fg(Color::White),
+        ))
+    } else {
+        Line::from(Span::styled(
+            format!("   {next}"),
+            Style::default().fg(MUTED),
+        ))
+    };
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 /// `text` as it fits in `room` cells: whole, or cut at a word with `…`.

@@ -9,6 +9,7 @@ impl ChartPoint {
             value,
             tone,
             observed_at: SystemTime::now(),
+            split: None,
         }
     }
 }
@@ -65,6 +66,7 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "compression_warn_exit": 50331648,
     "alarms": false,
     "baselines": false,
+    "theme": "light",
     "journal": {
         "prompts": false, "llm": false, "queue": false, "memory": false,
         "paging": false, "gpu": false, "thermal": false
@@ -117,6 +119,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         quit_prompt: false,
         reset_prompt: false,
         baselines: true,
+        theme: crate::theme::Theme::Dark,
         sampler_disconnected: false,
         last_view_at: Instant::now(),
         alert: None,

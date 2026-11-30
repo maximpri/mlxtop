@@ -64,6 +64,8 @@ pub(crate) struct Config {
     /// `false` keeps no usual speeds across sessions: the baseline file is
     /// neither read nor written. Unset keeps them.
     pub(crate) baselines: Option<bool>,
+    /// The colour scheme: dark, light, contrast, colorblind or terminal.
+    pub(crate) theme: Option<String>,
     pub(crate) journal: Option<JournalConfig>,
 }
 

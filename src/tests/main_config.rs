@@ -114,6 +114,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         gpu_warn_exit,
         alarms,
         baselines,
+        theme,
         journal,
     } = config.clone();
     let OmxConfig { host, port } = omx.expect("the fixture sets omx");
@@ -178,6 +179,10 @@ fn every_config_field_reaches_the_resolved_settings() {
     assert_eq!(
         app.baselines,
         baselines.expect("the fixture sets baselines")
+    );
+    assert_eq!(
+        Some(app.theme),
+        crate::theme::Theme::parse(&theme.expect("the fixture sets theme"))
     );
 
     let journal = journal.expect("the fixture sets journal");

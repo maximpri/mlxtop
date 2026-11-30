@@ -33,8 +33,8 @@ const JOURNAL_MAX_HEIGHT: u16 = 14;
 /// The host row takes all remaining height, never less than this.
 const HOST_MIN_HEIGHT: u16 = 6;
 /// SYSINFO strip, then the borderless two-row assessment beneath it.
-const OVERVIEW_INFO_HEIGHT: u16 = 3;
-const OVERVIEW_SUMMARY_HEIGHT: u16 = 2;
+/// The runtime strip: one row, no box.
+const OVERVIEW_INFO_HEIGHT: u16 = 1;
 
 /// The shared Overview column grid: three equal columns.
 fn overview_grid(area: Rect) -> [Rect; 3] {
@@ -80,6 +80,40 @@ pub(crate) fn whole_fields(text: &str, room: usize) -> String {
 /// sliver in its grade (a missing sample draws nothing), and any rate at all
 /// is taller than that. Zero and a trickle then sit on one line instead of
 /// at two heights.
+/// What a chart's bars are made of: which way paging goes, or the model's
+/// weights under its KV cache traffic.
+fn chart_legend(
+    metric: ChartMetric,
+    tone: Tone,
+    history: &VecDeque<ChartPoint>,
+    visible: usize,
+) -> Vec<Span<'static>> {
+    let swatch = |glyph: &str, tone: Tone, label: &str| {
+        [
+            Span::styled(glyph.to_owned(), Style::default().fg(tone.color())),
+            Span::styled(format!(" {label} "), Style::default().fg(MUTED)),
+        ]
+    };
+    match metric {
+        ChartMetric::Swap | ChartMetric::FileIo => crate::mirror_chart::legend(metric, tone),
+        // Weights are named only while the window holds any.
+        ChartMetric::Disk
+            if history
+                .iter()
+                .rev()
+                .take(visible)
+                .any(|point| point.split.is_some_and(|split| split.lower > 0)) =>
+        {
+            [
+                swatch("█", Tone::Blue, "weights"),
+                swatch("█", Tone::Cyan, "KV cache"),
+            ]
+            .concat()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
     match (glyphs.as_slice(), value) {
         ([], 0) => glyphs.push('▁'),
@@ -91,7 +125,13 @@ fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
 }
 
 impl App {
+    /// Draws a frame, then recolours it in the chosen theme.
     pub(crate) fn draw(&self, frame: &mut Frame) {
+        self.draw_frame(frame);
+        self.theme.apply(frame.buffer_mut());
+    }
+
+    fn draw_frame(&self, frame: &mut Frame) {
         let area = frame.area();
         self.charts.regions.borrow_mut().clear();
         self.charts.overview_samples.set(None);
@@ -112,6 +152,7 @@ impl App {
                     &self.collector.session.decode,
                     self.paused,
                     self.sampler_disconnected,
+                    None,
                 );
             }
             let rest = Rect::new(
@@ -130,7 +171,7 @@ impl App {
             return;
         }
         frame.render_widget(
-            Block::default().style(Style::default().bg(Color::Rgb(10, 14, 21))),
+            Block::default().style(Style::default().bg(crate::theme::BACKGROUND)),
             area,
         );
         let outer = Layout::default()
@@ -266,6 +307,12 @@ impl App {
         );
     }
 
+    /// The verdict's rows: the verdict, and its advice under it. Fixed, so
+    /// an alarm never moves the charts.
+    pub(crate) fn summary_height(&self) -> u16 {
+        2
+    }
+
     /// Overview keeps SYSINFO (what is running, and how fresh) visible during an
     /// incident: the alarm replaces the assessment rows that would repeat it.
     pub(crate) fn alert_uses_assessment_strip(&self) -> bool {
@@ -276,7 +323,7 @@ impl App {
     pub(crate) fn alert_rows(&self) -> u16 {
         match (&self.alert, self.alert_uses_assessment_strip()) {
             (None, _) => 0,
-            (Some(_), true) => OVERVIEW_INFO_HEIGHT + OVERVIEW_SUMMARY_HEIGHT,
+            (Some(_), true) => OVERVIEW_INFO_HEIGHT + self.summary_height(),
             (Some(_), false) => 3,
         }
     }
@@ -285,35 +332,33 @@ impl App {
         let Some(alert) = &self.alert else {
             return;
         };
-        if area.height < OVERVIEW_INFO_HEIGHT + OVERVIEW_SUMMARY_HEIGHT || area.width < 20 {
+        if area.height < OVERVIEW_INFO_HEIGHT + self.summary_height() || area.width < 20 {
             return;
         }
         let strip = Rect::new(
             area.x,
             area.y + OVERVIEW_INFO_HEIGHT,
             area.width,
-            OVERVIEW_SUMMARY_HEIGHT,
+            self.summary_height(),
         );
         frame.render_widget(Clear, strip);
         frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(vec![
-                    Span::styled(
-                        format!(" ⚠ {} ", alert.state),
-                        Style::default().fg(RED).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        alert.summary.clone(),
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]),
-                Line::from(Span::styled(
-                    format!(" raised {}  ·  a acknowledge", alert.time),
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!(" ⚠ {} ", alert.state),
+                    Style::default().fg(RED).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    alert.summary.clone(),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("  ·  raised {}  ·  a acknowledge", alert.time),
                     Style::default().fg(MUTED),
-                )),
-            ])
+                ),
+            ]))
             .style(Style::default().bg(PANEL)),
             strip,
         );
@@ -533,7 +578,12 @@ impl App {
                         ChartMetric::Gpu,
                     ),
                     Chart::Memory => ("memory", &self.collector.load_history, ChartMetric::Memory),
-                    Chart::Paging => ("paging", &self.collector.swap_history, ChartMetric::Swap),
+                    Chart::Paging => ("swap", &self.collector.swap_history, ChartMetric::Swap),
+                    Chart::FileIo => (
+                        "file I/O",
+                        &self.collector.file_history,
+                        ChartMetric::FileIo,
+                    ),
                     Chart::Compression => (
                         "compression",
                         &self.collector.compression_history,
@@ -574,7 +624,7 @@ impl App {
         // Prompt size drives KV-cache memory, so it follows. Throughput is the
         // outcome and stays a compact, fixed-height row. Geometry is stable
         // across idle and live states.
-        let summary_height = OVERVIEW_SUMMARY_HEIGHT;
+        let summary_height = self.summary_height();
         // Rows left for charts and Journal once the context strips are placed.
         let available = area
             .height
@@ -658,6 +708,10 @@ impl App {
             &self.collector.session.decode,
             self.paused,
             self.sampler_disconnected,
+            Some(model_dashboard::usage(
+                &self.collector.current,
+                usize::from(rows[1].width / 2),
+            )),
         );
         if devices {
             gpu_dashboard::draw(
@@ -709,13 +763,34 @@ impl App {
         );
         let (name, history, metric) = self.cache_panel();
         self.render_indicator_chart(frame, columns[1], name, history, metric);
-        self.render_indicator_chart(
-            frame,
-            columns[2],
-            "paging / I/O",
-            &self.collector.swap_history,
-            ChartMetric::Swap,
-        );
+        self.draw_paging_charts(frame, columns[2]);
+    }
+
+    /// Swap and file paging, one above the other: what the OS swaps, and
+    /// what its file cache reads and writes. A panel with no traffic in the
+    /// window keeps one line, and the other takes the room.
+    pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
+        let quiet = |history: &VecDeque<ChartPoint>| {
+            let visible = self
+                .charts
+                .visible_samples(Chart::Paging, usize::from(area.width.saturating_sub(14)));
+            // Measured and idle: a panel with nothing measured keeps its
+            // room to say so.
+            let window = || history.iter().rev().take(visible);
+            window().any(|point| point.value.is_some())
+                && window().all(|point| point.value.is_none_or(|value| value == 0))
+        };
+        let swap = &self.collector.swap_history;
+        let files = &self.collector.file_history;
+        // A quiet panel needs its edges and one row; two quiet panels share.
+        let constraints = match (quiet(swap), quiet(files)) {
+            (true, false) => [Constraint::Length(3), Constraint::Fill(1)],
+            (false, true) => [Constraint::Fill(1), Constraint::Length(3)],
+            _ => [Constraint::Fill(1), Constraint::Fill(1)],
+        };
+        let [top, bottom] = Layout::vertical(constraints).areas(area);
+        self.render_indicator_chart(frame, top, "swap", swap, ChartMetric::Swap);
+        self.render_indicator_chart(frame, bottom, "file I/O", files, ChartMetric::FileIo);
     }
 
     /// Prompt load spans two grid columns for its bars; compression and queue
@@ -801,7 +876,7 @@ impl App {
         // Paging and compression are judged against their warning rates, as
         // on the full chart: a trickle stays a small bar, not a full one.
         let floor = match metric {
-            ChartMetric::Swap => self.thresholds.swap_warn_rate,
+            ChartMetric::Swap | ChartMetric::FileIo => self.thresholds.swap_warn_rate,
             ChartMetric::Compression => self.thresholds.compression_warn_rate,
             _ => 1,
         };
@@ -907,7 +982,7 @@ impl App {
         // axis never shrinks below one, so a trickle stays a small bar and the
         // threshold has a place on the chart.
         let warning = match metric {
-            ChartMetric::Swap => Some(self.thresholds.swap_warn_rate),
+            ChartMetric::Swap | ChartMetric::FileIo => Some(self.thresholds.swap_warn_rate),
             ChartMetric::Compression => Some(self.thresholds.compression_warn_rate),
             _ => None,
         };
@@ -951,8 +1026,6 @@ impl App {
             "KV cache"
         } else if metric == ChartMetric::Memory && area.width < 20 {
             "RAM"
-        } else if metric == ChartMetric::Swap && area.width < 34 {
-            "paging"
         } else {
             name
         };
@@ -962,6 +1035,15 @@ impl App {
                 .fg(chart_tone.color())
                 .add_modifier(Modifier::BOLD),
         )]);
+        // Which colour or shade is which source, where the edge holds it.
+        let legend = chart_legend(metric, current_tone, history, visible_count);
+        let legend_width: usize = legend.iter().map(Span::width).sum();
+        if !legend.is_empty()
+            && title.width() + legend_width + current_label.chars().count() + 6
+                <= usize::from(area.width)
+        {
+            title.spans.extend(legend);
+        }
         let reading = Line::from(Span::styled(
             format!(" {current_label} "),
             Style::default()
@@ -1218,6 +1300,16 @@ impl App {
             }
         }
 
+        // Paging: what was read above the zero line, what was written below.
+        if crate::mirror_chart::directions(metric).is_some() {
+            let top = crate::mirror_chart::half_scale(
+                history,
+                visible_count,
+                self.thresholds.swap_warn_rate,
+            );
+            crate::mirror_chart::draw(frame, inner, history, visible_count, label_width, top);
+            return;
+        }
         let plot_height = inner.height as usize;
         // Render the newest sample at the right edge and let older samples
         // leave from the left. Every displayed column maps to one captured
@@ -1297,10 +1389,26 @@ impl App {
                 }
                 let display_value = chart_display_value(metric, value, scale);
                 let glyphs = baseline_bar(bar_cells(display_value, plot_height), value);
+                // A bar of two sources: the lower one's cells in its colour,
+                // the rest above in the other's.
+                let lower_cells = point.split.map_or(0, |split| {
+                    if split.lower == 0 {
+                        0
+                    } else {
+                        bar_cells(chart_display_value(metric, split.lower, scale), plot_height)
+                            .len()
+                            .max(1)
+                    }
+                });
                 for (height, glyph) in glyphs.into_iter().enumerate() {
+                    let (glyph, tone) = match point.split {
+                        Some(split) if height < lower_cells => (glyph, split.lower_tone),
+                        Some(split) => (glyph, split.upper_tone),
+                        None => (glyph, point.tone),
+                    };
                     cells[plot_height - 1 - height][column] = TraceCell {
                         glyph,
-                        tone: point.tone,
+                        tone,
                         fill: false,
                     };
                 }
@@ -1433,7 +1541,10 @@ impl App {
         // already its bottom edge, and a sentence repeating it is noise.
         if paging_idle
             && inner.height >= 4
-            && !matches!(metric, ChartMetric::Disk | ChartMetric::Swap)
+            && !matches!(
+                metric,
+                ChartMetric::Disk | ChartMetric::Swap | ChartMetric::FileIo
+            )
         {
             frame.render_widget(
                 Paragraph::new(match (metric, inner.width >= 32) {

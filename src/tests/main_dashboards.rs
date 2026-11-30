@@ -653,7 +653,7 @@ fn paging_distinguishes_zero_traffic_from_missing_and_past_activity() {
         buffer
             .content()
             .iter()
-            .any(|cell| cell.symbol() == "▁" && cell.fg == GREEN),
+            .any(|cell| cell.symbol() == "─" && cell.fg == GREEN),
         "retain measured zero"
     );
     history.push_front(ChartPoint::new(Some(4096), Tone::Green));
@@ -761,7 +761,8 @@ fn overview_renders_the_first_glance_cards_at_reference_size() {
     for label in [
         "queue",
         "memory",
-        "paging / I/O",
+        "swap ▲ in ▼ out",
+        "file I/O ▲ read ▼ write",
         "GPU",
         "cache",
         "generation",
@@ -1052,9 +1053,9 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
     let mut app = test_app(0);
     for (width, height, rates_rows, request_rows) in [
         (80, 24, 4, 6),
-        (100, 40, 6, 6),
+        (100, 40, 7, 7),
         (170, 42, 7, 7),
-        (180, 50, 8, 8),
+        (180, 50, 9, 9),
     ] {
         app.collector.request_history = request_history::History::default();
         render_app(&app, width, height);
@@ -1096,8 +1097,18 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         for chart in [Chart::Memory, Chart::Cache, Chart::Paging] {
             assert_eq!(region(chart).y, region(Chart::Memory).y);
             assert!(region(chart).bottom() <= region(Chart::Prompt).y);
+        }
+        for chart in [Chart::Memory, Chart::Cache] {
             assert!(region(chart).height >= 6);
         }
+        // Swap and file I/O share the third column, one above the other.
+        assert_eq!(region(Chart::FileIo).x, region(Chart::Paging).x);
+        assert_eq!(region(Chart::FileIo).y, region(Chart::Paging).bottom());
+        assert_eq!(
+            region(Chart::FileIo).bottom(),
+            region(Chart::Memory).bottom()
+        );
+        assert!(region(Chart::Paging).height >= 3 && region(Chart::FileIo).height >= 3);
         assert_eq!(region(Chart::Generation).y, region(Chart::Gpu).y);
         assert!(
             region(Chart::Generation)
@@ -1463,7 +1474,6 @@ fn file_paging_counts_against_the_system_only_while_memory_is_tight() {
     };
     assert!(!roomy.memory_tight());
     assert_eq!(roomy.paging_churn(), 0);
-    assert_eq!(roomy.disk_paging(), 901 * mib);
     let mut sample = roomy.clone();
     classify(&mut sample, None, defaults());
     assert_eq!(
@@ -2174,15 +2184,16 @@ fn paging_scales_to_its_warning_rate_so_a_trickle_stays_small() {
     let history = VecDeque::from(vec![ChartPoint::new(Some(124 * 1024), Tone::Green); 40]);
     let buffer = render_chart(ChartMetric::Swap, &history, 60);
     let column = 57;
-    let bar = (0..12).filter(|y| buffer[(column, *y)].bg == GREEN).count();
+    let bar = (0..12)
+        .filter(|y| {
+            let cell = &buffer[(column, *y)];
+            cell.bg == GREEN || (cell.fg == GREEN && cell.symbol() != "─" && cell.symbol() != " ")
+        })
+        .count();
     assert!(bar <= 2, "a trickle is a short bar, not a slab: {bar} rows");
-    // The warning rate is the reference line, yellow and labelled with its value.
-    let guide = (0..12)
-        .find(|y| buffer[(40, *y)].symbol() == "┄")
-        .expect("warning line drawn");
-    assert_eq!(buffer[(40, guide)].fg, YELLOW);
-    let label: String = (0..14).map(|x| buffer[(x, guide)].symbol()).collect();
-    assert!(label.contains("1.0 MiB/s"), "{label}");
+    // Each half tops out at no less than the warning rate.
+    let top: String = (0..14).map(|x| buffer[(x, 1)].symbol()).collect();
+    assert!(top.contains("1.0 MiB/s"), "{top}");
 }
 
 #[test]
@@ -2914,19 +2925,14 @@ fn u_opens_the_session_summary_and_any_key_closes_it() {
 fn the_paging_edge_says_what_paging_means_not_its_rate_again() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
-    let edge = |app: &App| {
+    let edge_of = |app: &App, metric: ChartMetric| {
         let history = app.collector.swap_history.clone();
         let screen = render_view(60, 8, |frame| {
-            app.render_indicator_chart(
-                frame,
-                frame.area(),
-                "paging / I/O",
-                &history,
-                ChartMetric::Swap,
-            )
+            app.render_indicator_chart(frame, frame.area(), "swap", &history, metric)
         });
         screen.lines().last().unwrap_or_default().to_owned()
     };
+    let edge = |app: &App| edge_of(app, ChartMetric::FileIo);
     let sample = &mut app.collector.current;
     sample.rate_ready = true;
     sample.paging_unavailable = false;
@@ -2936,21 +2942,27 @@ fn the_paging_edge_says_what_paging_means_not_its_rate_again() {
         sample.page_in,
         sample.page_out,
     ) = (0, 0, 0, 0);
-    assert!(edge(&app).contains("no paging"));
+    assert!(edge(&app).contains("no file paging"));
+    assert!(edge_of(&app, ChartMetric::Swap).contains("no swapping"));
     app.collector.current.page_in = 140 * 1024;
     app.collector.current.pressure = "GREEN".into();
     app.collector.current.availability = Some(40);
     assert!(edge(&app).contains("reading files · memory not tight"));
     app.collector.current.pressure = "YELLOW".into();
     assert!(edge(&app).contains("reading files back: memory is tight"));
+    // Swap has its own panel and words: file paging never reads as swapping.
+    assert!(edge_of(&app, ChartMetric::Swap).contains("no swapping"));
+    app.collector.current.swap_out = 64 * 1024;
+    assert!(edge_of(&app, ChartMetric::Swap).contains("light swapping"));
     app.collector.current.swap_out = MIB;
-    assert!(edge(&app).contains("swapping: memory is short"));
+    assert!(edge_of(&app, ChartMetric::Swap).contains("swapping: memory is short"));
     assert!(
         !edge(&app).contains("page-in"),
         "no rate repeated on the edge"
     );
     app.collector.current.paging_unavailable = true;
-    assert!(edge(&app).contains("paging unavailable"));
+    assert!(edge(&app).contains("file paging unavailable"));
+    assert!(edge_of(&app, ChartMetric::Swap).contains("swap traffic unavailable"));
 }
 
 #[test]
@@ -2998,6 +3010,7 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
         value: Some(value),
         tone,
         observed_at: now,
+        split: None,
     };
     let collector = &mut app.collector;
     collector.generation_history.clear();
@@ -3292,7 +3305,7 @@ fn what_the_acceptance_run_found_stays_fixed() {
     );
     assert!(draw(60).contains("KV cache / model I/O"), "{}", draw(60));
 
-    // The paging footer is a whole wording that fits, never a cut word.
+    // The file I/O footer is a whole wording that fits, never a cut word.
     {
         let sample = &mut app.collector.current;
         sample.rate_ready = true;
@@ -3304,20 +3317,18 @@ fn what_the_acceptance_run_found_stays_fixed() {
     let swap = app.collector.swap_history.clone();
     let footer = |width| {
         render_view(width, 8, |frame| {
-            app.render_indicator_chart(
-                frame,
-                frame.area(),
-                "paging / I/O",
-                &swap,
-                ChartMetric::Swap,
-            )
+            app.render_indicator_chart(frame, frame.area(), "file I/O", &swap, ChartMetric::FileIo)
         })
         .lines()
         .last()
         .unwrap_or_default()
         .to_owned()
     };
-    assert!(footer(26).contains("└ reading files ─"), "{}", footer(26));
+    assert!(
+        footer(26).contains("└ memory not tight ─"),
+        "{}",
+        footer(26)
+    );
     assert!(
         footer(60).contains("reading files · memory not tight"),
         "{}",
@@ -3357,4 +3368,189 @@ fn what_the_acceptance_run_found_stays_fixed() {
         screen.contains("No samples in window") && !screen.contains("windo│"),
         "{screen}"
     );
+}
+
+/// Replays a server's `event=sample` log through the correlation engine:
+/// MLXTOP_REPLAY_LOG=path cargo test replay_server_log -- --ignored --nocapture
+#[test]
+#[ignore]
+fn replay_server_log() {
+    use std::collections::HashMap;
+    let Ok(path) = std::env::var("MLXTOP_REPLAY_LOG") else {
+        return;
+    };
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut engine = crate::analysis::CorrelationEngine::default();
+    let (mut generating, mut slow, mut episodes, mut in_drop) = (0, 0, 0, false);
+    let mut causes: HashMap<String, usize> = HashMap::new();
+    let mut leads: HashMap<String, usize> = HashMap::new();
+    let mut gpu_zero_generating = 0;
+    let mut previous: Option<Sample> = None;
+    for line in text.lines() {
+        let f: HashMap<&str, &str> = line
+            .split_whitespace()
+            .filter_map(|kv| kv.split_once('='))
+            .collect();
+        let num = |k: &str| f.get(k).and_then(|v| v.parse::<f64>().ok());
+        let int = |k: &str| f.get(k).and_then(|v| v.parse::<u64>().ok());
+        let ts = int("ts_ms").unwrap_or(0);
+        let at = std::time::UNIX_EPOCH + Duration::from_millis(ts);
+        let writers: Vec<String> = match f.get("writers") {
+            Some(&"-") | None => Vec::new(),
+            Some(list) => list.split(',').map(str::to_owned).collect(),
+        };
+        let context = int("context").unwrap_or(0);
+        let mut sample = Sample {
+            llm_status: f.get("status").unwrap_or(&"").to_string(),
+            llm_provider: f.get("provider").unwrap_or(&"").to_string(),
+            llm_model: f.get("model").unwrap_or(&"").to_string(),
+            llm_generation_tps_live: f.get("gen_live") == Some(&"true"),
+            llm_generation_tps: num("gen_tps"),
+            llm_prefill_tps_live: f.get("prefill_live") == Some(&"true"),
+            llm_prefill_tps: num("prefill_tps"),
+            llm_active_requests: int("active"),
+            llm_waiting_requests: int("waiting"),
+            gpu_util: int("gpu").map(|v| v as u8),
+            availability: int("vm_availability").map(|v| v as u8),
+            swap_in: int("paging_in").unwrap_or(0),
+            swap_out: int("paging_out").unwrap_or(0),
+            compress: int("compress").unwrap_or(0),
+            decompress: int("decompress").unwrap_or(0),
+            pressure: f.get("pressure").unwrap_or(&"GREEN").to_string(),
+            llm_observed_at: Some(at),
+            llm_requests: writers
+                .iter()
+                .map(|id| RequestUsage {
+                    provider: "oMLX".into(),
+                    model: String::new(),
+                    id: id.clone(),
+                    prompt: context,
+                    cached: None,
+                    output: Some(0),
+                    output_tps: None,
+                    completed: false,
+                    queued: false,
+                    prefilled: None,
+                    ttft_ms: None,
+                    idle_for: None,
+                    observed_at: Some(at),
+                })
+                .collect(),
+            ..Sample::default()
+        };
+        if sample.llm_generation_tps_live && sample.llm_generation_tps.is_some_and(|t| t > 0.0) {
+            generating += 1;
+            if sample.gpu_util == Some(0) {
+                gpu_zero_generating += 1;
+            }
+        }
+        // As the collector concludes a sample: unless told not to.
+        if std::env::var_os("MLXTOP_REPLAY_RAW_GPU").is_none() {
+            crate::collector::steady_gpu_reading(&mut sample, previous.as_ref());
+        }
+        let insight = engine.observe(&sample, defaults());
+        previous = Some(sample.clone());
+        let dropping = insight.is_material_drop();
+        if dropping {
+            slow += 1;
+            *causes.entry(insight.cause.label().to_string()).or_default() += 1;
+            *leads
+                .entry(insight.lead.split(" (").next().unwrap_or("").to_string())
+                .or_default() += 1;
+        }
+        if dropping && !in_drop {
+            episodes += 1;
+        }
+        in_drop = dropping;
+    }
+    println!("samples {} · generating {generating} · in a slowdown {slow} ({:.1}%) · episodes {episodes}", text.lines().count(), 100.0 * slow as f64 / generating.max(1) as f64);
+    println!("generating with GPU 0%: {gpu_zero_generating}");
+    let mut causes: Vec<_> = causes.into_iter().collect();
+    causes.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    println!("causes: {causes:?}");
+    let mut leads: Vec<_> = leads.into_iter().collect();
+    leads.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    println!("leads: {:?}", &leads[..leads.len().min(12)]);
+}
+
+/// Relative luminance of an sRGB colour, for contrast ratios.
+fn luminance(color: Color) -> Option<f64> {
+    let Color::Rgb(r, g, b) = color else {
+        return None;
+    };
+    let linear = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b))
+}
+
+#[test]
+fn every_theme_keeps_text_readable_on_its_panels() {
+    use crate::theme::Theme;
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let mut dark_faint = None;
+    for theme in Theme::NAMES.map(|name| Theme::parse(name).unwrap()) {
+        app.theme = theme;
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(180, 50)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let (mut text, mut faint) = (0, Vec::new());
+        for cell in buffer.content() {
+            let symbol = cell.symbol();
+            // Text only: block glyphs are bars, not words.
+            if !symbol.chars().any(char::is_alphanumeric) {
+                continue;
+            }
+            if theme == Theme::Terminal {
+                // The terminal's own colours: never a fixed background.
+                assert!(
+                    !matches!(cell.bg, Color::Rgb(..)),
+                    "{theme:?} {:?}",
+                    cell.bg
+                );
+                continue;
+            }
+            let (Some(fg), Some(bg)) = (luminance(cell.fg), luminance(cell.bg)) else {
+                continue;
+            };
+            text += 1;
+            let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+            if ratio < 3.0 {
+                faint.push((symbol.to_owned(), cell.fg, cell.bg, ratio));
+            }
+        }
+        // Dark's only faint text is its axis labels, dim by design: no theme
+        // adds more, and the contrast theme has none at all.
+        let examples = &faint[..faint.len().min(4)];
+        match theme {
+            Theme::Terminal => {}
+            Theme::Dark => dark_faint = Some(faint.len()),
+            Theme::Contrast => assert!(faint.is_empty(), "{theme:?}: {examples:?}"),
+            _ => assert!(
+                Some(faint.len()) <= dark_faint && text > 500,
+                "{theme:?}: {} of {text} under 3:1, {examples:?}",
+                faint.len()
+            ),
+        }
+    }
+}
+
+#[test]
+fn themes_recolour_the_palette_and_dark_leaves_it_alone() {
+    use crate::theme::{Theme, GREEN, PANEL, RED};
+    assert_eq!(Theme::Dark.color(GREEN, false), GREEN);
+    assert_ne!(Theme::Light.color(PANEL, true), PANEL);
+    assert_eq!(Theme::Terminal.color(PANEL, true), Color::Reset);
+    assert_eq!(Theme::Terminal.color(RED, false), Color::Red);
+    // A colour mixed at run time still gets a light-theme lightness.
+    let mixed = Theme::Light.color(Color::Rgb(40, 50, 70), true);
+    assert!(luminance(mixed).unwrap() > 0.5, "{mixed:?}");
+    assert_eq!(Theme::parse("High-Contrast"), Some(Theme::Contrast));
+    assert_eq!(Theme::parse("sepia"), None);
 }

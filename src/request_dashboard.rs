@@ -462,6 +462,18 @@ pub(super) fn draw(
     // The range's trailing space; an empty title already ends in one.
     if selected.is_some() {
         title.spans.push(Span::raw(" "));
+        // What a bar's two colours are: the prompt the cache already held,
+        // under what the model had to compute.
+        let legend = [
+            Span::styled("█", Style::default().fg(GREEN)),
+            Span::styled(" cached ", Style::default().fg(MUTED)),
+            Span::styled("█", Style::default().fg(BLUE)),
+            Span::styled(" computed ", Style::default().fg(MUTED)),
+        ];
+        let legend_width: usize = legend.iter().map(Span::width).sum();
+        if title.width() + legend_width + 4 <= usize::from(area.width) {
+            title.spans.extend(legend);
+        }
     }
     let mut block = Block::default()
         .title(title)

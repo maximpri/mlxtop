@@ -35,12 +35,12 @@ fn the_chips_bandwidth_passes_the_qa_judge_at_every_size() {
             }
             let screen = render_app(&case.app, width, height);
             let shown = screen.matches("GB/s").count();
-            // Once per screen at most, never cut, and gone first at 80 columns.
+            // Once per screen at most, never cut, and gone at 80 columns.
             let expected = match case.name {
                 "chip-large" if width > 80 => 1,
                 _ => 0,
             };
-            if shown != expected || (shown > 0 && !screen.contains("· 1200 GB/s ·")) {
+            if shown != expected || (shown > 0 && !screen.contains("· 1200 GB/s")) {
                 failures.push(format!(
                     "{} at {width}×{height}: bandwidth shown {shown} times\n{screen}",
                     case.name

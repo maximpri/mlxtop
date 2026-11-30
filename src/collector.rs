@@ -15,8 +15,8 @@ use crate::formatting::{
     llm_prefill_rate_label, pressure_state_label, rate,
 };
 use crate::history::{
-    compression_tone, delta, paging_tone, push_history, push_history_with_tone, rate_bytes,
-    signed_rate_bytes,
+    compression_tone, delta, paging_tone, push_history, push_history_with_tone, push_split_history,
+    rate_bytes, signed_rate_bytes,
 };
 use crate::host::{now_clock, Host, Platform};
 use crate::logging::{
@@ -102,7 +102,10 @@ pub(crate) struct CollectorView {
     /// GPU memory in use for each memory sample, the cards' own or the
     /// GPU's part of RAM: aligned one to one with `load_history`.
     pub(crate) gpu_memory_history: VecDeque<Option<u64>>,
+    /// Swap traffic: swap-ins at the bottom of each bar, swap-outs above.
     pub(crate) swap_history: VecDeque<ChartPoint>,
+    /// File paging: page-ins at the bottom of each bar, page-outs above.
+    pub(crate) file_history: VecDeque<ChartPoint>,
     pub(crate) compression_history: VecDeque<ChartPoint>,
     /// Which host counters exist; Linux has no compressor counters to chart.
     pub(crate) platform: Platform,
@@ -691,6 +694,7 @@ impl Collector {
         } else {
             Some(self.current.clone())
         };
+        steady_gpu_reading(&mut sample, previous.as_ref());
         sample.correlation = self.correlation.observe(&sample, self.thresholds);
         classify(&mut sample, previous.as_ref(), self.thresholds);
 
@@ -734,14 +738,20 @@ impl Collector {
             self.history_limit,
             self.thresholds,
         );
-        // Weight reads are blue, prompt-cache traffic cyan.
-        push_history_with_tone(
+        // Weight reads are blue at the bottom of a bar, prompt-cache traffic
+        // cyan above them; the chart's legend names both.
+        push_split_history(
             &mut self.view.disk_history,
             sample.disk.rate(),
             if sample.disk.weights > 0 {
                 Tone::Blue
             } else {
                 Tone::Cyan
+            },
+            crate::domain::Split {
+                lower: sample.disk.weights,
+                lower_tone: Tone::Blue,
+                upper_tone: Tone::Cyan,
             },
             self.history_limit,
         );
@@ -795,13 +805,43 @@ impl Collector {
         // shows a severity the headline does not report.
         // The chart plots all disk paging; its grade is what counted against
         // the system (swap, and file paging while memory is tight).
-        let paging = sample.paging_measured().then_some(sample.disk_paging());
-        push_history_with_tone(
+        // Swap and file paging are charted apart, each with what was read
+        // above a zero line and what was written below it. Swap is graded
+        // always; file paging only while memory is tight, when it counts
+        // against the system, and is blue otherwise: the file cache at work.
+        let measured = sample.paging_measured();
+        let swap = measured.then_some(sample.swap_in.saturating_add(sample.swap_out));
+        let swap_tone = swap
+            .map(|churn| paging_tone(churn, &sample.impact, self.thresholds))
+            .unwrap_or(Tone::Muted);
+        push_split_history(
             &mut self.view.swap_history,
-            paging,
-            paging
-                .map(|_| paging_tone(sample.paging_churn(), &sample.impact, self.thresholds))
-                .unwrap_or(Tone::Muted),
+            swap,
+            swap_tone,
+            crate::domain::Split {
+                lower: sample.swap_in,
+                lower_tone: swap_tone,
+                upper_tone: swap_tone,
+            },
+            self.history_limit,
+        );
+        let files = measured.then_some(sample.page_in.saturating_add(sample.page_out));
+        let file_tone = match files {
+            None => Tone::Muted,
+            Some(churn) if sample.memory_tight() => {
+                ChartMetric::FileIo.tone(churn, self.thresholds)
+            }
+            Some(_) => Tone::Blue,
+        };
+        push_split_history(
+            &mut self.view.file_history,
+            files,
+            file_tone,
+            crate::domain::Split {
+                lower: sample.page_in,
+                lower_tone: file_tone,
+                upper_tone: file_tone,
+            },
             self.history_limit,
         );
         let compression = (sample.vm_available && sample.rate_ready)
@@ -860,6 +900,11 @@ impl Collector {
             .filter_map(|cause| crate::drop_marks::chart_of(*cause))
             .chain(crate::drop_marks::linked(insight))
             .collect();
+        // Paging counts file paging while memory is tight: then both of
+        // its panels show the traffic behind the slowdown.
+        if charts.contains(&Chart::Paging) && sample.memory_tight() {
+            charts.push(Chart::FileIo);
+        }
         if insight.slow {
             charts.push(match insight.phase {
                 crate::domain::Phase::Generation => Chart::Generation,
@@ -873,6 +918,7 @@ impl Collector {
                 Chart::Cache => &mut self.view.disk_history,
                 Chart::Memory => &mut self.view.load_history,
                 Chart::Paging => &mut self.view.swap_history,
+                Chart::FileIo => &mut self.view.file_history,
                 Chart::Compression => &mut self.view.compression_history,
                 Chart::Gpu => &mut self.view.gpu_history,
                 // Drawn per request, not per sample: the panel is tagged.
@@ -885,6 +931,10 @@ impl Collector {
                 .filter(|point| point.value.is_some())
             {
                 point.tone = Tone::Unusual;
+                if let Some(split) = &mut point.split {
+                    split.lower_tone = Tone::Unusual;
+                    split.upper_tone = Tone::Unusual;
+                }
             }
         }
     }
@@ -1389,6 +1439,24 @@ pub(crate) fn apply_hosted_splash(sample: &mut Sample, thresholds: Thresholds) {
             .is_some_and(|load| u64::from(load) >= thresholds.gpu_warn_load)
     {
         sample.llm_status = "untracked".into();
+    }
+}
+
+/// Apple Silicon's GPU counter reads 0% in about a third of the samples of a
+/// model decoding at full speed: on one Mac Studio, 509 of 1,498, at the
+/// same speed as the samples reading 92–100%. A GPU that generates is not
+/// idle, so while generation runs on unified memory a 0% reading is not
+/// taken: the last real one stands, or none. Charted, it would flicker;
+/// judged, it named an idle GPU as the reason for slowdowns it had no part in.
+pub(crate) fn steady_gpu_reading(sample: &mut Sample, previous: Option<&Sample>) {
+    let generating = sample.llm_generation_tps_live
+        && sample
+            .llm_generation_tps
+            .is_some_and(|speed| speed.is_finite() && speed > 0.0);
+    if generating && !sample.has_discrete_gpus() && sample.gpu_util == Some(0) {
+        sample.gpu_util = previous
+            .and_then(|previous| previous.gpu_util)
+            .filter(|load| *load > 0);
     }
 }
 

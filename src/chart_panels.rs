@@ -131,7 +131,7 @@ impl App {
                     state.into()
                 }
             }
-            ChartMetric::Swap | ChartMetric::Compression => {
+            ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression => {
                 current.map(rate).unwrap_or_else(|| "—".into())
             }
             // What the cache is worth, not how fast the disk moved.
@@ -291,27 +291,51 @@ impl App {
                 .find(fits)
                 .or_else(|| Some(format!("comp {compress}")))
             }
-            // What the paging means for the model, in words; the title has
+            // What the swapping means for the model, in words; the title has
             // the rate and the chart how it moved.
             ChartMetric::Swap => {
                 if !sample.rate_ready || sample.paging_unavailable {
-                    return Some("paging unavailable".into());
+                    return Some("swap traffic unavailable".into());
                 }
                 let swap = sample.swap_in.saturating_add(sample.swap_out);
                 // "Memory is short" only from the rate the verdict treats as
                 // paging; lighter swap traffic is said to be light.
-                let swapping = swap >= self.thresholds.swap_warn_rate;
-                let light_swap = swap > 0 && !swapping;
+                let wordings: &[&str] = if swap >= self.thresholds.swap_warn_rate {
+                    &["swapping: memory is short", "memory is short"]
+                } else if swap > 0 {
+                    &["light swapping"]
+                } else {
+                    &["no swapping"]
+                };
+                let room = usize::from(area.width.saturating_sub(4));
+                wordings
+                    .iter()
+                    .find(|text| text.chars().count() <= room)
+                    .or(wordings.last())
+                    .map(|text| (*text).to_owned())
+            }
+            // File pages read in and written out: the OS's file cache at
+            // work, which costs the model only while memory is tight.
+            ChartMetric::FileIo => {
+                if !sample.rate_ready || sample.paging_unavailable {
+                    return Some("file paging unavailable".into());
+                }
                 let files = sample.page_in.saturating_add(sample.page_out) > 0;
-                // The fullest wording the edge holds whole.
-                let wordings: &[&str] = match (swapping, files, sample.memory_tight()) {
-                    (true, _, _) => &["swapping: memory is short", "memory is short"],
-                    (false, _, _) if light_swap => &["light swapping"],
-                    (false, true, true) => {
+                let writing = sample.page_out > sample.page_in;
+                let wordings: &[&str] = match (files, sample.memory_tight(), writing) {
+                    (true, true, false) => {
                         &["reading files back: memory is tight", "memory is tight"]
                     }
-                    (false, true, false) => &["reading files · memory not tight", "reading files"],
-                    (false, false, _) => &["no paging"],
+                    (true, true, true) => {
+                        &["writing files out: memory is tight", "memory is tight"]
+                    }
+                    (true, false, false) => {
+                        &["reading files · memory not tight", "memory not tight"]
+                    }
+                    (true, false, true) => {
+                        &["writing files · memory not tight", "memory not tight"]
+                    }
+                    (false, _, _) => &["no file paging"],
                 };
                 let room = usize::from(area.width.saturating_sub(4));
                 wordings
@@ -539,29 +563,34 @@ impl App {
                 return true;
             }
             if inner.height < 3 {
-                // Graded on what counts against the system, as the assessment
-                // is: file paging only while memory is tight.
-                let uncounted = if sample.memory_tight() {
-                    0
-                } else {
-                    sample.page_in.saturating_add(sample.page_out)
-                };
-                let counted = current.map(|rate| rate.saturating_sub(uncounted));
                 frame.render_widget(
                     // Match the assessment: "active" starts at the warning rate.
-                    Paragraph::new(match (current, counted) {
-                        (Some(0), _) => "No paging traffic",
-                        (_, Some(rate)) if rate >= PAGING_ACTIVE_ENTER_RATE => "Paging active",
-                        (_, Some(rate)) if rate >= self.thresholds.swap_warn_rate => "Watch paging",
-                        (_, Some(0)) => "Disk reads · memory not tight",
-                        (Some(_), _) => "Light paging · below warning",
-                        (None, _) => "Paging unavailable",
+                    Paragraph::new(match current {
+                        Some(0) => "No swapping",
+                        Some(rate) if rate >= PAGING_ACTIVE_ENTER_RATE => "Swapping",
+                        Some(rate) if rate >= self.thresholds.swap_warn_rate => "Watch swapping",
+                        Some(_) => "Light swapping · below warning",
+                        None => "Swap traffic unavailable",
                     })
                     .style(Style::default().fg(current_tone.color())),
                     *inner,
                 );
                 return true;
             }
+        }
+        if metric == ChartMetric::FileIo && inner.height < 3 {
+            let tight = sample.memory_tight();
+            frame.render_widget(
+                Paragraph::new(match current {
+                    Some(0) => "No file paging",
+                    Some(_) if tight => "Reading files back · memory tight",
+                    Some(_) => "File cache · memory not tight",
+                    None => "File paging unavailable",
+                })
+                .style(Style::default().fg(current_tone.color())),
+                *inner,
+            );
+            return true;
         }
         if metric == ChartMetric::Cache && area.width < 38 && inner.height >= 4 {
             frame.render_widget(

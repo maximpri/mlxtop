@@ -72,7 +72,10 @@ pub(crate) enum ChartMetric {
     Prefill,
     Cache,
     Memory,
+    /// Swap traffic: pages read back from swap and written out to it.
     Swap,
+    /// File paging: file pages read in and written out by the OS.
+    FileIo,
     Compression,
     Gpu,
     /// The runtime's own storage reads and writes: its prompt cache on disk.
@@ -82,13 +85,16 @@ pub(crate) enum ChartMetric {
 impl ChartMetric {
     /// Byte-rate series share automatic zero-based ceilings and rate labels.
     pub(crate) fn is_byte_rate(self) -> bool {
-        matches!(self, Self::Swap | Self::Compression | Self::Disk)
+        matches!(
+            self,
+            Self::Swap | Self::FileIo | Self::Compression | Self::Disk
+        )
     }
 
     pub(crate) fn chart_tone(self) -> Tone {
         match self {
             Self::Generation | Self::Prefill | Self::Cache => Tone::Cyan,
-            Self::Memory | Self::Swap | Self::Compression | Self::Disk => Tone::Cyan,
+            Self::Memory | Self::Swap | Self::FileIo | Self::Compression | Self::Disk => Tone::Cyan,
             Self::Gpu => Tone::Blue,
         }
     }
@@ -115,7 +121,9 @@ impl ChartMetric {
                 thresholds.gpu_warn_load,
                 thresholds.gpu_critical_load,
             ),
-            Self::Swap => load_tone(
+            // File paging counts against the system only while memory is
+            // tight; then it is graded as swap is, in the collector.
+            Self::Swap | Self::FileIo => load_tone(
                 value,
                 thresholds.swap_warn_rate,
                 thresholds.swap_critical_rate,
@@ -134,6 +142,17 @@ pub(crate) struct ChartPoint {
     pub(crate) value: Option<u64>,
     pub(crate) tone: Tone,
     pub(crate) observed_at: SystemTime,
+    /// A bar of two sources: the lower one's part of `value` and its colour,
+    /// and the colour of the rest above it.
+    pub(crate) split: Option<Split>,
+}
+
+/// How a bar divides between the two sources a chart plots together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Split {
+    pub(crate) lower: u64,
+    pub(crate) lower_tone: Tone,
+    pub(crate) upper_tone: Tone,
 }
 
 #[derive(Default)]
@@ -978,14 +997,6 @@ impl Sample {
 
     pub(crate) fn paging_churn(&self) -> u64 {
         self.paging_in().saturating_add(self.paging_out())
-    }
-
-    /// All disk paging, counted or not: what the paging chart plots.
-    pub(crate) fn disk_paging(&self) -> u64 {
-        self.swap_in
-            .saturating_add(self.swap_out)
-            .saturating_add(self.page_in)
-            .saturating_add(self.page_out)
     }
 
     pub(crate) fn has_discrete_gpus(&self) -> bool {

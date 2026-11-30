@@ -193,6 +193,8 @@ pub(crate) struct App {
     pub(crate) reset_prompt: bool,
     /// Whether usual speeds are kept across sessions (`baselines` in the config).
     pub(crate) baselines: bool,
+    /// The colour scheme every frame is drawn in (`theme` in the config).
+    pub(crate) theme: crate::theme::Theme,
     pub(crate) sampler_disconnected: bool,
     /// When the last sample arrived from the sampler.
     pub(crate) last_view_at: Instant,
@@ -253,6 +255,7 @@ impl App {
             quit_prompt: false,
             reset_prompt: false,
             baselines: config.baselines.unwrap_or(true),
+            theme: theme_of(&config),
             sampler_disconnected: false,
             last_view_at: Instant::now(),
             alert: None,
@@ -761,6 +764,7 @@ impl App {
                 }
             }
             "baselines" => self.baselines = config.baselines.unwrap_or(true),
+            "theme" => self.theme = theme_of(config),
             _ => {}
         }
         self.thresholds = Thresholds::from_config(config);
@@ -897,4 +901,13 @@ impl App {
             .filter(|event| self.journal_filter.matches(event.kind))
             .collect()
     }
+}
+
+/// The configured theme; a name mlxtop does not know keeps the default.
+pub(crate) fn theme_of(config: &Config) -> crate::theme::Theme {
+    config
+        .theme
+        .as_deref()
+        .and_then(crate::theme::Theme::parse)
+        .unwrap_or_default()
 }

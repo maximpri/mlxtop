@@ -156,10 +156,10 @@ fn overview_journal_retains_three_recent_events_at_screenshot_size() {
         });
     }
     let screen = render_app(&app, 170, 42);
-    for index in 7..12 {
+    for index in 6..12 {
         assert!(screen.contains(&format!("Event {index:02}")), "{screen}");
     }
-    assert!(!screen.contains("Event 06"), "capacity is five event rows");
+    assert!(!screen.contains("Event 05"), "capacity is six event rows");
     assert!(screen.find("Event 11") < screen.find("Event 09"));
     assert!(screen.contains("3 full journal"));
     let compact = render_app(&app, 80, 24);
@@ -308,11 +308,11 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
     app.tab = 0;
     app.alert = None;
 
-    // Compact paging uses the assessment's warning threshold for "active".
+    // Compact swap uses the assessment's warning threshold for "active".
     for (rate, label) in [
-        (4_096, "Light paging · below warning"),
-        (2 * 1024 * 1024, "Watch paging"),
-        (4 * 1024 * 1024, "Paging active"),
+        (4_096, "Light swapping · below warning"),
+        (2 * 1024 * 1024, "Watch swapping"),
+        (4 * 1024 * 1024, "Swapping"),
     ] {
         let mut history = VecDeque::new();
         push_history_with_tone(&mut history, Some(rate), Tone::Green, 10);

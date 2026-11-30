@@ -39,6 +39,11 @@ pub(crate) enum Kind {
     Toggle {
         default: bool,
     },
+    /// One of a few names; Enter and Space step to the next.
+    Choice {
+        options: &'static [&'static str],
+        default: &'static str,
+    },
     Host,
     Port,
     /// A credential: typed and shown as dots, never as its text.
@@ -101,6 +106,16 @@ pub(crate) const FIELDS: &[Field] = &[
         label: "Keep usual speeds",
         help: BASELINES_HELP,
         kind: Kind::Toggle { default: true },
+    },
+    Field {
+        key: "theme",
+        section: "General",
+        label: "Theme",
+        help: "Colours: dark, light (for a light terminal), contrast (black panels, brighter text), colorblind (Okabe–Ito hues: no grade relies on red against green) or terminal (your terminal's own colours and background).",
+        kind: Kind::Choice {
+            options: &crate::theme::Theme::NAMES,
+            default: "dark",
+        },
     },
     Field {
         key: "api_key",
@@ -309,6 +324,7 @@ impl Field {
             Kind::Number { default, .. } => self.display(&Value::from(default)),
             Kind::Rate { default } => self.display(&Value::from(default)),
             Kind::Toggle { default } => self.display(&Value::from(default)),
+            Kind::Choice { default, .. } => default.into(),
             Kind::Host | Kind::Port | Kind::Secret => "auto".into(),
         }
     }
@@ -343,6 +359,14 @@ impl Field {
                 Ok(Value::from(text))
             }
             Kind::Secret => Err("Enter the key, without spaces".into()),
+            Kind::Choice { options, .. } => {
+                let text = text.to_ascii_lowercase();
+                if options.contains(&text.as_str()) {
+                    Ok(Value::from(text))
+                } else {
+                    Err(format!("Enter one of: {}", options.join(", ")))
+                }
+            }
             Kind::Toggle { .. } => match text {
                 "on" | "true" | "yes" => Ok(Value::Bool(true)),
                 "off" | "false" | "no" => Ok(Value::Bool(false)),
@@ -571,6 +595,20 @@ impl App {
                         .unwrap_or(default);
                     self.save_setting(field, Some(Value::Bool(!on)));
                 }
+                Kind::Choice { options, default } => {
+                    let current = self
+                        .settings
+                        .value(field)
+                        .and_then(Value::as_str)
+                        .unwrap_or(default)
+                        .to_owned();
+                    let at = options
+                        .iter()
+                        .position(|name| *name == current)
+                        .unwrap_or(0);
+                    let next = options[(at + 1) % options.len()];
+                    self.save_setting(field, Some(Value::from(next)));
+                }
                 _ if code == KeyCode::Enter => self.settings.start_editing(),
                 _ => return false,
             },
@@ -750,6 +788,8 @@ impl App {
                 "Enter save · Esc cancel"
             } else if matches!(field.kind, Kind::Toggle { .. }) {
                 "Enter / Space toggle · x reset to default · changes apply now and are saved"
+            } else if matches!(field.kind, Kind::Choice { .. }) {
+                "Enter / Space next · x reset to default · changes apply now and are saved"
             } else {
                 "Enter edit · x reset to default · changes apply now and are saved"
             },

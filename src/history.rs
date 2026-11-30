@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Counter rates and bounded time-series history updates.
 use crate::config::Thresholds;
-use crate::domain::{ChartMetric, ChartPoint, Tone};
+use crate::domain::{ChartMetric, ChartPoint, Split, Tone};
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
 pub(crate) fn delta(current: u64, previous: u64) -> u64 {
@@ -90,8 +90,27 @@ pub(crate) fn push_history_with_tone(
         tone: if value.is_some() { tone } else { Tone::Muted },
         value,
         observed_at: SystemTime::now(),
+        split: None,
     });
     while history.len() > limit {
         history.pop_front();
+    }
+}
+
+/// A bar of two sources: `lower` of `value` in `lower_tone`, the rest above
+/// it in `upper_tone`. `tone` grades the sample as a whole.
+pub(crate) fn push_split_history(
+    history: &mut VecDeque<ChartPoint>,
+    value: Option<u64>,
+    tone: Tone,
+    split: Split,
+    limit: usize,
+) {
+    push_history_with_tone(history, value, tone, limit);
+    if let Some(point) = history.back_mut().filter(|point| point.value.is_some()) {
+        point.split = Some(Split {
+            lower: split.lower.min(point.value.unwrap_or(0)),
+            ..split
+        });
     }
 }

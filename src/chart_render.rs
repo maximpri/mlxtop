@@ -31,6 +31,7 @@ pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
         ChartMetric::Memory | ChartMetric::Gpu => ChartForm::Area,
         ChartMetric::Compression
         | ChartMetric::Swap
+        | ChartMetric::FileIo
         | ChartMetric::Generation
         | ChartMetric::Prefill
         | ChartMetric::Disk
@@ -43,6 +44,7 @@ pub(crate) struct RenderPoint {
     pub(crate) value: Option<u64>,
     pub(crate) tone: Tone,
     pub(crate) break_before: bool,
+    pub(crate) split: Option<crate::domain::Split>,
 }
 
 pub(crate) fn normalize_chart_value(metric: ChartMetric, value: u64) -> u64 {
@@ -50,6 +52,7 @@ pub(crate) fn normalize_chart_value(metric: ChartMetric, value: u64) -> u64 {
         ChartMetric::Generation
         | ChartMetric::Prefill
         | ChartMetric::Swap
+        | ChartMetric::FileIo
         | ChartMetric::Disk
         | ChartMetric::Compression => value,
         ChartMetric::Cache | ChartMetric::Memory | ChartMetric::Gpu => value.min(100),
@@ -101,7 +104,7 @@ pub(crate) fn chart_stat_label(metric: ChartMetric, value: Option<u64>) -> Strin
         ChartMetric::Generation | ChartMetric::Prefill => value
             .map(|value| format!("{:.1}", value as f64 / 10.0))
             .unwrap_or_else(|| "—".into()),
-        ChartMetric::Swap | ChartMetric::Compression | ChartMetric::Disk => {
+        ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression | ChartMetric::Disk => {
             value.map(rate).unwrap_or_else(|| "—".into())
         }
         ChartMetric::Cache | ChartMetric::Memory | ChartMetric::Gpu => value
@@ -194,6 +197,7 @@ pub(crate) fn chart_columns(history: &VecDeque<ChartPoint>, width: usize) -> Vec
             value: None,
             tone: Tone::Muted,
             break_before: true,
+            split: None,
         };
         width
     ];
@@ -203,6 +207,7 @@ pub(crate) fn chart_columns(history: &VecDeque<ChartPoint>, width: usize) -> Vec
             value: point.value,
             tone: point.tone,
             break_before: point.value.is_none(),
+            split: point.split,
         };
     }
     columns
@@ -425,7 +430,7 @@ pub(crate) fn chart_transition_tone(
         ChartMetric::Compression => metric.tone(display_value, thresholds),
         // The chart plots all disk paging but grades what counted against the
         // system, so a connector never outranks both of its captured points.
-        ChartMetric::Swap => {
+        ChartMetric::Swap | ChartMetric::FileIo => {
             let rank = |tone: Tone| match tone {
                 Tone::Red => 2,
                 Tone::Yellow => 1,

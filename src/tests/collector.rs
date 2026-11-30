@@ -2055,3 +2055,32 @@ fn a_saved_history_length_reaches_the_running_sampler() {
         assert!(Instant::now() < deadline, "history was never trimmed");
     }
 }
+
+#[test]
+fn a_zero_gpu_reading_while_generating_on_unified_memory_is_not_taken() {
+    let generating = |gpu| Sample {
+        llm_generation_tps_live: true,
+        llm_generation_tps: Some(90.0),
+        gpu_util: Some(gpu),
+        ..Sample::default()
+    };
+    let previous = generating(99);
+    // Apple's counter between its updates: the last real reading stands.
+    let mut sample = generating(0);
+    steady_gpu_reading(&mut sample, Some(&previous));
+    assert_eq!(sample.gpu_util, Some(99));
+    // With none before it, the reading is unread, never idle.
+    let mut sample = generating(0);
+    steady_gpu_reading(&mut sample, None);
+    assert_eq!(sample.gpu_util, None);
+    // A real reading, or a GPU with nothing generating, is taken as read.
+    let mut sample = generating(40);
+    steady_gpu_reading(&mut sample, Some(&previous));
+    assert_eq!(sample.gpu_util, Some(40));
+    let mut idle = Sample {
+        gpu_util: Some(0),
+        ..Sample::default()
+    };
+    steady_gpu_reading(&mut idle, Some(&previous));
+    assert_eq!(idle.gpu_util, Some(0));
+}

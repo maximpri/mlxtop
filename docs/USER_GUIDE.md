@@ -20,14 +20,14 @@ intervals it reads `NO SAMPLE 12s` in red instead of the spinner, and
 `STOPPED` when sampling has ended (the assessment then says `Sampling
 stopped`; the log has the reason).
 
-Overview starts with the **runtime card**: the provider, engine and model, a
-status badge, and the machine along its bottom edge (device, GPU cores, the
-chip's peak memory bandwidth, a GPU memory meter graded at 90% and 97%, the
-runtime's memory and CPU). The badge spins while work is under way and reads,
-for example, `PREFILLING 52%` while one prompt is prefilled. The source shows
-its age only once a reading is 3 s old, and thermal state appears only when it
-is not normal. The card's top border repeats the runtime's prompt counters
-only when they differ from the request shown in prompt load.
+Overview starts with two plain rows, no box. The **runtime strip** names the
+provider, engine and model with their state, for example `● idle · live`:
+a dot in the state's colour, the spinner while work is under way, and where
+the reading comes from. Only an unreachable runtime gets a filled badge,
+since that one needs attention. The machine sits at the right edge: device,
+GPU cores, the chip's peak memory bandwidth, and thermal state with the power
+drawn. Runtime prompt counters follow the state only when they differ from
+the request shown in prompt load, and they outrank the machine for room.
 
 The bandwidth, for example `410 GB/s`, is the peak the chip's maker
 publishes, and it bounds generation, which reads every weight for each token.
@@ -35,19 +35,22 @@ mlxtop looks it up from what it already reads: on a Mac the chip, its GPU core
 count and its RAM, because bins of one chip differ (a 32-core M4 Max has
 410 GB/s, a 40-core one 546, and an M6 153 GB/s with 16 GB but 170 with 24 or
 32 GB); elsewhere the one card's name and memory. A chip it does not know, or
-whose bin those readings cannot tell, shows no figure. It is the first field
-to go when the edge runs short; `--once` prints it on the `METAL` line.
+whose bin those readings cannot tell, shows no figure. When the edge runs
+short a normal thermal reading goes first, then the bandwidth; `--once` prints
+it on the `METAL` line.
 
 Below it, a one-line **assessment** leads with an icon: ✓ for
 `Healthy · no bottleneck`, ▲ for a condition to inspect, ✖ for a critical one.
-Evidence follows only when something is wrong, and a second line appears only
+What the runtime uses sits at the right of that row: a GPU memory meter
+graded at 90% and 97%, the runtime's memory and its CPU. Evidence follows
+only when something is wrong, and the second line holds advice only
 for a suggested check (→) or a missing reading worth knowing about, or, while
 a healthy model decodes near the best this machine has reached with it, to say
 that only the model's side can make it faster (see
 [Decode efficiency](#decode-efficiency)).
 
 The **host row** takes the remaining height: **memory**, **KV cache / model
-I/O** and **paging / I/O** on macOS (memory spans two columns on Linux and
+I/O**, and **swap** above **file I/O**, on macOS (memory spans two columns on Linux and
 Windows). **Prompt load** spans two columns of the next row, with
 **compression** above **queue** in the third. **Generation**, **prefill** and **GPU** share a compact
 row, and the bottom **recent Journal** shows timestamped changes, newest
@@ -105,17 +108,21 @@ percentage and is not used as RAM usage.
 
 **Compression** (macOS) shows the compressor's stored and compressed bytes and
 ratio, compress plus decompress traffic as bars, and the compressor's share of
-RAM. **Paging / I/O** shows disk paging as bars, page-in and page-out rates
-and a swap capacity bar (`swap off` when none is allocated). On macOS paging
-includes file page-ins and page-outs as well as swap: without swap, macOS
-drops file-backed pages, model weights included, and reads them back from
-disk. File paging counts against the system only while memory is tight
-(warning pressure, or 10% free or less); otherwise it is drawn in green as
-`Disk reads · memory not tight`, for example while a model loads. Both
-charts' axes never shrink below their warning rate, which is drawn as a
-dotted orange line, so a trickle stays a short bar. A measured all-zero
-window says **No paging traffic** without inventing a ceiling; missing samples
-remain gaps.
+RAM, with its axis never below the warning rate, drawn as a dotted orange
+line, so a trickle stays a short bar.
+
+Disk paging has two panels, one above the other, so file traffic is never
+read as swapping. Each draws what was read above a zero line and what was
+written below it, named in its title: **swap** `▲ in ▼ out`, with a swap
+capacity bar (`swap off` when none is allocated), and **file I/O**
+`▲ read ▼ write`, the file pages the OS reads in and writes out. Without swap,
+macOS drops file-backed pages, model weights included, and reads them back
+from disk. Swap is graded against the warning rates always; file paging only
+while memory is tight (warning pressure, or 10% free or less), and is blue
+otherwise, as while a model loads (`reading files · memory not tight`).
+Each half's axis tops out at no less than the warning rate. A panel with no
+traffic in the window keeps one line, such as `no swapping`, and the other
+takes its rows. Missing samples remain gaps.
 
 Only percentage charts use a 0–100 axis. Numeric charts automatically fit the
 visible observations in their actual units: tok/s, tokens, bytes, bytes/s,
@@ -1143,7 +1150,7 @@ entered in MiB/s and stored in bytes per second.
 | Key | Action |
 | --- | --- |
 | `↑` / `↓` / `Home` / `End` | Select a setting |
-| `Enter` | Edit the value, or toggle an on/off setting (`Space` toggles too) |
+| `Enter` | Edit the value, toggle an on/off setting, or step to the next theme (`Space` too) |
 | `Enter` while editing | Check and save; an invalid value is refused with the reason |
 | `Esc` while editing | Cancel the edit |
 | `x` / `Delete` | Reset to the default by removing the key |
@@ -1157,6 +1164,12 @@ session that the engine asks for a key mlxtop does not have, or refuses the
 one in the file, mlxtop opens Settings on this field with the cursor in it:
 type or paste the key and press Enter. Esc carries on without it; host
 readings do not need a key.
+
+**Theme** sets the colours: `dark` (the default), `light` for a light
+terminal, `contrast` (black panels, brighter text and fuller colours),
+`colorblind` (Okabe–Ito hues, so no grade relies on telling red from green)
+or `terminal` (your terminal's own sixteen colours and background). Enter or
+Space steps to the next; it is `"theme"` in `config.json`.
 
 **Keep usual speeds** keeps each model's usual generation speed by context
 across sessions (see [Usual speeds across sessions](#usual-speeds-across-sessions));
@@ -1965,7 +1978,8 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | --- | --- | --- |
 | memory | what RAM has left over time, in each sample's pressure colour (occupancy area without composition counters) | PRESSURE; a GPU meter (wired against the GPU limit) and a RAM meter (in use, cache, what is left) |
 | compression | bars from zero, axis at least the warning rate | stored / compressed bytes and ratio, compressing / decompressing rates, share of RAM |
-| paging / I/O | bars from zero, axis at least the warning rate | page-in / page-out rates, swap capacity bar |
+| swap | reads above a zero line, writes below; each half at least the warning rate | swap-in / swap-out rate, swap capacity bar |
+| file I/O | reads above a zero line, writes below; each half at least the warning rate | file page-in / page-out rate; graded only while memory is tight |
 | generation, prefill | bars from zero | live tok/s, or a labeled `LAST` reading |
 | GPU | area on 0–100% | utilization and load state |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |

@@ -35,6 +35,7 @@ mod json;
 mod logging;
 mod memory_composition;
 mod memory_headroom;
+mod mirror_chart;
 mod model_dashboard;
 mod model_facts;
 mod omlx;

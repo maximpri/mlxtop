@@ -2,7 +2,34 @@
 
 ## Unreleased
 
+### Overview
+
+- **Swap and file I/O are two panels.** "paging / I/O" drew swap and file
+  paging as one bar, so a model reading its files looked like swapping. Now
+  **swap** and **file I/O** stand one above the other, each with what was
+  read above a zero line and what was written below it (`▲ in ▼ out`,
+  `▲ read ▼ write`). Swap is graded always; file paging only while memory is
+  tight, and is blue otherwise. A panel with no traffic keeps one line.
+- **Charts name what their bars are made of.** The KV cache chart's bars
+  show the model's weights under KV cache traffic, and prompt load's show
+  cached under computed tokens, each with a legend in its title.
+- **The top takes three rows, not five.** The runtime card's box is gone:
+  one row names the runtime, model and state (`● idle · live`) with the
+  machine at the right, and the assessment's row carries GPU memory, the
+  runtime's memory and CPU. The state is a quiet dot and word; only an
+  unreachable runtime keeps a filled badge. The rows go to the charts.
+- **Themes.** Settings has a **Theme**: dark, light, contrast, colorblind
+  (Okabe–Ito) or terminal (your terminal's own colours). Every frame is
+  drawn in the dark palette and recoloured, so no view is left out.
+
 ### Fixes
+
+- **An idle GPU is no longer blamed for slowdowns it had no part in.** Apple
+  Silicon's GPU counter reads 0% in about a third of the samples of a model
+  decoding at full speed; replayed against a Mac Studio's log, 9 of 15
+  slowdown samples named "GPU underused · GPU 0%" as the reason. While a
+  model generates on unified memory, a 0% reading now keeps the last real
+  one. The GPU chart stops flickering to 0% for the same reason.
 
 - **The Homebrew upgrade hint works on Homebrew 7.** `mlxtop update` and the
   docs now say `brew upgrade maximpri/tap/mlxtop`. Homebrew 7 refuses the

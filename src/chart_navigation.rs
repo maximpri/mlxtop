@@ -17,6 +17,7 @@ pub(super) enum Chart {
     Gpu,
     Memory,
     Paging,
+    FileIo,
     Queue,
     Latency,
     Compression,
@@ -31,6 +32,7 @@ impl From<ChartMetric> for Chart {
             ChartMetric::Gpu => Self::Gpu,
             ChartMetric::Memory => Self::Memory,
             ChartMetric::Swap => Self::Paging,
+            ChartMetric::FileIo => Self::FileIo,
             ChartMetric::Compression => Self::Compression,
         }
     }
@@ -45,7 +47,8 @@ impl Chart {
             Self::Cache => "cache",
             Self::Gpu => "GPU",
             Self::Memory => "memory",
-            Self::Paging => "paging",
+            Self::Paging => "swap",
+            Self::FileIo => "file I/O",
             Self::Queue => "queue",
             Self::Latency => "first token",
             Self::Compression => "compression",
@@ -56,7 +59,7 @@ impl Chart {
 pub(super) struct Navigation {
     pub focused: Chart,
     pub expanded: bool,
-    zoom: [u16; 10],
+    zoom: [u16; 11],
     pub overview_samples: Cell<Option<usize>>,
     pub regions: RefCell<Vec<(Chart, Rect)>>,
 }
@@ -66,7 +69,7 @@ impl Default for Navigation {
         Self {
             focused: Chart::Prompt,
             expanded: false,
-            zoom: [1; 10],
+            zoom: [1; 11],
             overview_samples: Cell::new(None),
             regions: RefCell::new(Vec::new()),
         }
