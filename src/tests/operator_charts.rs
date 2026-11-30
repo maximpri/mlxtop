@@ -714,16 +714,16 @@ fn compact_queue_puts_counts_on_its_edge_and_stacks_waiting_over_active() {
     assert_eq!(buffer[(x("5 waiting"), 0)].fg, YELLOW);
     // The newest column: one running at the bottom, five waiting above it.
     let column = 38;
-    let colours: Vec<_> = (1..4)
-        .rev()
-        .map(|y| &buffer[(column, y)])
-        .filter(|cell| cell.symbol() != " ")
-        .map(|cell| cell.fg)
-        .collect();
+    let drawn = |x: u16, y: u16| {
+        let cell = &buffer[(x, y)];
+        (cell.symbol() != " " || cell.bg != PANEL).then_some(cell.fg)
+    };
+    let colours: Vec<_> = (1..4).rev().filter_map(|y| drawn(column, y)).collect();
     assert_eq!(colours.first(), Some(&CYAN), "active at the bottom");
     assert_eq!(colours.last(), Some(&YELLOW), "waiting above it");
-    // An earlier, quieter sample is a shorter bar.
-    let height = |x: u16| (1..4).filter(|y| buffer[(x, *y)].symbol() != " ").count();
+    // One request alone is one row, not the whole panel.
+    let height = |x: u16| (1..4).filter(|y| drawn(x, *y).is_some()).count();
+    assert_eq!(height(column - 4), 1, "one request, one row");
     assert!(height(column - 4) < height(column));
 }
 

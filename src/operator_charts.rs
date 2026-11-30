@@ -724,8 +724,9 @@ pub(super) fn latency(frame: &mut Frame, area: Rect, history: &History, zoom: u1
 mod tests;
 
 /// The queue over the window as one column a sample, newest at the right:
-/// requests running stacked under those waiting, on a scale of the most
-/// at once, so one request is a short bar and a backlog a tall one.
+/// requests running stacked under those waiting, a row for each request
+/// while they fit, so one request is one row; a queue taller than the
+/// panel is scaled to it.
 fn stacked_counts(frame: &mut Frame, area: Rect, history: &History) {
     if area.is_empty() {
         return;
@@ -738,7 +739,7 @@ fn stacked_counts(frame: &mut Frame, area: Rect, history: &History) {
         .map(|point| point.active.unwrap_or(0) + point.waiting.unwrap_or(0))
         .max()
         .unwrap_or(0)
-        .max(1);
+        .max(rows as u64);
     let cells_for = |n: u64| ((n * rows as u64 * 8).div_ceil(most) as usize).min(rows * 8);
     let buffer = frame.buffer_mut();
     for (offset, point) in points.iter().enumerate() {
@@ -760,8 +761,14 @@ fn stacked_counts(frame: &mut Frame, area: Rect, history: &History) {
                 (true, false) => CYAN,
                 (false, _) => YELLOW,
             };
-            let glyph = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][filled];
-            buffer[(x, y)].set_symbol(glyph).set_fg(color);
+            // A full cell is its background: terminals leave a gap between
+            // rows of block glyphs.
+            if filled == 8 {
+                buffer[(x, y)].set_symbol(" ").set_fg(color).set_bg(color);
+            } else {
+                let glyph = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇"][filled];
+                buffer[(x, y)].set_symbol(glyph).set_fg(color);
+            }
         }
     }
 }
