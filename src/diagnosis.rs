@@ -63,9 +63,6 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
         })
         .unwrap_or_default();
     let blamed = |cause| sample.correlation.unusual.contains(&cause);
-    // A stall blames the disk only when it ran differently while fast.
-    let disk =
-        sample.correlation.cause == CorrelationCause::DiskIo || blamed(CorrelationCause::DiskIo);
     match sample.correlation.cause {
         CorrelationCause::Paging => format!(
             "The model no longer fits in RAM{headroom}: close other apps or models, or use a smaller quant."
@@ -97,22 +94,20 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
         CorrelationCause::Stall
             if sample.correlation.unusual.is_empty() && lead.contains("GPU idle") =>
         {
-            "The runtime paused with the GPU idle and nothing on this machine out of the ordinary: the cause is inside it; check its log at this time.".into()
+            "Token output paused while the GPU was idle. Check the runtime log at this time.".into()
         }
         CorrelationCause::KvPreemption => KV_FULL.into(),
         CorrelationCause::Stall if blamed(CorrelationCause::KvPreemption) => KV_FULL.into(),
-        CorrelationCause::Stall | CorrelationCause::DiskIo if disk && lead.contains("SSD cache full") => {
-            "The SSD prompt cache is evicting to make room as it reads: a faster disk, or a larger cache, keeps prefixes ready.".into()
+        CorrelationCause::Stall if blamed(CorrelationCause::DiskIo) => {
+            "Disk activity coincided with the pause. Check the runtime and disk readings if it repeats.".into()
         }
-        CorrelationCause::Stall | CorrelationCause::DiskIo
-            if disk && (lead.contains("disk ") || lead.contains("SSD cache")) =>
-        {
-            format!("The runtime waited on its disk ({lead}): put its cache on a faster disk.")
+        CorrelationCause::DiskIo if lead.contains("disk ") || lead.contains("SSD cache") => {
+            format!("Disk activity coincided with the slowdown ({lead}). Check disk latency during the next occurrence.")
         }
         CorrelationCause::DiskIo => format!(
             "The runtime used its disk mid-answer ({lead}): check what it reads, and that disk's speed."
         ),
-        CorrelationCause::Stall => format!("Generation stopped beside {lead}: start there."),
+        CorrelationCause::Stall => "Check the runtime log if the pause repeats.".into(),
         CorrelationCause::ConcurrentPrefill if lead.ends_with(" earlier") => {
             "A prompt was read beside this answer: expected; its speed comes back on its own.".into()
         }
@@ -228,6 +223,118 @@ pub(crate) fn assess_session(sample: &Sample, decode: &crate::efficiency::Record
     if let Some(note) = decode_note(sample, decode, &finding) {
         finding.next = note;
     }
+    if finding.verdict == Verdict::Healthy && live_rate(sample) && !sample.llm_remote {
+        let insight = &sample.correlation;
+        let (phase, speed) = match insight.phase {
+            crate::domain::Phase::Generation => ("Generation", sample.llm_generation_tps),
+            crate::domain::Phase::Prefill => ("Prefill", sample.llm_prefill_tps),
+        };
+        if insight.slow && !insight.is_material_drop() {
+            finding.title = format!("{phase} below usual · checking");
+            finding.evidence.clear();
+            finding.tone = Tone::Muted;
+        } else if insight.usual_speed.is_none() && insight.direction == ThroughputDirection::Unknown
+        {
+            finding.title = "Host healthy · learning usual speed".into();
+        }
+        if let (Some(speed), Some((usual, _))) = (speed, insight.usual_speed) {
+            if finding.next.is_empty() {
+                finding.next = format!(
+                    "{phase} {speed:.1} tok/s · usual {usual:.1} tok/s for comparable work"
+                );
+            }
+        }
+    }
+    finding
+}
+
+/// Lead with the request phase when the host has no actionable finding.
+pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
+    let sample = &view.current;
+    let mut finding = assess_session(sample, &view.session.decode);
+    if !matches!(
+        finding.verdict,
+        Verdict::Healthy | Verdict::NoBottleneck | Verdict::CollectingBaseline
+    ) || !sample.llm_fresh()
+    {
+        return finding;
+    }
+    let running = sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed && !r.queued);
+    let generating = running
+        .clone()
+        .any(|r| r.prefilled.is_none() && r.output.is_some())
+        || sample.llm_generation_tps_live;
+    let prefill = running.filter(|r| r.prefilled.is_some()).max_by(|a, b| {
+        let elapsed = |r| {
+            view.request_history
+                .entry_for(r)
+                .map_or(0.0, |e| e.timing.first_token())
+        };
+        elapsed(a).total_cmp(&elapsed(b))
+    });
+    if prefill.is_none() && sample.llm_status != "prefilling" && !sample.llm_prefill_tps_live {
+        return finding;
+    }
+
+    let label = if generating {
+        "Reading prompt + generating"
+    } else {
+        "Reading prompt"
+    };
+    finding.title = match prefill.and_then(|r| view.request_history.entry_for(r)) {
+        Some(entry) if entry.timing.first_token() >= 1.0 => {
+            let elapsed = entry.timing.first_token().floor();
+            let elapsed = crate::formatting::duration_label(elapsed);
+            if entry.from_arrival {
+                format!("{label} · {elapsed} before first token")
+            } else {
+                format!("{label} · ≥{elapsed} observed")
+            }
+        }
+        _ => format!("{label} · before first token"),
+    };
+    finding.evidence.clear();
+    finding.tone = Tone::Cyan;
+    let left = prefill.and_then(|r| {
+        r.prefilled
+            .and_then(|n| (r.prompt > 0).then(|| r.prompt.saturating_sub(n)))
+    });
+    let mut details = vec![match left {
+        Some(left) => format!(
+            "{} prompt tokens left",
+            crate::formatting::token_count(left)
+        ),
+        None => "Awaiting prompt size".into(),
+    }];
+    let dipped = sample.correlation.phase == crate::domain::Phase::Prefill
+        && sample.correlation.slow
+        && !sample.correlation.is_material_drop();
+    if let Some(rate) = sample
+        .llm_prefill_tps
+        .filter(|rate| sample.llm_prefill_tps_live && rate.is_finite() && *rate > 0.0)
+    {
+        details.push(format!("Prefill {rate:.1} tok/s"));
+        if let Some((usual, _)) = sample
+            .correlation
+            .usual_speed
+            .filter(|_| sample.correlation.phase == crate::domain::Phase::Prefill)
+        {
+            details.push(format!("usual {usual:.1}"));
+        }
+        if dipped {
+            details.push("checking speed dip".into());
+        }
+    }
+    if sample.llm_waiting_requests == Some(0) {
+        details.push("no requests waiting".into());
+    }
+    if !sample.llm_prefill_tps_live {
+        details.push("current speed unavailable".into());
+    }
+    finding.next = details.join(" · ");
     finding
 }
 
@@ -287,17 +394,26 @@ fn measured_slowdown(sample: &Sample, finding: &mut Finding) -> bool {
             .next()
             .unwrap_or("")
             .to_owned();
+        if let Some(seconds) = sample.correlation.stall_seconds {
+            finding.evidence = format!("No output for {seconds:.0}s");
+        }
         // A slowdown that has lasted says for how long.
         if let Some(episode) = sample
             .correlation
             .episode
-            .filter(|episode| episode.seconds >= 5.0)
+            .filter(|episode| episode.seconds >= 5.0 && sample.correlation.stall_seconds.is_none())
         {
             finding.evidence = format!("{} for {:.0}s", finding.evidence, episode.seconds);
         }
         // The reason is whatever else is unusual at the same time; against
         // earlier sessions, it is what the speed is compared with.
-        finding.context = if sample.correlation.cause == CorrelationCause::EarlierSessions {
+        finding.context = if sample.correlation.stall_seconds.is_some() {
+            sample
+                .correlation
+                .lead
+                .split_once(" · ")
+                .map_or_else(String::new, |(_, context)| context.into())
+        } else if sample.correlation.cause == CorrelationCause::EarlierSessions {
             "Usual from earlier sessions".into()
         } else if sample.correlation.lead.is_empty() {
             "Nothing else unusual".into()

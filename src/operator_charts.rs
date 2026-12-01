@@ -226,6 +226,10 @@ fn request_row(request: &Running, width: usize) -> Line<'static> {
         .fg(Color::White)
         .add_modifier(Modifier::BOLD);
     match request.phase {
+        Phase::Prefill(_) if request.prompt == 0 => {
+            let label = if room >= 12 { "size pending" } else { "…" };
+            spans.push(Span::styled(label, Style::default().fg(MUTED)));
+        }
         Phase::Prefill(done) => {
             let cached = request.cached.min(done);
             let percent = progress_percent(done - cached, request.prompt - cached);
@@ -283,47 +287,11 @@ fn request_row(request: &Running, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The requests in the server, a row each, with the runtime's counts in the
-/// top border and what did not fit in the bottom one.
-fn request_list(frame: &mut Frame, area: Rect, history: &History, counts: bool) {
-    let last = history.points.back();
-    let active = last.and_then(|p| p.active);
-    let waiting = last.and_then(|p| p.waiting);
-    let waiting_color = if waiting.is_some_and(|n| n > 0) {
-        YELLOW
-    } else {
-        MUTED
-    };
+/// Active requests above the expanded queue history.
+fn request_list(frame: &mut Frame, area: Rect, history: &History) {
     let inner_width = usize::from(area.width.saturating_sub(2));
     let rows = usize::from(area.height.saturating_sub(2));
-    let words = format!("{} active · {} waiting", count(active), count(waiting));
-    // Marks stand in for words when the border is short.
-    let counts_line = if words.chars().count() + 10 <= inner_width {
-        vec![
-            Span::styled(
-                format!(" {} active", count(active)),
-                Style::default().fg(Color::White),
-            ),
-            Span::styled(" · ", Style::default().fg(MUTED)),
-            Span::styled(
-                format!("{} waiting ", count(waiting)),
-                Style::default().fg(waiting_color),
-            ),
-        ]
-    } else {
-        vec![
-            Span::styled(format!(" ●{}", count(active)), Style::default().fg(CYAN)),
-            Span::styled(
-                format!(" ○{} ", count(waiting)),
-                Style::default().fg(waiting_color),
-            ),
-        ]
-    };
-    let mut block = panel("queue", Tone::Cyan);
-    // Enlarged, the history below names the counts.
-    if counts {
-        block = block.title(Line::from(counts_line).right_aligned());
-    }
+    let mut block = panel("running requests", Tone::Cyan);
     let hidden = history.running.len().saturating_sub(rows);
     if hidden > 0 {
         block = block.title_bottom(
@@ -357,32 +325,19 @@ pub(super) fn queue(
     zoom: u16,
     window: Option<usize>,
 ) {
-    // When the runtime reports each request, the panel lists them: on
-    // Overview in place of the history, enlarged above it.
-    // One request is the one prompt load already shows in full.
-    if history.running.len() > 1 && area.height >= 3 {
-        if window.is_some() {
-            request_list(frame, area, history, true);
-            return;
-        }
-        if area.height >= 12 {
-            let rows = (history.running.len() as u16 + 2).min(area.height / 2);
-            request_list(
-                frame,
-                Rect::new(area.x, area.y, area.width, rows),
-                history,
-                false,
-            );
-            queue_history(
-                frame,
-                Rect::new(area.x, area.y + rows, area.width, area.height - rows),
-                history,
-                interval,
-                zoom,
-                window,
-            );
-            return;
-        }
+    // The expanded panel can show the live roster above the queue history.
+    if history.running.len() > 1 && window.is_none() && area.height >= 12 {
+        let rows = (history.running.len() as u16 + 2).min(area.height / 2);
+        request_list(frame, Rect::new(area.x, area.y, area.width, rows), history);
+        queue_history(
+            frame,
+            Rect::new(area.x, area.y + rows, area.width, area.height - rows),
+            history,
+            interval,
+            zoom,
+            window,
+        );
+        return;
     }
     queue_history(frame, area, history, interval, zoom, window);
 }

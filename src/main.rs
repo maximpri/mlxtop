@@ -51,6 +51,7 @@ mod report;
 mod request_dashboard;
 mod request_findings;
 mod request_history;
+mod resource_overview;
 mod runtime_diagnostics;
 mod sampler;
 mod session;

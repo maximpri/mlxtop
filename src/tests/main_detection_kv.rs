@@ -107,6 +107,10 @@ fn no_rise_in_the_count_is_no_full_kv_cache() {
     for (name, totals) in [
         ("steady", [Some(5); 6]),
         ("unknown", [None; 6]),
+        (
+            "missing interval",
+            [Some(5), None, Some(9), Some(9), Some(9), Some(9)],
+        ),
         ("restarted", [Some(0); 6]),
     ] {
         let samples = after_steady(

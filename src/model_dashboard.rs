@@ -213,7 +213,18 @@ fn state(sample: &Sample) -> Line<'static> {
     let mut line = Line::from(vec![
         Span::styled(format!("{glyph} "), Style::default().fg(tone.color())),
         Span::styled(
-            sample.llm_status.to_ascii_lowercase(),
+            if sample.llm_status == "prefilling"
+                && sample.llm_requests.iter().any(|r| {
+                    !r.queued
+                        && !r.completed
+                        && r.prefilled.is_none()
+                        && r.output.is_some_and(|n| n > 0)
+                })
+            {
+                "prefilling + generating".into()
+            } else {
+                sample.llm_status.to_ascii_lowercase()
+            },
             Style::default()
                 .fg(tone.color())
                 .add_modifier(Modifier::BOLD),

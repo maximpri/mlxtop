@@ -114,6 +114,94 @@ pub(crate) struct CollectorView {
     pub(crate) request_history: request_history::History,
     pub(crate) operator_history: operator_history::History,
     pub(crate) session: crate::session::Session,
+    pub(crate) stall_recovery: Option<StallRecovery>,
+}
+
+#[derive(Clone)]
+pub(crate) struct StallRecovery {
+    at: SystemTime,
+    time: String,
+    provider: String,
+    model: String,
+    summary: String,
+}
+
+impl CollectorView {
+    pub(crate) fn recovery_line(&self) -> Option<String> {
+        let recovery = self.stall_recovery.as_ref()?;
+        let now = sample_time(&self.current)?;
+        (self.current.llm_fresh()
+            && recovery.provider == self.current.llm_provider
+            && recovery.model == self.current.llm_model
+            && now
+                .duration_since(recovery.at)
+                .is_ok_and(|age| age < Duration::from_secs(30)))
+        .then(|| format!("{} · {}", recovery.time, recovery.summary))
+    }
+}
+
+fn sample_time(sample: &Sample) -> Option<SystemTime> {
+    sample
+        .ts
+        .and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+        .or(sample.llm_observed_at)
+}
+
+fn stall_recovery(previous: &Sample, sample: &Sample, seconds: f64) -> Option<String> {
+    if !sample.llm_fresh()
+        || previous.llm_provider != sample.llm_provider
+        || previous.llm_model != sample.llm_model
+        || previous
+            .llm_observed_at
+            .zip(sample.llm_observed_at)
+            .is_some_and(|(old, new)| new <= old)
+    {
+        return None;
+    }
+    let writers = sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed && !r.queued && r.prefilled.is_none() && r.output.is_some());
+    let mut resumed = 0;
+    let mut rate = Some(0.0);
+    let mut same_batch = true;
+    for writer in writers {
+        let before = previous.llm_requests.iter().find(|r| {
+            !r.completed
+                && !r.queued
+                && r.prefilled.is_none()
+                && request_history::same_request(r, writer)
+        });
+        same_batch &= before.is_some();
+        if before
+            .and_then(|r| r.output)
+            .zip(writer.output)
+            .is_some_and(|(old, new)| new > old)
+        {
+            resumed += 1;
+            rate = rate
+                .zip(
+                    writer
+                        .output_tps
+                        .filter(|tps| tps.is_finite() && *tps > 0.0),
+                )
+                .map(|(sum, tps)| sum + tps);
+        }
+    }
+    if resumed == 0 {
+        return None;
+    }
+    let rate = rate.or_else(|| {
+        (same_batch && sample.llm_generation_tps_live)
+            .then_some(sample.llm_generation_tps)
+            .flatten()
+            .filter(|tps| tps.is_finite() && *tps > 0.0)
+    });
+    let paused = format!("No output for {seconds:.0}s");
+    Some(match rate {
+        Some(rate) => format!("{paused} · resumed at {rate:.1} tok/s"),
+        None => format!("{paused} · output resumed"),
+    })
 }
 
 #[derive(Clone)]
@@ -865,22 +953,12 @@ impl Collector {
                 .unwrap_or(Tone::Muted),
             self.history_limit,
         );
-        // A GPU busy with the model is what the machine is for: load is a
-        // warning only when something else keeps it busy.
-        let model_working = matches!(
-            sample.llm_status.as_str(),
-            "generating" | "prefilling" | "untracked"
-        );
-        let gpu = sample.gpu_util.map(u64::from);
-        push_history_with_tone(
+        push_history(
             &mut self.view.gpu_history,
-            gpu,
-            match gpu {
-                None => Tone::Muted,
-                Some(_) if model_working => Tone::Cyan,
-                Some(load) => ChartMetric::Gpu.tone(load, self.thresholds),
-            },
+            sample.gpu_util.map(u64::from),
+            ChartMetric::Gpu,
             self.history_limit,
+            self.thresholds,
         );
 
         self.mark_unusual(&sample);
@@ -1059,7 +1137,7 @@ impl Collector {
             events.push((state.to_string(), summary, tone));
         };
 
-        self.view.request_history.observe(&sample.llm_requests);
+        self.view.request_history.observe_sample(previous, sample);
         self.chart_finished_prefills(previous, sample);
         self.view
             .operator_history
@@ -1302,19 +1380,22 @@ impl Collector {
                 .stall_seconds
                 .filter(|_| sample.correlation.stall_seconds.is_none() && !quiet_stall)
             {
-                add(
-                    "RESUMED",
-                    match sample
-                        .llm_generation_tps
-                        .filter(|_| sample.llm_generation_tps_live)
-                    {
-                        Some(rate) => {
-                            format!("generation resumed at {rate:.1} tok/s after {stalled:.0}s")
-                        }
-                        None => format!("stall ended after {stalled:.0}s"),
-                    },
-                    Tone::Green,
-                );
+                if let Some(summary) = stall_recovery(previous, sample, stalled) {
+                    self.view.stall_recovery = sample_time(sample).map(|at| StallRecovery {
+                        at,
+                        time: sample.updated.clone(),
+                        provider: sample.llm_provider.clone(),
+                        model: sample.llm_model.clone(),
+                        summary: summary.clone(),
+                    });
+                    add("RESUMED", summary, Tone::Green);
+                } else {
+                    add(
+                        "ENDED",
+                        format!("Stall ended after {stalled:.0}s · recovery unconfirmed"),
+                        Tone::Muted,
+                    );
+                }
             }
 
             // One row when a slowdown ends: how long it lasted and how deep

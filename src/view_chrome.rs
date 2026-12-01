@@ -86,8 +86,6 @@ impl App {
                     ("+/−", "zoom"),
                     ("Tab", "view"),
                     ("p", if self.paused { "resume" } else { "pause" }),
-                    ("Shift+↑↓", "requests"),
-                    ("{ / }", "interval"),
                 ],
                 1 => vec![
                     ("↑↓", "select"),

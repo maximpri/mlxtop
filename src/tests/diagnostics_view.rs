@@ -71,7 +71,10 @@ fn summary_shows_evidence_without_turning_gpu_load_into_a_bottleneck() {
     app.collector.current.correlation = Default::default();
     for (w, h) in [(80, 24), (120, 40), (180, 50)] {
         let screen = render_app(&app, w, h);
-        assert!(screen.contains("✓ Healthy · no bottleneck"), "{screen}");
+        assert!(
+            screen.contains("✓ Host healthy · learning usual speed"),
+            "{screen}"
+        );
         // A healthy verdict leaves the numbers to the panels below it.
         assert!(!screen.contains("no bottleneck · GPU 99%"), "{screen}");
         assert!(!screen.contains("GPU busy"));
@@ -94,4 +97,38 @@ fn advice_that_does_not_fit_ends_at_a_word() {
         "The model no longer fits in RAM…"
     );
     assert_eq!(fit_words("unbreakable", 4), "…");
+}
+
+#[test]
+fn long_prefill_with_only_historical_rates_explains_the_wait_before_first_token() {
+    use crate::tests::{populate_dashboard_fixture, render_app, test_app};
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let sample = &mut app.collector.current;
+    sample.llm_status = "prefilling".into();
+    sample.llm_generation_tps_live = false;
+    sample.llm_prefill_tps = Some(4230.7);
+    sample.llm_prefill_tps_live = false;
+    sample.gpu_util = Some(100);
+    let mut request = app
+        .collector
+        .request_history
+        .entries
+        .back()
+        .unwrap()
+        .usage
+        .clone();
+    request.prompt = 31_803;
+    request.prefilled = Some(29_696);
+    request.completed = false;
+    request.queued = false;
+    sample.llm_requests = vec![request];
+    let screen = render_app(&app, 170, 42);
+    assert!(
+        screen.contains("Reading prompt · before first token"),
+        "{screen}"
+    );
+    assert!(screen
+        .contains("2,107 prompt tokens left · no requests waiting · current speed unavailable"));
+    assert!(!screen.contains("Prefill slowed"));
 }

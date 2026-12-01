@@ -5,6 +5,7 @@ use crate::domain::{ChartMetric, Sample};
 /// Prompts smaller than this keep a neutral CACHED color.
 const CACHE_GRADED_PROMPT: u64 = 4096;
 use crate::chart_render::meter_cells;
+use crate::formatting::token_count as exact;
 use crate::formatting::{
     compact_label, compact_tokens, duration_label, progress_percent, telemetry_age, time_left_label,
 };
@@ -17,17 +18,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 use std::time::SystemTime;
-fn exact(n: u64) -> String {
-    let digits = n.to_string();
-    let mut output = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            output.push(',');
-        }
-        output.push(c);
-    }
-    output
-}
 
 /// Local time when the offset is known, matching Journal; otherwise labeled UTC.
 fn clock_stamp(at: SystemTime, utc_offset: Option<i32>) -> String {
@@ -44,12 +34,20 @@ fn clock_stamp(at: SystemTime, utc_offset: Option<i32>) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}{suffix}")
 }
 
+/// A runtime can list a prefill before publishing the tokenized length.
+fn pending_size(usage: &domain::RequestUsage) -> bool {
+    !usage.completed && usage.prefilled.is_some() && usage.prompt == 0
+}
+
 /// The change from the request before, when there is one to compare with.
 fn compact_comparison(current: &domain::RequestUsage, previous: Option<&Entry>) -> String {
     let Some(previous) = previous else {
         return String::new();
     };
-    if current.provider != previous.usage.provider || current.model != previous.usage.model {
+    if !comparable(current, &previous.usage)
+        || pending_size(current)
+        || pending_size(&previous.usage)
+    {
         return String::new();
     }
     let sign = if current.prompt >= previous.usage.prompt {
@@ -101,12 +99,13 @@ fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
         .take(index + 1)
         .rev()
         .take_while(|entry| comparable(current, &entry.usage))
+        .filter(|entry| !pending_size(&entry.usage))
         .take(8)
         .map(|entry| entry.usage.prompt)
         .collect();
     sizes.sort_unstable();
     // One request has no typical size; the bar labels carry each size.
-    if sizes.len() == 1 {
+    if sizes.len() < 2 {
         return Line::default();
     }
     let middle = sizes.len() / 2;
@@ -199,6 +198,9 @@ fn repeats_generation_rate(entry: &Entry, sample: &Sample) -> bool {
 /// output instead.
 fn progress_or_output(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Line<'static> {
     let usage = &entry.usage;
+    if pending_size(usage) {
+        return Line::default();
+    }
     let Some(done) = usage
         .prefilled
         .filter(|done| live && !usage.queued && *done < usage.prompt)
@@ -449,7 +451,9 @@ pub(super) fn draw(
     let live = selected.is_some_and(|i| is_live(&history.entries[i], sample));
     let cached = selected.and_then(|i| {
         let usage = &history.entries[i].usage;
-        usage.cached.filter(|n| *n <= usage.prompt)
+        usage
+            .cached
+            .filter(|n| !pending_size(usage) && *n <= usage.prompt)
     });
     let mut title = Line::from(vec![
         Span::styled(
@@ -548,9 +552,9 @@ pub(super) fn draw(
             } else {
                 n as f64 / entry.usage.prompt as f64
             };
-            format!("CACHED {:.0}%", ratio * 100.0)
+            format!("CACHED {:.0}% this request", ratio * 100.0)
         })
-        .unwrap_or_else(|| "CACHED unknown".into());
+        .unwrap_or_else(|| "CACHED unknown this request".into());
     // The cache chart's bands; reuse barely matters for small prompts.
     let cache_color = match cached {
         None => MUTED,
@@ -565,7 +569,11 @@ pub(super) fn draw(
     let cache_span = Span::styled(cache_label, Style::default().fg(cache_color));
     let mut headline = Line::from(vec![
         Span::styled(
-            format!("{} tokens", exact(entry.usage.prompt)),
+            if pending_size(&entry.usage) {
+                "Awaiting prompt size".into()
+            } else {
+                format!("{} tokens", exact(entry.usage.prompt))
+            },
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" · {state}"), Style::default().fg(color)),
@@ -729,7 +737,11 @@ pub(super) fn draw(
         frame.render_widget(
             Paragraph::new(format!(
                 "{}{}",
-                compact_tokens(old.usage.prompt),
+                if pending_size(&old.usage) {
+                    "…".into()
+                } else {
+                    compact_tokens(old.usage.prompt)
+                },
                 if selected { "▲" } else { "" }
             ))
             .alignment(Alignment::Center)

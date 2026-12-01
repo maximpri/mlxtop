@@ -17,5 +17,5 @@ SLOWDOWN      GEN stalled · no new token for 4s at 812 out · GPU idle
 UNUSUAL       generation stalled · no new token for 4s at 812 out · GPU idle
 USUAL SPEED   123.0 tok/s for 1 request · 41.0k context · slow below 98.4
 DIAGNOSIS    Generation stalled
-EVIDENCE     GEN stalled · WITH no new token for 4s at 812 out · GPU idle
-CHECK         The runtime paused with the GPU idle and nothing on this machine out of the ordinary: the cause is inside it; check its log at this time.
+EVIDENCE     No output for 4s · GPU idle
+CHECK         Token output paused while the GPU was idle. Check the runtime log at this time.

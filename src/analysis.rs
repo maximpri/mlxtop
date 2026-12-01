@@ -43,8 +43,6 @@ pub(crate) const SAME_STORY_SECONDS: f64 = 60.0;
 
 #[derive(Clone, Default)]
 pub(crate) struct CorrelationObservation {
-    pub(crate) provider: String,
-    pub(crate) model: String,
     pub(crate) generation_tps: Option<f64>,
     pub(crate) gpu_util: Option<u8>,
     pub(crate) renderer_util: Option<u8>,
@@ -69,7 +67,7 @@ pub(crate) struct CorrelationObservation {
     /// The largest prompt among requests prefilling.
     pub(crate) prefill_prompt: Option<u64>,
     pub(crate) at: Option<SystemTime>,
-    /// The longest a generating request has gone without a token, in seconds.
+    /// Time since any listed writer produced a token, when every writer reports its age.
     pub(crate) stalled_for: Option<f64>,
     /// Tokens written so far, when one request is generating.
     pub(crate) output_tokens: Option<u64>,
@@ -77,6 +75,7 @@ pub(crate) struct CorrelationObservation {
     /// blocks it loaded, saved and evicted since the previous sample.
     pub(crate) disk: DiskActivity,
     pub(crate) ssd_full: bool,
+    disk_counters_available: bool,
     /// CPU the runtime's processes use, in percent of one core.
     pub(crate) cpu: Option<f64>,
     /// The share of draft tokens accepted since the last poll.
@@ -263,6 +262,14 @@ impl Signal {
             Self::KvPreemption => o.preempted,
             // Cache blocks moved count as disk work whatever the byte rate.
             Self::Disk => {
+                if !o.disk_counters_available
+                    && o.disk.read.is_none()
+                    && o.disk.write.is_none()
+                    && o.disk.loads == 0
+                    && o.disk.saves == 0
+                {
+                    return None;
+                }
                 let traffic = o.disk.read.unwrap_or(0).max(o.disk.write.unwrap_or(0));
                 Some(if o.disk.loads.saturating_add(o.disk.saves) > 0 {
                     traffic.max(DISK_ACTIVE_RATE) as f64
@@ -793,7 +800,12 @@ impl Speeds {
     /// request, or earlier sessions, say what is usual. Speed judged per
     /// verify pass has the draft's share taken out already.
     fn one_request(&self, work: Work) -> bool {
-        if work.tokens_per_pass.is_some() || self.earlier.iter().any(|seed| kept_for(seed, work)) {
+        if work.tokens_per_pass.is_some()
+            || self
+                .earlier
+                .iter()
+                .any(|seed| kept_for(seed, work) && kept_at(seed, work).is_some())
+        {
             return false;
         }
         let mut requests = self
@@ -901,6 +913,8 @@ pub(crate) struct CorrelationEngine {
     /// The runtime's count of requests recomputed for want of KV cache,
     /// as last read.
     preemptions: Option<u64>,
+    /// A live provider poll can be retained across several faster host polls.
+    last_reading: Option<(SystemTime, CorrelationInsight)>,
     /// Judges prompts being read: no draft or text moves their speed, so
     /// one prompt's usual speed may judge it.
     prompts: bool,
@@ -944,14 +958,43 @@ impl CorrelationEngine {
             self.reset();
             return CorrelationInsight::default();
         }
-        let mut current = CorrelationObservation::from_sample(sample);
-        // Usual values belong to one model on one runtime.
-        let model = (current.provider.clone(), current.model.clone());
+        let model = (sample.llm_provider.clone(), sample.llm_model.clone());
         if self.model.as_ref() != Some(&model) {
             self.reset();
             self.model = Some(model);
         }
+        if sample.llm_status == "stale" {
+            self.interrupt_run();
+            if let Some(track) = self.prefill.as_deref_mut() {
+                track.interrupt_run();
+            }
+            self.preemptions = None;
+            return CorrelationInsight::default();
+        }
+        let observed = sample.llm_observed_at.filter(|_| sample.llm_fresh());
+        if let Some((_, last)) = self
+            .last_reading
+            .as_ref()
+            .filter(|(at, _)| Some(*at) == observed)
+        {
+            let mut held = last.clone();
+            held.ended = None;
+            held.repeat = true;
+            return held;
+        }
+        let current = CorrelationObservation::from_sample(sample);
         self.follow_baselines(sample, current.at);
+        let insight = self.observe_phases(sample, current, thresholds);
+        self.last_reading = observed.map(|at| (at, insight.clone()));
+        insight
+    }
+
+    fn observe_phases(
+        &mut self,
+        sample: &Sample,
+        mut current: CorrelationObservation,
+        thresholds: Thresholds,
+    ) -> CorrelationInsight {
         // A count that went back is a runtime that restarted: no rise.
         let total = sample.llm_preemptions_total;
         current.preempted = self
@@ -959,9 +1002,7 @@ impl CorrelationEngine {
             .zip(total)
             .and_then(|(before, now)| now.checked_sub(before))
             .map(|rise| rise as f64);
-        if total.is_some() {
-            self.preemptions = total;
-        }
+        self.preemptions = total;
         // With no answer being written, a prompt being read is the work to
         // judge. Beside an answer it is a reason, not a subject.
         let writing = current.stalled_for.is_some()
@@ -970,6 +1011,7 @@ impl CorrelationEngine {
                 .is_some_and(|tps| tps.is_finite() && tps > 0.0);
         if !writing {
             if let Some(reading) = current.reading(sample) {
+                self.interrupt_run();
                 let track = self.prefill.get_or_insert_with(|| {
                     Box::new(CorrelationEngine {
                         prompts: true,
@@ -977,6 +1019,9 @@ impl CorrelationEngine {
                     })
                 });
                 let mut insight = track.judge(reading, thresholds);
+                if insight.ended.is_none() {
+                    insight.ended = track.finished.take();
+                }
                 insight.phase = Phase::Prefill;
                 insight.summary =
                     insight
@@ -985,6 +1030,9 @@ impl CorrelationEngine {
                 return insight;
             }
         }
+        if let Some(track) = self.prefill.as_deref_mut() {
+            track.interrupt_run();
+        }
         let mut insight = self.judge(current, thresholds);
         // A slowdown dropped because its request ended is closed on the
         // sample that notices, unless that sample already ends something.
@@ -992,6 +1040,16 @@ impl CorrelationEngine {
             insight.ended = self.finished.take();
         }
         insight
+    }
+
+    /// Confirmation and recovery require consecutive comparable intervals.
+    fn interrupt_run(&mut self) {
+        self.writers.clear();
+        self.pending.clear();
+        if let Some(open) = &mut self.episode {
+            open.back.clear();
+            open.quiet.clear();
+        }
     }
 
     /// Judge one observation of a speed against earlier ones of similar work.
@@ -1005,6 +1063,9 @@ impl CorrelationEngine {
         // shown, never judged or learned. The same writers at both ends of
         // the interval make it whole.
         let whole = !current.writers.is_empty() && current.writers == self.writers;
+        if !whole {
+            self.interrupt_run();
+        }
         self.writers = current.writers.clone();
         let stalled = current.stalled_for.filter(|idle| *idle >= STALL_SECONDS);
         // A zero speed counts only beside a listed request that is writing:
@@ -1014,6 +1075,7 @@ impl CorrelationEngine {
             .generation_tps
             .filter(|tps| tps.is_finite() && (*tps > 0.0 || current.generating > 0));
         if stalled.is_none() && speed.is_none() {
+            self.interrupt_run();
             // Nothing is generating: there is no speed to judge. A slowdown
             // waits for its next sample.
             return CorrelationInsight {
@@ -1705,8 +1767,6 @@ impl CorrelationObservation {
             || sample.llm_draft_acceptance.is_some()
             || tokens_per_pass.is_some_and(|tokens| tokens > 1.0);
         Self {
-            provider: sample.llm_provider.clone(),
-            model: sample.llm_model.clone(),
             generation_tps: sample
                 .llm_generation_tps_live
                 .then_some(sample.llm_generation_tps)
@@ -1735,17 +1795,18 @@ impl CorrelationObservation {
             generating: (running.len() - prefilling.len()) as u64,
             prefill_prompt: prefilling.iter().map(|r| r.prompt).max(),
             at: sample.llm_observed_at.or_else(|| Some(SystemTime::now())),
-            stalled_for: running
+            stalled_for: generating
                 .iter()
-                .filter(|r| r.prefilled.is_none())
-                .filter_map(|r| r.idle_for)
-                .map(|idle| idle.as_secs_f64())
-                .reduce(f64::max),
+                .map(|r| r.idle_for)
+                .reduce(|left, right| left.zip(right).map(|(a, b)| a.min(b)))
+                .flatten()
+                .map(|idle| idle.as_secs_f64()),
             output_tokens: match generating.as_slice() {
                 [only] => only.output,
                 _ => None,
             },
             disk: sample.disk,
+            disk_counters_available: sample.ssd_cache.is_some(),
             ssd_full: sample.ssd_cache.is_some_and(|cache| cache.full()),
             cpu: (sample.llm_count > 0).then_some(sample.llm_cpu),
             draft_acceptance: sample.llm_draft_acceptance,

@@ -369,6 +369,21 @@ fn speeds_kept_per_verify_pass_are_taken_to_this_texts_tokens_and_this_depth() {
 }
 
 #[test]
+fn a_per_pass_baseline_cannot_confirm_a_token_speed_drop_within_one_answer() {
+    let dir = TempDir::new("kept-incompatible-unit");
+    let (mut engine, _) = keeping(&dir, &[entry("oMLX 0.8.0", Per::Pass, &USUAL_58)]);
+    let mut samples: Vec<_> = [110.0; 12]
+        .into_iter()
+        .chain([55.0; 6])
+        .enumerate()
+        .map(|(second, speed)| on("oMLX 0.8.0", "a", second as u64, speed, 30_000))
+        .collect();
+    observe_all(&mut engine, &mut samples);
+    assert!(samples[12].correlation.usual_speed.is_some());
+    assert!(samples.iter().all(|s| !s.correlation.slow));
+}
+
+#[test]
 fn a_runtime_updated_while_watched_is_judged_against_its_last_version() {
     let dir = TempDir::new("kept-update");
     let (mut engine, path) = keeping(&dir, &[entry("oMLX 0.7.3", Per::Token, &USUAL_58)]);

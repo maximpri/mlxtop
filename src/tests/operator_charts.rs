@@ -286,7 +286,7 @@ fn queue_text(history: &History, height: u16, window: Option<usize>) -> String {
 }
 
 #[test]
-fn overview_queue_lists_each_running_request_with_its_own_rate() {
+fn expanded_queue_lists_each_running_request_above_the_history() {
     // oMLX reports a speed for every generating request; mlx-serve does the same.
     for provider in ["oMLX", "mlx-serve"] {
         let mut history = History::default();
@@ -298,7 +298,7 @@ fn overview_queue_lists_each_running_request_with_its_own_rate() {
             ),
             10,
         );
-        let roomy = queue_text(&history, 5, Some(60));
+        let roomy = queue_text(&history, 16, None);
         for label in [
             "2 active · 1 waiting",
             "● GEN     105 1.7k out",
@@ -312,13 +312,10 @@ fn overview_queue_lists_each_running_request_with_its_own_rate() {
             );
         }
         // One row of room: the bottom border says another request is hidden.
-        let tight = queue_text(&history, 3, Some(60));
-        assert!(tight.contains("+1 more"), "{tight}");
-        assert!(tight.contains("105 1.7k out"), "{tight}");
-        let tall = queue_text(&history, 10, Some(60));
+        let overview = queue_text(&history, 10, Some(60));
         assert!(
-            tall.contains("106 918 out") && !tall.contains("more"),
-            "{tall}"
+            overview.contains("━ active") && !overview.contains("tok/s"),
+            "{overview}"
         );
         // Enlarged, the requests sit above the history, which keeps the counts.
         let enlarged = queue_text(&history, 16, None);
@@ -351,7 +348,7 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     sample.llm_active_requests = Some(2);
     let mut history = History::default();
     history.observe(&sample, 10);
-    let text = queue_text(&history, 6, Some(60));
+    let text = queue_text(&history, 16, None);
     let rows: Vec<&str> = text.lines().collect();
     // The prefill leads even though the runtime lists it second, and it
     // reads 99% while tokens remain: unfinished work never shows 100%.
@@ -368,20 +365,11 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     // Narrow: the id goes first; the state, bar and reading stay.
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(30, 5)).unwrap();
     terminal
-        .draw(|frame| {
-            queue(
-                frame,
-                frame.area(),
-                &history,
-                Duration::from_secs(1),
-                1,
-                Some(60),
-            )
-        })
+        .draw(|frame| request_list(frame, frame.area(), &history))
         .unwrap();
     let buffer = terminal.backend().buffer();
     let line = |y: u16| (0..30).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-    assert!(line(0).contains("●2 ○1"), "{}", line(0));
+    assert!(line(0).contains("running requests"), "{}", line(0));
     assert!(
         line(1).starts_with("│◐ PREFILL 35.6k") && line(1).ends_with("99%│"),
         "{}",
@@ -409,7 +397,7 @@ fn a_request_without_its_own_rate_keeps_its_row() {
         &running("oMLX", 0, &[("a1", 340, None), ("b2", 4, None)]),
         10,
     );
-    let both = queue_text(&history, 8, Some(60));
+    let both = queue_text(&history, 16, None);
     for label in ["a1 340 out", "b2 4 out"] {
         assert!(both.contains(label), "missing {label}\n{both}");
     }

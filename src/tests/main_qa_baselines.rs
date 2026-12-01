@@ -223,7 +223,7 @@ fn the_finding_against_earlier_sessions_reads_where_a_slowdown_does() {
     // Its first judged sample: said in Diagnostics, nothing painted.
     let note = render_app(&open(first_below()), 200, 60);
     assert!(note.contains(&format!("Unusual: {SENTENCE}")), "{note}");
-    assert!(render_app(&first_below(), 120, 40).contains("✓ Healthy"));
+    assert!(render_app(&first_below(), 120, 40).contains("Generation below usual · checking"));
 }
 
 #[test]

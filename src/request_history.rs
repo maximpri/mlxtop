@@ -15,6 +15,8 @@ pub(crate) struct Entry {
     pub(crate) output_speed: Option<OutputSpeed>,
     /// Where the request's time went, as polls saw it.
     pub(crate) timing: Timing,
+    pub(crate) from_arrival: bool,
+    pub(crate) finished_at: Option<SystemTime>,
 }
 
 /// Seconds a request spent waiting in the queue, reading its prompt and
@@ -45,7 +47,7 @@ impl Timing {
             self.queued += seconds;
         } else if usage.prefilled.is_some() {
             self.prefill += seconds;
-        } else {
+        } else if usage.output.is_some() {
             self.decode += seconds;
         }
     }
@@ -99,54 +101,151 @@ impl History {
 
     /// Where a request's time went, once polls have seen it.
     pub fn timing(&self, request: &domain::RequestUsage) -> Option<Timing> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|entry| same_request(&entry.usage, request))
+        self.entry_for(request)
             .map(|entry| entry.timing)
             .filter(|timing| timing.total() > 0.0)
     }
 
-    pub fn observe(&mut self, requests: &[domain::RequestUsage]) {
-        for usage in requests {
-            if let Some(entry) = self
+    pub(crate) fn entry_for(&self, request: &domain::RequestUsage) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| same_request(&entry.usage, request))
+    }
+
+    pub fn observe_sample(&mut self, previous: Option<&Sample>, sample: &Sample) {
+        if !sample.llm_fresh() {
+            for usage in sample.llm_requests.iter().filter(|usage| usage.completed) {
+                self.observe_one(usage, false);
+            }
+            return;
+        }
+        let contiguous = previous.filter(|before| {
+            before.llm_fresh()
+                && before.llm_provider == sample.llm_provider
+                && before.llm_model == sample.llm_model
+        });
+        if contiguous.is_some_and(|before| {
+            before
+                .llm_observed_at
+                .zip(sample.llm_observed_at)
+                .is_some_and(|(old, new)| new <= old)
+        }) {
+            return;
+        }
+        let active_listed = sample
+            .llm_requests
+            .iter()
+            .filter(|request| !request.queued && !request.completed)
+            .count() as u64;
+        let complete_roster = sample.llm_active_requests == Some(active_listed);
+        for entry in &mut self.entries {
+            let was_present = contiguous.is_some_and(|before| {
+                before
+                    .llm_requests
+                    .iter()
+                    .any(|r| same_request(r, &entry.usage))
+            });
+            if was_present
+                && !entry.usage.queued
+                && complete_roster
+                && !sample
+                    .llm_requests
+                    .iter()
+                    .any(|r| same_request(r, &entry.usage))
+            {
+                entry.finished_at.get_or_insert(entry.last_seen);
+            }
+        }
+        let first_new = self.next_number;
+        for usage in &sample.llm_requests {
+            let duplicate =
+                usage
+                    .observed_at
+                    .zip(self.entry_for(usage))
+                    .is_some_and(|(at, entry)| {
+                        entry.usage.observed_at.is_some()
+                            && (at < entry.last_seen || (at == entry.last_seen && !usage.completed))
+                    });
+            if duplicate {
+                continue;
+            }
+            let consecutive = contiguous
+                .is_some_and(|before| before.llm_requests.iter().any(|r| same_request(r, usage)));
+            if consecutive {
+                self.observe(std::slice::from_ref(usage));
+            } else {
+                self.observe_one(usage, false);
+            }
+        }
+        let saw_arrival = contiguous.is_some_and(|before| {
+            before.llm_active_requests == Some(0) && before.llm_waiting_requests == Some(0)
+        });
+        if saw_arrival {
+            for entry in self
                 .entries
                 .iter_mut()
-                .find(|entry| same_request(&entry.usage, usage))
+                .rev()
+                .take_while(|e| e.number > first_new)
             {
-                // Retained provider responses and repeated file reads do not
-                // refresh an observation's age.
-                let seen = usage.observed_at.unwrap_or(entry.last_seen);
-                if !entry.usage.completed {
-                    let elapsed = seen
-                        .duration_since(entry.last_seen)
-                        .map_or(0.0, |gap| gap.as_secs_f64());
-                    entry.timing.add(&entry.usage, elapsed);
-                }
-                entry.last_seen = seen;
-                if let Some(speed) = observed_output_speed(usage, entry.last_seen) {
-                    entry.output_speed = Some(speed);
-                }
-                // A count seen once (while its prompt was read, or from the
-                // runtime's totals as it ended) stays known.
-                let cached = entry.usage.cached;
-                entry.usage = usage.clone();
-                if entry.usage.cached.is_none() {
-                    entry.usage.cached = cached;
-                }
-            } else {
-                self.next_number = self.next_number.saturating_add(1);
-                let last_seen = usage.observed_at.unwrap_or_else(SystemTime::now);
-                self.entries.push_back(Entry {
-                    number: self.next_number,
-                    usage: usage.clone(),
-                    last_seen,
-                    output_speed: observed_output_speed(usage, last_seen),
-                    timing: Timing::default(),
-                });
-                while self.entries.len() > HISTORY_LIMIT {
-                    self.entries.pop_front();
-                }
+                entry.from_arrival = entry.usage.queued && entry.usage.observed_at.is_some();
+            }
+        }
+    }
+
+    pub fn observe(&mut self, requests: &[domain::RequestUsage]) {
+        for usage in requests {
+            self.observe_one(usage, true);
+        }
+    }
+
+    fn observe_one(&mut self, usage: &domain::RequestUsage, consecutive: bool) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| same_request(&entry.usage, usage))
+        {
+            // Retained provider responses and repeated file reads do not
+            // refresh an observation's age.
+            let seen = usage.observed_at.unwrap_or(entry.last_seen);
+            if !consecutive {
+                entry.from_arrival = false;
+            } else if !entry.usage.completed {
+                let elapsed = seen
+                    .duration_since(entry.last_seen)
+                    .map_or(0.0, |gap| gap.as_secs_f64());
+                entry.timing.add(&entry.usage, elapsed);
+            }
+            entry.last_seen = seen;
+            entry.finished_at = usage.completed.then_some(seen);
+            if let Some(speed) = observed_output_speed(usage, entry.last_seen) {
+                entry.output_speed = Some(speed);
+            }
+            // A count seen once (while its prompt was read, or from the
+            // runtime's totals as it ended) stays known.
+            let cached = entry.usage.cached;
+            let ttft = entry.usage.ttft_ms;
+            entry.usage = usage.clone();
+            if entry.usage.cached.is_none() {
+                entry.usage.cached = cached;
+            }
+            if entry.usage.ttft_ms.is_none() {
+                entry.usage.ttft_ms = ttft;
+            }
+        } else {
+            self.next_number = self.next_number.saturating_add(1);
+            let last_seen = usage.observed_at.unwrap_or_else(SystemTime::now);
+            self.entries.push_back(Entry {
+                number: self.next_number,
+                usage: usage.clone(),
+                last_seen,
+                output_speed: observed_output_speed(usage, last_seen),
+                timing: Timing::default(),
+                from_arrival: false,
+                finished_at: usage.completed.then_some(last_seen),
+            });
+            while self.entries.len() > HISTORY_LIMIT {
+                self.entries.pop_front();
             }
         }
     }

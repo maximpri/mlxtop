@@ -252,11 +252,14 @@ pub(super) fn omlx_model_requests(model: &Value) -> Vec<OmlxRequest> {
                 // request starts generating the same prompt lands in
                 // `prompt_tokens`. Without it the row would vanish for the
                 // whole prefill, progress bar and all.
-                prompt: counter(request, &["prompt_tokens"]).or_else(|| {
-                    (phase == OmlxPhase::Prefilling)
-                        .then(|| counter(request, &["total"]))
-                        .flatten()
-                }),
+                prompt: if phase == OmlxPhase::Prefilling {
+                    counter(request, &["prompt_tokens"])
+                        .filter(|n| *n > 0)
+                        .or_else(|| counter(request, &["total"]))
+                        .or_else(|| counter(request, &["prompt_tokens"]))
+                } else {
+                    counter(request, &["prompt_tokens"])
+                },
                 cached: counter(request, &["cached_tokens"]),
                 output: counter(request, &["generated_tokens"]),
                 rate: if phase == OmlxPhase::Prefilling {

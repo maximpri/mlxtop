@@ -985,9 +985,7 @@ fn parses_captured_live_omlx_generating_and_cached_prefill_rows() {
     assert!((idle - 0.047).abs() < 0.001, "{idle}");
     assert!(stats.get("api_key").and_then(Value::as_str) == Some("REDACTED"));
 
-    // The prefill's first poll reports the cached prefix as processed: 72,000
-    // of 74,666, so 96% before any new token is read. The tracker turns it
-    // into the request's cache reuse, and progress counts only new tokens.
+    // The runtime reports progress. It supplies no per-request cache count.
     let stats: Value =
         serde_json::from_str(include_str!("fixtures/omlx_stats_prefilling_live.json")).unwrap();
     let mut telemetry = parse_omlx_telemetry(&health, Some(&stats));
@@ -998,7 +996,7 @@ fn parses_captured_live_omlx_generating_and_cached_prefill_rows() {
         panic!("one prefilling request: {:?}", telemetry.requests);
     };
     assert_eq!((request.prompt, request.prefilled), (74_666, Some(72_000)));
-    assert_eq!(request.cached, Some(72_000));
+    assert_eq!(request.cached, None);
     assert!(
         request.idle_for.is_none(),
         "a prefill is not a stalled decode"
@@ -1015,10 +1013,9 @@ fn parses_captured_live_omlx_generating_and_cached_prefill_rows() {
     let screen = render_view(100, 10, |frame| {
         crate::request_dashboard::draw(frame, frame.area(), &history, &sample, 0, 1)
     });
-    // Reuse shows as reuse; progress is over the 2,666 new tokens.
-    assert!(screen.contains("CACHED 96%"), "{screen}");
+    assert!(screen.contains("CACHED unknown"), "{screen}");
     assert!(screen.contains("PREFILL"), "{screen}");
-    assert!(screen.contains("0% · 0 / 2,666"), "{screen}");
+    assert!(screen.contains("72,000 / 74,666"), "{screen}");
 }
 
 #[test]

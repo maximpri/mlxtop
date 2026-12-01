@@ -445,11 +445,11 @@ fn a_stall_is_named_with_what_the_host_was_doing_and_journaled_with_its_end() {
         vec![
             (
                 "STALL".to_owned(),
-                "no new token for 2s at 1.7k out · GPU idle → The runtime paused with the GPU idle and nothing on this machine out of the ordinary: the cause is inside it; check its log at this time.".to_owned()
+                "no new token for 2s at 1.7k out · GPU idle → Token output paused while the GPU was idle. Check the runtime log at this time.".to_owned()
             ),
             (
                 "RESUMED".to_owned(),
-                "generation resumed at 31.0 tok/s after 4s".to_owned()
+                "No output for 4s · resumed at 31.0 tok/s".to_owned()
             ),
         ]
     );
@@ -513,23 +513,16 @@ fn a_stall_beside_cache_reads_names_the_disk_and_points_at_it() {
         stall.lead,
         "no new token for 2s at 1.7k out · GPU idle · disk read 850.0 MiB/s · 38 SSD cache blocks loaded · SSD cache full"
     );
-    assert!(crate::diagnosis::slowdown_next_step(&samples[18])
-        .starts_with("The SSD prompt cache is evicting"));
+    let advice = crate::diagnosis::slowdown_next_step(&samples[18]);
+    assert!(advice.starts_with("Disk activity coincided with the pause"));
+    assert!(!advice.contains("faster disk") && !advice.contains("larger cache"));
     let mut not_full = samples[18].clone();
-    not_full.correlation.lead = "no new token for 2s · disk read 850.0 MiB/s".into();
-    assert_eq!(
-        crate::diagnosis::slowdown_next_step(&not_full),
-        format!(
-            "The runtime waited on its disk ({}): put its cache on a faster disk.",
-            not_full.correlation.lead
-        )
-    );
     not_full.correlation.cause = CorrelationCause::DiskIo;
     not_full.correlation.lead = "1 SSD cache block saved".into();
     assert_eq!(
         crate::diagnosis::slowdown_next_step(&not_full),
         format!(
-            "The runtime waited on its disk ({}): put its cache on a faster disk.",
+            "Disk activity coincided with the slowdown ({}). Check disk latency during the next occurrence.",
             not_full.correlation.lead
         )
     );
@@ -645,7 +638,7 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         ChartMetric::Swap,
     );
     let rows = buffer_rows(&buffer);
-    assert!(rows[9].ends_with(" ▲ slowed GEN ↓50% ─┘"), "{}", rows[9]);
+    assert!(rows[9].ends_with(" ▲ with GEN drop ↓50% ─┘"), "{}", rows[9]);
     // The border takes the anomaly colour; the summary keeps its own.
     assert_eq!(buffer[(0, 0)].fg, UNUSUAL);
     assert_eq!(buffer[(59, 5)].fg, UNUSUAL);
@@ -760,12 +753,12 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         &paging_history,
         ChartMetric::Swap,
     );
-    assert!(buffer_rows(&buffer)[9].ends_with(" ▲ stalled GEN ─┘"));
+    assert!(buffer_rows(&buffer)[9].ends_with(" ▲ with GEN stall ─┘"));
     app.collector.current.correlation.cause = CorrelationCause::Queueing;
     let queue = render_view(60, 8, |frame| {
         app.draw_operator_chart(frame, frame.area(), Chart::Queue)
     });
-    assert!(queue.contains("slowed GEN"), "{queue}");
+    assert!(queue.contains("with GEN drop"), "{queue}");
     // Too small to hold the tag: the panel is left as drawn.
     let tiny = render_view(8, 3, |frame| app.draw_request_chart(frame, frame.area()));
     assert!(!tiny.contains('▼') && !tiny.contains('▲'), "{tiny}");
@@ -951,6 +944,8 @@ fn each_signal_that_is_unusual_beside_a_slowdown_is_named_host_limits_first() {
     let compression = defaults().compression_warn_rate * 2;
     let usual = |second: u64| {
         let mut sample = paging(second, 50.0, 0);
+        sample.disk.read = Some(0);
+        sample.disk.write = Some(0);
         sample.pressure = "GREEN".into();
         sample.thermal_state.level = Some(ThermalLevel::Nominal);
         sample.llm_waiting_requests = Some(0);
@@ -1289,10 +1284,12 @@ fn a_slowdown_waits_while_nothing_generates_and_is_over_after_thirty_idle_second
         idle(12),
         paging(13, 25.0, swap),
         paging(14, 25.0, swap),
-        idle(15),
+        paging(15, 25.0, swap),
         paging(16, 25.0, swap),
-        // Idle for longer than a slowdown takes to settle: it is over.
         idle(17),
+        paging(18, 25.0, swap),
+        // Idle for longer than a slowdown takes to settle: it is over.
+        idle(19),
         paging(50, 25.0, swap),
     ]);
     assert_eq!(
@@ -1305,17 +1302,18 @@ fn a_slowdown_waits_while_nothing_generates_and_is_over_after_thirty_idle_second
         !samples[13].correlation.slow,
         "a partial interval is never slow"
     );
-    let began = &samples[14].correlation;
+    assert!(!samples[14].correlation.is_material_drop());
+    let began = &samples[16].correlation;
     assert!(
         began.is_material_drop(),
         "three whole slow polls of generation"
     );
-    assert_eq!(began.episode.unwrap().seconds, 4.0);
-    assert!(!samples[15].correlation.is_material_drop());
-    assert!(samples[16].correlation.is_material_drop(), "it continues");
-    assert_eq!(samples[16].correlation.episode.unwrap().samples, 4);
-    assert!(samples[16].correlation.repeat);
-    assert!(!samples[18].correlation.is_material_drop(), "a new start");
+    assert_eq!(began.episode.unwrap().seconds, 2.0);
+    assert!(!samples[17].correlation.is_material_drop());
+    assert!(samples[18].correlation.is_material_drop(), "it continues");
+    assert_eq!(samples[18].correlation.episode.unwrap().samples, 4);
+    assert!(samples[18].correlation.repeat);
+    assert!(!samples[20].correlation.is_material_drop(), "a new start");
 }
 
 #[test]
@@ -1830,7 +1828,8 @@ fn speed_is_judged_against_earlier_samples_of_similar_work() {
 
     // Three slow samples of familiar work are a slowdown, and the request
     // count, already allowed for, is not given as its reason.
-    let slowdown = (52..55)
+    // The first poll with a changed writer set spans a partial interval.
+    let slowdown = (52..56)
         .map(|second| observe(pair(second, 12.0)))
         .last()
         .unwrap();
@@ -1969,7 +1968,7 @@ fn a_slow_prefill_is_found_named_and_drawn_like_a_slow_answer() {
     assert_eq!(marked(&collector.prefill_history), 3);
     assert_eq!(marked(&collector.swap_history), 3);
     assert_eq!(marked(&collector.generation_history), 0);
-    assert!(crate::drop_marks::tag(slow, 40).contains("slowed PREFILL"));
+    assert!(crate::drop_marks::tag(slow, 40).contains("with PREFILL drop"));
 
     // An answer being written beside a prompt keeps the finding on generation.
     let mut both = beside(paging(20, 50.0, 0), 30_000, true);
@@ -2157,6 +2156,146 @@ fn one_answers_fast_stretch_is_not_a_usual_speed_to_fall_from() {
         // The usual speed is still shown once there is one.
         if i >= 10 {
             assert!(insight.usual_speed.is_some(), "{i}");
+        }
+    }
+}
+
+#[test]
+fn a_quiet_writer_does_not_stall_a_batch_that_is_still_generating() {
+    let mut sample = beside(paging(10, 90.2, 0), 9_000, false);
+    sample.llm_requests[0].idle_for = Some(Duration::from_secs(3));
+    for age in [Some(Duration::from_millis(50)), None] {
+        sample.llm_requests[1].idle_for = age;
+        let insight = CorrelationEngine::default().observe(&sample, defaults());
+        assert_ne!(insight.cause, CorrelationCause::Stall);
+    }
+    sample.llm_requests[1].idle_for = Some(Duration::from_secs(2));
+    let stalled = CorrelationEngine::default().observe(&sample, defaults());
+    assert_eq!(stalled.stall_seconds, Some(2.0));
+}
+
+#[test]
+fn another_writer_cannot_confirm_two_slow_polls_from_a_finished_request() {
+    let mut engine = CorrelationEngine::default();
+    for second in 0..12 {
+        engine.observe(&paging(second, 50.0, 0), defaults());
+    }
+    for second in 12..17 {
+        let mut sample = paging(second, 20.0, 0);
+        if second >= 14 {
+            sample.llm_requests[0].id = "new writer".into();
+        }
+        assert!(
+            !engine.observe(&sample, defaults()).is_material_drop(),
+            "second {second}"
+        );
+    }
+    let mut sample = paging(17, 20.0, 0);
+    sample.llm_requests[0].id = "new writer".into();
+    assert!(engine.observe(&sample, defaults()).is_material_drop());
+}
+
+#[test]
+fn retained_provider_readings_cannot_confirm_a_slowdown_or_consume_a_preemption_delta() {
+    let mut engine = CorrelationEngine::default();
+    for second in 0..12 {
+        engine.observe(&paging(second, 50.0, 0), defaults());
+    }
+    let low = paging(12, 25.0, 0);
+    for _ in 0..8 {
+        assert!(!engine.observe(&low, defaults()).is_material_drop());
+    }
+    assert!(!engine
+        .observe(&paging(13, 25.0, 0), defaults())
+        .is_material_drop());
+    let mut low = paging(14, 25.0, 0);
+    low.llm_preemptions_total = Some(2);
+    assert!(engine.observe(&low, defaults()).is_material_drop());
+    let mut next = paging(15, 25.0, 0);
+    next.llm_preemptions_total = Some(3);
+    let first = engine.observe(&next, defaults());
+    let held = engine.observe(&next, defaults());
+    assert!(held.repeat);
+    assert_eq!(held.lead, first.lead);
+    assert_eq!(
+        held.episode.unwrap().samples,
+        first.episode.unwrap().samples
+    );
+}
+
+#[test]
+fn unavailable_disk_counters_cannot_teach_an_idle_disk_baseline() {
+    let mut engine = CorrelationEngine::default();
+    for second in 0..12 {
+        engine.observe(&paging(second, 50.0, 0), defaults());
+    }
+    for second in 12..15 {
+        let sample = with_disk(paging(second, 20.0, 0), 80 * MIB, 0);
+        let insight = engine.observe(&sample, defaults());
+        if second == 14 {
+            assert!(insight.is_material_drop());
+            assert_ne!(insight.cause, CorrelationCause::DiskIo);
+        }
+    }
+}
+
+#[test]
+fn stale_request_idle_time_cannot_create_a_current_stall() {
+    let mut stale = decoding(12, 0.0, 200, 5.0, 0);
+    stale.llm_status = "stale".into();
+    let insight = CorrelationEngine::default().observe(&stale, defaults());
+    assert!(!insight.is_material_drop());
+}
+
+#[test]
+fn stall_recovery_requires_the_same_writer_and_expires_after_thirty_sample_seconds() {
+    let mut stalled = decoding(100, 0.0, 200, 2.0, 99);
+    stalled.correlation = CorrelationEngine::default().observe(&stalled, defaults());
+    assert_eq!(stalled.correlation.stall_seconds, Some(2.0));
+    let mut recovery = decoding(101, 40.8, 240, 0.01, 99);
+    recovery.updated = "23:50:45".into();
+    recovery.ts = Some(101_000);
+    let mut new_writer = recovery.clone();
+    new_writer.llm_requests[0].id = "different".into();
+    let mut stale = recovery.clone();
+    stale.llm_status = "stale".into();
+    for interrupted in [new_writer, stale] {
+        let rows = journal_rows(&[stalled.clone(), interrupted], &["RESUMED", "ENDED"]);
+        assert_eq!(
+            rows,
+            vec![(
+                "ENDED".into(),
+                "Stall ended after 2s · recovery unconfirmed".into()
+            )]
+        );
+    }
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    collector.record_journal_events(Some(&stalled), &recovery);
+    collector.record_journal_events(Some(&recovery), &recovery);
+    let rows: Vec<_> = collector
+        .signals
+        .iter()
+        .filter(|e| e.state == "RESUMED")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].time, "23:50:45");
+    let mut app = test_app(0);
+    app.collector = collector.view();
+    let message = "23:50:45 · No output for 2s · resumed at 40.8 tok/s";
+    for (ms, visible) in [(101_000, true), (130_999, true), (131_000, false)] {
+        app.collector.current = Sample {
+            ts: Some(ms),
+            ..recovery.clone()
+        };
+        for (w, h) in [(80, 24), (100, 28), (170, 42)] {
+            let screen = render_app(&app, w, h);
+            assert_eq!(screen.contains(message), visible, "{screen}");
         }
     }
 }

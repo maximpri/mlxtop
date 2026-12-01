@@ -2,8 +2,7 @@
 //! Compact assessment and scrollable read-only diagnostics over existing samples.
 use crate::app::App;
 use crate::diagnosis;
-use crate::domain::{Sample, Tone};
-use crate::efficiency::Record;
+use crate::domain::Tone;
 use crate::report::diagnostic_lines;
 use crate::theme::{CYAN, MUTED, PANEL};
 use ratatui::layout::Rect;
@@ -12,13 +11,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-/// The assessment strip: the verdict for `sample`, with what the session's
-/// `decode` record adds to a healthy one.
+/// The assessment strip combines the current sample and session history.
 pub(crate) fn summary(
     frame: &mut Frame,
     area: Rect,
-    sample: &Sample,
-    decode: &Record,
+    view: &crate::collector::CollectorView,
     paused: bool,
     stopped: bool,
     right: Option<Line<'static>>,
@@ -34,7 +31,8 @@ pub(crate) fn summary(
         frame.render_widget(Paragraph::new(line), area);
         return;
     }
-    let finding = diagnosis::assess_session(sample, decode);
+    let finding = diagnosis::assess_overview(view);
+    let recovery = view.recovery_line().filter(|_| !finding.actionable);
     // An icon carries the verdict's severity before any words do.
     let icon = match finding.tone {
         Tone::Green => '✓',
@@ -78,53 +76,67 @@ pub(crate) fn summary(
                 ),
             );
             let left = Rect::new(area.x, area.y, area.width - right_width as u16, 1);
-            frame.render_widget(Paragraph::new(headline.clone()), left);
-            if area.height < 2 {
-                return;
-            }
-            let mut rest = area;
-            rest.y += 1;
-            rest.height -= 1;
-            return advice(frame, rest, &finding);
-        }
-    }
-    let mut lines = vec![headline];
-    if !finding.next.is_empty() {
-        // Advice that does not fit ends at a word, marked, never mid-word.
-        let room = usize::from(area.width).saturating_sub(3);
-        let next = fit_words(&finding.next, room);
-        lines.push(if finding.actionable {
-            Line::from(Span::styled(
-                format!(" → {next}"),
-                Style::default().fg(Color::White),
-            ))
+            frame.render_widget(Paragraph::new(headline), left);
         } else {
-            Line::from(Span::styled(
-                format!("   {next}"),
-                Style::default().fg(MUTED),
-            ))
-        });
+            frame.render_widget(
+                Paragraph::new(headline),
+                Rect::new(area.x, area.y, area.width, 1),
+            );
+        }
+    } else {
+        frame.render_widget(
+            Paragraph::new(headline),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    if area.height > 1 {
+        advice(
+            frame,
+            Rect::new(area.x, area.y + 1, area.width, 1),
+            &finding,
+            recovery.as_deref(),
+        );
+    }
 }
 
-/// The verdict's advice on its own row: what to do, or what it means.
-fn advice(frame: &mut Frame, area: Rect, finding: &diagnosis::Finding) {
-    if finding.next.is_empty() || area.is_empty() {
-        return;
-    }
+/// The verdict's second row carries context or the most recent stall recovery.
+fn advice(frame: &mut Frame, area: Rect, finding: &diagnosis::Finding, recovery: Option<&str>) {
     let room = usize::from(area.width).saturating_sub(3);
-    let next = fit_words(&finding.next, room);
-    let line = if finding.actionable {
-        Line::from(Span::styled(
-            format!(" → {next}"),
-            Style::default().fg(Color::White),
-        ))
-    } else {
-        Line::from(Span::styled(
-            format!("   {next}"),
-            Style::default().fg(MUTED),
-        ))
+    let line = match recovery {
+        Some(recovery) => {
+            let details = format!("{}    {recovery}", finding.next);
+            let spans = if !finding.next.is_empty() && Line::from(details.as_str()).width() <= room
+            {
+                vec![
+                    Span::styled(
+                        format!("   {}    ", finding.next),
+                        Style::default().fg(MUTED),
+                    ),
+                    Span::styled(recovery, Style::default().fg(CYAN)),
+                ]
+            } else {
+                vec![Span::styled(
+                    format!("   {}", fit_words(recovery, room)),
+                    Style::default().fg(CYAN),
+                )]
+            };
+            Line::from(spans)
+        }
+        None if finding.next.is_empty() => return,
+        None => {
+            let next = fit_words(&finding.next, room);
+            if finding.actionable {
+                Line::from(Span::styled(
+                    format!(" → {next}"),
+                    Style::default().fg(Color::White),
+                ))
+            } else {
+                Line::from(Span::styled(
+                    format!("   {next}"),
+                    Style::default().fg(MUTED),
+                ))
+            }
+        }
     };
     frame.render_widget(Paragraph::new(line), area);
 }

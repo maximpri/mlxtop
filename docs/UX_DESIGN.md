@@ -41,10 +41,7 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
 
 ## Information hierarchy and space
 
-- Overview answers: what is running, is it healthy, what is limiting it, and
-  what should the operator inspect? Host-critical resources come first:
-  memory (pressure and composition), the runtime's cache and paging, then prompt size,
-  which drives KV-cache memory. Throughput is the outcome and stays compact.
+- Overview leads with the current verdict, followed by request progress, queueing and throughput. Resource summaries explain whether memory or cache behavior warrants investigation.
 - Charts show trends and comparisons. Keep their primary reading, units and
   freshness adjacent. Keep supporting explanations shorter than the chart.
 - Use one border per chart. Place a dense full-width runtime card above the
@@ -66,58 +63,8 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
   assessment, never the runtime card.
   Show each fact once. The runtime card's title repeats runtime prompt counters
   only when they differ from the request shown in prompt load.
-  Every row shares one grid of three equal columns, so panel edges line up.
-  The host row takes all remaining height (at least six rows): memory, cache
-  and paging. The memory reading slot shows PRESSURE. Its body is headroom,
-  never a resident percentage, which reads as an alarm on a machine whose
-  cache is full and whose pressure is normal: a GPU meter of wired memory
-  against the GPU wired limit, with what is left under it; a RAM meter of
-  what is in use (wired, app, compressed) with file cache as its last
-  segment, and what is left (free plus cache); under it, how much more
-  context fits, in tokens per request in flight (`≈37k tokens at 2
-  requests`): a forecast in muted text, never a grade, and the first row to
-  go when rows run short; and a trace of what was left over time, each
-  sample in its pressure colour. Short panels keep the two meters. Without
-  composition counters it is an occupancy area.
-  Compression charts compress + decompress traffic (the compressor's size is
-  in the memory legend, not repeated as a share of RAM); paging includes the
-  swap capacity bar. Prompt history spans two
-  columns of the next row (about 28% of the height, nine to fourteen rows; one
-  line until the first request); compression and queue stack in the third, and
-  on Linux, which has no compressor counters, the queue takes it alone. Each
-  prompt bar carries its cached share as a green segment. The KV cache panel
-  (`KV cache / model I/O`) shows what the runtime's disk work costs and saves, never raw
-  disk speeds. Reads made while decoding, with no prompt prefilling and no
-  prompt-cache block loaded, are weights (an engine streaming MoE experts):
-  those samples are blue, and a blue `weights` bar gives the share of
-  decoding that read from disk with the median decode speed then and from
-  memory. Its title is the KV cache hit rate, the share of the session's
-  prompt tokens served from cache, with the prefill time that saved at the
-  median measured prefill speed. Where the cache tier counts its own hits, one
-  bar splits them: green from memory, cyan loaded back from the SSD (never
-  thinner than a cell when it served any), dim computed; a second bar is the
-  last prompt's hit rate. The runtime's disk traffic is charted beneath (a
-  sparkline when short, never a sentence). An external KV cache is meant to
-  fill, so the SSD row gives its size and what it did this session (blocks
-  loaded back, saved, evicted), not a fill bar, and the bottom edge says what
-  the SSD tier did last: loading, saving or evicting prefixes, or idle.
-  Without OS disk readings (remote or non-macOS runtimes) it plots each
-  interval's reuse. Generation,
-  prefill and GPU take one column each in a seven- to ten-row row (four on
-  short terminals, where readings stay in the titles). Journal grows from five
-  to ten rows on tall terminals; everything else goes to the host row.
-  OS footprint remains in Processes and the static report, without a chart.
-  Show measured latency beside Journal when space permits.
-- When the runtime reports each request, Queue lists them, one row each in
-  fixed columns: a state mark (`◐` prefill, `●` generating, `○` queued), the
-  uppercase state, the id's last six characters (Journal holds the full id),
-  then the phase's own indicator: a progress bar and percentage while
-  prefilling, tokens out and tok/s while generating (`—` without a rate), and
-  prompt size while queued. Readings share the right edge. Work under way
-  leads, so a short panel never hides the prefill holding the others up.
-  Runtime counts sit in the top border (`●2 ○0` when narrow); `+N more` in
-  the bottom border names rows that did not fit. Enlarged, the list sits
-  above the history. The id goes first when width is short.
+  Place memory and prompt cache side by side in a row of up to five terminal lines. Lead with available capacity and reuse. Enter opens the composition, tiers and history. Swap, file I/O and compression have one interpretation each below those summaries. Keep Journal and measured latency visible where height permits.
+- On Overview, an empty queue keeps its counts on one line and shows recent observed durations for queueing, prefill and generation. The queue time series takes its place when a request is waiting or Queue has focus. Both layouts use the same panel dimensions. In the expanded chart, a live list can sit above the queue history. It shows progress for prefill, output and rate for generation, and prompt size for queued requests. A dash represents a missing measurement.
 - Progress percentages round down: unfinished work never reads 100%, and
   less than a second left reads `<1s`, never `0s`.
 - At very short chart heights, use percentage capacity bars and exact readings

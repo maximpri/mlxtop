@@ -10,7 +10,7 @@
 use crate::domain::{Sample, Tone};
 use crate::formatting::bytes;
 use crate::memory_composition::{draw_composition, gpu_limit, kind_colors, segments};
-use crate::theme::{CYAN, EDGE, MUTED, PANEL, RED, YELLOW};
+use crate::theme::{CYAN, EDGE, MUTED, PANEL, RED};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -98,12 +98,12 @@ fn dim(color: Color) -> Color {
 }
 
 /// The warning colour of GPU memory near its limit, as the header's meter.
-fn gpu_tone(used: u64, limit: u64) -> Option<Color> {
+pub(crate) fn gpu_tone(used: u64, limit: u64) -> Option<Tone> {
     let percent = used as f64 * 100.0 / limit as f64;
     if percent >= 97.0 {
-        Some(RED)
+        Some(Tone::Red)
     } else if percent >= 90.0 {
-        Some(YELLOW)
+        Some(Tone::Yellow)
     } else {
         None
     }
@@ -302,7 +302,9 @@ pub(crate) fn draw_for(
     let gpu = sample.gpu_in_use.filter(|gpu| shared && *gpu <= wired);
     // Against the limit: Metal's own count, else wired RAM, which bounds it.
     let limited = sample.gpu_in_use.unwrap_or(sample.wired);
-    let warning = limit.and_then(|limit| gpu_tone(limited, limit));
+    let warning = limit
+        .and_then(|limit| gpu_tone(limited, limit))
+        .map(Tone::color);
     let model = gpu.and_then(|gpu| model_share(sample, gpu));
     // Each meter gets a second row once there is room for it.
     let detailed = area.height >= 2 * (1 + u16::from(dedicated.is_some()));
@@ -312,7 +314,7 @@ pub(crate) fn draw_for(
     let tone = sample.pressure_tone.color();
 
     if let Some((vram, total)) = dedicated {
-        let near_full = gpu_tone(vram, total);
+        let near_full = gpu_tone(vram, total).map(Tone::color);
         let bar = meter(
             frame,
             row(y),

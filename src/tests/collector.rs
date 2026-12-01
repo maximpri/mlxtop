@@ -2085,22 +2085,37 @@ fn a_zero_gpu_reading_while_generating_on_unified_memory_is_not_taken() {
     assert_eq!(idle.gpu_util, Some(0));
 }
 
-/// A GPU at 99% while the model writes is the machine doing its job: the
-/// screenshot drew it as a red line. Load is a warning when something else
-/// keeps the GPU busy.
+/// The load bands describe utilization in every runtime phase.
 #[test]
-fn a_gpu_busy_with_the_model_is_activity_not_a_warning() {
+fn gpu_history_preserves_configured_load_bands_in_every_phase() {
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
-    let sample = |status: &str| Sample {
-        llm_provider: "oMLX".into(),
-        llm_status: status.into(),
-        gpu_util: Some(99),
-        ..Sample::default()
-    };
-    collector.conclude(sample("generating"), Instant::now());
-    assert_eq!(collector.view.gpu_history.back().unwrap().tone, Tone::Cyan);
-    collector.conclude(sample("idle"), Instant::now());
-    assert_eq!(collector.view.gpu_history.back().unwrap().tone, Tone::Red);
+    collector.thresholds.gpu_warn_load = 65;
+    collector.thresholds.gpu_critical_load = 85;
+    for status in ["prefilling", "generating", "untracked", "idle"] {
+        for (load, tone) in [
+            (None, Tone::Muted),
+            (Some(64), Tone::Green),
+            (Some(65), Tone::Yellow),
+            (Some(85), Tone::Red),
+            (Some(99), Tone::Red),
+        ] {
+            collector.conclude(
+                Sample {
+                    llm_provider: "oMLX".into(),
+                    llm_status: status.into(),
+                    gpu_util: load,
+                    ..Sample::default()
+                },
+                Instant::now(),
+            );
+            let point = collector.view.gpu_history.back().unwrap();
+            assert_eq!(
+                (point.value, point.tone),
+                (load.map(u64::from), tone),
+                "{status}"
+            );
+        }
+    }
 }
 
 /// mlxtop started after a request's prefill: no poll saw its cached prefix.
@@ -2140,4 +2155,52 @@ fn a_request_joined_after_its_prefill_takes_its_cached_count_from_the_totals() {
     assert_eq!(entry(&collector), None);
     collector.conclude(poll(Vec::new(), (57_533, 51_800)), Instant::now());
     assert_eq!(entry(&collector), Some(51_300));
+}
+
+#[test]
+fn sustained_gpu_load_reaches_both_views_as_a_graded_area() {
+    use crate::chart_navigation::Chart;
+    use crate::theme::{Theme, AREA_FILL, RED};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    for _ in 0..12 {
+        collector.conclude(
+            Sample {
+                llm_status: "prefilling".into(),
+                gpu_util: Some(99),
+                ..Sample::default()
+            },
+            Instant::now(),
+        );
+    }
+    let mut app = crate::tests::test_app(0);
+    app.collector = collector.view.clone();
+    app.charts.focused = Chart::Gpu;
+    for expanded in [false, true] {
+        app.charts.expanded = expanded;
+        for theme in [
+            Theme::Dark,
+            Theme::Light,
+            Theme::Contrast,
+            Theme::Colorblind,
+            Theme::Terminal,
+        ] {
+            app.theme = theme;
+            let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let regions = app.charts.regions.borrow();
+            let (_, area) = regions
+                .iter()
+                .find(|(chart, _)| *chart == Chart::Gpu)
+                .unwrap();
+            let x = area.right() - 2;
+            let buffer = terminal.backend().buffer();
+            let y = (area.top() + 1..area.bottom() - 1)
+                .find(|y| buffer[(x, *y)].symbol() == "━")
+                .expect("sustained 99% trace");
+            assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
+            assert_eq!(buffer[(x, y + 1)].bg, theme.color(AREA_FILL, true));
+        }
+    }
 }

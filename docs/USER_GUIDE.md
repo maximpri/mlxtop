@@ -49,17 +49,13 @@ a healthy model decodes near the best this machine has reached with it, to say
 that only the model's side can make it faster (see
 [Decode efficiency](#decode-efficiency)).
 
-The **host row** takes the remaining height: **memory**, **KV cache / model
-I/O**, and **swap** above **file I/O**, on macOS (memory spans two columns on Linux and
-Windows). **Prompt load** spans two columns of the next row, with
-**compression** above **queue** in the third. **Generation**, **prefill** and **GPU** share a compact
-row, and the bottom **recent Journal** shows timestamped changes, newest
-first. Select a chart and press Enter for its full view. Each panel keeps its
-place when requests arrive or the model becomes idle; an empty prompt load is
-one line, and the host charts get its rows.
+The top line shows the current request phase or a measured problem. While a prompt is being read, the line keeps the first-token wait visible when speed readings arrive. `≥7s observed` means mlxtop has seen seven seconds of the wait. A confirmed stall recovery stays below the current verdict for 30 seconds and is recorded once in the Journal.
 
-**Memory** says what holds memory and how close it is to a limit, with the
-OS **PRESSURE** label in the reading slot. It is laid out as the hardware is.
+**Prompt load** shows request progress and cache reuse for the selected request. **Queue** gives the active and waiting counts and shows recent queue, prompt and answer times when nobody is waiting. These phase times come from polls. A dash marks an unobserved phase, and **First token** shows the runtime's own duration when available. A waiting request or focus on the Queue panel reveals the time series. Press **Enter** to expand it. Generation, prefill and GPU history sit directly below. The GPU chart grades utilization throughout prefill and generation. A saturated GPU can be working at its usual speed.
+
+**Memory** shows OS pressure, room to grow and RAM used. A tighter shared GPU limit takes precedence over available RAM. **Prompt cache** shows how much prompt work was reused and how many tokens the runtime has reused since monitoring began. Disk activity is informational. A slowdown mark identifies an observed association.
+
+Select memory or prompt cache and press **Enter** for the breakdown and history. The expanded memory view shows how memory is allocated.
 
 Where the GPU has no memory of its own (Apple Silicon, NVIDIA's integrated
 GPUs such as DGX Spark and Jetson, which report no device memory, and AMD
@@ -106,19 +102,8 @@ macOS uses native pressure rather than percentage thresholds. macOS
 `memory_pressure -Q` includes pageable application pages in its reported
 percentage and is not used as RAM usage.
 
-**Compression** (macOS) shows the compressor's stored and compressed bytes and
-ratio, compress plus decompress traffic as bars, and the compressor's share of
-RAM, with its axis never below the warning rate, drawn as a dotted orange
-line, so a trickle stays a short bar.
+The host activity row shows **swap**, **file I/O** and, on macOS, **compression**. Each gives its current rate and a short interpretation. Select one and press **Enter** for the traffic history. Expanded compression also shows stored and compressed bytes and their ratio.
 
-Disk paging has two panels above compression, so file traffic is never read
-as swapping: **swap**, with a swap capacity bar (`swap off` when none is
-allocated), and **file I/O**, the file pages the OS reads in and writes out.
-Each draws a chart only while what it measures can slow the model: swap
-while anything is swapped in the window, file I/O while memory is tight.
-Otherwise each says its state on one row, such as `no swapping · 0 B swap
-used`, and compression takes the rows; the queue has the slot beside prompt
-load to itself.
 Each, like the KV cache panel's disk traffic, draws two lanes: `read` above
 `write`, each a bar chart on its own baseline with its name and scale at its
 left. A lane with nothing in the window keeps one line, `write · none`, and
@@ -270,7 +255,7 @@ on their own; they are what you asked the runtime to do.
 During a slowdown the same colour ties the panels together:
 
 - the usual-speed line turns yellow and the reason is named under the bars;
-- the border of the panel that shows the reason is tagged `▲ slowed GEN ↓50%`;
+- the border of the panel that shows the reason is tagged `▲ with GEN drop ↓50%`;
 - the queue's active count and history are marked when the reason is how many
   requests waited.
 
@@ -2023,17 +2008,7 @@ counts remain visible in the panel. Both series share an automatic request-count
 maximum. Idle zeros are valid; stale, missing and client-reported values
 produce gaps. Queue length is a demand signal, not a latency measurement.
 
-When the runtime reports each running request's own decode speed (oMLX,
-mlx-serve, and oMLX through Splash), the Overview queue lists the running
-requests in its own rows instead, one per line: the end of the request's id,
-the tokens it has generated and its speed, such as `8f31a2 1.7k · 41.0 tok/s`.
-Compare a row with what that request's client measures; the generation panel
-reports the whole server. A request without a speed yet, or one the runtime
-can't measure on its own (Splash with two requests running), shows `—` and
-keeps its row. When the rows run out, the count reads `active 3 · +1 more`;
-the waiting count moves to the border when it has no row. The panel keeps
-its size, the history returns when nothing is running, and an enlarged queue
-always shows the history.
+On Overview, the queue panel shows recent observed phase times beside the counts when nobody is waiting. Focus the panel or let a waiting request arrive to see the queue history. The expanded panel can place a live request list above the history when the runtime reports request speeds and the terminal has room. Each running request shows its phase and progress or output rate. A dash indicates a missing rate.
 
 **First token** appears only after an explicit client timing is supplied in the
 existing usage JSONL envelope:

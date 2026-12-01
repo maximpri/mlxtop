@@ -247,6 +247,18 @@ pub(crate) fn process_count_label(sample: &Sample) -> String {
     }
 }
 
+pub(crate) fn token_count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut output = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            output.push(',');
+        }
+        output.push(c);
+    }
+    output
+}
+
 pub(crate) fn compact_tokens(value: u64) -> String {
     if value >= 1_000_000 {
         format!("{:.1}M", value as f64 / 1_000_000.0)
