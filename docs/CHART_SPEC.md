@@ -141,9 +141,16 @@ are green. Yellow marks impact on any time chart and is used for nothing
 else: on the generation chart, the samples of a slowdown or stall; on another
 chart, the samples whose reading was unusual beside it. A reading that is
 unusual while the model keeps its speed keeps its ordinary colour. The generation chart's
-reference line is the usual speed, drawn only during a slowdown as one solid
-yellow line (`━`) with its value on the axis; otherwise the chart keeps the
-grey midline every chart has. Prompt CACHED shares below 4,096 tokens stay
+reference line is the usual speed, with its value on the axis: a grey dashed
+line (`┄`) while the speed is healthy, one solid yellow line (`━`) during a
+slowdown. Until a usual speed is known the chart keeps the grey midline every
+chart has. While more than one request generated at once in the window, the
+chart draws a lane per request instead, all on one scale and each named by
+its latest request id's last six characters; a request that starts after
+another ended takes its lane. Lanes draw no reference line: the usual speed
+is for all requests together. If the lanes would not each get a row, the
+summed chart is drawn. The GPU's load word on the bottom edge (`busy`,
+`saturated`) takes the load's grade, as its line and reading do. Prompt CACHED shares below 4,096 tokens stay
 neutral cyan.
 
 Chart colors agree with the assessment where both grade the same signal:

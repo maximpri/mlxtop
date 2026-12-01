@@ -1552,8 +1552,74 @@ fn outside_a_slowdown_a_sample_still_says_what_is_unusual_in_it() {
     assert!(!idle.slow && idle.unusual.is_empty());
 }
 
+/// Two answers at once: a lane each on one scale, named by the id's tail.
+/// A request that starts after another ended takes its lane. The usual
+/// speed is for both together, so it is said in words, with no line.
 #[test]
-fn a_healthy_generation_chart_names_its_usual_speed_without_drawing_it() {
+fn requests_sharing_the_model_get_a_lane_each() {
+    let mut app = test_app(0);
+    let mut sample = paging(30, 50.0, 0);
+    sample.correlation = CorrelationInsight {
+        direction: ThroughputDirection::Flat,
+        usual_speed: Some((50.0, 40.0)),
+        ..CorrelationInsight::default()
+    };
+    app.collector.current = sample;
+    let generation: VecDeque<ChartPoint> = (0..16)
+        .map(|_| ChartPoint::new(Some(500), Tone::Green))
+        .collect();
+    let (a, b, c) = ("chatcmpl-aaaaaa", "chatcmpl-bbbbbb", "chatcmpl-cccccc");
+    let speeds = |pairs: &[(&str, u64)]| -> Vec<(String, u64)> {
+        pairs
+            .iter()
+            .map(|(id, speed)| ((*id).to_owned(), *speed))
+            .collect()
+    };
+    app.collector.generation_requests = (0..16)
+        .map(|second| match second {
+            0..6 => speeds(&[(a, 500)]),
+            6..12 => speeds(&[(a, 300), (b, 200)]),
+            _ => speeds(&[(b, 250), (c, 250)]),
+        })
+        .collect();
+    let buffer = chart_buffer(
+        &app,
+        60,
+        10,
+        "generation",
+        &generation,
+        ChartMetric::Generation,
+    );
+    let rows = buffer_rows(&buffer);
+    let text = rows.join("\n");
+    // Two lanes, each named by its latest request: c took a's.
+    let named = |id: &str| rows.iter().position(|row| row.contains(id));
+    let (first, second) = (named("cccccc"), named("bbbbbb"));
+    assert!(first.is_some() && second.is_some(), "{text}");
+    assert!(first < second, "{text}");
+    assert!(!text.contains("aaaaaa"), "{text}");
+    // One scale for both: its top on each lane's first row.
+    assert_eq!(text.matches("   60 ").count(), 2, "{text}");
+    assert!(!text.contains('┄') && !text.contains('━'), "{text}");
+    assert!(rows[9].contains("tok/s · usual 50.0"), "{text}");
+
+    // One request at a time in the window: the summed chart and its line.
+    app.collector.generation_requests = (0..16).map(|_| speeds(&[(a, 500)])).collect();
+    let buffer = chart_buffer(
+        &app,
+        60,
+        10,
+        "generation",
+        &generation,
+        ChartMetric::Generation,
+    );
+    let text = buffer_rows(&buffer).join("\n");
+    assert!(!text.contains("aaaaaa"), "{text}");
+    assert!(text.contains("tok/s · ┄ usual 50.0"), "{text}");
+}
+
+#[test]
+fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
     let mut app = test_app(0);
     let mut sample = paging(30, 50.0, 0);
     sample.correlation = CorrelationInsight {
@@ -1575,22 +1641,23 @@ fn a_healthy_generation_chart_names_its_usual_speed_without_drawing_it() {
     );
     let rows = buffer_rows(&buffer);
     let text = rows.join("\n");
-    // Nothing is slow, so no usual-speed line: the chart keeps the plain
-    // midline every chart has, with round numbers on the axis.
+    // Nothing is slow: the usual speed is a dashed grey line, labelled on
+    // the axis, so a fall shows before it is called a slowdown. The solid
+    // anomaly line is for a slowdown alone.
     assert!(!text.contains('━'), "{text}");
-    let midline = rows
+    let usual = rows
         .iter()
         .position(|row| row.contains('┄'))
-        .expect("the midline");
-    let label = rows[midline].trim_start_matches('│').trim_start();
-    assert!(!label.starts_with("50 "), "{text}");
+        .expect("the usual-speed line");
+    let label = rows[usual].trim_start_matches('│').trim_start();
+    assert!(label.starts_with("50 "), "{text}");
     assert!((1..59)
-        .filter(|x| buffer[(*x, midline as u16)].symbol() == "┄")
-        .all(|x| buffer[(x, midline as u16)].fg == Tone::Muted.color()));
-    // The border says what the usual speed is, in words. No reason is
-    // given: nothing slowed.
-    assert!(rows[9].contains("tok/s · usual 50.0"), "{text}");
-    assert!(!rows[9].contains('┄'), "{text}");
+        .filter(|x| buffer[(*x, usual as u16)].symbol() == "┄")
+        .all(|x| buffer[(x, usual as u16)].fg == Tone::Muted.color()));
+    // The line sits inside the axis, not on its top row.
+    assert!(usual > 0, "{text}");
+    // The border names the line. No reason is given: nothing slowed.
+    assert!(rows[9].contains("tok/s · ┄ usual 50.0"), "{text}");
     assert!(!text.contains('▼'), "{text}");
     // The slow sample alone is in the anomaly colour.
     assert_eq!(buffer[(55, 8)].fg, UNUSUAL);

@@ -1017,27 +1017,35 @@ impl App {
             ChartMetric::Compression => Some(self.thresholds.compression_warn_rate),
             _ => None,
         };
-        // The generation chart draws its usual speed only while generation
-        // is slow: one line in the anomaly colour, and the gap under it is
-        // the drop. A healthy chart keeps the plain midline of every chart.
+        // A speed chart draws its usual speed: dashed and grey while the
+        // speed is healthy, so a fall shows before it is called a slowdown;
+        // solid in the anomaly colour while slow, and the gap under it is
+        // the drop. Until a usual speed is known, the plain midline.
         let insight = &sample.correlation;
         let slowed = insight.concerns(metric) && insight.is_material_drop();
         let normal = insight
             .episode
             .filter(|episode| slowed && episode.reference > 0.0)
             .map(|episode| (episode.reference * 10.0).round() as u64);
-        let (warning, guide_tone) = match normal {
-            Some(normal) => (Some(normal), Tone::Unusual),
-            None => (warning, Tone::Yellow),
+        let usual = insight
+            .usual_speed
+            .filter(|_| rate_chart && insight.concerns(metric))
+            .map(|(usual, _)| (usual * 10.0).round() as u64)
+            .filter(|usual| *usual > 0);
+        let (warning, guide_tone) = match (normal, usual) {
+            (Some(normal), _) => (Some(normal), Tone::Unusual),
+            (None, Some(usual)) => (Some(usual), Tone::Muted),
+            (None, None) => (warning, Tone::Yellow),
         };
+        let speed_guide = normal.or(usual).is_some();
         let scale = chart_scale(history, metric, visible_count);
         let scale = match warning {
             Some(rate) => (
                 0,
-                scale.1.max(if metric.is_byte_rate() && normal.is_none() {
+                scale.1.max(if metric.is_byte_rate() && !speed_guide {
                     crate::chart_scale::ceiling_bytes(rate, 1)
                 } else {
-                    crate::chart_scale::ceiling(rate, if normal.is_some() { 10 } else { 1 })
+                    crate::chart_scale::ceiling(rate, if speed_guide { 10 } else { 1 })
                 }),
             ),
             None => scale,
@@ -1194,10 +1202,12 @@ impl App {
                 None if summary.is_empty() => Line::default(),
                 None => Line::from(Span::styled(
                     format!(" {summary} "),
-                    Style::default().fg(if metric == ChartMetric::Memory {
-                        MUTED
-                    } else {
-                        chart_tone.color()
+                    // The GPU's edge leads with its load word ("saturated"):
+                    // it takes the load's grade, as the line and reading do.
+                    Style::default().fg(match metric {
+                        ChartMetric::Memory => MUTED,
+                        ChartMetric::Gpu => current_tone.color(),
+                        _ => chart_tone.color(),
                     }),
                 )),
             });
@@ -1385,6 +1395,18 @@ impl App {
                 self.thresholds.swap_warn_rate
             };
             crate::lane_chart::draw(frame, inner, history, visible_count, label_width, floor);
+            return;
+        }
+        // Several answers at once: a lane each, while they fit.
+        if metric == ChartMetric::Generation
+            && crate::lane_chart::requests(
+                frame,
+                inner,
+                history,
+                &self.collector.generation_requests,
+                visible_count,
+            )
+        {
             return;
         }
         let plot_height = inner.height as usize;

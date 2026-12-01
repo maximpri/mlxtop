@@ -233,8 +233,15 @@ The generation chart's bottom edge says what speed it judges against, for
 the work being done, for example `usual 30.0 for 2 requests · 131.2k
 context`. Judged per pass, that speed follows the text: beside `draft 97%`
 it may read `usual 123.0`, and beside `draft 64%` `usual 87.5` for the same
-work. During a slowdown a solid yellow line marks that usual speed on the
-chart, so the gap under it is the drop; while all is well there is no line.
+work. A grey dashed line marks that usual speed on the chart; during a
+slowdown it turns solid yellow, so the gap under it is the drop.
+
+When more than one request writes its answer at once, the generation chart
+gives each its own lane, named by the last six characters of its id, all on
+one scale: the request getting less of the model is the shorter lane. A
+request that starts after another has ended takes its lane. The usual speed
+is then for all of them together, so the edge says it in words, with no
+line.
 
 Yellow means impact and nothing else. It appears only while the model is
 slowed or stalled:

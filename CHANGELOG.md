@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Overview
+
+- **Generation draws its usual speed while all is well**, as a grey dashed
+  line with its value on the axis, so a fall shows before it is called a
+  slowdown. During a slowdown it is the solid yellow line as before.
+- **Answers sharing the model get a lane each.** While more than one
+  request generated at once in the window, the generation chart draws each
+  request's own speed in a lane, on one scale, named by its id's tail.
+  The summed speed hid which answer got less of the model.
+- **A saturated GPU's load word is red**, as its line and reading are; it
+  was drawn in the panel's blue.
+
+### Keys
+
+- **`q` quits from the help screen**, as the help itself says; it was
+  swallowed until help closed. **`Q` (Shift or Caps Lock) quits** as `q`
+  does, except in the process filter and Settings fields, where it is typed.
+
 ## 3.6.0-rc.5 — 2026-11-30
 
 ### Overview

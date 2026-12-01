@@ -2124,6 +2124,43 @@ fn bars_keep_a_gap_between_samples_when_there_is_room_and_show_raw_heights() {
 }
 
 #[test]
+fn a_saturated_gpu_is_red_in_its_line_reading_and_word_while_the_model_generates() {
+    let mut app = test_app(0);
+    app.collector.current.llm_status = "generating".into();
+    app.collector.current.gpu_util = Some(99);
+    app.collector.gpu_history = VecDeque::from(vec![ChartPoint::new(Some(99), Tone::Red); 40]);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|frame| {
+            app.render_indicator_chart(
+                frame,
+                frame.area(),
+                "GPU",
+                &app.collector.gpu_history,
+                ChartMetric::Gpu,
+            )
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let colour_of = |text: &str| {
+        let rows = buffer_rows(buffer);
+        let (y, row) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.contains(text))
+            .unwrap_or_else(|| panic!("{text} on screen:\n{}", rows.join("\n")));
+        let x = row[..row.find(text).unwrap()].chars().count();
+        buffer[(x as u16, y as u16)].fg
+    };
+    assert_eq!(colour_of("99%"), crate::theme::RED);
+    assert_eq!(colour_of("saturated"), crate::theme::RED);
+    let edge = (1..11)
+        .find(|y| buffer[(57, *y)].symbol() == "━")
+        .expect("GPU edge");
+    assert_eq!(buffer[(57, edge)].fg, crate::theme::RED);
+}
+
+#[test]
 fn gpu_area_keeps_the_graded_edge_and_fill_through_sustained_load() {
     for (load, tone) in [
         (74, Tone::Green),

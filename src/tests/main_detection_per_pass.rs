@@ -360,7 +360,7 @@ fn a_usual_speed_judged_per_pass_passes_the_qa_judge_at_every_size() {
         (
             "usual-per-pass",
             false,
-            vec!["tok/s · draft 64% · usual 87.5"],
+            vec!["tok/s · draft 64% · ┄ usual 87.5"],
         ),
         (
             "usual-per-pass-diagnostics",
@@ -392,7 +392,7 @@ fn a_usual_speed_judged_per_pass_passes_the_qa_judge_at_every_size() {
     // The widest screen has room for the work the usual speed is for.
     let wide = render_app(&app(false), 200, 60);
     assert!(
-        wide.contains("tok/s · draft 64% · usual 87.5 for 1 request · 1.5k context"),
+        wide.contains("tok/s · draft 64% · ┄ usual 87.5 for 1 request · 1.5k context"),
         "{wide}"
     );
     assert!(failures.is_empty(), "QA judge:\n{}", failures.join("\n"));

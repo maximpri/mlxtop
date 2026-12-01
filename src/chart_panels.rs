@@ -203,11 +203,23 @@ impl App {
                     unit.push_str(&format!(" · draft {:.0}%", share * 100.0));
                 }
                 // The speed slowdowns are judged against, and the work it is
-                // for. While slow, the solid line on the chart is that speed.
+                // for: the dashed line on the chart, solid while slow.
                 // It gives way before the unit does.
                 let slow = insight
                     .episode
                     .filter(|_| insight.concerns(metric) && insight.is_material_drop());
+                // Request lanes draw no usual-speed line: the speed is for
+                // all requests together, so it is said in words alone.
+                let (dashed, solid) = if crate::lane_chart::shows_requests(
+                    history,
+                    &self.collector.generation_requests,
+                    visible,
+                    usize::from(area.height.saturating_sub(2)),
+                ) {
+                    ("", "")
+                } else {
+                    ("┄ ", "━ ")
+                };
                 let usual = insight
                     .usual_speed
                     .filter(|_| insight.concerns(metric))
@@ -216,18 +228,19 @@ impl App {
                         if let Some(episode) = slow {
                             let reference = episode.reference;
                             texts.push(format!(
-                                "{unit} · ━ usual {reference:.1} · slow {:.0}s, low {:.1}",
+                                "{unit} · {solid}usual {reference:.1} · slow {:.0}s, low {:.1}",
                                 episode.seconds, episode.low
                             ));
-                            texts.push(format!("{unit} · ━ usual {reference:.1}"));
+                            texts.push(format!("{unit} · {solid}usual {reference:.1}"));
                         } else {
+                            // The dashed line on the chart is this speed.
                             if !insight.usual_for.is_empty() {
                                 texts.push(format!(
-                                    "{unit} · usual {usual:.1} for {}",
+                                    "{unit} · {dashed}usual {usual:.1} for {}",
                                     insight.usual_for
                                 ));
                             }
-                            texts.push(format!("{unit} · usual {usual:.1}"));
+                            texts.push(format!("{unit} · {dashed}usual {usual:.1}"));
                         }
                         texts.into_iter().find(|text| {
                             Line::from(text.as_str()).width() + 4 <= usize::from(area.width)

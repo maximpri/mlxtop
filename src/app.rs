@@ -432,6 +432,18 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return;
         }
+        // Caps Lock or Shift: Q quits as q does, except where a key is
+        // typed as text (the process filter, a Settings value).
+        let typing = self.top_filtering || self.settings.editing.is_some();
+        let key = if key.code == KeyCode::Char('Q') && !typing {
+            KeyEvent {
+                code: KeyCode::Char('q'),
+                modifiers: key.modifiers - KeyModifiers::SHIFT,
+                ..key
+            }
+        } else {
+            key
+        };
         // Below the dashboard's size only quitting acts: a key whose effect
         // cannot be seen (r clears the session's history) must not act.
         if self.compact.get() && !self.quit_prompt && !self.reset_prompt {
@@ -500,7 +512,10 @@ impl App {
             return;
         }
         if self.help {
-            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            // Help lists `q / Ctrl-C quit`: both quit from it.
+            if key.code == KeyCode::Char('q')
+                || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+            {
                 self.quit = true;
                 return;
             }

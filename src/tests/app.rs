@@ -708,8 +708,10 @@ fn help_overlay_swallows_keys_until_dismissed() {
     let mut app = test_app(0);
     press(&mut app, &[KeyCode::Char('?')]);
     assert!(app.help);
-    press(&mut app, &[KeyCode::Char('2'), KeyCode::Char('q')]);
-    assert!(app.help && !app.quit && app.tab == 0);
+    // Other keys wait until help closes; q quits, as help says it does
+    // (`q_quits_while_help_is_open`).
+    press(&mut app, &[KeyCode::Char('2'), KeyCode::Char('r')]);
+    assert!(app.help && !app.quit && app.tab == 0 && !app.reset_prompt);
     press(&mut app, &[KeyCode::Esc]);
     assert!(!app.help);
     press(&mut app, &[KeyCode::Char('h')]);
@@ -732,6 +734,50 @@ fn ctrl_c_quits_while_help_is_open() {
     assert!(app.help);
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert!(app.quit);
+}
+
+/// Help lists `q / Ctrl-C quit`: q quits from it as from any view.
+#[test]
+fn q_quits_while_help_is_open() {
+    let mut app = test_app(0);
+    press(&mut app, &[KeyCode::Char('?')]);
+    assert!(app.help);
+    press(&mut app, &[KeyCode::Char('q')]);
+    assert!(app.quit);
+}
+
+/// Caps Lock or Shift: Q quits as q does, on every view and overlay, but
+/// is a letter where text is typed.
+#[test]
+fn capital_q_quits_except_where_text_is_typed() {
+    let shifted = KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT);
+    for opened in [
+        vec![],
+        vec![KeyCode::Char('?')],
+        vec![KeyCode::Char('d')],
+        vec![KeyCode::Char('u')],
+        vec![KeyCode::Char('2')],
+        vec![KeyCode::Char('3')],
+        vec![KeyCode::Char('4')],
+        vec![KeyCode::Enter],
+    ] {
+        let mut app = test_app(0);
+        press(&mut app, &opened);
+        app.handle_key(shifted);
+        assert!(app.quit, "after {opened:?}");
+    }
+    // Esc's prompt takes Q as its answer too.
+    let mut app = test_app(0);
+    press(&mut app, &[KeyCode::Esc]);
+    app.handle_key(shifted);
+    assert!(app.quit);
+    // The process filter is typed: Q is a letter of it.
+    let mut app = test_app(1);
+    press(&mut app, &[KeyCode::Char('/')]);
+    assert!(app.top_filtering);
+    app.handle_key(shifted);
+    assert!(!app.quit);
+    assert_eq!(app.top_filter, "Q");
 }
 
 fn process(pid: u32, name: &str, rss: u64, cpu: f64) -> LlmProcess {

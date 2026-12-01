@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Disk traffic as two labelled lanes, `read` above `write`: swap, file
 //! paging and the engine's own disk work, where which way the bytes go
-//! matters as much as how many there are.
+//! matters as much as how many there are. Generation as a lane per
+//! request while several share the model.
 //!
 //! Each lane is a plain bar chart on its own baseline, named at its left
 //! with its own scale, so neither has to be read upside down or against
@@ -84,7 +85,7 @@ pub(crate) fn draw(
         ("write", write_peak, read_rows, height - read_rows),
     ];
     // (glyph, tone, filled background) per cell, and each row's label.
-    let mut cells = vec![vec![(' ', Tone::Muted, false); width]; height];
+    let mut cells: Vec<Vec<Cell>> = vec![vec![(' ', Tone::Muted, false); width]; height];
     let mut labels = vec![(String::new(), MUTED); height];
     for (lane, (name, peak, first, rows)) in lanes.into_iter().enumerate() {
         let bottom = first + rows - 1;
@@ -108,23 +109,55 @@ pub(crate) fn draw(
                 continue;
             };
             let value = if lane == 0 { pair.0 } else { pair.1 };
-            let filled = eighths(value, top, rows);
-            // A measured zero marks the lane's baseline, so it is told
-            // from a sample that is missing.
-            if filled == 0 {
-                cells[bottom][column] = ('▁', point.tone, false);
-                continue;
-            }
-            for row in 0..rows {
-                let part = filled.saturating_sub(row * 8).min(8);
-                if part == 0 {
-                    break;
-                }
-                let glyph = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][part];
-                cells[bottom - row][column] = (glyph, point.tone, part == 8);
-            }
+            bar(
+                &mut cells,
+                column,
+                bottom,
+                rows,
+                eighths(value, top, rows),
+                point.tone,
+            );
         }
     }
+    paint(frame, area, &cells, labels, label_width);
+}
+
+/// One bar in a lane whose lowest row is `bottom`, `filled` eighths tall.
+/// A measured zero marks the lane's baseline, so it is told from a sample
+/// that is missing.
+fn bar(
+    cells: &mut [Vec<Cell>],
+    column: usize,
+    bottom: usize,
+    rows: usize,
+    filled: usize,
+    tone: Tone,
+) {
+    if filled == 0 {
+        cells[bottom][column] = ('▁', tone, false);
+        return;
+    }
+    for row in 0..rows {
+        let part = filled.saturating_sub(row * 8).min(8);
+        if part == 0 {
+            break;
+        }
+        let glyph = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][part];
+        cells[bottom - row][column] = (glyph, tone, part == 8);
+    }
+}
+
+/// (glyph, tone, filled background) of one plot cell.
+type Cell = (char, Tone, bool);
+
+/// The lanes' cells, each row after its label.
+fn paint(
+    frame: &mut Frame,
+    area: Rect,
+    cells: &[Vec<Cell>],
+    labels: Vec<(String, ratatui::style::Color)>,
+    label_width: usize,
+) {
     let lines: Vec<Line> = cells
         .iter()
         .zip(labels)
@@ -147,4 +180,163 @@ pub(crate) fn draw(
         })
         .collect();
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
+}
+
+/// The window's samples and its lanes, each the requests that took it in
+/// turn; None while no two requests generated at once.
+struct Lanes<'a> {
+    samples: Vec<(Tone, &'a Vec<(String, u64)>)>,
+    lanes: Vec<Vec<&'a str>>,
+}
+
+fn plan<'a>(
+    history: &VecDeque<ChartPoint>,
+    speeds: &'a VecDeque<Vec<(String, u64)>>,
+    visible: usize,
+) -> Option<Lanes<'a>> {
+    // Both histories end at the newest sample.
+    let shared = history.len().min(speeds.len()).min(visible);
+    let samples: Vec<(Tone, &Vec<(String, u64)>)> = (0..shared)
+        .map(|back| {
+            (
+                history[history.len() - shared + back].tone,
+                &speeds[speeds.len() - shared + back],
+            )
+        })
+        .collect();
+    if !samples.iter().any(|(_, speeds)| speeds.len() > 1) {
+        return None;
+    }
+    // Each request's first and last sample, in order of arrival.
+    let mut spans: Vec<(&str, usize, usize)> = Vec::new();
+    for (index, (_, speeds)) in samples.iter().enumerate() {
+        for (id, _) in speeds.iter() {
+            match spans.iter_mut().find(|(known, _, _)| *known == id) {
+                Some(span) => span.2 = index,
+                None => spans.push((id, index, index)),
+            }
+        }
+    }
+    // A lane is free once its request's last sample is behind.
+    let mut lanes: Vec<Vec<&str>> = Vec::new();
+    let mut ends: Vec<usize> = Vec::new();
+    for (id, first, last) in &spans {
+        match ends.iter().position(|end| end < first) {
+            Some(lane) => {
+                lanes[lane].push(id);
+                ends[lane] = *last;
+            }
+            None => {
+                lanes.push(vec![id]);
+                ends.push(*last);
+            }
+        }
+    }
+    Some(Lanes { samples, lanes })
+}
+
+/// Whether the generation chart draws request lanes in a plot `height`
+/// rows tall.
+pub(crate) fn shows_requests(
+    history: &VecDeque<ChartPoint>,
+    speeds: &VecDeque<Vec<(String, u64)>>,
+    visible: usize,
+    height: usize,
+) -> bool {
+    plan(history, speeds, visible).is_some_and(|plan| plan.lanes.len() <= height)
+}
+
+/// Generation as a lane per request while more than one shared the model
+/// in the window, every lane on one scale: the request getting less of the
+/// model is the shorter lane, where the summed speed hides it. A request
+/// that starts after another ended takes its lane, so there are as many
+/// lanes as requests ran at once; each is named by its latest request.
+///
+/// Draws nothing and returns false when one request (or none) generated at
+/// a time in the window, or the lanes would not each get a row: the summed
+/// chart is drawn then.
+pub(crate) fn requests(
+    frame: &mut Frame,
+    area: Rect,
+    history: &VecDeque<ChartPoint>,
+    speeds: &VecDeque<Vec<(String, u64)>>,
+    visible: usize,
+) -> bool {
+    let Some(Lanes { samples, lanes }) = plan(history, speeds, visible) else {
+        return false;
+    };
+    let height = usize::from(area.height);
+    let label_width = LANE_LABEL_WIDTH.min(usize::from(area.width));
+    let width = usize::from(area.width).saturating_sub(label_width);
+    if lanes.len() > height || width == 0 {
+        return false;
+    }
+    let peak = samples
+        .iter()
+        .flat_map(|(_, speeds)| speeds.iter().map(|(_, speed)| *speed))
+        .max()
+        .unwrap_or(0);
+    let top = crate::chart_scale::ceiling(peak, 10);
+    // Earlier lanes take the rows left over.
+    let rows: Vec<usize> = (0..lanes.len())
+        .map(|lane| height / lanes.len() + usize::from(lane < height % lanes.len()))
+        .collect();
+    let mut cells: Vec<Vec<Cell>> = vec![vec![(' ', Tone::Muted, false); width]; height];
+    let mut labels = vec![(String::new(), MUTED); height];
+    // The window is `visible` samples wide, its newest at the right, as on
+    // every chart; a history shorter than that leaves the left empty.
+    let columns = visible.max(1);
+    let padding = columns.saturating_sub(samples.len());
+    let gaps = width >= 2 * columns;
+    let mut first = 0;
+    for (lane, occupants) in lanes.iter().enumerate() {
+        let lane_rows = rows[lane];
+        let bottom = first + lane_rows - 1;
+        let latest = occupants.last().copied().unwrap_or_default();
+        labels[bottom] = (format!("{} ", short_id(latest)), MUTED);
+        if lane_rows > 1 {
+            labels[first] = (
+                format!("{} ", chart_axis_label(ChartMetric::Generation, top)),
+                DIM,
+            );
+        }
+        for column in 0..width {
+            let index = column * columns / width;
+            if gaps && (column + 1) * columns / width != index {
+                continue;
+            }
+            let Some((tone, speeds)) = index
+                .checked_sub(padding)
+                .and_then(|index| samples.get(index))
+            else {
+                continue;
+            };
+            let Some((_, speed)) = speeds
+                .iter()
+                .find(|(id, _)| occupants.contains(&id.as_str()))
+            else {
+                continue;
+            };
+            bar(
+                &mut cells,
+                column,
+                bottom,
+                lane_rows,
+                eighths(*speed, top, lane_rows),
+                *tone,
+            );
+        }
+        first += lane_rows;
+    }
+    paint(frame, area, &cells, labels, label_width);
+    true
+}
+
+/// A request lane's name: the id's tail, as the queue and Journal show it,
+/// and a space.
+const LANE_LABEL_WIDTH: usize = 7;
+
+fn short_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    chars[chars.len().saturating_sub(6)..].iter().collect()
 }

@@ -91,6 +91,10 @@ const PROCESS_READ_RETRIES: u32 = 3;
 pub(crate) struct CollectorView {
     pub(crate) current: Sample,
     pub(crate) generation_history: VecDeque<ChartPoint>,
+    /// Each generating request's speed (tok/s × 10) for every generation
+    /// sample, aligned one to one with `generation_history`: the lanes the
+    /// chart draws while more than one request shares the model.
+    pub(crate) generation_requests: VecDeque<Vec<(String, u64)>>,
     pub(crate) prefill_history: VecDeque<ChartPoint>,
     pub(crate) cache_history: VecDeque<ChartPoint>,
     pub(crate) disk_history: VecDeque<ChartPoint>,
@@ -124,6 +128,32 @@ pub(crate) struct StallRecovery {
     provider: String,
     model: String,
     summary: String,
+}
+
+/// The speed of each request writing its answer in `sample`, in tok/s × 10
+/// as the generation chart stores it. Empty unless the runtime is live and
+/// every generating request has a measured speed: a lane missing one would
+/// read as a request that stopped.
+fn generating_speeds(sample: &Sample) -> Vec<(String, u64)> {
+    if !sample.llm_fresh() {
+        return Vec::new();
+    }
+    let generating = sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed && !request.queued && request.prefilled.is_none())
+        .filter(|request| request.output.is_some());
+    let mut speeds = Vec::new();
+    for request in generating {
+        match request
+            .output_tps
+            .filter(|tps| tps.is_finite() && *tps >= 0.0)
+        {
+            Some(tps) => speeds.push((request.id.clone(), (tps * 10.0).round() as u64)),
+            None => return Vec::new(),
+        }
+    }
+    speeds
 }
 
 impl CollectorView {
@@ -800,6 +830,7 @@ impl Collector {
                 .is_some_and(|last| *last != identity)
             {
                 self.view.generation_history.clear();
+                self.view.generation_requests.clear();
                 self.view.prefill_history.clear();
             }
             self.rate_identity = Some(identity);
@@ -812,6 +843,12 @@ impl Collector {
             self.history_limit,
             self.thresholds,
         );
+        self.view
+            .generation_requests
+            .push_back(generating_speeds(&sample));
+        while self.view.generation_requests.len() > self.history_limit {
+            self.view.generation_requests.pop_front();
+        }
         // A prefill speed has no threshold and no grade: it is a reading.
         let prefill = chart_rate_value(&sample, ChartMetric::Prefill);
         push_history_with_tone(

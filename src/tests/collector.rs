@@ -2204,3 +2204,60 @@ fn sustained_gpu_load_reaches_both_views_as_a_graded_area() {
         }
     }
 }
+
+/// Each sample keeps the speed of every request writing its answer, one to
+/// one with the summed speed, for the generation chart's request lanes.
+#[test]
+fn each_generating_request_keeps_its_own_speed_beside_the_sum() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let request = |id: &str, tps: Option<f64>| crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt: 1_000,
+        output: Some(100),
+        output_tps: tps,
+        ..Default::default()
+    };
+    let poll = |requests: Vec<crate::domain::RequestUsage>, second: u64| Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "m".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: "generating".into(),
+        llm_generation_tps: Some(50.0),
+        llm_generation_tps_live: true,
+        llm_requests: requests,
+        updated: format!("20:26:{second:02}"),
+        ..Sample::default()
+    };
+    collector.conclude(
+        poll(vec![request("a", Some(30.0)), request("b", Some(20.0))], 1),
+        Instant::now(),
+    );
+    // One request without a speed: no lanes, rather than one that seems
+    // to have stopped.
+    collector.conclude(
+        poll(vec![request("a", None), request("b", Some(20.0))], 2),
+        Instant::now(),
+    );
+    // A request still reading its prompt is not writing an answer.
+    let mut reading = request("c", Some(9.0));
+    reading.prefilled = Some(10);
+    collector.conclude(
+        poll(vec![request("a", Some(31.0)), reading], 3),
+        Instant::now(),
+    );
+    let speeds: Vec<_> = collector.view.generation_requests.iter().cloned().collect();
+    assert_eq!(
+        speeds,
+        vec![
+            vec![("a".to_owned(), 300), ("b".to_owned(), 200)],
+            Vec::new(),
+            vec![("a".to_owned(), 310)],
+        ]
+    );
+    assert_eq!(
+        collector.view.generation_requests.len(),
+        collector.view.generation_history.len()
+    );
+}

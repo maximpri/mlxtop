@@ -257,10 +257,15 @@ colors in time-series history instead of recoloring old samples on refresh.
   same story: no new rows.
 - Anomaly detection is visible all the time, but drawn only when it
   matters. A healthy generation chart's bottom edge says what it judges
-  against (`tok/s · usual 30.0 for 2 requests · 131.2k context`); the chart
-  itself stays plain. During a slowdown one solid yellow line marks the
-  usual speed, so the gap under it is the drop. A per-sample dashed line
-  that stepped with the work was tried in 3.3.0 RCs and read as stray dots.
+  against (`tok/s · ┄ usual 30.0 for 2 requests · 131.2k context`), and a
+  grey dashed line marks that speed, so a fall shows before it is called a
+  slowdown. During a slowdown the line turns solid yellow, so the gap under
+  it is the drop. The line is one level, the current usual speed: a
+  per-sample dashed line that stepped with the work was tried in 3.3.0 RCs
+  and read as stray dots.
+- Several answers at once share the model, and the summed speed hides
+  which one gets less of it. While more than one generated at once in the
+  window, generation is a lane per request on one scale.
 - Performance is the prompt read as well as the answer written. With no
   answer being written, prefill speed is judged by the same rule against
   earlier prefills of similar prompts, with its own usual values, and a slow
