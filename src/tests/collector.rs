@@ -2084,3 +2084,60 @@ fn a_zero_gpu_reading_while_generating_on_unified_memory_is_not_taken() {
     steady_gpu_reading(&mut idle, Some(&previous));
     assert_eq!(idle.gpu_util, Some(0));
 }
+
+/// A GPU at 99% while the model writes is the machine doing its job: the
+/// screenshot drew it as a red line. Load is a warning when something else
+/// keeps the GPU busy.
+#[test]
+fn a_gpu_busy_with_the_model_is_activity_not_a_warning() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let sample = |status: &str| Sample {
+        llm_provider: "oMLX".into(),
+        llm_status: status.into(),
+        gpu_util: Some(99),
+        ..Sample::default()
+    };
+    collector.conclude(sample("generating"), Instant::now());
+    assert_eq!(collector.view.gpu_history.back().unwrap().tone, Tone::Cyan);
+    collector.conclude(sample("idle"), Instant::now());
+    assert_eq!(collector.view.gpu_history.back().unwrap().tone, Tone::Red);
+}
+
+/// mlxtop started after a request's prefill: no poll saw its cached prefix.
+/// oMLX adds its prompt and cached tokens to its totals as it ends, and
+/// prompt load's bar takes the count from them.
+#[test]
+fn a_request_joined_after_its_prefill_takes_its_cached_count_from_the_totals() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let request = crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: "joined".into(),
+        prompt: 56_533,
+        output: Some(100),
+        output_tps: Some(55.0),
+        ..Default::default()
+    };
+    let poll = |requests: Vec<crate::domain::RequestUsage>, totals: (u64, u64)| Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "m".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: if requests.is_empty() {
+            "idle"
+        } else {
+            "generating"
+        }
+        .into(),
+        llm_requests: requests,
+        llm_total_prompt_tokens: Some(totals.0),
+        llm_total_cached_tokens: Some(totals.1),
+        updated: format!("20:26:{:02}", totals.0 % 60),
+        ..Sample::default()
+    };
+    collector.conclude(poll(vec![request.clone()], (1_000, 500)), Instant::now());
+    collector.conclude(poll(vec![request.clone()], (1_000, 500)), Instant::now());
+    let entry = |collector: &Collector| collector.view.request_history.entries[0].usage.cached;
+    assert_eq!(entry(&collector), None);
+    collector.conclude(poll(Vec::new(), (57_533, 51_800)), Instant::now());
+    assert_eq!(entry(&collector), Some(51_300));
+}

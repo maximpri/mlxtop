@@ -310,7 +310,8 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
             ChartMetric::Prefill,
             "prefill",
             None,
-            vec!["No rate samples yet"],
+            // The server's lifetime average is not this chart's reading.
+            vec!["No prompt read since mlxtop started"],
         ),
     ] {
         let mut point = ChartPoint::new(last, Tone::Cyan);
@@ -323,6 +324,7 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
         for label in labels {
             assert!(screen.contains(label), "missing {label}\n{screen}");
         }
+        assert!(!screen.contains("AVG PREFILL"), "{screen}");
         if metric == ChartMetric::Generation {
             // A bar of filled cells (blank in text) cutting the guides, not a point.
             assert!(screen.contains("┄ ┄") && screen.contains("▁ ▁"), "{screen}");

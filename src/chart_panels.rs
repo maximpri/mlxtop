@@ -76,11 +76,17 @@ impl App {
                             return format!("LAST {rate}");
                         }
                     }
+                    // A runtime's last prefill still says something; its
+                    // lifetime average above an empty chart read as a
+                    // reading of this one.
                     if metric == ChartMetric::Prefill
                         && sample.llm_prefill_tps.is_some()
                         && area.width >= 38
                     {
-                        return llm_prefill_rate_label(sample);
+                        let label = llm_prefill_rate_label(sample);
+                        if !label.starts_with("AVG ") {
+                            return label;
+                        }
                     }
                     let label = chart_inactive_rate_label(metric, &self.collector.current);
                     if area.width < 38 {

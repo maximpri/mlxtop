@@ -135,6 +135,22 @@ impl CorrelationObservation {
         }
         Some(parts.join(" · "))
     }
+
+    /// Which requests wrote this sample, when the runtime lists them: a
+    /// count of active requests says nothing about which ones.
+    pub(crate) fn requests(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let listed = match self.writers.as_slice() {
+            [] => false,
+            [only] => !only.ends_with(" active"),
+            _ => true,
+        };
+        listed.then(|| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.writers.hash(&mut hasher);
+            hasher.finish()
+        })
+    }
 }
 
 fn running(observation: &CorrelationObservation) -> u64 {
@@ -743,18 +759,19 @@ fn kept_at(seed: &Seed, work: Work) -> Option<f64> {
 /// speed is judged against earlier samples of similar work.
 #[derive(Clone, Default)]
 pub(crate) struct Speeds {
-    samples: VecDeque<(f64, Work)>,
+    /// Each speed with its work and the requests that wrote it.
+    samples: VecDeque<(f64, Work, Option<u64>)>,
     /// Usual speeds kept from earlier sessions, a window per kind of work:
     /// what the work this session has not yet done is judged against.
     earlier: Vec<Seed>,
 }
 
 impl Speeds {
-    fn learn(&mut self, speed: f64, work: Work) {
+    fn learn(&mut self, speed: f64, work: Work, requests: Option<u64>) {
         if !speed.is_finite() {
             return;
         }
-        self.samples.push_back((speed, work));
+        self.samples.push_back((speed, work, requests));
         while self.samples.len() > SPEED_HISTORY {
             self.samples.pop_front();
         }
@@ -768,6 +785,30 @@ impl Speeds {
         self.judged(work).0
     }
 
+    /// Whether the usual speed for `work` was learned on one request
+    /// alone. One answer's speed swings with its text, most of all with a
+    /// draft: on one server a single answer ran at 55, then 115, then 55
+    /// tok/s at the same depth on a busy GPU. Its fast stretch is not what
+    /// the work usually runs at, so it judges nothing until a second
+    /// request, or earlier sessions, say what is usual. Speed judged per
+    /// verify pass has the draft's share taken out already.
+    fn one_request(&self, work: Work) -> bool {
+        if work.tokens_per_pass.is_some() || self.earlier.iter().any(|seed| kept_for(seed, work)) {
+            return false;
+        }
+        let mut requests = self
+            .samples
+            .iter()
+            .rev()
+            .filter(|(_, earlier, _)| earlier.like(work))
+            .take(WINDOW)
+            .map(|(_, _, requests)| *requests);
+        match requests.next() {
+            Some(Some(first)) => requests.all(|other| other == Some(first)),
+            _ => false,
+        }
+    }
+
     /// The usual speed for `work`, as `usual` gives it; and the earlier
     /// sessions' speeds it was taken with, if any. Until this session has a
     /// usual speed of its own for the work, earlier sessions' speeds of its
@@ -778,8 +819,8 @@ impl Speeds {
             .samples
             .iter()
             .rev()
-            .filter(|(_, earlier)| earlier.like(work))
-            .filter_map(|(speed, earlier)| earlier.speed_at(*speed, work))
+            .filter(|(_, earlier, _)| earlier.like(work))
+            .filter_map(|(speed, earlier, _)| earlier.speed_at(*speed, work))
             .take(WINDOW)
             .collect();
         let here = speeds.len();
@@ -806,13 +847,13 @@ impl Speeds {
     /// A slower speed for this work has held with nothing else unusual: it
     /// is how this work now runs. Earlier samples of the same work go, and
     /// so do earlier sessions'.
-    fn settle(&mut self, quiet: &[(f64, Work)]) {
+    fn settle(&mut self, quiet: &[(f64, Work, Option<u64>)]) {
         self.samples
-            .retain(|(_, earlier)| !quiet.iter().any(|(_, work)| earlier.like(*work)));
+            .retain(|(_, earlier, _)| !quiet.iter().any(|(_, work, _)| earlier.like(*work)));
         self.earlier
-            .retain(|seed| !quiet.iter().any(|(_, work)| kept_for(seed, *work)));
-        for (speed, work) in quiet {
-            self.learn(*speed, *work);
+            .retain(|seed| !quiet.iter().any(|(_, work, _)| kept_for(seed, *work)));
+        for (speed, work, requests) in quiet {
+            self.learn(*speed, *work, *requests);
         }
     }
 
@@ -860,6 +901,9 @@ pub(crate) struct CorrelationEngine {
     /// The runtime's count of requests recomputed for want of KV cache,
     /// as last read.
     preemptions: Option<u64>,
+    /// Judges prompts being read: no draft or text moves their speed, so
+    /// one prompt's usual speed may judge it.
+    prompts: bool,
 }
 
 /// A slowdown from its first slow sample. The speed it fell from is fixed
@@ -926,7 +970,12 @@ impl CorrelationEngine {
                 .is_some_and(|tps| tps.is_finite() && tps > 0.0);
         if !writing {
             if let Some(reading) = current.reading(sample) {
-                let track = self.prefill.get_or_insert_with(Default::default);
+                let track = self.prefill.get_or_insert_with(|| {
+                    Box::new(CorrelationEngine {
+                        prompts: true,
+                        ..Default::default()
+                    })
+                });
                 let mut insight = track.judge(reading, thresholds);
                 insight.phase = Phase::Prefill;
                 insight.summary =
@@ -1019,7 +1068,7 @@ impl CorrelationEngine {
         let usual = slow_range(&expected);
         let low = expected
             .below(speed, SLOW_SHARE, SLOW_MIN_TPS)
-            .filter(|_| !quiet);
+            .filter(|_| !quiet && (self.prompts || !self.speed.one_request(work)));
         // A sample clearly below earlier sessions' usual says so from the
         // first: a slowdown it becomes only as any other does.
         let against = sessions
@@ -1151,10 +1200,13 @@ impl CorrelationEngine {
         if seconds_between(open.quiet.first().and_then(|o| o.at), current.at) >= SETTLE_SECONDS {
             // Nothing else is unusual and it has held: this is how fast
             // generation now runs.
-            let quiet: Vec<(f64, Work)> = open
+            let quiet: Vec<(f64, Work, Option<u64>)> = open
                 .quiet
                 .iter()
-                .filter_map(|o| o.generation_tps.map(|speed| (speed, Work::of(o))))
+                .filter_map(|o| {
+                    o.generation_tps
+                        .map(|speed| (speed, Work::of(o), o.requests()))
+                })
                 .collect();
             self.speed.settle(&quiet);
             // Settled below earlier sessions' usual: this session runs
@@ -1349,7 +1401,7 @@ impl CorrelationEngine {
     fn learn(&mut self, observation: &CorrelationObservation, thresholds: Thresholds) {
         if let Some(speed) = observation.generation_tps {
             let work = Work::of(observation);
-            self.speed.learn(speed, work);
+            self.speed.learn(speed, work, observation.requests());
             // What is learned outside a slowdown is what later sessions
             // judge against; what the settle rule adopts never is.
             if let Some(baselines) = self.baselines.as_deref_mut() {
@@ -1535,8 +1587,10 @@ impl CorrelationEngine {
         if let Some(baselines) = baselines.as_deref_mut() {
             baselines.restart();
         }
+        let prompts = self.prompts;
         *self = Self::default();
         self.baselines = baselines;
+        self.prompts = prompts;
     }
 
     /// An engine that judges what this session has not yet learned against

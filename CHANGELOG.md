@@ -4,6 +4,23 @@
 
 ### Overview
 
+- **One answer's fast stretch is no longer a usual speed to fall from.**
+  On the owner's server one answer from a drafting model ran at 55, then
+  115, then 55 tok/s at the same depth on a busy GPU; mlxtop learned the
+  115 and called the return a 48% slowdown. Where speed is not judged per
+  verify pass, a usual speed must now come from more than one request, or
+  from earlier sessions. Replaying that day's log, flagged samples fell
+  from 23 to 4.
+- **Prompt load no longer calls an unseen cache share "computed".** A
+  request whose prefill ran before mlxtop started drew all blue; its bar
+  is now grey, `CACHED unknown`, with an `unknown` swatch in the legend,
+  until oMLX's totals give its cached count as it ends.
+- **An empty prefill chart says why**, `No prompt read since mlxtop
+  started`, and its title no longer shows the server's lifetime average,
+  which read as a reading of the empty chart.
+- **A GPU busy with the model is cyan, not red.** Load is a warning only
+  when something other than the model keeps the GPU busy.
+
 - **Swap and file I/O chart only what can slow the model.** Swap draws its
   lanes while something is swapped in the window, file I/O while memory is
   tight; otherwise each says its state on one row. Compression moves up

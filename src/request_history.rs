@@ -127,7 +127,13 @@ impl History {
                 if let Some(speed) = observed_output_speed(usage, entry.last_seen) {
                     entry.output_speed = Some(speed);
                 }
+                // A count seen once (while its prompt was read, or from the
+                // runtime's totals as it ended) stays known.
+                let cached = entry.usage.cached;
                 entry.usage = usage.clone();
+                if entry.usage.cached.is_none() {
+                    entry.usage.cached = cached;
+                }
             } else {
                 self.next_number = self.next_number.saturating_add(1);
                 let last_seen = usage.observed_at.unwrap_or_else(SystemTime::now);

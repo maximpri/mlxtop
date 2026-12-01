@@ -438,6 +438,7 @@ fn every_visible_bar_has_a_size_at_supported_sizes() {
     let mut history = History::default();
     for i in 0..120 {
         let mut request = usage(&i.to_string(), 16_384 + i * 128);
+        request.cached = Some(0);
         request.observed_at =
             Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i * 5));
         request.completed = true;
@@ -480,7 +481,7 @@ fn every_visible_bar_has_a_size_at_supported_sizes() {
         for label in [
             "31,616 tokens",
             "REPORTED",
-            "CACHED —",
+            "CACHED 0%",
             "22:23:15",
             "UTC",
             "vs previous",
@@ -629,7 +630,10 @@ fn prompt_sizes_and_cache_render_without_growth_warnings() {
 fn sparse_requests_stay_at_the_right_edge_with_fixed_spacing() {
     let mut history = History::default();
     for index in 0..3 {
-        history.observe(&[usage(&index.to_string(), 2947)]);
+        let mut request = usage(&index.to_string(), 2947);
+        // Read in full: nothing came from the cache.
+        request.cached = Some(0);
+        history.observe(&[request]);
         for width in [53, 80, 120, 180] {
             for zoom in [1, 2, 4, 8] {
                 let mut terminal =
@@ -835,4 +839,48 @@ fn a_prefilling_request_shows_its_progress_and_the_time_left() {
         id: "other".into(),
         ..prefilling
     });
+}
+
+/// mlxtop started after a request's prefill: what share of its prompt was
+/// cached is not known, and its bar does not claim it was all computed.
+#[test]
+fn a_prompt_whose_cached_share_was_never_seen_is_grey_and_says_so() {
+    let mut history = History::default();
+    let mut seen = usage("seen", 40_000);
+    seen.cached = Some(16_000);
+    seen.completed = true;
+    let mut joined = usage("joined", 56_533);
+    joined.completed = true;
+    history.observe(&[seen, joined.clone()]);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+    terminal
+        .draw(|f| draw(f, f.area(), &history, &Sample::default(), 0, 1))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("CACHED unknown"), "{text}");
+    assert!(text.contains("█ unknown"), "{text}");
+    // The newest bar is grey, never blue; the one before keeps its split.
+    // A whole cell is its background; a part of one, its glyph.
+    let mut colors = Vec::new();
+    for x in 1..79 {
+        for y in 3..9 {
+            let cell = &buffer[(x, y)];
+            if cell.bg != PANEL {
+                colors.push(cell.bg);
+            }
+            if "▁▂▃▄▅▆▇█".contains(cell.symbol()) {
+                colors.push(cell.fg);
+            }
+        }
+    }
+    assert!(colors.contains(&MUTED), "{colors:?}");
+    assert!(colors.contains(&GREEN), "{colors:?}");
+    assert!(colors.contains(&BLUE), "{colors:?}");
+    // Its count, settled from the runtime's totals as it ended, stays.
+    joined.cached = Some(51_000);
+    history.observe(&[joined.clone()]);
+    joined.cached = None;
+    history.observe(&[joined]);
+    assert_eq!(history.entries[1].usage.cached, Some(51_000));
 }

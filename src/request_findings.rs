@@ -319,6 +319,17 @@ fn limit_of(sample: &Sample) -> Option<(u64, &'static str)> {
 }
 
 impl Findings {
+    /// Prompt tokens `request` was served from cache, once known: from the
+    /// runtime's totals as it ended, when no poll saw its prefill.
+    pub(crate) fn cached(&self, request: &RequestUsage) -> Option<u64> {
+        let key = key(request);
+        self.requests
+            .iter()
+            .rev()
+            .find(|seen| seen.key == key)
+            .and_then(|seen| seen.cached)
+    }
+
     /// What this sample adds; returns the Journal rows it gives, as state
     /// and summary. `history` has already seen the sample's requests.
     pub(crate) fn observe(

@@ -1270,6 +1270,8 @@ impl App {
                         "No live rates"
                     }
                 }
+                // A prompt read before mlxtop started was not seen.
+                ChartMetric::Prefill if inner.width >= 36 => "No prompt read since mlxtop started",
                 ChartMetric::Generation | ChartMetric::Prefill => "No rate samples yet",
                 _ => "No samples yet",
             };

@@ -343,11 +343,11 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
         llm_active_requests: Some(0),
         ..Sample::default()
     };
-    let mut prefill = decoding(1, 0.0, 0, 0.0, 99);
+    let mut prefill = decoding(11, 0.0, 0, 0.0, 99);
     prefill.impact = "GPU BUSY".into();
     prefill.llm_requests[0].output = None;
     prefill.llm_requests[0].prefilled = Some(67_776);
-    let mut generating = decoding(2, 45.0, 1_200, 0.05, 99);
+    let mut generating = decoding(12, 45.0, 1_200, 0.05, 99);
     generating.impact = "GPU BUSY".into();
     let mut second = generating.clone();
     second.llm_requests[0].id = "f00baa".into();

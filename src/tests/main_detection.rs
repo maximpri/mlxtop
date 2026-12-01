@@ -1777,7 +1777,15 @@ fn speed_is_judged_against_earlier_samples_of_similar_work() {
     let mut engine = CorrelationEngine::default();
     let mut observe = |sample: Sample| engine.observe(&sample, defaults());
     let alone = |second: u64, tps: f64| paging(second, tps, 0);
-    let pair = |second: u64, tps: f64| beside(paging(second, tps, 0), 60_000, false);
+    // A second pair of requests from second 20: what one pair alone runs
+    // at judges nothing.
+    let pair = |second: u64, tps: f64| {
+        let mut sample = beside(paging(second, tps, 0), 60_000, false);
+        if second >= 20 {
+            sample.llm_requests[1].id = "another".into();
+        }
+        sample
+    };
     let long = |second: u64, tps: f64| {
         let mut sample = paging(second, tps, 0);
         sample.llm_requests[0].prompt = 240_000;
@@ -2129,4 +2137,26 @@ fn a_request_that_stalls_every_other_poll_is_one_journal_story() {
         .count();
     assert_eq!(stalls, 1, "{:?}", result.findings);
     assert!(resumed <= 1, "{:?}", result.findings);
+}
+
+/// One answer from a drafting model, as the server's log has it: 49–61
+/// tok/s, then 95–125, then 38–62, at 57k–58k of context with the GPU busy
+/// throughout. Its text moved its speed, not the machine; the fast stretch
+/// was learned as usual and the return called a 48% slowdown.
+#[test]
+fn one_answers_fast_stretch_is_not_a_usual_speed_to_fall_from() {
+    let mut engine = CorrelationEngine::default();
+    let speeds = [55.0; 4].into_iter().chain([115.0; 9]).chain([55.0; 10]);
+    for (i, tps) in speeds.enumerate() {
+        let insight = engine.observe(&paging(10 + i as u64, tps, 0), defaults());
+        assert!(
+            !insight.slow && !insight.is_material_drop(),
+            "{i}: {}",
+            insight.summary
+        );
+        // The usual speed is still shown once there is one.
+        if i >= 10 {
+            assert!(insight.usual_speed.is_some(), "{i}");
+        }
+    }
 }

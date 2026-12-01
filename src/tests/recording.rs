@@ -60,6 +60,7 @@ fn a_recording_round_trips_and_replays_a_slowdown_with_its_reason() {
     let (mut samples, _) = read_counted(text.as_slice()).unwrap();
     assert_eq!(samples.len(), 24);
     assert_eq!(samples[3].llm_requests[0].id, "r1");
+    earlier_request(&mut samples, 3);
 
     let result = replay(&mut samples, thresholds);
     assert_eq!(result.samples, 24);
@@ -228,6 +229,7 @@ fn replay_reports_findings_after_hundreds_of_requests() {
     for second in 12..24 {
         samples.push(decoding(base + second, 20.0, swap));
     }
+    earlier_request(&mut samples[260..], 4);
     for sample in &mut samples {
         sample.updated = format!(
             "{}",
@@ -306,6 +308,16 @@ fn a_file_of_unrelated_json_objects_is_not_a_recording() {
     assert_eq!(skipped, 2);
 }
 
+/// The first `count` samples were written by an earlier request: a usual
+/// speed learned on one request alone judges nothing.
+fn earlier_request(samples: &mut [Sample], count: usize) {
+    for sample in samples.iter_mut().take(count) {
+        for request in &mut sample.llm_requests {
+            request.id = "earlier".into();
+        }
+    }
+}
+
 fn polled(at: u64, tps: f64, out: u64, swap: u64) -> Sample {
     let mut sample = decoding(0, tps, swap);
     sample.llm_observed_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(at));
@@ -331,6 +343,7 @@ fn a_slowdown_is_found_at_every_supported_interval() {
                 thresholds.swap_warn_rate * 2,
             ));
         }
+        earlier_request(&mut samples, 4);
         let result = replay(&mut samples, thresholds);
         assert!(
             result
@@ -422,6 +435,7 @@ fn a_slowdown_that_ends_with_its_request_is_closed_in_the_journal() {
         next.llm_requests[0].id = "b".into();
         samples.push(next);
     }
+    earlier_request(&mut samples, 4);
     let result = replay(&mut samples, thresholds);
     let states: Vec<&str> = result.findings.iter().map(|(_, s, _)| s.as_str()).collect();
     assert_eq!(states.first(), Some(&"SLOWDOWN"), "{states:?}");
@@ -468,6 +482,7 @@ fn eventful(thresholds: Thresholds) -> Vec<Sample> {
             at += 1;
         }
     }
+    earlier_request(&mut samples, 4);
     for step in 0..18u64 {
         let slow = step >= 12;
         let mut sample = polled(at, 0.0, out, if slow { swap } else { 0 });

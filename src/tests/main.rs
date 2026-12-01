@@ -559,7 +559,9 @@ fn render_zoomed_chart(
 }
 
 /// One poll of a lone oMLX request, as the decode tracker leaves it: its
-/// speed since the last poll and how long since it produced a token.
+/// speed since the last poll and how long since it produced a token. The
+/// first `EARLIER_REQUEST_SECONDS` are another request's: a usual speed
+/// learned on one request alone judges nothing.
 fn decoding(second: u64, tps: f64, out: u64, idle: f64, gpu: u8) -> Sample {
     Sample {
         llm_provider: "oMLX".into(),
@@ -576,7 +578,11 @@ fn decoding(second: u64, tps: f64, out: u64, idle: f64, gpu: u8) -> Sample {
         llm_requests: vec![domain::RequestUsage {
             provider: "oMLX".into(),
             model: "Qwen3.8-27B-oQ4e-mtp".into(),
-            id: "e28cde".into(),
+            id: if second < EARLIER_REQUEST_SECONDS {
+                "earlier".into()
+            } else {
+                "e28cde".into()
+            },
             prompt: 67_793,
             cached: Some(67_776),
             output: Some(out),
@@ -591,6 +597,9 @@ fn decoding(second: u64, tps: f64, out: u64, idle: f64, gpu: u8) -> Sample {
         ..Sample::default()
     }
 }
+
+/// Seconds of `decoding` written by an earlier request.
+const EARLIER_REQUEST_SECONDS: u64 = 4;
 
 /// Per-second speeds of one captured oMLX request (speculative decoding):
 /// normal for this model, and never a slowdown on their own.

@@ -339,6 +339,12 @@ fn reported_timing<'a>(
         .find(|timing| timing.belongs_to(usage))
 }
 
+/// A prompt whose cached share was never seen: mlxtop started after its
+/// prefill, or the runtime does not say.
+fn cache_unknown(usage: &domain::RequestUsage) -> bool {
+    !usage.queued && usage.prompt > 0 && usage.cached.filter(|n| *n <= usage.prompt).is_none()
+}
+
 fn load_label(ms: u64) -> String {
     let seconds = ms as f64 / 1000.0;
     if seconds < 10.0 {
@@ -464,12 +470,24 @@ pub(super) fn draw(
         title.spans.push(Span::raw(" "));
         // What a bar's two colours are: the prompt the cache already held,
         // under what the model had to compute.
-        let legend = [
+        let mut legend = vec![
             Span::styled("█", Style::default().fg(GREEN)),
             Span::styled(" cached ", Style::default().fg(MUTED)),
             Span::styled("█", Style::default().fg(BLUE)),
             Span::styled(" computed ", Style::default().fg(MUTED)),
         ];
+        let unknown_shown = window.is_some_and(|(start, visible, _)| {
+            history
+                .entries
+                .iter()
+                .skip(start)
+                .take(visible)
+                .any(|entry| !is_live(entry, sample) && cache_unknown(&entry.usage))
+        });
+        if unknown_shown {
+            legend.push(Span::styled("█", Style::default().fg(MUTED)));
+            legend.push(Span::styled(" unknown ", Style::default().fg(MUTED)));
+        }
         let legend_width: usize = legend.iter().map(Span::width).sum();
         if title.width() + legend_width + 4 <= usize::from(area.width) {
             title.spans.extend(legend);
@@ -532,7 +550,7 @@ pub(super) fn draw(
             };
             format!("CACHED {:.0}%", ratio * 100.0)
         })
-        .unwrap_or_else(|| "CACHED —".into());
+        .unwrap_or_else(|| "CACHED unknown".into());
     // The cache chart's bands; reuse barely matters for small prompts.
     let cache_color = match cached {
         None => MUTED,
@@ -684,7 +702,15 @@ pub(super) fn draw(
     let first_x = plot.right() - visible as u16 * slot_width;
     for (offset, old) in history.entries.iter().skip(start).take(visible).enumerate() {
         let x = first_x + offset as u16 * slot_width;
-        let color = if is_live(old, sample) { CYAN } else { BLUE };
+        // A finished request whose cached share was never seen is neither
+        // cached nor computed as far as anyone here knows.
+        let color = if is_live(old, sample) {
+            CYAN
+        } else if cache_unknown(&old.usage) {
+            MUTED
+        } else {
+            BLUE
+        };
         let bar_width = slot_width
             .saturating_sub(2)
             .min(12_u16.saturating_mul(zoom.max(1)))

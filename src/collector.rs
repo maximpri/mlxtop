@@ -865,12 +865,22 @@ impl Collector {
                 .unwrap_or(Tone::Muted),
             self.history_limit,
         );
-        push_history(
+        // A GPU busy with the model is what the machine is for: load is a
+        // warning only when something else keeps it busy.
+        let model_working = matches!(
+            sample.llm_status.as_str(),
+            "generating" | "prefilling" | "untracked"
+        );
+        let gpu = sample.gpu_util.map(u64::from);
+        push_history_with_tone(
             &mut self.view.gpu_history,
-            sample.gpu_util.map(u64::from),
-            ChartMetric::Gpu,
+            gpu,
+            match gpu {
+                None => Tone::Muted,
+                Some(_) if model_working => Tone::Cyan,
+                Some(load) => ChartMetric::Gpu.tone(load, self.thresholds),
+            },
             self.history_limit,
-            self.thresholds,
         );
 
         self.mark_unusual(&sample);
@@ -1062,6 +1072,13 @@ impl Collector {
             .session
             .request_findings
             .observe(previous, sample, &view.request_history);
+        // What the runtime's totals settled for a request whose prefill no
+        // poll saw: prompt load's bar for it is cached and computed again.
+        for entry in view.request_history.entries.iter_mut().rev().take(8) {
+            if entry.usage.cached.is_none() {
+                entry.usage.cached = view.session.request_findings.cached(&entry.usage);
+            }
+        }
         // A request the runtime lists gets one row, when it finishes (DONE,
         // below): prompt load shows it while it runs. One known only from
         // the usage recorder arrives finished, and its row is this one.

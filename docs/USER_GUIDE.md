@@ -293,7 +293,10 @@ already allowed for, so the text is ruled out and the runtime or its draft
 model remain. This
 is what happens together, not proof of cause. mlxtop needs eight samples of
 generation before it has a usual speed to compare with, unless it keeps
-usual speeds from earlier sessions.
+usual speeds from earlier sessions. Where speed is not judged per verify
+pass, those samples must also come from more than one request: one
+answer's speed swings with its text, most of all with a draft model, and
+its fast stretch is not what the work usually runs at.
 
 ### Usual speeds across sessions
 
