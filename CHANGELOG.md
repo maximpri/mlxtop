@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.6.0-rc.6 — 2026-12-01
 
 ### Overview
 
