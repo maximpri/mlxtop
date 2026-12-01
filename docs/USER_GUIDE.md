@@ -111,9 +111,14 @@ ratio, compress plus decompress traffic as bars, and the compressor's share of
 RAM, with its axis never below the warning rate, drawn as a dotted orange
 line, so a trickle stays a short bar.
 
-Disk paging has two panels, one above the other, so file traffic is never
-read as swapping: **swap**, with a swap capacity bar (`swap off` when none is
+Disk paging has two panels above compression, so file traffic is never read
+as swapping: **swap**, with a swap capacity bar (`swap off` when none is
 allocated), and **file I/O**, the file pages the OS reads in and writes out.
+Each draws a chart only while what it measures can slow the model: swap
+while anything is swapped in the window, file I/O while memory is tight.
+Otherwise each says its state on one row, such as `no swapping · 0 B swap
+used`, and compression takes the rows; the queue has the slot beside prompt
+load to itself.
 Each, like the KV cache panel's disk traffic, draws two lanes: `read` above
 `write`, each a bar chart on its own baseline with its name and scale at its
 left. A lane with nothing in the window keeps one line, `write · none`, and
@@ -1135,6 +1140,14 @@ Decode per verify pass by context (estimate, draft excluded):
 
 ### Journal
 
+Each request the engine lists gets one row, `DONE`, written when it ends:
+a short ID, its prompt, the share the cache held and what it wrote, then,
+in a column of its own, where its time went, such as
+`5594eacd  32.8k prompt · 98% cached · 1.4k out   prompt 5.0s → answer 25s`.
+A long prompt or answer stands out by its place. Requests are not written
+as they start: prompt load and the queue show them while they run.
+Slowdowns, memory pressure, paging and engine changes keep rows of their own.
+
 | Key | Action |
 | --- | --- |
 | `↑` / `PgUp` / `Home` | Move toward newer events |
@@ -1773,7 +1786,7 @@ you leave out keeps its built-in default.
 | `compression_warn_exit` | integer | 32 MiB/s | Compression churn below which it clears |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
 | `baselines` | boolean | true | `false` keeps no [usual speeds across sessions](#usual-speeds-across-sessions): the file is neither read nor written |
-| `journal.prompts` | boolean | true | Record a row for each new request |
+| `journal.prompts` | boolean | true | Record a row for each finished request: prompt, cached share, output and where its time went |
 | `journal.llm` | boolean | true | Record model, status, telemetry and request start/finish changes |
 | `journal.queue` | boolean | true | Record requests starting to wait and the queue clearing |
 | `journal.memory` | boolean | true | Record memory pressure changes; a move to critical pressure is always recorded |

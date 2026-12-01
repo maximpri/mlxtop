@@ -1062,7 +1062,10 @@ impl Collector {
             .session
             .request_findings
             .observe(previous, sample, &view.request_history);
-        for request in &sample.llm_requests {
+        // A request the runtime lists gets one row, when it finishes (DONE,
+        // below): prompt load shows it while it runs. One known only from
+        // the usage recorder arrives finished, and its row is this one.
+        for request in sample.llm_requests.iter().filter(|r| r.completed) {
             if let Some(summary) = providers::new_request_summary(&mut self.seen_requests, request)
             {
                 add("PROMPT", summary, Tone::Cyan);
@@ -1115,7 +1118,13 @@ impl Collector {
             let working = |status: &str| {
                 matches!(
                     status,
-                    "idle" | "active" | "generating" | "prefilling" | "processing" | "waiting"
+                    "idle"
+                        | "active"
+                        | "generating"
+                        | "prefilling"
+                        | "processing"
+                        | "waiting"
+                        | "untracked"
                 )
             };
             if previous.llm_status != sample.llm_status
@@ -1161,18 +1170,11 @@ impl Collector {
                         .iter()
                         .any(|now| now.id == request.id && now.provider == request.provider)
             }) {
-                let mut summary = match done.output.filter(|out| *out > 0) {
-                    Some(out) => format!("{} · {} out", done.id, compact_tokens(out)),
-                    None if done.prefilled.is_some() => {
-                        format!("{} · ended while prefilling", done.id)
-                    }
-                    None => format!("{} · no output", done.id),
-                };
-                // Where its time went: what to shorten to answer sooner.
-                if let Some(timing) = self.request_history.timing(done) {
-                    summary.push_str(&format!(" · {}", timing_label(&timing)));
-                }
-                add("DONE", summary, Tone::Cyan);
+                add(
+                    "DONE",
+                    done_summary(done, self.view.request_history.timing(done)),
+                    Tone::Cyan,
+                );
             }
             for (state, summary) in found {
                 add(state, summary, Tone::Cyan);
@@ -1610,6 +1612,33 @@ pub(crate) fn weight_reads(sample: &Sample) -> u64 {
             read
         }
         _ => 0,
+    }
+}
+
+/// A finished request's row: what it was (a short ID, its prompt, the
+/// share the cache held and what it wrote) and, in a column of its own,
+/// where its time went, so a long prompt or answer stands out by place.
+pub(crate) fn done_summary(
+    done: &crate::domain::RequestUsage,
+    timing: Option<crate::request_history::Timing>,
+) -> String {
+    let id: String = done.id.chars().take(8).collect();
+    let mut what = Vec::new();
+    if done.prompt > 0 {
+        what.push(format!("{} prompt", compact_tokens(done.prompt)));
+        if let Some(cached) = done.cached.filter(|cached| *cached <= done.prompt) {
+            what.push(format!("{}% cached", cached * 100 / done.prompt));
+        }
+    }
+    what.push(match done.output.filter(|out| *out > 0) {
+        Some(out) => format!("{} out", compact_tokens(out)),
+        None if done.prefilled.is_some() => "ended while prefilling".into(),
+        None => "no output".into(),
+    });
+    let left = format!("{id}  {}", what.join(" · "));
+    match timing {
+        Some(timing) => format!("{left:<46}  {}", timing_label(&timing)),
+        None => left,
     }
 }
 

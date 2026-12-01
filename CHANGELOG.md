@@ -4,6 +4,16 @@
 
 ### Overview
 
+- **Swap and file I/O chart only what can slow the model.** Swap draws its
+  lanes while something is swapped in the window, file I/O while memory is
+  tight; otherwise each says its state on one row. Compression moves up
+  beside them and takes the rows, and the queue has its slot to itself.
+- **One Journal row per request, when it ends.** A short ID, prompt, cached
+  share and output, then where its time went in a column of its own
+  (`prompt 5.0s → answer 25s`). The two PROMPT rows each request had, one
+  reading `0 prompt` before the engine counted it, are gone, as are status
+  rows flipping between untracked and prefilling.
+
 - **Disk traffic reads as two lanes.** Swap, file I/O and the KV cache
   panel's disk work draw `read` above `write`, each a bar chart on its own
   baseline, named and scaled at its left; a lane with nothing in the window

@@ -324,7 +324,7 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
 }
 
 #[test]
-fn the_journal_has_one_row_as_a_request_starts_and_one_as_it_ends() {
+fn the_journal_has_one_row_for_each_request_when_it_ends() {
     let mut collector = Collector::with_host(
         60,
         offline_config(),
@@ -376,12 +376,11 @@ fn the_journal_has_one_row_as_a_request_starts_and_one_as_it_ends() {
         .collect();
     assert_eq!(
         rows,
+        // Starting and queued requests are prompt load's and the queue's:
+        // a request's one row is written when it ends.
         [
-            "PROMPT e28cde · 67.8k prompt · 99% cached",
-            "PROMPT f00baa · 67.8k prompt · 99% cached",
-            "DONE e28cde · 1.2k out",
-            "DONE f00baa · ended while prefilling",
-            "PROMPT c0ffee · 67.8k prompt · 99% cached · queued",
+            "DONE e28cde  67.8k prompt · 99% cached · 1.2k out",
+            "DONE f00baa  67.8k prompt · 99% cached · ended while prefilling",
         ],
         "{rows:#?}"
     );
@@ -514,4 +513,52 @@ fn a_prefill_too_short_for_a_live_rate_is_charted_when_it_ends() {
         Some(1_820)
     );
     assert!(collector.prefill_starts.is_empty());
+}
+
+#[test]
+fn a_finished_requests_time_lines_up_in_a_column_of_its_own() {
+    let request = |id: &str, prompt, cached, output| domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        cached: Some(cached),
+        output: Some(output),
+        output_tps: None,
+        completed: false,
+        queued: false,
+        prefilled: None,
+        ttft_ms: None,
+        idle_for: None,
+        observed_at: None,
+    };
+    let timing = |prefill, decode| crate::request_history::Timing {
+        queued: 0.0,
+        prefill,
+        decode,
+    };
+    let long = crate::collector::done_summary(
+        &request(
+            "5594eacd-1eff-4a30-8139-9a7eb2261976",
+            32_800,
+            32_144,
+            1_400,
+        ),
+        Some(timing(5.0, 25.0)),
+    );
+    let short = crate::collector::done_summary(
+        &request("bd22ad16-dc51-411a-ae2f-49162e374a90", 3_600, 72, 93),
+        Some(timing(98.0, 1.0)),
+    );
+    assert!(
+        long.starts_with("5594eacd  32.8k prompt · 98% cached · 1.4k out"),
+        "{long}"
+    );
+    assert!(
+        short.starts_with("bd22ad16  3.6k prompt · 2% cached · 93 out"),
+        "{short}"
+    );
+    // The short ID, never the whole one, and the times in one column.
+    assert!(!long.contains("1eff"));
+    assert_eq!(long.find("prompt 5.0s"), short.find("prompt 1m 38s"));
 }

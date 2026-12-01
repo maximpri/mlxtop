@@ -127,8 +127,8 @@ pub(crate) const FIELDS: &[Field] = &[
     Field {
         key: "journal.prompts",
         section: "Journal",
-        label: "New prompts",
-        help: "A row for each new request, with its prompt size. Off stops recording new rows; charts are unchanged.",
+        label: "Requests",
+        help: "A row for each finished request: its prompt, the share the cache held, what it wrote and where its time went. Off stops recording them; charts are unchanged.",
         kind: Kind::Toggle { default: true },
     },
     Field {
