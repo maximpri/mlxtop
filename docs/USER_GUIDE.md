@@ -112,15 +112,17 @@ RAM, with its axis never below the warning rate, drawn as a dotted orange
 line, so a trickle stays a short bar.
 
 Disk paging has two panels, one above the other, so file traffic is never
-read as swapping. Each draws what was read above a zero line and what was
-written below it, named in its title: **swap** `▲ in ▼ out`, with a swap
-capacity bar (`swap off` when none is allocated), and **file I/O**
-`▲ read ▼ write`, the file pages the OS reads in and writes out. Without swap,
+read as swapping: **swap**, with a swap capacity bar (`swap off` when none is
+allocated), and **file I/O**, the file pages the OS reads in and writes out.
+Each, like the KV cache panel's disk traffic, draws two lanes: `read` above
+`write`, each a bar chart on its own baseline with its name and scale at its
+left. A lane with nothing in the window keeps one line, `write · none`, and
+the other takes the rows. Without swap,
 macOS drops file-backed pages, model weights included, and reads them back
 from disk. Swap is graded against the warning rates always; file paging only
 while memory is tight (warning pressure, or 10% free or less), and is blue
 otherwise, as while a model loads (`reading files · memory not tight`).
-Each half's axis tops out at no less than the warning rate. A panel with no
+Each lane's axis tops out at no less than the warning rate. A panel with no
 traffic in the window keeps one line, such as `no swapping`, and the other
 takes its rows. Missing samples remain gaps.
 
@@ -1978,8 +1980,8 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | --- | --- | --- |
 | memory | what RAM has left over time, in each sample's pressure colour (occupancy area without composition counters) | PRESSURE; a GPU meter (wired against the GPU limit) and a RAM meter (in use, cache, what is left) |
 | compression | bars from zero, axis at least the warning rate | stored / compressed bytes and ratio, compressing / decompressing rates, share of RAM |
-| swap | reads above a zero line, writes below; each half at least the warning rate | swap-in / swap-out rate, swap capacity bar |
-| file I/O | reads above a zero line, writes below; each half at least the warning rate | file page-in / page-out rate; graded only while memory is tight |
+| swap | a read lane above a write lane, each at least the warning rate | swap-in / swap-out rate, swap capacity bar |
+| file I/O | a read lane above a write lane, each at least the warning rate | file page-in / page-out rate; graded only while memory is tight |
 | generation, prefill | bars from zero | live tok/s, or a labeled `LAST` reading |
 | GPU | area on 0–100% | utilization and load state |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |

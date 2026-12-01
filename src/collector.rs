@@ -742,8 +742,8 @@ impl Collector {
             self.history_limit,
             self.thresholds,
         );
-        // The engine's reads above the zero line, its writes (cache saves)
-        // below; a sample that read weights is blue, cache traffic cyan.
+        // The engine's reads and writes (cache saves), each in its own lane;
+        // a sample that read weights is blue, cache traffic cyan.
         let tone = if sample.disk.weights > 0 {
             Tone::Blue
         } else {
@@ -811,7 +811,7 @@ impl Collector {
         // The chart plots all disk paging; its grade is what counted against
         // the system (swap, and file paging while memory is tight).
         // Swap and file paging are charted apart, each with what was read
-        // above a zero line and what was written below it. Swap is graded
+        // and what was written in lanes of their own. Swap is graded
         // always; file paging only while memory is tight, when it counts
         // against the system, and is blue otherwise: the file cache at work.
         let measured = sample.paging_measured();

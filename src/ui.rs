@@ -76,15 +76,10 @@ pub(crate) fn whole_fields(text: &str, room: usize) -> String {
     kept.to_owned()
 }
 
-/// A bar that always stands on the baseline: a measured zero is the thinnest
-/// sliver in its grade (a missing sample draws nothing), and any rate at all
-/// is taller than that. Zero and a trickle then sit on one line instead of
-/// at two heights.
-/// What a chart's bars are made of: which way paging goes, or the model's
-/// weights under its KV cache traffic.
+/// What a chart's bars are made of, where the chart does not say: the
+/// engine's weight reads among its disk traffic.
 fn chart_legend(
     metric: ChartMetric,
-    tone: Tone,
     history: &VecDeque<ChartPoint>,
     visible: usize,
 ) -> Vec<Span<'static>> {
@@ -95,25 +90,25 @@ fn chart_legend(
         ]
     };
     match metric {
-        ChartMetric::Swap | ChartMetric::FileIo => crate::mirror_chart::legend(metric, tone),
-        // The engine's reads and writes; a bar is blue while it read weights,
-        // named only while the window holds any.
-        ChartMetric::Disk => {
-            let mut legend = crate::mirror_chart::legend(metric, Tone::Cyan);
+        // The lanes name read and write themselves; a bar is blue while the
+        // engine read weights, named only while the window holds any.
+        ChartMetric::Disk
             if history
                 .iter()
                 .rev()
                 .take(visible)
-                .any(|point| point.tone == Tone::Blue)
-            {
-                legend.extend(swatch("█", Tone::Blue, "weights"));
-            }
-            legend
+                .any(|point| point.tone == Tone::Blue) =>
+        {
+            swatch("█", Tone::Blue, "weights").to_vec()
         }
         _ => Vec::new(),
     }
 }
 
+/// A bar that always stands on the baseline: a measured zero is the thinnest
+/// sliver in its grade (a missing sample draws nothing), and any rate at all
+/// is taller than that. Zero and a trickle then sit on one line instead of
+/// at two heights.
 fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
     match (glyphs.as_slice(), value) {
         ([], 0) => glyphs.push('▁'),
@@ -946,7 +941,7 @@ impl App {
             current_tone
         };
         let rate_chart = matches!(metric, ChartMetric::Generation | ChartMetric::Prefill);
-        let label_width = if crate::mirror_chart::directions(metric).is_some() {
+        let label_width = if crate::lane_chart::lanes(metric) {
             // Room for a direction's arrow beside its rate.
             14
         } else if metric.is_byte_rate() {
@@ -1022,7 +1017,7 @@ impl App {
                 .add_modifier(Modifier::BOLD),
         )]);
         // Which colour or shade is which source, where the edge holds it.
-        let legend = chart_legend(metric, current_tone, history, visible_count);
+        let legend = chart_legend(metric, history, visible_count);
         let legend_width: usize = legend.iter().map(Span::width).sum();
         if !legend.is_empty()
             && title.width() + legend_width + current_label.chars().count() + 6
@@ -1286,8 +1281,8 @@ impl App {
             }
         }
 
-        // Paging: what was read above the zero line, what was written below.
-        if crate::mirror_chart::directions(metric).is_some() {
+        // Disk traffic: what was read and what was written, a lane each.
+        if crate::lane_chart::lanes(metric) {
             // Paging is judged against its warning rate; the engine's own
             // disk traffic against a megabyte a second.
             let floor = if metric == ChartMetric::Disk {
@@ -1295,7 +1290,7 @@ impl App {
             } else {
                 self.thresholds.swap_warn_rate
             };
-            crate::mirror_chart::draw(frame, inner, history, visible_count, label_width, floor);
+            crate::lane_chart::draw(frame, inner, history, visible_count, label_width, floor);
             return;
         }
         let plot_height = inner.height as usize;

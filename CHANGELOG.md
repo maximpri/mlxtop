@@ -4,6 +4,12 @@
 
 ### Overview
 
+- **Disk traffic reads as two lanes.** Swap, file I/O and the KV cache
+  panel's disk work draw `read` above `write`, each a bar chart on its own
+  baseline, named and scaled at its left; a lane with nothing in the window
+  keeps one line, `write · none`. The mirrored charts of rc.1 and rc.2, read
+  above a zero line and write hanging below it, were hard to read.
+
 - **The queue's bars count requests.** One running request is one row, not
   a full panel; a queue taller than the panel is scaled to it.
 
@@ -16,12 +22,10 @@
   prompt size, its first chunks became its usual speed and the rest a
   slowdown. And the blocks a prefill saves to the SSD cache are no longer a
   reason it slowed: they are its work showing.
-- **The KV cache panel draws the engine's reads above zero and its writes
-  below**, as the paging panels do, and drops its "last" row, which
+- **The KV cache panel draws the engine's reads and writes**, as the
+  paging panels do, and drops its "last" row, which
   repeated prompt load's CACHED reading. Its weights row shows only once a
   model is really read from disk while decoding.
-- **Paging panels give rows only to a direction with traffic**, each half
-  with its own ▲ or ▼ axis, so a window of reads is a plain bar chart.
 - **The memory history uses the bar's own colours**, and the legend spaces
   each swatch from its name, so a band is matched to its name at a glance.
 - **The queue panel** puts its counts on the edge (`1 active · 0 waiting`)
@@ -36,8 +40,7 @@
 - **Swap and file I/O are two panels.** "paging / I/O" drew swap and file
   paging as one bar, so a model reading its files looked like swapping. Now
   **swap** and **file I/O** stand one above the other, each with what was
-  read above a zero line and what was written below it (`▲ in ▼ out`,
-  `▲ read ▼ write`). Swap is graded always; file paging only while memory is
+  read and what was written. Swap is graded always; file paging only while memory is
   tight, and is blue otherwise. A panel with no traffic keeps one line.
 - **Charts name what their bars are made of.** The KV cache chart's bars
   show the model's weights under KV cache traffic, and prompt load's show

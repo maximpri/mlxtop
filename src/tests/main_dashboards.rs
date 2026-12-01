@@ -653,7 +653,7 @@ fn paging_distinguishes_zero_traffic_from_missing_and_past_activity() {
         buffer
             .content()
             .iter()
-            .any(|cell| cell.symbol() == "─" && cell.fg == GREEN),
+            .any(|cell| cell.symbol() == "▁" && cell.fg == GREEN),
         "retain measured zero"
     );
     history.push_front(ChartPoint::new(Some(4096), Tone::Green));
@@ -761,8 +761,8 @@ fn overview_renders_the_first_glance_cards_at_reference_size() {
     for label in [
         "queue",
         "memory",
-        "swap ▲ in ▼ out",
-        "file I/O ▲ read ▼ write",
+        "┌ swap",
+        "┌ file I/O",
         "GPU",
         "cache",
         "generation",
@@ -2165,11 +2165,12 @@ fn paging_scales_to_its_warning_rate_so_a_trickle_stays_small() {
     let bar = (0..12)
         .filter(|y| {
             let cell = &buffer[(column, *y)];
-            cell.bg == GREEN || (cell.fg == GREEN && cell.symbol() != "─" && cell.symbol() != " ")
+            // The write lane's measured zero is a baseline sliver, not bar.
+            cell.bg == GREEN || (cell.fg == GREEN && !matches!(cell.symbol(), "─" | " " | "▁"))
         })
         .count();
     assert!(bar <= 2, "a trickle is a short bar, not a slab: {bar} rows");
-    // Each half tops out at no less than the warning rate.
+    // Each lane tops out at no less than the warning rate.
     let top: String = (0..14).map(|x| buffer[(x, 1)].symbol()).collect();
     assert!(top.contains("1.0 MiB/s"), "{top}");
 }
@@ -2608,7 +2609,8 @@ fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
         "KV hit 90% · ≈30m 0s saved",
         "session",
         "90% of 1.2M",
-        "▲ read ▼ write",
+        "read ",
+        "write · none",
         "loading prefixes from SSD",
         "SSD 120.0 GiB · 0 blocks loaded · 0 saved · 0 evicted",
     ] {

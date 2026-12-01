@@ -1075,8 +1075,8 @@ fn expanded_charts_render_each_metric_with_its_own_title() {
         (Chart::Cache, "CACHE"),
         (Chart::Gpu, "GPU"),
         (Chart::Memory, "MEMORY"),
-        (Chart::Paging, "SWAP ▲ IN ▼ OUT"),
-        (Chart::FileIo, "FILE I/O ▲ READ ▼ WRITE"),
+        (Chart::Paging, "SWAP"),
+        (Chart::FileIo, "FILE I/O"),
         (Chart::Queue, "QUEUE"),
         (Chart::Latency, "FIRST TOKEN"),
     ] {
