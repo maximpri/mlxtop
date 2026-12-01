@@ -744,52 +744,70 @@ impl App {
         self.draw_paging_charts(frame, columns[2]);
     }
 
-    /// Swap and file paging, one above the other: what the OS swaps, and
-    /// what its file cache reads and writes. A panel with no traffic in the
-    /// window keeps one line, and the other takes the room.
+    /// Swap, file paging and, on macOS, compression, one above another.
+    /// Swap and file paging draw a chart only while what they measure can
+    /// slow the model: swap while anything is swapped in the window, file
+    /// paging while it counts against the system (memory tight). Otherwise
+    /// each says in one line that it cannot, and compression, where memory
+    /// pressure shows first on a Mac, takes the rows.
     pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
-        let quiet = |history: &VecDeque<ChartPoint>| {
-            let visible = self
-                .charts
-                .visible_samples(Chart::Paging, usize::from(area.width.saturating_sub(14)));
-            // Measured and idle: a panel with nothing measured keeps its
-            // room to say so.
-            let window = || history.iter().rev().take(visible);
-            window().any(|point| point.value.is_some())
-                && window().all(|point| point.value.is_none_or(|value| value == 0))
+        let visible = self
+            .charts
+            .visible_samples(Chart::Paging, usize::from(area.width.saturating_sub(14)));
+        let window = |history: &VecDeque<ChartPoint>| {
+            history
+                .iter()
+                .rev()
+                .take(visible)
+                .filter(|point| point.value.is_some_and(|value| value > 0))
+                .map(|point| point.tone)
+                .collect::<Vec<_>>()
         };
         let swap = &self.collector.swap_history;
         let files = &self.collector.file_history;
-        // A quiet panel needs its edges and one row; two quiet panels share.
-        let constraints = match (quiet(swap), quiet(files)) {
-            (true, false) => [Constraint::Length(3), Constraint::Fill(1)],
-            (false, true) => [Constraint::Fill(1), Constraint::Length(3)],
-            _ => [Constraint::Fill(1), Constraint::Fill(1)],
+        let swapping = !window(swap).is_empty();
+        // File paging is blue while it does not count against the system.
+        let counted = window(files).iter().any(|tone| *tone != Tone::Blue);
+        let rows = |open: bool| {
+            if open {
+                Constraint::Fill(1)
+            } else {
+                Constraint::Length(3)
+            }
         };
-        let [top, bottom] = Layout::vertical(constraints).areas(area);
-        self.render_indicator_chart(frame, top, "swap", swap, ChartMetric::Swap);
-        self.render_indicator_chart(frame, bottom, "file I/O", files, ChartMetric::FileIo);
-    }
-
-    /// Prompt load spans two grid columns for its bars; compression and queue
-    /// stack in the third, since each carries one or two readings.
-    pub(crate) fn draw_supporting_charts(&self, frame: &mut Frame, area: Rect) {
-        let [first, second, third] = overview_grid(area);
-        self.draw_request_chart(frame, first.union(second));
         if !self.shows_compression() {
-            self.draw_operator_chart(frame, third, Chart::Queue);
+            // No compressor counters: an open panel takes the rest, and two
+            // closed ones leave it to file paging.
+            let constraints = match (swapping, counted) {
+                (true, false) => [Constraint::Fill(1), Constraint::Length(3)],
+                (false, _) => [Constraint::Length(3), Constraint::Fill(1)],
+                (true, true) => [Constraint::Fill(1), Constraint::Fill(1)],
+            };
+            let [top, bottom] = Layout::vertical(constraints).areas(area);
+            self.render_indicator_chart(frame, top, "swap", swap, ChartMetric::Swap);
+            self.render_indicator_chart(frame, bottom, "file I/O", files, ChartMetric::FileIo);
             return;
         }
-        let [compression, queue] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(third);
+        let [top, middle, bottom] =
+            Layout::vertical([rows(swapping), rows(counted), Constraint::Fill(1)]).areas(area);
+        self.render_indicator_chart(frame, top, "swap", swap, ChartMetric::Swap);
+        self.render_indicator_chart(frame, middle, "file I/O", files, ChartMetric::FileIo);
         self.render_indicator_chart(
             frame,
-            compression,
+            bottom,
             "compression",
             &self.collector.compression_history,
             ChartMetric::Compression,
         );
-        self.draw_operator_chart(frame, queue, Chart::Queue);
+    }
+
+    /// Prompt load spans two grid columns for its bars; the queue takes the
+    /// third, with room to list each running request. Compression is with
+    /// the host's memory charts above.
+    pub(crate) fn draw_supporting_charts(&self, frame: &mut Frame, area: Rect) {
+        let [first, second, third] = overview_grid(area);
+        self.draw_request_chart(frame, first.union(second));
+        self.draw_operator_chart(frame, third, Chart::Queue);
     }
 
     /// The cache panel plots the runtime's own disk traffic where the OS
@@ -1078,6 +1096,13 @@ impl App {
         let summary = self
             .chart_summary(area, history, metric)
             .map(|summary| whole_fields(&summary, usize::from(area.width.saturating_sub(4))));
+        // A closed paging panel says its state on its one row, not its edge.
+        let closed = matches!(metric, ChartMetric::Swap | ChartMetric::FileIo) && area.height <= 3;
+        let (summary, state) = if closed {
+            (None, summary)
+        } else {
+            (summary, None)
+        };
         if let Some(summary) = summary {
             let summary = if rate_chart {
                 if area.width < 38 {
@@ -1146,6 +1171,31 @@ impl App {
         frame.render_widget(block, area);
         self.mark_if_linked(frame, area, Chart::from(metric));
         if inner.is_empty() {
+            return;
+        }
+        if closed {
+            // Swap's state with what swap holds; file paging's state alone.
+            let text = match (metric, state) {
+                (ChartMetric::Swap, Some(state)) => {
+                    let held = if sample.swap_available && sample.swap_total > 0 {
+                        crate::memory_headroom::of_total(sample.swap_used, sample.swap_total)
+                    } else if sample.swap_available {
+                        "0 B".into()
+                    } else {
+                        "—".into()
+                    };
+                    whole_fields(
+                        &format!("{state} · {held} swap used"),
+                        usize::from(inner.width),
+                    )
+                }
+                (_, state) => state.unwrap_or_default(),
+            };
+            frame.render_widget(
+                // Nothing here can slow the model: no colour to react to.
+                Paragraph::new(text).style(Style::default().fg(MUTED)),
+                Rect::new(inner.x, inner.y, inner.width, 1),
+            );
             return;
         }
         // Each panel's own rows above its plot; a panel that says all it

@@ -833,7 +833,7 @@ fn tab_switches_views_and_arrows_stay_contextual() {
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Cache);
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.charts.focused, Chart::Paging);
+    assert_eq!(app.charts.focused, Chart::Compression);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Prompt);
@@ -1080,7 +1080,11 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         );
         assert!(region(Chart::Generation).right() <= region(Chart::Prefill).x);
         assert!(region(Chart::Prompt).bottom() <= region(Chart::Generation).y);
-        assert_eq!(region(Chart::Prompt).y, region(Chart::Compression).y);
+        assert_eq!(region(Chart::Prompt).y, region(Chart::Queue).y);
+        assert_eq!(
+            region(Chart::Compression).bottom(),
+            region(Chart::Memory).bottom()
+        );
         assert_eq!(region(Chart::Memory).y, region(Chart::Cache).y);
         assert_eq!(
             region(Chart::Queue).bottom(),
@@ -1101,13 +1105,11 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         for chart in [Chart::Memory, Chart::Cache] {
             assert!(region(chart).height >= 6);
         }
-        // Swap and file I/O share the third column, one above the other.
+        // Swap, file I/O and compression share the third column; with no
+        // swapping and memory not tight, the first two keep one line each.
         assert_eq!(region(Chart::FileIo).x, region(Chart::Paging).x);
         assert_eq!(region(Chart::FileIo).y, region(Chart::Paging).bottom());
-        assert_eq!(
-            region(Chart::FileIo).bottom(),
-            region(Chart::Memory).bottom()
-        );
+        assert_eq!(region(Chart::Compression).y, region(Chart::FileIo).bottom());
         assert!(region(Chart::Paging).height >= 3 && region(Chart::FileIo).height >= 3);
         assert_eq!(region(Chart::Generation).y, region(Chart::Gpu).y);
         assert!(
@@ -1883,7 +1885,11 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     assert!(memory.right() <= cache.x && cache.right() <= paging.x);
     let compression = region(Chart::Compression).unwrap();
     let queue = region(Chart::Queue).unwrap();
-    assert_eq!(compression.y, region(Chart::Prompt).unwrap().y);
+    // Compression ends the host's memory column; the queue has the slot
+    // beside prompt load to itself.
+    assert_eq!(compression.x, paging.x);
+    assert_eq!(compression.bottom(), memory.bottom());
+    assert_eq!(queue.y, region(Chart::Prompt).unwrap().y);
     assert_eq!(compression.x, queue.x);
     // Expanding compression keeps its own history and readings, the ratio among them.
     app.charts.focused = Chart::Compression;
@@ -3556,4 +3562,50 @@ fn themes_recolour_the_palette_and_dark_leaves_it_alone() {
     assert!(luminance(mixed).unwrap() > 0.5, "{mixed:?}");
     assert_eq!(Theme::parse("High-Contrast"), Some(Theme::Contrast));
     assert_eq!(Theme::parse("sepia"), None);
+}
+
+#[test]
+fn paging_panels_open_only_while_what_they_measure_can_slow_the_model() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let fill = |history: &mut VecDeque<ChartPoint>, value, tone| {
+        history.clear();
+        for _ in 0..40 {
+            crate::history::push_split_history(
+                history,
+                Some(value),
+                tone,
+                crate::domain::Split {
+                    lower: value,
+                    lower_tone: tone,
+                    upper_tone: tone,
+                },
+                300,
+            );
+        }
+    };
+    let region = |app: &App, chart| {
+        app.charts
+            .regions
+            .borrow()
+            .iter()
+            .find(|(id, _)| *id == chart)
+            .unwrap()
+            .1
+    };
+    // No swapping, and file reads while memory is not tight (blue): both
+    // keep one line, and compression has the rows.
+    fill(&mut app.collector.swap_history, 0, Tone::Green);
+    fill(&mut app.collector.file_history, 400 * 1024, Tone::Blue);
+    let screen = render_app(&app, 180, 50);
+    assert_eq!(region(&app, Chart::Paging).height, 3);
+    assert_eq!(region(&app, Chart::FileIo).height, 3);
+    assert!(region(&app, Chart::Compression).height > 6, "{screen}");
+    assert!(screen.contains("swap used"), "{screen}");
+    // Swapping opens swap; file paging that counts opens file I/O.
+    fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
+    fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
+    render_app(&app, 180, 50);
+    assert!(region(&app, Chart::Paging).height > 3);
+    assert!(region(&app, Chart::FileIo).height > 3);
 }
