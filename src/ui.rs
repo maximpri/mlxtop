@@ -17,12 +17,21 @@ use crate::{drop_marks, gpu_dashboard, model_dashboard, operator_charts, request
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Clear, Gauge, Paragraph, Row, Table, Tabs, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Gauge, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
 
-/// Memory and prompt cache each have three readings between their borders.
-const RESOURCE_HEIGHT: u16 = 5;
+/// Throughput is the outcome, shown compactly; host resources get the space.
+/// Every row scales with the terminal between a floor and a ceiling, so no
+/// single window dwarfs the rest at any size.
+const RATES_MAX_HEIGHT: u16 = 12;
+/// Short terminals keep each rate in its title; Enter expands the history.
+const RATES_COMPACT_HEIGHT: u16 = 4;
+/// Prompt bars and Journal stop growing once more rows add no information.
+const REQUEST_MAX_HEIGHT: u16 = 16;
+const JOURNAL_MAX_HEIGHT: u16 = 14;
+/// The host row takes all remaining height, never less than this.
+const HOST_MIN_HEIGHT: u16 = 6;
 /// SYSINFO strip, then the borderless two-row assessment beneath it.
 /// The runtime strip: one row, no box.
 const OVERVIEW_INFO_HEIGHT: u16 = 1;
@@ -587,53 +596,79 @@ impl App {
         } else {
             0
         };
+        // Host-critical resources come first and take the space: memory, the
+        // runtime's cache and paging decide whether a model keeps its speed.
+        // Prompt size drives KV-cache memory, so it follows. Throughput is the
+        // outcome and stays a compact, fixed-height row. Geometry is stable
+        // across idle and live states.
         let summary_height = self.summary_height();
+        // Rows left for charts and Journal once the context strips are placed.
         let available = area
             .height
             .saturating_sub(info_height + summary_height + device_height);
-        let paging_height = 3;
-        let resource_height = RESOURCE_HEIGHT.min(available.saturating_sub(11)).max(3);
-        let workload = available.saturating_sub(resource_height + paging_height);
+        // Supporting rows grow with the terminal and stop where more height
+        // adds nothing: prompt bars, a short throughput trace and a few
+        // Journal events. The host row takes every remaining row, so the
+        // shares below keep it near two fifths of the charts' height instead
+        // of letting it swallow the screen on tall terminals.
         let journal_height = if compact {
             0
         } else {
-            (available * 22 / 100).max(5)
+            (available * 22 / 100).clamp(5, JOURNAL_MAX_HEIGHT)
         };
-        let charts_height = workload.saturating_sub(journal_height);
-        let rates_height = (charts_height * 2 / 5).clamp(3, 12);
-        let request_height = charts_height.saturating_sub(rates_height);
-        let request_budget = if self.collector.request_history.len() == 0 {
-            6
+        // With no requests yet, prompt load is one line: the row hugs what
+        // compression and queue need but still scales with the terminal, like the
+        // Journal, instead of pinning six rows on every screen size.
+        let request_height = match (compact, devices) {
+            (true, _) if self.collector.request_history.len() == 0 => 6,
+            (true, true) => 6,
+            (true, false) => 7,
+            _ if self.collector.request_history.len() == 0 => (available * 20 / 100).clamp(5, 12),
+            _ => (available * 28 / 100).clamp(9, REQUEST_MAX_HEIGHT),
+        };
+        let mut rates_height = if compact {
+            RATES_COMPACT_HEIGHT
         } else {
-            16
+            (available * 20 / 100).clamp(RATES_COMPACT_HEIGHT, RATES_MAX_HEIGHT)
         };
-        let reclaimed = request_height.saturating_sub(request_budget);
-        let request_height = request_height - reclaimed;
-        let (rates_height, journal_height) = if compact {
-            (rates_height + reclaimed, 0)
-        } else {
-            (rates_height, journal_height + reclaimed)
-        };
-
+        let mut host_height =
+            available.saturating_sub(journal_height + request_height + rates_height);
+        // Very short terminals keep a readable host row before throughput.
+        if host_height < HOST_MIN_HEIGHT {
+            let borrowed = (HOST_MIN_HEIGHT - host_height).min(rates_height.saturating_sub(3));
+            rates_height -= borrowed;
+            host_height += borrowed;
+        }
+        // Fit every captured observation into even the narrowest plot, then
+        // widen those same observations across larger panels. No decimation.
+        let host = self.host_columns(area);
         let grid = overview_grid(area);
         let queue_width =
             operator_charts::queue_plot_width(&self.collector.operator_history, grid[2].width);
-        let samples = grid
-            .iter()
-            .map(|col| col.width.saturating_sub(14))
-            .chain([queue_width])
-            .min()
-            .unwrap_or(1)
-            .max(1);
+        let samples = [
+            host[0]
+                .width
+                .saturating_sub(2 + crate::memory_headroom::AXIS_GUTTER),
+            host[1].width.saturating_sub(14),
+            host.last()
+                .map_or(0, |column| column.width.saturating_sub(14)),
+            grid[0].width.saturating_sub(8),
+            grid[1].width.saturating_sub(8),
+            grid[2].width.saturating_sub(7),
+            queue_width,
+        ]
+        .into_iter()
+        .min()
+        .unwrap_or(1)
+        .max(1);
         self.charts.overview_samples.set(Some(usize::from(samples)));
         let rows = Layout::vertical([
             Constraint::Length(info_height),
             Constraint::Length(summary_height),
             Constraint::Length(device_height),
+            Constraint::Length(host_height),
             Constraint::Length(request_height),
             Constraint::Length(rates_height),
-            Constraint::Length(resource_height),
-            Constraint::Length(paging_height),
             Constraint::Length(journal_height),
         ])
         .split(area);
@@ -663,57 +698,104 @@ impl App {
                 self.thresholds,
             );
         }
-        self.draw_supporting_charts(frame, rows[3]);
-        self.draw_workload_charts(frame, rows[4]);
-        self.draw_resource_summaries(frame, rows[5]);
-        self.draw_paging_charts(frame, rows[6]);
-        if rows[7].height > 0 {
+        self.draw_resource_charts(frame, rows[3]);
+        self.draw_supporting_charts(frame, rows[4]);
+        self.draw_workload_charts(frame, rows[5]);
+        if rows[6].height > 0 {
             if self.collector.operator_history.has_latency() && area.width >= 120 {
                 let columns =
                     Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
-                        .split(rows[7]);
+                        .split(rows[6]);
                 self.draw_signal_log(frame, columns[0]);
                 self.draw_operator_chart(frame, columns[1], Chart::Latency);
             } else {
-                self.draw_signal_log(frame, rows[7]);
+                self.draw_signal_log(frame, rows[6]);
             }
         }
     }
 
-    /// Only macOS supplies compressor counters.
+    /// macOS has compressor counters; Linux has none to chart, so its queue
+    /// takes the whole third supporting column.
     pub(crate) fn shows_compression(&self) -> bool {
         self.collector.platform == Platform::MacOs
     }
 
-    /// Paging panels share a short row. Enter opens their full time series.
-    pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
-        let [swap, files, compression] = overview_grid(area);
-        let (swap, files) = if self.shows_compression() {
-            self.render_indicator_chart(
-                frame,
-                compression,
-                "compression",
-                &self.collector.compression_history,
-                ChartMetric::Compression,
-            );
-            (swap, files)
-        } else {
-            let [left, right] = Layout::horizontal([Constraint::Ratio(1, 2); 2]).areas(area);
-            (left, right)
-        };
+    /// Every Overview row shares one three-column grid, so panel edges line
+    /// up vertically.
+    pub(crate) fn host_columns(&self, area: Rect) -> Vec<Rect> {
+        overview_grid(area).to_vec()
+    }
+
+    /// Memory, the runtime's cache and paging: what the model's memory holds,
+    /// what the cache saves and costs on disk, and what the OS pages.
+    pub(crate) fn draw_resource_charts(&self, frame: &mut Frame, area: Rect) {
+        let columns = self.host_columns(area);
         self.render_indicator_chart(
             frame,
-            swap,
-            "swap",
-            &self.collector.swap_history,
-            ChartMetric::Swap,
+            columns[0],
+            "memory",
+            &self.collector.load_history,
+            ChartMetric::Memory,
         );
+        let (name, history, metric) = self.cache_panel();
+        self.render_indicator_chart(frame, columns[1], name, history, metric);
+        self.draw_paging_charts(frame, columns[2]);
+    }
+
+    /// Swap, file paging and, on macOS, compression, one above another.
+    /// Swap and file paging draw a chart only while what they measure can
+    /// slow the model: swap while anything is swapped in the window, file
+    /// paging while it counts against the system (memory tight). Otherwise
+    /// each says in one line that it cannot, and compression, where memory
+    /// pressure shows first on a Mac, takes the rows.
+    pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
+        let visible = self
+            .charts
+            .visible_samples(Chart::Paging, usize::from(area.width.saturating_sub(14)));
+        let window = |history: &VecDeque<ChartPoint>| {
+            history
+                .iter()
+                .rev()
+                .take(visible)
+                .filter(|point| point.value.is_some_and(|value| value > 0))
+                .map(|point| point.tone)
+                .collect::<Vec<_>>()
+        };
+        let swap = &self.collector.swap_history;
+        let files = &self.collector.file_history;
+        let swapping = !window(swap).is_empty();
+        // File paging is blue while it does not count against the system.
+        let counted = window(files).iter().any(|tone| *tone != Tone::Blue);
+        let rows = |open: bool| {
+            if open {
+                Constraint::Fill(1)
+            } else {
+                Constraint::Length(3)
+            }
+        };
+        if !self.shows_compression() {
+            // No compressor counters: an open panel takes the rest, and two
+            // closed ones leave it to file paging.
+            let constraints = match (swapping, counted) {
+                (true, false) => [Constraint::Fill(1), Constraint::Length(3)],
+                (false, _) => [Constraint::Length(3), Constraint::Fill(1)],
+                (true, true) => [Constraint::Fill(1), Constraint::Fill(1)],
+            };
+            let [top, bottom] = Layout::vertical(constraints).areas(area);
+            self.render_indicator_chart(frame, top, "swap", swap, ChartMetric::Swap);
+            self.render_indicator_chart(frame, bottom, "file I/O", files, ChartMetric::FileIo);
+            return;
+        }
+        let [top, middle, bottom] =
+            Layout::vertical([rows(swapping), rows(counted), Constraint::Fill(1)]).areas(area);
+        self.render_indicator_chart(frame, top, "swap", swap, ChartMetric::Swap);
+        self.render_indicator_chart(frame, middle, "file I/O", files, ChartMetric::FileIo);
         self.render_indicator_chart(
             frame,
-            files,
-            "file I/O",
-            &self.collector.file_history,
-            ChartMetric::FileIo,
+            bottom,
+            "compression",
+            &self.collector.compression_history,
+            ChartMetric::Compression,
         );
     }
 
@@ -723,123 +805,7 @@ impl App {
     pub(crate) fn draw_supporting_charts(&self, frame: &mut Frame, area: Rect) {
         let [first, second, third] = overview_grid(area);
         self.draw_request_chart(frame, first.union(second));
-        let sample = &self.collector.current;
-        if self.charts.focused == Chart::Queue
-            || (sample.llm_fresh() && sample.llm_waiting_requests.is_some_and(|n| n > 0))
-        {
-            self.draw_operator_chart(frame, third, Chart::Queue);
-        } else {
-            self.draw_request_timings(frame, third);
-        }
-    }
-
-    fn draw_request_timings(&self, frame: &mut Frame, area: Rect) {
-        self.charts.register(Chart::Queue, area);
-        let sample = &self.collector.current;
-        let block = panel("queue", Tone::Cyan);
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.is_empty() {
-            return;
-        }
-
-        let count = |n: Option<u64>, label: &str| match n.filter(|_| sample.llm_fresh()) {
-            Some(n) => format!("{n} {label}"),
-            None => format!("{label} —"),
-        };
-        let status = format!(
-            "{} · {}",
-            count(sample.llm_active_requests, "active"),
-            count(sample.llm_waiting_requests, "waiting"),
-        );
-        let row = |offset| Rect::new(inner.x, inner.y + offset, inner.width, 1);
-        frame.render_widget(
-            Paragraph::new(status).style(Style::default().fg(MUTED)),
-            row(0),
-        );
-        if inner.height < 2 {
-            return;
-        }
-
-        let mut recent: Vec<_> = self
-            .collector
-            .request_history
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.finished_at.is_some()
-                    && entry.usage.provider == sample.llm_provider
-                    && entry.usage.model == sample.llm_model
-            })
-            .collect();
-        recent.sort_by_key(|entry| std::cmp::Reverse(entry.finished_at));
-        if recent.is_empty() {
-            frame.render_widget(
-                Paragraph::new("No recent timings").style(Style::default().fg(MUTED)),
-                row(1),
-            );
-            return;
-        }
-        frame.render_widget(
-            Paragraph::new("Recent timing · observed").style(Style::default().fg(MUTED)),
-            row(1),
-        );
-        if inner.height < 4 {
-            return;
-        }
-
-        let show_id = inner.width >= 31;
-        let show_reported = inner.width >= 45;
-        let mut labels = vec!["Queued", "Prompt", "Answer"];
-        if show_id {
-            labels.insert(0, "Request");
-        }
-        if show_reported {
-            labels.push("First token");
-        }
-        let widths = labels
-            .iter()
-            .map(|label| Constraint::Length(label.len() as u16));
-        let seconds = |value: f64| {
-            if value > 0.0 && value < 10.0 {
-                format!("{value:.1}s")
-            } else if value > 0.0 {
-                crate::formatting::duration_label(value)
-            } else {
-                "—".to_owned()
-            }
-        };
-        let rows =
-            recent
-                .into_iter()
-                .take(usize::from(inner.height - 3).min(4))
-                .map(|entry| {
-                    let phases = entry.timing;
-                    let mut cells = vec![
-                        if phases.queued == 0.0 && entry.from_arrival {
-                            "0s".into()
-                        } else {
-                            seconds(phases.queued)
-                        },
-                        seconds(phases.prefill),
-                        seconds(phases.decode),
-                    ];
-                    if show_id {
-                        cells.insert(0, entry.usage.id.chars().take(7).collect());
-                    }
-                    if show_reported {
-                        cells.push(entry.usage.ttft_ms.map_or_else(
-                            || "—".into(),
-                            |ms| format!("{:.1}s", ms as f64 / 1000.0),
-                        ));
-                    }
-                    Row::new(cells)
-                });
-        let header = Row::new(labels.clone()).style(Style::default().fg(CYAN));
-        frame.render_widget(
-            Table::new(rows, widths).header(header).column_spacing(1),
-            Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2),
-        );
+        self.draw_operator_chart(frame, third, Chart::Queue);
     }
 
     /// The cache panel plots the runtime's own disk traffic where the OS
@@ -1141,17 +1107,16 @@ impl App {
             metric,
             ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression
         ) && area.height <= 3;
-        let (summary, state) = if closed {
-            (None, summary)
-        } else {
-            (summary, None)
-        };
+        let summary = if closed { None } else { summary };
         if let Some(summary) = summary {
             let summary = if rate_chart {
                 if area.width < 38 {
-                    summary.replace(" GEN", "").replace(" PREFILL", "")
+                    summary
+                        .replace(" GEN", "")
+                        .replace(" PREFILL", "")
+                        .replace("SERVER AVG", "AVG")
                 } else {
-                    summary.replacen("AVG ", "SERVER AVG ", 1)
+                    summary
                 }
             } else {
                 summary
@@ -1219,9 +1184,26 @@ impl App {
             return;
         }
         if closed {
-            // Swap's state with what swap holds; file paging's state alone.
-            let text = match (metric, state) {
-                (ChartMetric::Swap, Some(state)) => {
+            // The panel's state over the window it would chart, not the last
+            // poll: traffic that comes and goes would flip the words every
+            // second. How it came and went is the small history beside them.
+            let peak = history
+                .iter()
+                .rev()
+                .take(visible_count)
+                .filter_map(|point| point.value)
+                .max();
+            let unread = !sample.rate_ready || sample.paging_unavailable;
+            let text = match metric {
+                ChartMetric::Swap => {
+                    let state = match peak {
+                        _ if unread => "swap traffic unavailable",
+                        Some(peak) if peak >= self.thresholds.swap_warn_rate => {
+                            "swapping: memory is short"
+                        }
+                        Some(peak) if peak > 0 => "light swapping",
+                        _ => "no swapping",
+                    };
                     let held = if sample.swap_available && sample.swap_total > 0 {
                         crate::memory_headroom::of_total(sample.swap_used, sample.swap_total)
                     } else if sample.swap_available {
@@ -1234,20 +1216,40 @@ impl App {
                         usize::from(inner.width),
                     )
                 }
-                (ChartMetric::Compression, _) => match (current, current_tone) {
-                    (None, _) => "Compression unavailable",
-                    (Some(0), _) => "No compression traffic",
-                    (_, Tone::Unusual) => "Elevated during slowdown",
-                    (_, Tone::Yellow | Tone::Red) => "Elevated compression",
+                ChartMetric::FileIo => match peak {
+                    _ if unread => "file paging unavailable",
+                    Some(peak) if peak > 0 && sample.memory_tight() => {
+                        "file paging · memory is tight"
+                    }
+                    Some(peak) if peak > 0 => "file paging · memory not tight",
+                    _ => "no file paging",
+                }
+                .into(),
+                _ => match peak {
+                    None => "Compression unavailable",
+                    Some(0) => "No compression traffic",
+                    _ if current_tone == Tone::Unusual => "Elevated during slowdown",
+                    Some(peak) if peak >= self.thresholds.compression_warn_rate => {
+                        "Elevated compression"
+                    }
                     _ => "Below warning rate",
                 }
                 .into(),
-                (_, state) => state.unwrap_or_default(),
             };
+            let width = Line::from(text.as_str()).width() as u16;
             frame.render_widget(
                 Paragraph::new(text).style(Style::default().fg(MUTED)),
                 Rect::new(inner.x, inner.y, inner.width, 1),
             );
+            let room = inner.width.saturating_sub(width + 2);
+            if room >= 8 && peak.is_some_and(|peak| peak > 0) {
+                self.draw_sparkline(
+                    frame,
+                    Rect::new(inner.right() - room, inner.y, room, 1),
+                    history,
+                    metric,
+                );
+            }
             return;
         }
         // Each panel's own rows above its plot; a panel that says all it

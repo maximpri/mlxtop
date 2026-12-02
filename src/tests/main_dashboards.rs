@@ -428,7 +428,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         // Compression and queue stack in the grid's third column.
         assert_eq!(compression.x, queue.x);
         assert_eq!(compression.width, queue.width);
-        assert!(queue.bottom() <= compression.y);
+        assert!(compression.bottom() <= queue.y);
         assert!(screen.contains("1 active"), "{screen}");
         assert!(screen.contains("0 waiting"));
         assert!(!screen.contains("DIAGNOSIS"));
@@ -827,16 +827,21 @@ fn nvidia_overview_keeps_primary_values_and_every_card_reachable() {
 fn tab_switches_views_and_arrows_stay_contextual() {
     let mut app = test_app(0);
     render_app(&app, 180, 50);
-    // Prompt load first, then the throughput and resource rows.
-    let arrow = |app: &mut App, key| app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
-    arrow(&mut app, KeyCode::Right);
-    assert_eq!(app.charts.focused, Chart::Queue);
-    arrow(&mut app, KeyCode::Down);
-    assert_eq!(app.charts.focused, Chart::Gpu);
-    arrow(&mut app, KeyCode::Down);
+    // Host resources sit above prompt load; throughput sits below it.
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Cache);
-    arrow(&mut app, KeyCode::Left);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Memory);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.charts.focused, Chart::Cache);
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.charts.focused, Chart::Compression);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.charts.focused, Chart::Prompt);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.tab, 0);
+    assert_eq!(app.charts.focused, Chart::Generation);
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     for expected in [1, 2, 3, 0] {
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
@@ -1048,25 +1053,88 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
 #[test]
 fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
     let mut app = test_app(0);
-    for (width, height) in [(80, 24), (100, 40), (170, 42), (180, 50), (240, 80)] {
+    for (width, height, rates_rows, request_rows) in [
+        (80, 24, 4, 6),
+        (100, 40, 7, 7),
+        (170, 42, 7, 7),
+        (180, 50, 9, 9),
+    ] {
         app.collector.request_history = request_history::History::default();
         render_app(&app, width, height);
         let empty_regions = app.charts.regions.borrow().clone();
         let region = |chart| empty_regions.iter().find(|(id, _)| *id == chart).unwrap().1;
-        assert!(region(Chart::Prompt).height <= 6);
+        // No requests yet: the row scales with the terminal like the Journal,
+        // instead of pinning six rows on every screen size.
+        assert_eq!(region(Chart::Prompt).height, request_rows);
+        assert_eq!(
+            region(Chart::Generation).height,
+            rates_rows,
+            "throughput scales with the terminal at {width}x{height}"
+        );
+        assert!(
+            region(Chart::Memory).height > region(Chart::Generation).height,
+            "host resources outrank throughput at {width}x{height}"
+        );
+        assert_eq!(region(Chart::Generation).y, region(Chart::Prefill).y);
+        assert_eq!(
+            region(Chart::Generation).height,
+            region(Chart::Prefill).height
+        );
+        assert!(region(Chart::Generation).right() <= region(Chart::Prefill).x);
+        assert!(region(Chart::Prompt).bottom() <= region(Chart::Generation).y);
         assert_eq!(region(Chart::Prompt).y, region(Chart::Queue).y);
-        assert_eq!(region(Chart::Prompt).bottom(), region(Chart::Generation).y);
-        assert_eq!(region(Chart::Generation).bottom(), region(Chart::Memory).y);
-        assert_eq!(region(Chart::Memory).height, 5);
-        assert_eq!(region(Chart::Memory).right(), region(Chart::Cache).x);
-        assert_eq!(region(Chart::Cache).bottom(), region(Chart::FileIo).y);
-        assert_eq!(region(Chart::Paging).right(), region(Chart::FileIo).x);
-        assert_eq!(region(Chart::FileIo).right(), region(Chart::Compression).x);
+        assert_eq!(
+            region(Chart::Compression).bottom(),
+            region(Chart::Memory).bottom()
+        );
+        assert_eq!(region(Chart::Memory).y, region(Chart::Cache).y);
+        assert_eq!(
+            region(Chart::Queue).bottom(),
+            region(Chart::Prompt).bottom()
+        );
+        // One column grid: every row's edges line up.
+        assert_eq!(
+            region(Chart::Memory).right(),
+            region(Chart::Generation).right()
+        );
+        assert_eq!(region(Chart::Cache).right(), region(Chart::Prompt).right());
+        assert_eq!(region(Chart::Paging).x, region(Chart::Compression).x);
+        assert_eq!(region(Chart::Paging).x, region(Chart::Gpu).x);
+        for chart in [Chart::Memory, Chart::Cache, Chart::Paging] {
+            assert_eq!(region(chart).y, region(Chart::Memory).y);
+            assert!(region(chart).bottom() <= region(Chart::Prompt).y);
+        }
+        for chart in [Chart::Memory, Chart::Cache] {
+            assert!(region(chart).height >= 6);
+        }
+        // Swap, file I/O and compression share the third column; with no
+        // swapping and memory not tight, the first two keep one line each.
+        assert_eq!(region(Chart::FileIo).x, region(Chart::Paging).x);
+        assert_eq!(region(Chart::FileIo).y, region(Chart::Paging).bottom());
+        assert_eq!(region(Chart::Compression).y, region(Chart::FileIo).bottom());
+        assert!(region(Chart::Paging).height >= 3 && region(Chart::FileIo).height >= 3);
+        assert_eq!(region(Chart::Generation).y, region(Chart::Gpu).y);
+        assert!(
+            region(Chart::Generation)
+                .width
+                .abs_diff(region(Chart::Prefill).width)
+                <= 1
+        );
+        if height >= 40 {
+            assert!(region(Chart::Memory).height >= 12);
+            // The rates row never drops below its compact floor.
+            assert!(region(Chart::Prefill).height >= 4);
+        }
+        // Requests arriving give prompt load its rows back; the throughput
+        // row and every column edge stay where they were.
         populate_dashboard_fixture(&mut app);
         render_app(&app, width, height);
         let live = app.charts.regions.borrow().clone();
         let live_region = |chart| live.iter().find(|(id, _)| *id == chart).unwrap().1;
         assert!(live_region(Chart::Prompt).height >= 7);
+        for chart in [Chart::Generation, Chart::Prefill, Chart::Gpu] {
+            assert_eq!(live_region(chart), region(chart), "{width}x{height}");
+        }
         assert_eq!(
             live.iter()
                 .map(|(chart, area)| (*chart, area.x, area.width))
@@ -1739,97 +1807,7 @@ fn server_rate_averages_are_secondary_details_in_expanded_charts() {
 fn overview_review_fixtures_keep_readouts_visible_at_supported_sizes() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
-    for state in ["live", "cache-benefit", "prefill-wait", "idle", "missing"] {
-        if state == "cache-benefit" {
-            let sample = &mut app.collector.current;
-            sample.llm_total_prompt_tokens = Some(100_000);
-            sample.llm_total_cached_tokens = Some(91_000);
-            sample.llm_watched_cached_tokens = Some(14_000);
-            sample.disk.read = Some(24 * MIB);
-            sample.disk.write = Some(0);
-            sample.llm_generation_tps = Some(90.2);
-            sample.correlation.usual_speed = Some((40.9, 32.7));
-            sample.gpu_util = Some(99);
-            for point in app.collector.generation_history.iter_mut().rev().take(6) {
-                point.value = Some(902);
-            }
-            for point in app.collector.gpu_history.iter_mut().rev().take(6) {
-                point.value = Some(99);
-                point.tone = Tone::Red;
-            }
-            for point in &mut app.collector.prefill_history {
-                point.value = Some(4000);
-            }
-        }
-        if state == "prefill-wait" {
-            let sample = &mut app.collector.current;
-            sample.llm_status = "prefilling".into();
-            sample.llm_generation_tps_live = false;
-            sample.llm_prefill_tps_live = false;
-            sample.llm_prompt_tokens = Some(40_781);
-            sample.llm_output_tokens = None;
-            sample.swap_in = 0;
-            sample.swap_used = 0;
-            sample.compress = 0;
-            sample.decompress = 0;
-            sample.gpu_util = Some(96);
-            sample.wired = 26_522 * MIB;
-            sample.anonymous = 4_506 * MIB;
-            sample.compressor = 2_048 * MIB;
-            sample.file_backed = 2_765 * MIB;
-            sample.gpu_in_use = Some(24 * 1024 * MIB);
-            sample.metal.resource_limit = Some(32 * 1024 * MIB);
-            sample.llm_total_prompt_tokens = Some(2_000_000);
-            sample.llm_total_cached_tokens = Some(1_800_000);
-            sample.llm_watched_cached_tokens = Some(1_440_000);
-            sample.correlation.usual_speed = Some((53.6, 42.9));
-            app.collector.generation_history.back_mut().unwrap().value = Some(520);
-            app.collector.gpu_history.back_mut().unwrap().value = Some(96);
-            app.collector
-                .swap_history
-                .push_back(ChartPoint::new(Some(0), Tone::Green));
-            app.collector
-                .compression_history
-                .push_back(ChartPoint::new(Some(0), Tone::Green));
-            for (time, summary) in [
-                ("23:39:17", "39.1k prompt · 36 out   prompt 2.9s"),
-                ("23:39:34", "40.2k prompt · 79 out   prompt 7.1s"),
-            ] {
-                app.collector.signals.push_back(SignalEvent {
-                    time: time.into(),
-                    recorded_at: SystemTime::now(),
-                    kind: EventKind::Llm,
-                    state: "DONE".into(),
-                    summary: summary.into(),
-                    tone: Tone::Cyan,
-                });
-            }
-            for point in [
-                &mut app.collector.generation_history,
-                &mut app.collector.prefill_history,
-            ] {
-                point.push_back(ChartPoint::new(None, Tone::Muted));
-            }
-            let mut prompt = app
-                .collector
-                .request_history
-                .entries
-                .back()
-                .unwrap()
-                .usage
-                .clone();
-            prompt.id = "pending-prefill".into();
-            prompt.prompt = 40_781;
-            prompt.prefilled = Some(40_192);
-            prompt.cached = None;
-            prompt.output = None;
-            prompt.output_tps = None;
-            prompt.completed = false;
-            prompt.queued = false;
-            sample.llm_requests = vec![prompt];
-            app.collector.request_history.observe(&sample.llm_requests);
-            app.collector.operator_history.observe(sample, 120);
-        }
+    for state in ["live", "idle", "missing"] {
         if state == "idle" {
             populate_single_idle_fixture(&mut app);
         }
@@ -1863,19 +1841,6 @@ fn overview_review_fixtures_keep_readouts_visible_at_supported_sizes() {
                     "missing {label} at {width}x{height}: {screen}"
                 );
             }
-            if state == "cache-benefit" {
-                for label in [
-                    "91% reused since runtime start",
-                    "14.0k tokens reused while watching",
-                    "Disk active · speed holding",
-                    "Generation 90.2 tok/s · usual 40.9 tok/s",
-                ] {
-                    assert!(
-                        screen.contains(label),
-                        "{width}×{height}: {label}\n{screen}"
-                    );
-                }
-            }
             assert!(!screen.contains("process memory"));
             if let Ok(directory) = std::env::var("MLXTOP_REVIEW_DIR") {
                 std::fs::create_dir_all(&directory).unwrap();
@@ -1897,14 +1862,15 @@ fn overview_review_fixtures_keep_readouts_visible_at_supported_sizes() {
 }
 
 #[test]
-fn resource_summaries_open_the_detailed_views_and_paging_tracks_the_platform() {
+fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     let screen = render_app(&app, 120, 40);
     for label in [
         "PRESSURE normal",
-        "RAM used  17.2 / 36.0 GiB",
-        "prompt cache",
+        // A narrow panel wraps the kinds; it never drops their sizes.
+        "█ wired 3.2  █ app 12.4",
+        "█ comp 1.6  █ cache 3.3 GiB",
         // The GPU limit is nearer than what RAM has left.
         "9.0 GiB to GPU limit",
     ] {
@@ -1917,10 +1883,16 @@ fn resource_summaries_open_the_detailed_views_and_paging_tracks_the_platform() {
     let memory = region(Chart::Memory).unwrap();
     let cache = region(Chart::Cache).unwrap();
     let paging = region(Chart::Paging).unwrap();
-    assert_eq!(memory.y, cache.y);
-    assert_eq!(memory.right(), cache.x);
-    assert_eq!(paging.y, memory.bottom());
-    assert!(!screen.contains("other wired"));
+    assert_eq!((memory.y, cache.y), (paging.y, paging.y));
+    assert!(memory.right() <= cache.x && cache.right() <= paging.x);
+    let compression = region(Chart::Compression).unwrap();
+    let queue = region(Chart::Queue).unwrap();
+    // Compression ends the host's memory column; the queue has the slot
+    // beside prompt load to itself.
+    assert_eq!(compression.x, paging.x);
+    assert_eq!(compression.bottom(), memory.bottom());
+    assert_eq!(queue.y, region(Chart::Prompt).unwrap().y);
+    assert_eq!(compression.x, queue.x);
     // Expanding compression keeps its own history and readings, the ratio among them.
     app.charts.focused = Chart::Compression;
     app.charts.expanded = true;
@@ -2056,7 +2028,8 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 #[test]
 fn levels_are_areas_and_bursty_rates_are_bars() {
     assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Area);
-    assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Area);
+    // A busy GPU's fill would read as a grey background.
+    assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
     for metric in [
         ChartMetric::Compression,
         ChartMetric::Swap,
@@ -2161,7 +2134,7 @@ fn a_saturated_gpu_is_red_in_its_line_reading_and_word_while_the_model_generates
 }
 
 #[test]
-fn gpu_area_keeps_the_graded_edge_and_fill_through_sustained_load() {
+fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
     for (load, tone) in [
         (74, Tone::Green),
         (75, Tone::Yellow),
@@ -2174,7 +2147,7 @@ fn gpu_area_keeps_the_graded_edge_and_fill_through_sustained_load() {
             .find(|y| buffer[(47, *y)].symbol() == "━")
             .expect("GPU edge");
         assert_eq!(buffer[(47, edge)].fg, tone.color());
-        assert_eq!(buffer[(47, edge + 1)].bg, crate::theme::AREA_FILL);
+        assert_ne!(buffer[(47, edge + 1)].bg, crate::theme::AREA_FILL);
     }
 }
 
@@ -2689,11 +2662,7 @@ fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
     assert!(short.contains("SSD"), "{short}");
     // The Overview and the enlarged view both use it.
     let screen = render_app(&app, 180, 50);
-    assert!(
-        screen.contains("90% reused since runtime start")
-            && screen.contains("360.0k tokens reused while watching"),
-        "{screen}"
-    );
+    assert!(screen.contains("KV cache"), "{screen}");
     app.charts.focused = Chart::Cache;
     app.charts.expanded = true;
     assert!(render_app(&app, 120, 40).contains("KV cache"));
@@ -3061,6 +3030,7 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
     // window once ignored that, so memory showed fewer seconds.
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
+    let sizes = crate::memory_composition::segments(&app.collector.current);
     let now = SystemTime::now();
     let point = |value, tone| ChartPoint {
         value: Some(value),
@@ -3070,8 +3040,8 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
     };
     let collector = &mut app.collector;
     collector.generation_history.clear();
-    collector.prefill_history.clear();
-
+    collector.load_history.clear();
+    collector.composition_history.clear();
     for index in 0..400 {
         let tone = if (387..390).contains(&index) {
             Tone::Unusual
@@ -3079,7 +3049,8 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
             Tone::Green
         };
         collector.generation_history.push_back(point(500, tone));
-        collector.prefill_history.push_back(point(570, tone));
+        collector.load_history.push_back(point(57, tone));
+        collector.composition_history.push_back(sizes);
     }
     for (width, height) in [(120, 40), (160, 48), (211, 55)] {
         let mut terminal =
@@ -3099,7 +3070,15 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
             for y in area.top() + 1..area.bottom() - 1 {
                 for x in area.left() + 1..area.right() - 1 {
                     let marked = painted(x, y, UNUSUAL);
-                    let plotted = painted(x, y, GREEN);
+                    // Memory plots RAM by kind in the kinds' own colours.
+                    let plotted = painted(x, y, GREEN)
+                        || (chart == Chart::Memory
+                            && x >= area.left() + 1 + crate::memory_headroom::AXIS_GUTTER
+                            && crate::memory_headroom::history_colors()
+                                .iter()
+                                .any(|color| {
+                                    buffer[(x, y)].bg == *color || buffer[(x, y)].fg == *color
+                                }));
                     if marked || plotted {
                         first = first.min(x);
                         last = last.max(x);
@@ -3121,11 +3100,11 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
             )
         };
         let generation = place(Chart::Generation);
-        let prefill = place(Chart::Prefill);
-        for (a, b) in [(generation.0, prefill.0), (generation.1, prefill.1)] {
+        let memory = place(Chart::Memory);
+        for (a, b) in [(generation.0, memory.0), (generation.1, memory.1)] {
             assert!(
                 (a - b).abs() < 0.03,
-                "at {width}x{height} generation marks {generation:?}, prefill {prefill:?}"
+                "at {width}x{height} generation marks {generation:?}, memory {memory:?}"
             );
         }
     }
@@ -3618,7 +3597,7 @@ fn themes_recolour_the_palette_and_dark_leaves_it_alone() {
 }
 
 #[test]
-fn paging_panels_keep_their_place_as_traffic_changes() {
+fn paging_panels_open_only_while_what_they_measure_can_slow_the_model() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     let fill = |history: &mut VecDeque<ChartPoint>, value, tone| {
@@ -3651,17 +3630,16 @@ fn paging_panels_keep_their_place_as_traffic_changes() {
     fill(&mut app.collector.swap_history, 0, Tone::Green);
     fill(&mut app.collector.file_history, 400 * 1024, Tone::Blue);
     let screen = render_app(&app, 180, 50);
-    let quiet = region(&app, Chart::Paging);
-    assert!((3..=7).contains(&quiet.height));
-    assert_eq!(region(&app, Chart::FileIo).y, quiet.y);
-    assert_eq!(region(&app, Chart::Compression).height, quiet.height);
+    assert_eq!(region(&app, Chart::Paging).height, 3);
+    assert_eq!(region(&app, Chart::FileIo).height, 3);
+    assert!(region(&app, Chart::Compression).height > 6, "{screen}");
     assert!(screen.contains("swap used"), "{screen}");
     // Swapping opens swap; file paging that counts opens file I/O.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
     render_app(&app, 180, 50);
-    assert_eq!(region(&app, Chart::Paging), quiet);
-    assert_eq!(region(&app, Chart::FileIo).height, 3);
+    assert!(region(&app, Chart::Paging).height > 3);
+    assert!(region(&app, Chart::FileIo).height > 3);
 }
 
 #[test]
@@ -3694,7 +3672,7 @@ fn a_prefill_without_a_tokenized_length_keeps_the_request_visible_without_a_fals
 }
 
 #[test]
-fn overview_shows_the_observed_prompt_wait_and_reuses_empty_queue_space() {
+fn overview_shows_the_observed_prompt_wait() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     app.collector.request_history = Default::default();
@@ -3759,7 +3737,6 @@ fn overview_shows_the_observed_prompt_wait_and_reuses_empty_queue_space() {
             screen.contains("589 prompt tokens left · Prefill 377.3 tok/s"),
             "{screen}"
         );
-        assert!(!screen.contains("━ waiting"), "{screen}");
     }
 
     let mut writer = request.clone();
@@ -3774,47 +3751,47 @@ fn overview_shows_the_observed_prompt_wait_and_reuses_empty_queue_space() {
         "{mixed}"
     );
     assert!(!mixed.contains("Healthy · no bottleneck"), "{mixed}");
+}
 
-    request.prefilled = None;
-    request.output = Some(99);
-    let writing = poll(&sample, &request, 108);
-    let done = Sample {
-        llm_active_requests: Some(0),
-        llm_requests: Vec::new(),
-        llm_observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(110)),
-        ..writing.clone()
+/// A closed paging panel says what the window it would chart held, not the
+/// last poll: file reads that come and go every second do not flip its
+/// words, and how they came and went is the small history beside them.
+#[test]
+fn a_closed_paging_panel_keeps_its_words_while_traffic_comes_and_goes() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let sample = &mut app.collector.current;
+    sample.rate_ready = true;
+    sample.paging_unavailable = false;
+    sample.pressure = "GREEN".into();
+    sample.availability = Some(40);
+    let row = |app: &App, history: &VecDeque<ChartPoint>| {
+        let screen = render_view(60, 3, |frame| {
+            app.render_indicator_chart(
+                frame,
+                frame.area(),
+                "file I/O",
+                history,
+                ChartMetric::FileIo,
+            )
+        });
+        screen.lines().nth(1).unwrap_or_default().to_owned()
     };
-    let history = &mut app.collector.request_history;
-    history.observe_sample(Some(&later), &writing);
-    let another = poll(&sample, &request, 109);
-    history.observe_sample(Some(&writing), &another);
-    history.observe_sample(Some(&another), &done);
-    app.collector.current = done;
-    let screen = render_app(&app, 100, 28);
-    for label in [
-        "0 waiting",
-        "Recent timing · observed",
-        "Queued",
-        "Prompt",
-        "Answer",
-        "8.0s",
-        "1.0s",
-    ] {
-        assert!(screen.contains(label), "missing {label}: {screen}");
+    let mut history: VecDeque<ChartPoint> = (0..20)
+        .map(|i| ChartPoint::new(Some(if i % 2 == 0 { 0 } else { 300 * 1024 }), Tone::Cyan))
+        .collect();
+    for _ in 0..2 {
+        // The last poll read nothing, then something: the words stay.
+        let words = row(&app, &history);
+        assert!(words.contains("file paging · memory not tight"), "{words}");
+        let last = history.back().unwrap().value;
+        history.push_back(ChartPoint::new(
+            Some(if last == Some(0) { 300 * 1024 } else { 0 }),
+            Tone::Cyan,
+        ));
     }
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.charts.focused, Chart::Queue);
-    let focused = render_app(&app, 100, 28);
-    assert!(!focused.contains("Recent timing"), "{focused}");
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(app.charts.expanded);
-    app.charts.expanded = false;
-    app.charts.focused = Chart::Prompt;
-    app.collector.current.llm_waiting_requests = Some(1);
-    app.collector
-        .operator_history
-        .observe(&app.collector.current, 20);
-    assert!(!render_app(&app, 100, 28).contains("Recent timing"));
-    app.collector.current.llm_waiting_requests = None;
-    assert!(render_app(&app, 100, 28).contains("waiting —"));
+    let quiet: VecDeque<ChartPoint> = (0..20)
+        .map(|_| ChartPoint::new(Some(0), Tone::Cyan))
+        .collect();
+    assert!(row(&app, &quiet).contains("no file paging"));
 }

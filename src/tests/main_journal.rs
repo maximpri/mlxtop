@@ -159,7 +159,7 @@ fn overview_journal_retains_three_recent_events_at_screenshot_size() {
     for index in 6..12 {
         assert!(screen.contains(&format!("Event {index:02}")), "{screen}");
     }
-    assert!(screen.find("Event 06") > screen.find("Event 11"));
+    assert!(!screen.contains("Event 05"), "capacity is six event rows");
     assert!(screen.find("Event 11") < screen.find("Event 09"));
     assert!(screen.contains("3 full journal"));
     let compact = render_app(&app, 80, 24);
@@ -279,9 +279,9 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
             .height
     };
     // Tall terminals spend extra rows on host resources, not sparse panels.
-    assert!(height(Chart::Generation) <= 12);
-    assert!(height(Chart::Prompt) <= 16);
-    assert_eq!(height(Chart::Memory), 5);
+    assert!(height(Chart::Generation) <= 10);
+    assert!(height(Chart::Prompt) <= 14);
+    assert!(height(Chart::Memory) > height(Chart::Prompt));
 
     // An alarm replaces the assessment rows, never SYSINFO's identity and age.
     app.alert = Some(ActiveAlert {
@@ -560,5 +560,5 @@ fn a_finished_requests_time_lines_up_in_a_column_of_its_own() {
     );
     // The short ID, never the whole one, and the times in one column.
     assert!(!long.contains("1eff"));
-    assert_eq!(long.find("prompt 5.0s"), short.find("prompt 1m 38s"));
+    assert_eq!(long.find("prompt 5s"), short.find("prompt 1m 38s"));
 }

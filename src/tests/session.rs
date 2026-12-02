@@ -81,7 +81,7 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
     assert_eq!(timing.first_token(), 12.0);
     assert_eq!(
         crate::collector::timing_label(&timing),
-        "queued 2.0s → prompt 10s → answer 10s"
+        "queued 2s → prompt 10s → answer 10s"
     );
 
     let sample = Sample {

@@ -1454,7 +1454,11 @@ fn gpu_and_llm_summaries_prefer_correlation_and_rates() {
         gpu_util: Some(91),
         ..Sample::default()
     };
-    assert!(signal_summary(&busy).starts_with("GPU 91% busy · "));
+    // The server's lifetime average says nothing about this load.
+    assert_eq!(signal_summary(&busy), "GPU 91% busy");
+    busy.llm_generation_tps = Some(61.0);
+    busy.llm_generation_tps_live = true;
+    assert_eq!(signal_summary(&busy), "GPU 91% busy · GEN 61.0 tok/s");
     busy.correlation.summary = "GEN ↓20% · GPU".into();
     assert_eq!(signal_summary(&busy), "GEN ↓20% · GPU");
     let ready = Sample {

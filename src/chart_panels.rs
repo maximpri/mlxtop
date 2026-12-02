@@ -84,7 +84,7 @@ impl App {
                         && area.width >= 38
                     {
                         let label = llm_prefill_rate_label(sample);
-                        if !label.starts_with("AVG ") {
+                        if !label.starts_with("SERVER AVG ") {
                             return label;
                         }
                     }

@@ -221,33 +221,75 @@ fn context_left_passes_the_qa_judge_at_every_size() {
 }
 
 #[test]
-fn the_forecast_preserves_headroom_and_used_ram() {
+fn the_forecast_takes_no_row_from_anything_else() {
+    // The history chart starts at its top label: all of RAM.
+    let chart = |rows: &[String]| rows.iter().position(|row| row.starts_with("36.0 GiB"));
     for (case, label) in cases() {
-        if label.is_none() {
+        let Some(label) = label else {
             continue;
-        }
+        };
+        // The same screen with the window unknown: no forecast.
         let mut blind = test_app(0);
         blind.collector = case.app.collector.clone();
         blind.collector.current.model.context_configured = None;
         blind.collector.current.model.context_trained = None;
         for (width, height) in SIZES {
-            let with = memory_rows(&case.app, width, height);
+            let mut with = memory_rows(&case.app, width, height);
             let without = memory_rows(&blind, width, height);
-            assert_eq!(&with[..2], &without[..2], "{}", case.name);
-            assert_eq!(with.len(), without.len());
+            let at = with.iter().position(|row| row.contains(label));
+            if let Some(at) = at {
+                // Right under what is left, and right-aligned like it.
+                assert!(
+                    with[at].ends_with(label)
+                        && (with[at - 1].ends_with(" left") || with[at - 1].ends_with("GPU limit")),
+                    "{} at {width}×{height}: {with:#?}",
+                    case.name
+                );
+                with.remove(at);
+            }
+            // Every row above the history is as it was, in its place; the
+            // history may give up a row, never go.
+            let (top, before) = (chart(&with), chart(&without));
+            assert_eq!(
+                top.is_some(),
+                before.is_some(),
+                "{} at {width}×{height}: the history went\n{with:#?}",
+                case.name
+            );
+            let (top, before) = (top.unwrap_or(with.len()), before.unwrap_or(without.len()));
+            let blank = |rows: &[String]| rows.iter().all(|row| row.trim().is_empty());
+            let (kept, was) = if top == with.len() && before == without.len() {
+                // No history: the forecast took a blank row at the bottom.
+                assert!(
+                    at.is_none() || blank(&without[with.len()..]),
+                    "{}",
+                    case.name
+                );
+                (&with[..], &without[..with.len()])
+            } else {
+                (&with[..top], &without[..before])
+            };
+            assert_eq!(kept, was, "{} at {width}×{height}", case.name);
         }
     }
 }
 
 #[test]
-fn at_80_by_24_headroom_capacity_and_forecast_fit_in_three_lines() {
+fn at_80_by_24_the_forecast_fits_beside_ram_and_the_legend() {
+    // The owner's Overview at 80×24: with the runtime strip one row, the
+    // panel keeps RAM, what is left, the forecast, the GPU note and the
+    // legend with sizes.
     let rows = memory_rows(&splash(&[63_673]), 80, 24);
     assert_eq!(
         rows.iter().map(|row| row.trim()).collect::<Vec<_>>(),
         [
+            "RAM       17.2 / 36.0 GiB",
             "9.0 GiB to GPU limit",
-            "RAM used  17.2 / 36.0 GiB",
-            "≈67k tokens at 1 request"
+            "≈67k tokens at 1 request",
+            "GPU 67% of 27.0 GiB",
+            // At this width the sizes fit only with the swatches tight.
+            "█wired 3.2 █app 12.4 GiB",
+            "█comp 1.6 █cache 3.3 GiB",
         ]
     );
 }

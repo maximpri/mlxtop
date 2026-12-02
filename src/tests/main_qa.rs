@@ -299,9 +299,8 @@ fn judge_screen(case: &Case, buffer: &Buffer, width: u16, height: u16) -> Vec<St
     if case.app.tab == 0 && !overlay && width >= 100 {
         let mut titles = vec![
             "memory",
-            "prompt cache",
-            "swap",
-            "file I/O",
+            "KV cache",
+            "paging",
             "prompt load",
             "generation",
             "prefill",

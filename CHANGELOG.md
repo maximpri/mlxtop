@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Overview
+
+- **The host row is back.** 3.6.0-rc.6 replaced the memory chart,
+  the KV cache chart and the swap and file I/O charts with two text panels
+  and three one-line rows, so when a model slowed, memory, paging and the
+  cache could no longer be compared with it over time. Overview again leads
+  with memory (pressure, GPU and RAM meters, what is left and its history),
+  the KV cache's hit rate or disk traffic, and swap above file I/O above
+  compression, as in rc.5. The fixes that came with that change stay: pending
+  prompt sizes, "prefilling + generating", waits that keep showing during a
+  prefill, and stall recoveries that stay visible.
+- **The queue lists each running request with its own speed again**, in
+  place of a table of past timings with columns that could not fill.
+- **The GPU chart is a line again, with no grey fill under it.** A busy GPU
+  filled the plot, and the fill read as a grey background.
+- **Swap and file I/O stop flipping their words.** A closed panel's one-line
+  state now describes its window, not the last poll, with a small history of
+  the traffic beside it.
+- **The footer names `Shift+↑↓` (requests) and `{ / }` (interval) again.**
+
+### Journal
+
+- **The runtime's lifetime average reads `SERVER AVG GEN`**, not `AVG GEN`,
+  and a GPU BUSY row gives a speed only when it is measured live. On the
+  owner's server a row read "GPU 93% busy · AVG GEN 73.4 tok/s" while
+  answers ran at 121 tok/s.
+- **Request times read `4s`, not `4.0s`**, when polls measured whole seconds.
+
 ## 3.6.0-rc.6 — 2026-12-01
 
 ### Overview

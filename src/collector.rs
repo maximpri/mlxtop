@@ -1780,13 +1780,7 @@ pub(crate) fn done_summary(
 /// A request's time in order: `queued 2s → prompt 18s → answer 12s`. Parts
 /// it spent no time in are left out.
 pub(crate) fn timing_label(timing: &crate::request_history::Timing) -> String {
-    let seconds = |value: f64| {
-        if value < 10.0 {
-            format!("{value:.1}s")
-        } else {
-            crate::formatting::duration_label(value)
-        }
-    };
+    let seconds = crate::formatting::phase_seconds;
     [
         ("queued", timing.queued),
         ("prompt", timing.prefill),

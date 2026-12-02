@@ -581,11 +581,14 @@ pub(crate) fn signal_summary(sample: &Sample) -> String {
             sample.gpu_issue.as_ref().unwrap().evidence()
         }
         "GPU BUSY" if !sample.correlation.summary.is_empty() => sample.correlation.summary.clone(),
-        "GPU BUSY" => format!(
+        // The speed beside the load only while it is measured live: the
+        // server's lifetime average says nothing about this load.
+        "GPU BUSY" if sample.llm_generation_tps_live => format!(
             "GPU {}% busy · {}",
             sample.gpu_util.unwrap_or(0),
             llm_generation_rate_label(sample)
         ),
+        "GPU BUSY" => format!("GPU {}% busy", sample.gpu_util.unwrap_or(0)),
         "LLM READY" => format!(
             "{} process{} · {} · {} · cache {}",
             sample.llm_count,

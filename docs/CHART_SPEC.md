@@ -14,12 +14,20 @@ tall card.
 
 | Row | Space allocation |
 | --- | --- |
-| Context | Runtime and hardware on one line, then the assessment and its evidence or next check. Discrete GPU devices keep their own table. |
-| Requests | Prompt progress and history occupy two thirds. The remaining third shows queue counts and observed request timings. The queue history opens in that space when a request waits or the panel has focus. |
-| Throughput | Generation, prefill and GPU each occupy one third. |
-| Resources | Memory and prompt cache each occupy half the width and at most five rows including borders. Enter expands either into its detailed view. |
-| Host activity | Swap, file I/O and macOS compression each have a rate and one line interpreting it. Enter opens history. |
-| Recent events | Journal uses the remaining rows on larger terminals. Measured first-token latency can share this row. |
+| Context | Three-row runtime card, a two-row borderless assessment (one line, plus one for an action or missing reading), then the compact NVIDIA table when present |
+| Grid | Three equal columns shared by every row, so panel edges align |
+| Host | Memory, compression, paging one column each on macOS (memory spans two columns on Linux and Windows); all remaining height, at least six rows; process footprint stays in Processes and the static report |
+| Requests | Prompt load spans two columns; Cache above Queue in the third; about 28% of the chart height, nine to sixteen rows (seven compact); until the first request the row scales with the terminal, five to twelve rows (six compact), when prompt load is one line |
+| Throughput | Generation, prefill and GPU one column each; four to twelve rows, scaling with the terminal height |
+| Recent events | Five rows including borders (three event lines), growing to fourteen on tall terminals; omitted on compact terminals |
+
+Keep a stable layout across workload changes. At 170×42, the host row uses
+fourteen rows, requests ten, throughput seven and Journal seven; at 250×80 the
+host row grows to thirty-one while requests stop at sixteen. Compact
+terminals retain seven request rows and exact readings when history cannot fit.
+The compact assessment and NVIDIA device table consume the Journal preview budget; the full
+Journal remains available with `3`. Measured latency may take 30% of a wide
+Journal row. It must not replace Journal.
 
 An empty state explains the absence of samples without fabricated bars or axes.
 Request arrival, idle transitions, pressure and queue spikes must not rearrange
@@ -33,12 +41,12 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | runtime card | Provider, engine and model; status badge (spinner while working, prefill %); source age once 3 s old; on the bottom edge device, GPU cores, the chip's peak memory bandwidth (muted, first to drop), GPU memory meter (orange from 90%, red from 97%), runtime memory and CPU; thermal only when not normal |
 | generation / prefill | Separate tok/s bar histories with independent axes; no outer throughput box |
 | prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; generated tokens under the sizes when the panel keeps four bar rows |
-| memory | OS pressure, available RAM or room to the tighter shared GPU limit, and RAM used. The third line shows dedicated VRAM, a context estimate, or an app reading. |
-| compression | Current churn and whether it has reached the warning rate. Expanded view includes the ratio and traffic history. |
-| GPU | Utilization history, current load and load state. |
-| paging / I/O | Current traffic, swap use and the relevance of file reads to memory pressure. |
-| prompt cache | Share of prompt tokens reused, tokens reused while watching and current disk activity, where known. Expanded view shows tier details and history. |
-| queue | Current active and waiting counts with up to four recent request timings. Show queue history when waiting is nonzero or Queue is focused. The expanded chart can show a roster above the history. |
+| memory | PRESSURE in the reading slot; a GPU meter of wired memory against the GPU wired limit (`iogpu.wired_limit_mb` or the runtime's Metal working set), orange from 90% and red from 97% or over it; a RAM meter of wired, app, compressed and cache with what is left (free plus cache), and under it how much more context fits in tokens (muted, the first row to drop); a trace of what was left, in each sample's pressure colour |
+| compression | macOS compress + decompress traffic bars (B/s, axis at least `compression_warn_rate`), stored/compressor bytes and ratio, compressing/decompressing rates and the compressor's share of RAM; orange from `compression_warn_rate`, never red |
+| GPU | Utilization area and load state; on the bottom edge, while it has room, the cards' power against their caps and a lone card's memory activity; hardware belongs in the runtime card |
+| paging / I/O | Paging-rate bars (axis at least `swap_warn_rate`), page-in/page-out rates and a horizontal swap used/total capacity bar, `swap off` without swap |
+| cache | Interval hit % bars with reuse since start and prefix hit kept in fixed text positions |
+| queue | Independent active/waiting request history and counts; request marks when compact; on Overview, while the runtime reports per-request speeds, a list of running requests with their own speeds in the panel's own rows |
 
 Cache and Queue must remain separate, independently selectable panels; never
 merge them under a shared card. Consolidate cache readings only with Cache.
@@ -57,19 +65,14 @@ Cache never substitutes an aggregate gauge for its interval history. When
 interval data is absent, show an empty state and retain the since-start and prefix hit text. A visible history window containing only
 gaps must explain the missing samples, even if older off-screen data exists.
 
-## Required GPU regression checks
-
-GPU utilization uses the configured warning and critical load thresholds through idle, prefill and generation. On normal-height panels the trace is stepped and its area has a neutral fill. Small panels show the current grade on their meter. The load label describes utilization. Slowdown attribution requires separate evidence from the correlation engine.
-
-Any change to sampling, rendering or themes must preserve the threshold boundaries, missing readings and sustained 99% load. The CI suite exercises the collector with custom thresholds and renders real collected samples through Overview and the expanded chart in every theme. Changes to this behavior require an explicit product decision and corresponding updates to this specification and its regression tests.
-
 ## Chart forms
 
 **Choose the form from the data, not the panel.**
 
 | Data | Form | Panels |
 | --- | --- | --- |
-| A level that persists between samples | Area: a graded line over one neutral fill (`AREA_FILL`); the line carries the grade | GPU busy; memory without composition counters |
+| A level that persists between samples | Area: a graded line over one neutral fill (`AREA_FILL`); the line carries the grade | memory without composition counters |
+| A level whose height is the reading | Line: the graded line alone, no fill | GPU busy |
 | A composition that changes over time | Stacked columns at eighth-cell precision, softened kind colours, free empty at the top, the pressure grade as a `▀` ribbon on the bottom row | memory |
 | A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick, a missing sample an empty column | generation, prefill, compression, paging, cache interval |
 | One value per request | Bars with eighth-block tops, ordinal spacing | prompt load, first token |
@@ -161,7 +164,17 @@ use the paging band: traffic below the warning rate is logged as `light`, in
 green. The compact paging label uses the finding's words: `Light paging`,
 `Watch paging` (from 1 MiB/s), `Paging active` (from 4 MiB/s).
 
-The memory summary leads with headroom. The detailed view shows RAM composition and its history when available, or a resident occupancy trace when composition counters are missing. GPU memory on a dedicated card has its own pool.
+RAM percentage and bytes still measure physical occupancy including file cache.
+The memory chart's reading slot shows the PRESSURE label in its severity color.
+Its meters read wired memory against the GPU limit and RAM in use against
+the total, each with what is left. The history is what was left (free plus
+file cache), and each sample keeps the pressure severity captured with it,
+so a full but healthy RAM stays green. Without composition counters the
+history is an occupancy area graded the same way. Short panels keep the
+meters and drop the history. How much more context fits (`≈37k tokens at 2
+requests`) is an estimate in plain muted text, never graded: it takes a row
+only where every other row keeps its own.
+Missing occupancy remains muted.
 
 On macOS, paging counts file page-ins and page-outs as well as swap, because
 a Mac without swap drops file-backed pages (model weights included) and reads

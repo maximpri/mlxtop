@@ -2158,7 +2158,7 @@ fn a_request_joined_after_its_prefill_takes_its_cached_count_from_the_totals() {
 }
 
 #[test]
-fn sustained_gpu_load_reaches_both_views_as_a_graded_area() {
+fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
     use crate::chart_navigation::Chart;
     use crate::theme::{Theme, AREA_FILL, RED};
     use ratatui::{backend::TestBackend, Terminal};
@@ -2200,7 +2200,11 @@ fn sustained_gpu_load_reaches_both_views_as_a_graded_area() {
                 .find(|y| buffer[(x, *y)].symbol() == "━")
                 .expect("sustained 99% trace");
             assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
-            assert_eq!(buffer[(x, y + 1)].bg, theme.color(AREA_FILL, true));
+            // The terminal theme's fill is the terminal's own background.
+            let fill = theme.color(AREA_FILL, true);
+            if fill != ratatui::style::Color::Reset {
+                assert_ne!(buffer[(x, y + 1)].bg, fill);
+            }
         }
     }
 }

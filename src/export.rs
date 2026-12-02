@@ -817,7 +817,7 @@ impl ModelFacts {
 
 /// What a rate is: measured over the last interval, the runtime's average
 /// while no live rate is reported, or the last finished request's, as the
-/// screen's GEN, AVG GEN and LAST GEN.
+/// screen's GEN, SERVER AVG GEN and LAST GEN.
 fn basis(sample: &Sample, rate: Option<f64>, live: bool) -> Option<&'static str> {
     rate?;
     if live {

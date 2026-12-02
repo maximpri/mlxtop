@@ -43,9 +43,8 @@ rules, which its designers hold to:
    repeats its title. A rate shown twice in one panel is a major issue.
 3. Each fact once. The same number or statement in two places on the
    screen is a minor issue; in one panel, major.
-4. Overview uses short interpretations for memory, prompt cache and paging.
-   Expanded panels retain their detailed histories. GPU utilization has a
-   graded trace and a filled area at normal heights. Major.
+4. No status sentences where a chart belongs ("Light compression · below
+   warning"); a short panel draws its data. Major.
 5. Nothing cut off, overlapping a border, or truncated mid-word. Blocker if
    it hides a reading, major otherwise.
 6. Labels a person understands without a manual; units on every number;

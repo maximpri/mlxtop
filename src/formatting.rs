@@ -42,7 +42,9 @@ pub(crate) fn llm_rate_label(
         metric.to_owned()
     } else if value.is_some() {
         match sample.llm_source {
-            TelemetrySource::Live => format!("AVG {metric}"),
+            // The runtime's own average over every request since it
+            // started, not the speed of the requests just seen.
+            TelemetrySource::Live => format!("SERVER AVG {metric}"),
             TelemetrySource::Log | TelemetrySource::Report => format!("LAST {metric}"),
             TelemetrySource::None => metric.to_owned(),
         }
@@ -180,6 +182,16 @@ pub(crate) fn telemetry_source(sample: &Sample) -> String {
 }
 
 /// A short duration for people: "38s", "4m 12s", "1h 5m".
+/// A request phase's seconds as polls measured them: whole polls read as
+/// whole seconds (`4s`, not `4.0s`), a part of one keeps its tenth (`2.5s`).
+pub(crate) fn phase_seconds(value: f64) -> String {
+    if value < 10.0 && (value - value.round()).abs() >= 0.05 {
+        format!("{value:.1}s")
+    } else {
+        duration_label(value)
+    }
+}
+
 pub(crate) fn duration_label(seconds: f64) -> String {
     let seconds = if seconds.is_finite() {
         seconds.max(0.0).round() as u64
