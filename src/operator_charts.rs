@@ -189,20 +189,13 @@ fn queue_junction(active: char, waiting: char) -> char {
     }
 }
 
-/// The tail of a request id: enough to match the request in Journal, which
-/// prints the whole id.
-fn short_id(id: &str) -> String {
-    let chars: Vec<char> = id.chars().collect();
-    chars[chars.len().saturating_sub(6)..].iter().collect()
-}
-
 /// One request as a row of fixed columns, so states line up down the panel:
-/// a state mark, its label, the id's tail, then the phase's own progress.
+/// a state mark, its label, its number, then the phase's own progress.
 ///
 /// ```text
-/// ◐ PREFILL 9ce7ef 35.6k ▕███████████▏ 99%
-/// ● GEN     5381d8 1.4k out      25.8 tok/s
-/// ○ QUEUED  a1b2c3 8.2k in
+/// ◐ PREFILL #12   35.6k ▕███████████▏ 99%
+/// ● GEN     #11   1.4k out      25.8 tok/s
+/// ○ QUEUED  #13   8.2k in
 /// ```
 fn request_row(request: &Running, width: usize) -> Line<'static> {
     let (mark, mark_color, label) = match request.phase {
@@ -214,11 +207,10 @@ fn request_row(request: &Running, width: usize) -> Line<'static> {
         Span::styled(format!("{mark} "), Style::default().fg(mark_color)),
         Span::styled(format!("{label:<7} "), Style::default().fg(Color::White)),
     ];
-    // The id goes first when room is short: state and progress outrank it.
-    let id = short_id(&request.id);
-    let with_id = 2 + 8 + id.chars().count() + 1 + 12;
-    if width >= with_id {
-        spans.push(Span::styled(format!("{id} "), Style::default().fg(MUTED)));
+    // The number goes first when room is short: state and progress outrank it.
+    let name = format!("{:<5} ", request.name);
+    if width >= 2 + 8 + name.chars().count() + 12 {
+        spans.push(Span::styled(name, Style::default().fg(Color::White)));
     }
     let used: usize = spans.iter().map(Span::width).sum();
     let room = width.saturating_sub(used);
@@ -323,8 +315,8 @@ fn request_list(frame: &mut Frame, area: Rect, history: &History, counts: bool) 
             ),
         ]
     };
-    let mut block = panel("queue", Tone::Cyan);
-    // Enlarged, the history below names the counts.
+    let mut block = panel(if counts { "queue" } else { "now" }, Tone::Cyan);
+    // Enlarged, the timeline below names the counts.
     if counts {
         block = block.title(Line::from(counts_line).right_aligned());
     }
@@ -361,34 +353,330 @@ pub(super) fn queue(
     zoom: u16,
     window: Option<usize>,
 ) {
-    // When the runtime reports each request, the panel lists them: on
-    // Overview in place of the history, enlarged above it.
-    // One request is the one prompt load already shows in full.
-    if history.running.len() > 1 && area.height >= 3 {
-        if window.is_some() {
-            request_list(frame, area, history, true);
-            return;
+    // When the runtime lists its requests, the panel is their timeline.
+    // Enlarged, the requests in the server now are listed above it.
+    if area.height > 5 && window.is_none() && !history.running.is_empty() && area.height >= 12 {
+        let rows = (history.running.len() as u16 + 2).min(area.height / 2);
+        request_list(
+            frame,
+            Rect::new(area.x, area.y, area.width, rows),
+            history,
+            false,
+        );
+        let below = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
+        if !timeline(frame, below, history, interval, zoom, window) {
+            queue_history(frame, below, history, interval, zoom, window);
         }
-        if area.height >= 12 {
-            let rows = (history.running.len() as u16 + 2).min(area.height / 2);
-            request_list(
-                frame,
-                Rect::new(area.x, area.y, area.width, rows),
-                history,
-                false,
-            );
-            queue_history(
-                frame,
-                Rect::new(area.x, area.y + rows, area.width, area.height - rows),
-                history,
-                interval,
-                zoom,
-                window,
-            );
-            return;
-        }
+        return;
+    }
+    if area.height > 5 && timeline(frame, area, history, interval, zoom, window) {
+        return;
     }
     queue_history(frame, area, history, interval, zoom, window);
+}
+
+/// One request's stretch of the window, in samples from the window's start.
+struct Stretch<'a> {
+    id: &'a str,
+    name: &'a str,
+    prompt: u64,
+    first: usize,
+    last: usize,
+    waited: usize,
+    reading: usize,
+    answering: usize,
+    lane: usize,
+}
+
+/// What each phase is drawn with: waiting hatched, reading the prompt
+/// shaded, writing the answer solid. Glyphs tell them apart without colour.
+fn phase_cell(phase: Phase) -> (&'static str, Color) {
+    match phase {
+        Phase::Queued => ("░", YELLOW),
+        Phase::Prefill(_) => ("▒", BLUE),
+        Phase::Generate => ("█", CYAN),
+    }
+}
+
+/// The requests in the window as a timeline on the time axis every chart
+/// shares: a lane each, reused once a request ends, so there are as many
+/// lanes as requests were in the server at once. Each is drawn as it waited,
+/// read its prompt and wrote its answer, and named under its start by its
+/// number (as Journal and prompt load name it), its prompt size and how long
+/// it waited. Returns false, drawing nothing, where the runtime lists no
+/// requests or the lanes do not fit.
+fn timeline(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    interval: Duration,
+    zoom: u16,
+    window: Option<usize>,
+) -> bool {
+    if !history
+        .points
+        .iter()
+        .any(|point| !point.requests.is_empty())
+    {
+        return false;
+    }
+    let (gutter, _, visible) = queue_axis(history, area.width.saturating_sub(2), zoom, window);
+    let start = history.points.len().saturating_sub(visible);
+    let shown: Vec<_> = history.points.iter().skip(start).collect();
+    let mut stretches: Vec<Stretch> = Vec::new();
+    for (offset, point) in shown.iter().enumerate() {
+        for request in &point.requests {
+            let stretch = match stretches.iter_mut().find(|s| s.id == request.id) {
+                Some(stretch) => stretch,
+                None => {
+                    stretches.push(Stretch {
+                        id: &request.id,
+                        name: &request.name,
+                        prompt: 0,
+                        first: offset,
+                        last: offset,
+                        waited: 0,
+                        reading: 0,
+                        answering: 0,
+                        lane: 0,
+                    });
+                    stretches.last_mut().unwrap()
+                }
+            };
+            stretch.last = offset;
+            // A prompt read past its cached part is sized by that part
+            // until it answers: the largest size is the prompt's.
+            stretch.prompt = stretch.prompt.max(request.prompt);
+            stretch.name = &request.name;
+        }
+    }
+    // Where each one's time went, including before the window.
+    for point in &history.points {
+        for request in &point.requests {
+            if let Some(stretch) = stretches.iter_mut().find(|s| s.id == request.id) {
+                match request.phase {
+                    Phase::Queued => stretch.waited += 1,
+                    Phase::Prefill(_) => stretch.reading += 1,
+                    Phase::Generate => stretch.answering += 1,
+                }
+            }
+        }
+    }
+    // A lane is free once its request's last sample is behind.
+    let mut ends: Vec<usize> = Vec::new();
+    for stretch in &mut stretches {
+        match ends.iter().position(|end| *end < stretch.first) {
+            Some(lane) => {
+                ends[lane] = stretch.last;
+                stretch.lane = lane;
+            }
+            None => {
+                ends.push(stretch.last);
+                stretch.lane = ends.len() - 1;
+            }
+        }
+    }
+    let last = history.points.back();
+    let active = last.and_then(|p| p.active);
+    let waiting = last.and_then(|p| p.waiting);
+    let peak = shown
+        .iter()
+        .map(|point| {
+            point
+                .requests
+                .iter()
+                .filter(|request| request.phase != Phase::Queued)
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    let seconds =
+        |samples: usize| crate::formatting::phase_seconds(samples as f64 * interval.as_secs_f64());
+    let longest_wait = stretches.iter().map(|s| s.waited).max().unwrap_or(0);
+    let waiting_color = if waiting.is_some_and(|n| n > 0) {
+        YELLOW
+    } else {
+        MUTED
+    };
+    let mut counts = Line::from(vec![
+        Span::styled(
+            format!(" {} active", count(active)),
+            Style::default().fg(Color::White),
+        ),
+        Span::styled(" · ", Style::default().fg(MUTED)),
+        Span::styled(
+            format!("{} waiting ", count(waiting)),
+            Style::default().fg(waiting_color),
+        ),
+    ]);
+    // Marks stand in for words when the border is short.
+    if counts.width() + "queue".len() + 6 > usize::from(area.width) {
+        counts = Line::from(vec![
+            Span::styled(format!(" ●{}", count(active)), Style::default().fg(CYAN)),
+            Span::styled(
+                format!(" ○{} ", count(waiting)),
+                Style::default().fg(waiting_color),
+            ),
+        ]);
+    }
+    let mut block = panel("queue", Tone::Cyan).title(counts.right_aligned());
+    // The bottom edge: what the marks mean, then the window's worst.
+    let inner_width = usize::from(area.width.saturating_sub(4));
+    let mut legend = Line::from(vec![
+        Span::styled("░", Style::default().fg(YELLOW)),
+        Span::styled(" waiting ", Style::default().fg(MUTED)),
+        Span::styled("▒", Style::default().fg(BLUE)),
+        Span::styled(" prompt ", Style::default().fg(MUTED)),
+        Span::styled("█", Style::default().fg(CYAN)),
+        Span::styled(" answer ", Style::default().fg(MUTED)),
+    ]);
+    let mut worst = Vec::new();
+    if peak > 1 {
+        worst.push(format!("{peak} at once"));
+    }
+    if longest_wait > 0 {
+        worst.push(format!("longest wait {}", seconds(longest_wait)));
+    }
+    let worst = Span::styled(
+        format!(" {} ", worst.join(" · ")),
+        Style::default().fg(if longest_wait > 0 { YELLOW } else { MUTED }),
+    );
+    // The window's worst outranks the key to the marks when both don't fit.
+    let worst_width = if worst.width() > 2 {
+        worst.width() + 1
+    } else {
+        0
+    };
+    if legend.width() + worst_width > inner_width {
+        legend = Line::default();
+    }
+    block = block.title_bottom(legend);
+    if worst_width > 0 && worst_width <= inner_width {
+        block = block.title_bottom(Line::from(worst).right_aligned());
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width <= gutter {
+        return true;
+    }
+    let plot = Rect::new(
+        inner.x + gutter,
+        inner.y,
+        inner.width - gutter,
+        inner.height,
+    );
+    if stretches.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No requests in this window").style(Style::default().fg(MUTED)),
+            Rect::new(
+                plot.x,
+                plot.y + plot.height.saturating_sub(1) / 2,
+                plot.width,
+                1,
+            ),
+        );
+        return true;
+    }
+    let lanes = ends.len();
+    let height = usize::from(plot.height);
+    if lanes > height {
+        // Too many at once for a row each: the counts say it instead.
+        return false;
+    }
+    // Each lane: its bar, up to three rows, and a row naming its requests.
+    let named = height >= 2 * lanes;
+    let lane_height = if named { (height / lanes).min(4) } else { 1 };
+    let bar_rows = if named { lane_height - 1 } else { 1 };
+    // The window's samples across the plot, the newest in the last column
+    // however many samples share one.
+    let columns: Vec<Option<usize>> = (0..usize::from(plot.width))
+        .map(|column| {
+            let offset = ((column + 1) * visible / usize::from(plot.width)).saturating_sub(1);
+            history
+                .points
+                .len()
+                .checked_sub(visible - offset)
+                .and_then(|index| index.checked_sub(start))
+        })
+        .collect();
+    for stretch in &stretches {
+        let top = plot.y + (stretch.lane * lane_height) as u16;
+        let mut label_column = None;
+        for (column, offset) in columns.iter().enumerate() {
+            let Some(offset) = *offset else { continue };
+            let point = shown[offset];
+            let Some(request) = point.requests.iter().find(|r| r.id == stretch.id) else {
+                continue;
+            };
+            label_column.get_or_insert(column);
+            let (glyph, color) = phase_cell(request.phase);
+            let color = if point.unusual {
+                Tone::Unusual.color()
+            } else {
+                color
+            };
+            for row in 0..bar_rows {
+                frame.buffer_mut()[(plot.x + column as u16, top + row as u16)]
+                    .set_symbol(glyph)
+                    .set_fg(color);
+            }
+        }
+        // Its name under its start, up to where the lane's next one starts.
+        let Some(from) = label_column.filter(|_| named) else {
+            continue;
+        };
+        let next = stretches
+            .iter()
+            .filter(|other| other.lane == stretch.lane && other.first > stretch.last)
+            .filter_map(|other| {
+                columns
+                    .iter()
+                    .position(|offset| offset.is_some_and(|offset| offset >= other.first))
+            })
+            .min()
+            .unwrap_or(usize::from(plot.width));
+        let room = next.saturating_sub(from + 1);
+        // Where its time went, as Journal tells it, while the panel saw it.
+        let mut words = vec![stretch.name.to_string(), compact_tokens(stretch.prompt)];
+        for (part, samples) in [
+            ("waited", stretch.waited),
+            ("prompt", stretch.reading),
+            ("answer", stretch.answering),
+        ] {
+            if samples > 0 {
+                words.push(format!("{part} {}", seconds(samples)));
+            }
+        }
+        let mut text = String::new();
+        for (i, word) in words.iter().enumerate() {
+            let next = if i == 0 {
+                word.clone()
+            } else if i == 1 {
+                format!("{text} {word}")
+            } else {
+                format!("{text} · {word}")
+            };
+            if next.chars().count() > room.max(stretch.name.chars().count()) {
+                break;
+            }
+            text = next;
+        }
+        let live = stretch.last + 1 == shown.len();
+        frame.render_widget(
+            Paragraph::new(text).style(Style::default().fg(if live {
+                Color::White
+            } else {
+                MUTED
+            })),
+            Rect::new(
+                plot.x + from as u16,
+                top + bar_rows as u16,
+                plot.width - from as u16,
+                1,
+            ),
+        );
+    }
+    true
 }
 
 fn queue_history(

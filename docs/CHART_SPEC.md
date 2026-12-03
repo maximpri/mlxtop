@@ -46,7 +46,7 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | GPU | Utilization area and load state; on the bottom edge, while it has room, the cards' power against their caps and a lone card's memory activity; hardware belongs in the runtime card |
 | paging / I/O | Paging-rate bars (axis at least `swap_warn_rate`), page-in/page-out rates and a horizontal swap used/total capacity bar, `swap off` without swap |
 | cache | Interval hit % bars with reuse since start and prefix hit kept in fixed text positions |
-| queue | Independent active/waiting request history and counts; request marks when compact; on Overview, while the runtime reports per-request speeds, a list of running requests with their own speeds in the panel's own rows |
+| queue | While the runtime lists its requests, their timeline on the shared time axis: a lane each, `░` waiting, `▒` prompt, `█` answer, each named by its number, prompt size and phase times, the window's worst on the bottom edge; enlarged, the requests now listed above it. Otherwise independent active/waiting request history and counts; request marks when compact |
 
 Cache and Queue must remain separate, independently selectable panels; never
 merge them under a shared card. Consolidate cache readings only with Cache.
@@ -149,7 +149,7 @@ line (`┄`) while the speed is healthy, one solid yellow line (`━`) during a
 slowdown. Until a usual speed is known the chart keeps the grey midline every
 chart has. While more than one request generated at once in the window, the
 chart draws a lane per request instead, all on one scale and each named by
-its latest request id's last six characters; a request that starts after
+its latest request's number (`#14`); a request that starts after
 another ended takes its lane. Lanes draw no reference line: the usual speed
 is for all requests together. If the lanes would not each get a row, the
 summed chart is drawn. The GPU's load word on the bottom edge (`busy`,

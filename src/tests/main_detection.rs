@@ -1582,6 +1582,18 @@ fn requests_sharing_the_model_get_a_lane_each() {
             _ => speeds(&[(b, 250), (c, 250)]),
         })
         .collect();
+    // The request history numbers them as they arrived: a #1, b #2, c #3.
+    for id in [a, b, c] {
+        app.collector
+            .request_history
+            .observe(&[domain::RequestUsage {
+                provider: app.collector.current.llm_provider.clone(),
+                model: app.collector.current.llm_model.clone(),
+                id: id.into(),
+                prompt: 1_000,
+                ..Default::default()
+            }]);
+    }
     let buffer = chart_buffer(
         &app,
         60,
@@ -1592,12 +1604,12 @@ fn requests_sharing_the_model_get_a_lane_each() {
     );
     let rows = buffer_rows(&buffer);
     let text = rows.join("\n");
-    // Two lanes, each named by its latest request: c took a's.
-    let named = |id: &str| rows.iter().position(|row| row.contains(id));
-    let (first, second) = (named("cccccc"), named("bbbbbb"));
+    // Two lanes, each named by its latest request's number: c took a's.
+    let named = |name: &str| rows.iter().position(|row| row.contains(name));
+    let (first, second) = (named("#3 "), named("#2 "));
     assert!(first.is_some() && second.is_some(), "{text}");
     assert!(first < second, "{text}");
-    assert!(!text.contains("aaaaaa"), "{text}");
+    assert!(!text.contains("#1 ") && !text.contains("cccccc"), "{text}");
     // One scale for both: its top on each lane's first row.
     assert_eq!(text.matches("   60 ").count(), 2, "{text}");
     assert!(!text.contains('┄') && !text.contains('━'), "{text}");

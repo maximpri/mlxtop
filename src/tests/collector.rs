@@ -2157,6 +2157,53 @@ fn a_request_joined_after_its_prefill_takes_its_cached_count_from_the_totals() {
     assert_eq!(entry(&collector), Some(51_300));
 }
 
+/// oMLX's prefill row gives only the part of a prompt its cache did not
+/// hold as the prompt's size; the answer's row gives the whole prompt. The
+/// totals as it ends are matched to the whole prompt, so a request that hit
+/// the cache gets its count (it used to stay unknown, grey).
+#[test]
+fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_totals() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let reading = crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: "hit".into(),
+        prompt: 400,
+        prefilled: Some(0),
+        ..Default::default()
+    };
+    let answering = crate::domain::RequestUsage {
+        prompt: 3_400,
+        prefilled: None,
+        output: Some(20),
+        output_tps: Some(70.0),
+        ..reading.clone()
+    };
+    let poll =
+        |requests: Vec<crate::domain::RequestUsage>, totals: (u64, u64), second: u64| Sample {
+            llm_provider: "oMLX".into(),
+            llm_model: "m".into(),
+            llm_source: TelemetrySource::Live,
+            llm_status: if requests.is_empty() {
+                "idle"
+            } else {
+                "generating"
+            }
+            .into(),
+            llm_requests: requests,
+            llm_total_prompt_tokens: Some(totals.0),
+            llm_total_cached_tokens: Some(totals.1),
+            updated: format!("20:26:{second:02}"),
+            ..Sample::default()
+        };
+    collector.conclude(poll(vec![reading], (1_000, 0), 1), Instant::now());
+    collector.conclude(poll(vec![answering.clone()], (1_000, 0), 2), Instant::now());
+    collector.conclude(poll(vec![answering], (1_000, 0), 3), Instant::now());
+    collector.conclude(poll(Vec::new(), (4_400, 3_000), 4), Instant::now());
+    let entry = &collector.view.request_history.entries[0].usage;
+    assert_eq!((entry.prompt, entry.cached), (3_400, Some(3_000)));
+}
+
 #[test]
 fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
     use crate::chart_navigation::Chart;

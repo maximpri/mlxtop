@@ -261,6 +261,7 @@ pub(crate) fn requests(
     history: &VecDeque<ChartPoint>,
     speeds: &VecDeque<Vec<(String, u64)>>,
     visible: usize,
+    name: &dyn Fn(&str) -> String,
 ) -> bool {
     let Some(Lanes { samples, lanes }) = plan(history, speeds, visible) else {
         return false;
@@ -293,7 +294,7 @@ pub(crate) fn requests(
         let lane_rows = rows[lane];
         let bottom = first + lane_rows - 1;
         let latest = occupants.last().copied().unwrap_or_default();
-        labels[bottom] = (format!("{} ", short_id(latest)), MUTED);
+        labels[bottom] = (format!("{} ", name(latest)), MUTED);
         if lane_rows > 1 {
             labels[first] = (
                 format!("{} ", chart_axis_label(ChartMetric::Generation, top)),
@@ -332,11 +333,6 @@ pub(crate) fn requests(
     true
 }
 
-/// A request lane's name: the id's tail, as the queue and Journal show it,
+/// A request lane's name: its number, as the queue and Journal show it,
 /// and a space.
 const LANE_LABEL_WIDTH: usize = 7;
-
-fn short_id(id: &str) -> String {
-    let chars: Vec<char> = id.chars().collect();
-    chars[chars.len().saturating_sub(6)..].iter().collect()
-}

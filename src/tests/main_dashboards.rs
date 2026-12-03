@@ -1028,7 +1028,7 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
         for label in ["prompt load", "32,768", "CACHE", "12.0k", "20.0k", "32.8k▲"] {
             assert!(
                 screen.contains(label),
-                "missing {label} at {width}x{height}"
+                "missing {label} at {width}x{height}\n{screen}"
             );
         }
         assert!(screen.contains("vs previous"), "{width}x{height}\n{screen}");

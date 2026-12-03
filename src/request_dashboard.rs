@@ -567,7 +567,12 @@ pub(super) fn draw(
             .color(),
     };
     let cache_span = Span::styled(cache_label, Style::default().fg(cache_color));
+    // Its number, as the queue, the generation lanes and Journal name it.
     let mut headline = Line::from(vec![
+        Span::styled(
+            format!("#{} · ", entry.number),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
         Span::styled(
             if pending_size(&entry.usage) {
                 "Awaiting prompt size".into()
@@ -594,6 +599,13 @@ pub(super) fn draw(
         let before_clock = headline.width();
         append_detail(&mut headline, timestamp.clone(), MUTED, headline_width);
         clock_in_header = headline.width() > before_clock;
+    }
+    // Short of room, the reading drops its words before leaving the header.
+    let mut cache_span = cache_span;
+    if headline.width() + cache_span.width() + 2 > usize::from(inner.width) {
+        if let Some(short) = cache_span.content.strip_suffix(" this request") {
+            cache_span = Span::styled(short.to_owned(), cache_span.style);
+        }
     }
     let cache_in_header = headline.width() + cache_span.width() + 2 <= usize::from(inner.width);
     if cache_in_header {
@@ -646,7 +658,7 @@ pub(super) fn draw(
     if index + 1 < history.len() {
         append_detail(
             &mut details,
-            format!("#{} / {}", entry.number, history.next_number),
+            format!("of {}", history.next_number),
             MUTED,
             inner.width,
         );

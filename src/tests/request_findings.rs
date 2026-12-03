@@ -134,7 +134,7 @@ fn a_long_prompt_read_in_full_right_after_a_cached_one_is_told_with_its_cost() {
         run.rows,
         [(
             "CACHE MISS",
-            "b · 31.0k prompt read in full right after one of 30.0k was 96% cached · ≈2m 4s of prompt reading"
+            "#2 · 31.0k prompt read in full right after one of 30.0k was 96% cached · ≈2m 4s of prompt reading"
                 .to_owned()
         )]
     );
@@ -214,7 +214,7 @@ fn omlx_counts_a_requests_cached_tokens_when_it_ends() {
         run.rows,
         [(
             "CACHE MISS",
-            "b · 31.0k prompt read in full right after one of 30.0k was 96% cached · ≈1m 40s of prompt reading"
+            "#2 · 31.0k prompt read in full right after one of 30.0k was 96% cached · ≈1m 40s of prompt reading"
                 .to_owned()
         )]
     );
@@ -270,7 +270,7 @@ fn a_full_read_is_news_only_for_a_request_of_this_session() {
     // Unknown prefill speed: the row gives no time, and costs none.
     assert_eq!(
         run.rows[0].1,
-        "new · 32.0k prompt read in full right after one of 31.5k was 98% cached"
+        "#4 · 32.0k prompt read in full right after one of 31.5k was 98% cached"
     );
     assert_eq!(run.findings.lost()[0], ("cache misses", 0.0));
     // Nothing before it with a known count: nothing to judge it against.
@@ -315,7 +315,7 @@ fn the_first_token_waits_for_a_model_load_the_runtime_reports() {
         run.rows,
         [(
             "MODEL LOAD",
-            "cold · first token waited 6.5s for the model to load".to_owned()
+            "#2 · first token waited 6.5s for the model to load".to_owned()
         )]
     );
     let evidence = run.evidence();
@@ -832,7 +832,7 @@ fn a_prefill_speed_a_runtime_reports_prices_a_full_read() {
         run.rows,
         [(
             "CACHE MISS",
-            "read · 32.0k prompt read in full right after one of 30.0k was 96% cached · ≈1m 20s of prompt reading"
+            "#2 · 32.0k prompt read in full right after one of 30.0k was 96% cached · ≈1m 20s of prompt reading"
                 .to_owned()
         )]
     );

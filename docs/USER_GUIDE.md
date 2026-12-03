@@ -255,7 +255,7 @@ work. A grey dashed line marks that usual speed on the chart; during a
 slowdown it turns solid yellow, so the gap under it is the drop.
 
 When more than one request writes its answer at once, the generation chart
-gives each its own lane, named by the last six characters of its id, all on
+gives each its own lane, named by its number (`#14`), all on
 one scale: the request getting less of the model is the shorter lane. A
 request that starts after another has ended takes its lane. The usual speed
 is then for all of them together, so the edge says it in words, with no
@@ -427,8 +427,8 @@ colour means a change in generation speed: each is a Journal row, the
 
 ```text
 OVERLAP        two requests at once gained no throughput (0.97× one at a time) and made first tokens wait 3.0× as long · oMLX is set to run 1 at a time
-CACHE MISS     b · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading
-MODEL LOAD     cold · first token waited 6.5s for the model to load
+CACHE MISS     #34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading
+MODEL LOAD     #35 · first token waited 6.5s for the model to load
 KV CACHE FULL  3 requests were recomputed
 ```
 
@@ -1154,9 +1154,12 @@ Decode per verify pass by context (estimate, draft excluded):
 ### Journal
 
 Each request the engine lists gets one row, `DONE`, written when it ends:
-a short ID, its prompt, the share the cache held and what it wrote, then,
+its number, its prompt, the share the cache held and what it wrote, then,
 in a column of its own, where its time went, such as
-`5594eacd  32.8k prompt · 98% cached · 1.4k out   prompt 5.0s → answer 25s`.
+`#9    32.8k prompt · 98% cached · 1.4k out   prompt 5s → answer 25s`.
+mlxtop numbers requests as they arrive, `#1` onwards, and every panel names
+a request by that number: prompt load's headline, the queue's timeline, the
+generation lanes and Journal. The engine's own id stays in exports.
 A long prompt or answer stands out by its place. Requests are not written
 as they start: prompt load and the queue show them while they run.
 Slowdowns, memory pressure, paging and engine changes keep rows of their own.
@@ -1963,8 +1966,13 @@ the right edge; fixed spacing keeps it there as more requests arrive. Its local
 timestamp stays in the headline once it is no longer live. Spacing represents request order, not elapsed time; the selected marker
 remains visible during jumps and overflow. When request-specific cache counts are reported, bars stack
 green cached tokens below uncached tokens (cyan for live requests, blue for
-history). Without a cache count, a solid bar represents the whole prompt and
-does not imply zero reuse. `↑` marks a prompt above the display scale. Changes
+history). Without a cache count the bar is grey, `unknown` in the legend:
+it does not mean zero reuse. A blue bar with no green is a prompt the cache
+held none of. oMLX no longer lists a request's cached count while it runs;
+mlxtop takes it from oMLX's totals as the request ends, which works whenever
+one request ends between two polls. Two ending within one poll leave theirs
+unknown. The headline names the selected request by its number (`#14`), as
+the queue and Journal do. `↑` marks a prompt above the display scale. Changes
 in prompt size remain numeric comparisons, without warning marks above bars.
 Bar heights use eighth-cell precision and do not change with cache availability.
 Where a partial cell cannot show both segments and empty space, it uses the
@@ -2011,7 +2019,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | generation, prefill | bars from zero | live tok/s, or a labeled `LAST` reading |
 | GPU | area on 0–100% | utilization and load state |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
-| queue | two series on a shared count axis; `●`/`○` marks when compact; a list of running requests while the runtime reports each one's speed | running and waiting counts |
+| queue | a timeline of the requests, a lane each, while the runtime lists them; otherwise two series on a shared count axis; `●`/`○` marks when compact | running and waiting counts; the window's most at once and longest wait |
 | prompt load, first token | one bar per request | the selected request |
 
 All time-series panels share a visible sample window and zoom in Overview. The
@@ -2033,17 +2041,32 @@ counts remain visible in the panel. Both series share an automatic request-count
 maximum. Idle zeros are valid; stale, missing and client-reported values
 produce gaps. Queue length is a demand signal, not a latency measurement.
 
-When the runtime reports each running request's own decode speed (oMLX,
-mlx-serve, and oMLX through Splash), the Overview queue lists the running
-requests in its own rows instead, one per line: the end of the request's id,
-the tokens it has generated and its speed, such as `8f31a2 1.7k · 41.0 tok/s`.
-Compare a row with what that request's client measures; the generation panel
-reports the whole server. A request without a speed yet, or one the runtime
-can't measure on its own (Splash with two requests running), shows `—` and
-keeps its row. When the rows run out, the count reads `active 3 · +1 more`;
-the waiting count moves to the border when it has no row. The panel keeps
-its size, the history returns when nothing is running, and an enlarged queue
-always shows the history.
+When the runtime lists its requests (oMLX, mlx-serve, llama.cpp slots and
+others), the queue is their timeline on the same time axis as generation,
+prefill and GPU: a lane per request, reused once one ends, so the lanes
+are how many ran at once. Each is drawn as it waited (`░`), read its prompt
+(`▒`) and wrote its answer (`█`), and named under its start by its number,
+its prompt size and where its time went:
+
+```text
+▒▒▒▒▒▒▒████████████████████████            ▒▒▒█████████████
+#12 3.9k · prompt 7s · answer 28s          #14 574 · prompt 3s
+                ░░░░░░▒▒▒▒████████████████████
+                #13 3.0k · waited 6s · prompt 4s · answer 30s
+```
+
+A prompt read while another request answers lines up with the dip it
+causes in generation. The bottom edge keys the marks and gives the window's
+worst, `2 at once · longest wait 6s`; when both do not fit, the worst stays.
+With more requests at once than rows, or a runtime that lists none, the
+queue shows the active and waiting counts over time as above.
+
+Enlarged, the queue lists the requests in the server now above the
+timeline, one per line: its number, the tokens it has generated and its own
+speed, such as `● GEN     #11   1.7k out    41.0 tok/s`. Compare a row with
+what that request's client measures; the generation panel reports the whole
+server. A request without a speed yet, or one the runtime can't measure on
+its own (Splash with two requests running), shows `—` and keeps its row.
 
 **First token** appears only after an explicit client timing is supplied in the
 existing usage JSONL envelope:

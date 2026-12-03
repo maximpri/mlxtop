@@ -350,6 +350,7 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
     let mut generating = decoding(12, 45.0, 1_200, 0.05, 99);
     generating.impact = "GPU BUSY".into();
     let mut second = generating.clone();
+    second.llm_observed_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(13));
     second.llm_requests[0].id = "f00baa".into();
     second.llm_requests[0].output = None;
     second.llm_requests[0].prefilled = Some(0);
@@ -379,8 +380,8 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
         // Starting and queued requests are prompt load's and the queue's:
         // a request's one row is written when it ends.
         [
-            "DONE e28cde  67.8k prompt · 99% cached · 1.2k out",
-            "DONE f00baa  67.8k prompt · 99% cached · ended while prefilling",
+            "DONE #1    67.8k prompt · 99% cached · 1.2k out",
+            "DONE #2    67.8k prompt · 99% cached · ended while prefilling",
         ],
         "{rows:#?}"
     );
@@ -544,21 +545,24 @@ fn a_finished_requests_time_lines_up_in_a_column_of_its_own() {
             32_144,
             1_400,
         ),
+        "#9",
         Some(timing(5.0, 25.0)),
     );
     let short = crate::collector::done_summary(
         &request("bd22ad16-dc51-411a-ae2f-49162e374a90", 3_600, 72, 93),
+        "#10",
         Some(timing(98.0, 1.0)),
     );
     assert!(
-        long.starts_with("5594eacd  32.8k prompt · 98% cached · 1.4k out"),
+        long.starts_with("#9    32.8k prompt · 98% cached · 1.4k out"),
         "{long}"
     );
     assert!(
-        short.starts_with("bd22ad16  3.6k prompt · 2% cached · 93 out"),
+        short.starts_with("#10   3.6k prompt · 2% cached · 93 out"),
         "{short}"
     );
-    // The short ID, never the whole one, and the times in one column.
-    assert!(!long.contains("1eff"));
+    // The request's number, never the runtime's id, and the times in one
+    // column.
+    assert!(!long.contains("5594") && !long.contains("1eff"));
     assert_eq!(long.find("prompt 5s"), short.find("prompt 1m 38s"));
 }

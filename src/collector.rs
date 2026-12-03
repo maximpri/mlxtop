@@ -1179,6 +1179,10 @@ impl Collector {
         self.view
             .operator_history
             .observe(sample, self.history_limit);
+        let names = &self.view.request_history;
+        self.view
+            .operator_history
+            .name_requests(|id| names.name_of_id(id));
         // What requests lost before their first tokens: cache misses, model
         // loads, overlap that bought nothing, a full KV cache. Told after
         // the requests' own rows; none of it colours anything.
@@ -1304,7 +1308,11 @@ impl Collector {
             }) {
                 add(
                     "DONE",
-                    done_summary(done, self.view.request_history.timing(done)),
+                    done_summary(
+                        done,
+                        &self.view.request_history.name(done),
+                        self.view.request_history.timing(done),
+                    ),
                     Tone::Cyan,
                 );
             }
@@ -1750,14 +1758,15 @@ pub(crate) fn weight_reads(sample: &Sample) -> u64 {
     }
 }
 
-/// A finished request's row: what it was (a short ID, its prompt, the
-/// share the cache held and what it wrote) and, in a column of its own,
-/// where its time went, so a long prompt or answer stands out by place.
+/// A finished request's row: what it was (its number, as every panel names
+/// it, its prompt, the share the cache held and what it wrote) and, in a
+/// column of its own, where its time went, so a long prompt or answer
+/// stands out by place.
 pub(crate) fn done_summary(
     done: &crate::domain::RequestUsage,
+    name: &str,
     timing: Option<crate::request_history::Timing>,
 ) -> String {
-    let id: String = done.id.chars().take(8).collect();
     let mut what = Vec::new();
     if done.prompt > 0 {
         what.push(format!("{} prompt", compact_tokens(done.prompt)));
@@ -1770,7 +1779,7 @@ pub(crate) fn done_summary(
         None if done.prefilled.is_some() => "ended while prefilling".into(),
         None => "no output".into(),
     });
-    let left = format!("{id}  {}", what.join(" · "));
+    let left = format!("{name:<5} {}", what.join(" · "));
     match timing {
         Some(timing) => format!("{left:<46}  {}", timing_label(&timing)),
         None => left,

@@ -341,7 +341,7 @@ fn selected_prompt_identifies_previous_model_without_losing_measurements() {
         ] {
             assert!(
                 screen.contains(label),
-                "missing {label} at {width}x{height}"
+                "missing {label} at {width}x{height}\n{screen}"
             );
         }
         assert!(!screen.contains("current-model"));

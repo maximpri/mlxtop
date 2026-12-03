@@ -367,8 +367,8 @@ impl Findings {
         self.evidence.overlap = overlap;
         let mut rows = Vec::new();
         if previous.is_some() {
-            rows.extend(self.full_reads(sample));
-            rows.extend(self.loads(sample));
+            rows.extend(self.full_reads(sample, history));
+            rows.extend(self.loads(sample, history));
             rows.extend(self.recomputed(sample, now));
             rows.extend(self.overlap_row(overlap));
         }
@@ -452,6 +452,12 @@ impl Findings {
                 }
             };
             let seen = &mut self.requests[index];
+            // oMLX's prefill row sizes a prompt by the part its cache did not
+            // hold; the answer's row by the whole prompt, which its totals
+            // count as it ends.
+            if !seen.settled {
+                seen.prompt = seen.prompt.max(request.prompt);
+            }
             if request.completed && seen.ended.is_none() {
                 seen.ended = Some(0);
             }
@@ -608,7 +614,7 @@ impl Findings {
 
     /// Ended requests whose cached count is final, or will not be, judged
     /// against the request before them.
-    fn full_reads(&mut self, sample: &Sample) -> Vec<(&'static str, String)> {
+    fn full_reads(&mut self, sample: &Sample, history: &History) -> Vec<(&'static str, String)> {
         let speed = self.prefill_speed(sample);
         let mut rows = Vec::new();
         for index in 0..self.requests.len() {
@@ -656,7 +662,7 @@ impl Findings {
             let seconds = speed.map(|speed| computed as f64 / speed);
             let mut summary = format!(
                 "{} · {} prompt read in full right after one of {} was {}% cached",
-                seen.key.2,
+                history.name_of_id(&seen.key.2),
                 compact_tokens(read.prompt),
                 compact_tokens(read.previous),
                 read.previous_percent
@@ -673,7 +679,7 @@ impl Findings {
     }
 
     /// Loads runtimes reported for this session's requests, once each.
-    fn loads(&mut self, sample: &Sample) -> Vec<(&'static str, String)> {
+    fn loads(&mut self, sample: &Sample, history: &History) -> Vec<(&'static str, String)> {
         let mut rows = Vec::new();
         for timing in &sample.llm_request_timings {
             let Some(ms) = timing.load_ms.filter(|ms| *ms >= LOAD_MS) else {
@@ -696,7 +702,7 @@ impl Findings {
                 MODEL_LOAD,
                 format!(
                     "{} · first token waited {} for the model to load",
-                    timing.id,
+                    history.name_of_id(&timing.id),
                     seconds_label(seconds)
                 ),
             ));

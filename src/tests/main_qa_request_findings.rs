@@ -20,11 +20,11 @@ const ROWS: [(&str, &str); 4] = [
     ),
     (
         "CACHE MISS",
-        "b · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
+        "#34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
     ),
     (
         "MODEL LOAD",
-        "cold · first token waited 6.5s for the model to load",
+        "#35 · first token waited 6.5s for the model to load",
     ),
     ("KV CACHE FULL", "3 requests were recomputed"),
 ];
@@ -202,8 +202,8 @@ fn with_findings(view: char) -> App {
         .iter()
         .filter(|row| {
             ROWS.iter().any(|(state, _)| row.state == *state)
-                || row.summary.starts_with("b ")
-                || row.summary.starts_with("cold ")
+                || row.summary.starts_with("#34 ")
+                || row.summary.starts_with("#35 ")
         })
         .cloned()
         .collect();
@@ -356,8 +356,8 @@ fn cases() -> Vec<(Case, (u16, u16), Vec<&'static str>)> {
             case("request-findings-widest-journal", widest('j')),
             (200, 60),
             vec![
-                "long-b · 1.2M prompt read in full right after one of 1.1M was 100% cached · ≈3h 20m of prompt reading",
-                "hour · first token waited 1h 0m for the model to load",
+                "#2 · 1.2M prompt read in full right after one of 1.1M was 100% cached · ≈3h 20m of prompt reading",
+                "#3 · first token waited 1h 0m for the model to load",
                 "1000 requests were recomputed",
             ],
         ),

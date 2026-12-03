@@ -285,51 +285,122 @@ fn queue_text(history: &History, height: u16, window: Option<usize>) -> String {
         .join("\n")
 }
 
+/// Names each request as the request history would: its order of arrival.
+fn number_requests(history: &mut History) {
+    let mut seen: Vec<String> = Vec::new();
+    for point in &history.points {
+        for request in &point.requests {
+            if !seen.contains(&request.id) {
+                seen.push(request.id.clone());
+            }
+        }
+    }
+    let name = |id: &str| format!("#{}", seen.iter().position(|s| s == id).unwrap() + 1);
+    for point in &mut history.points {
+        for request in &mut point.requests {
+            request.name = name(&request.id);
+        }
+    }
+    for request in &mut history.running {
+        request.name = name(&request.id);
+    }
+}
+
 #[test]
-fn overview_queue_lists_each_running_request_with_its_own_rate() {
+fn overview_queue_is_a_timeline_of_the_requests_named_by_their_number() {
     // oMLX reports a speed for every generating request; mlx-serve does the same.
     for provider in ["oMLX", "mlx-serve"] {
         let mut history = History::default();
-        history.observe(
-            &running(
-                provider,
-                1,
-                &[("105", 1742, Some(41.0)), ("106", 918, Some(54.7))],
-            ),
-            10,
-        );
-        let roomy = queue_text(&history, 5, Some(60));
-        for label in [
-            "2 active · 1 waiting",
-            "● GEN     105 1.7k out",
-            "41.0 tok/s│",
-            "● GEN     106 918 out",
-            "54.7 tok/s│",
-        ] {
-            assert!(
-                roomy.contains(label),
-                "{provider}: missing {label}\n{roomy}"
+        let mut sample = running(provider, 0, &[("105", 1742, Some(41.0))]);
+        sample.llm_requests[0].queued = true;
+        history.observe(&sample, 60);
+        for _ in 0..20 {
+            history.observe(&running(provider, 0, &[("105", 1742, Some(41.0))]), 60);
+        }
+        for _ in 0..20 {
+            history.observe(
+                &running(
+                    provider,
+                    0,
+                    &[("105", 1742, Some(41.0)), ("106", 918, Some(54.7))],
+                ),
+                60,
             );
         }
-        // One row of room: the bottom border says another request is hidden.
-        let tight = queue_text(&history, 3, Some(60));
-        assert!(tight.contains("+1 more"), "{tight}");
-        assert!(tight.contains("105 1.7k out"), "{tight}");
-        let tall = queue_text(&history, 10, Some(60));
+        number_requests(&mut history);
+        let overview = queue_text(&history, 10, Some(60));
+        // A lane each while they overlapped, each named by its number, its
+        // prompt and where its time went; never the runtime's id.
+        for label in [
+            "2 active · 0 waiting",
+            "#1 20 · waited 1s",
+            "#2 20",
+            "2 at once · longest wait 1s",
+        ] {
+            assert!(
+                overview.contains(label),
+                "{provider}: missing {label}\n{overview}"
+            );
+        }
         assert!(
-            tall.contains("106 918 out") && !tall.contains("more"),
-            "{tall}"
+            !overview.contains("105") && !overview.contains("tok/s"),
+            "{overview}"
         );
-        // Enlarged, the requests sit above the history, which keeps the counts.
+        // A wider panel has room for the whole story and the key to the marks.
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(70, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                queue(
+                    frame,
+                    frame.area(),
+                    &history,
+                    Duration::from_secs(1),
+                    1,
+                    Some(60),
+                )
+            })
+            .unwrap();
+        let wide: String = (0..10)
+            .map(|y| {
+                (0..70)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        for label in [
+            "#1 20 · waited 1s · answer 40s",
+            "░ waiting ▒ prompt █ answer",
+            "2 at once · longest wait 1s",
+        ] {
+            assert!(wide.contains(label), "missing {label}\n{wide}");
+        }
+        assert_eq!(
+            overview.lines().filter(|line| line.contains('█')).count(),
+            6,
+            "{overview}"
+        );
+        // Enlarged, the requests in the server now are listed above it.
         let enlarged = queue_text(&history, 16, None);
-        assert!(
-            enlarged.contains("41.0 tok/s") && enlarged.contains("━ active"),
-            "{enlarged}"
-        );
-        assert_eq!(enlarged.matches("1 waiting").count(), 1, "{enlarged}");
-        // A short enlarged panel keeps the history.
+        for label in [
+            "● GEN     #1    1.7k out",
+            "41.0 tok/s│",
+            "● GEN     #2    918 out",
+            "54.7 tok/s│",
+            "#2 20 · answer 20s",
+        ] {
+            assert!(
+                enlarged.contains(label),
+                "{provider}: missing {label}\n{enlarged}"
+            );
+        }
+        assert_eq!(enlarged.matches("0 waiting").count(), 1, "{enlarged}");
+        // A short enlarged panel keeps the timeline alone.
         let short = queue_text(&history, 10, None);
-        assert!(!short.contains("tok/s"), "{short}");
+        assert!(
+            !short.contains("tok/s") && short.contains("#2 20"),
+            "{short}"
+        );
     }
 }
 
@@ -351,22 +422,23 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     sample.llm_active_requests = Some(2);
     let mut history = History::default();
     history.observe(&sample, 10);
-    let text = queue_text(&history, 6, Some(60));
+    number_requests(&mut history);
+    let text = queue_text(&history, 16, None);
     let rows: Vec<&str> = text.lines().collect();
     // The prefill leads even though the runtime lists it second, and it
     // reads 99% while tokens remain: unfinished work never shows 100%.
-    assert!(rows[1].contains("◐ PREFILL pre-b2 35.6k"), "{text}");
+    assert!(rows[1].contains("◐ PREFILL #2    35.6k"), "{text}");
     assert!(
         rows[1].ends_with(" 99%│") && !text.contains("100%"),
         "{text}"
     );
-    assert!(rows[2].contains("● GEN     gen-a1 1.4k out"), "{text}");
-    assert!(rows[3].contains("○ QUEUED  que-c3 8.2k in"), "{text}");
+    assert!(rows[2].contains("● GEN     #1    1.4k out"), "{text}");
+    assert!(rows[3].contains("○ QUEUED  #3    8.2k in"), "{text}");
     // Readings share the right edge.
     assert!(rows[2].ends_with("25.8 tok/s│"), "{text}");
 
-    // Narrow: the id goes first; the state, bar and reading stay.
-    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(30, 5)).unwrap();
+    // Narrow: the number goes first; the state, bar and reading stay.
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(28, 16)).unwrap();
     terminal
         .draw(|frame| {
             queue(
@@ -375,20 +447,19 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
                 &history,
                 Duration::from_secs(1),
                 1,
-                Some(60),
+                None,
             )
         })
         .unwrap();
     let buffer = terminal.backend().buffer();
-    let line = |y: u16| (0..30).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-    assert!(line(0).contains("●2 ○1"), "{}", line(0));
+    let line = |y: u16| (0..28).map(|x| buffer[(x, y)].symbol()).collect::<String>();
     assert!(
         line(1).starts_with("│◐ PREFILL 35.6k") && line(1).ends_with("99%│"),
         "{}",
         line(1)
     );
     assert!(
-        !line(2).contains("gen-a1") && line(2).ends_with("25.8 tok/s│"),
+        !line(2).contains("#1") && line(2).ends_with("25.8 tok/s│"),
         "{}",
         line(2)
     );
@@ -396,6 +467,8 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     assert_eq!(buffer[(1, 1)].fg, CYAN);
     assert_eq!(buffer[(1, 3)].fg, YELLOW);
     assert_eq!(buffer[(3, 3)].fg, Color::White);
+    // The timeline's counts become marks on a short border.
+    assert!((5..16).any(|y| line(y).contains("●2 ○1")), "no counts");
 }
 
 #[test]
@@ -403,25 +476,23 @@ fn a_request_without_its_own_rate_keeps_its_row() {
     // Splash measures a request's speed only while it runs alone.
     let mut history = History::default();
     history.observe(&running("oMLX", 0, &[("a1", 300, Some(38.2))]), 10);
-    // One request is listed in full by prompt load; the queue keeps counts.
+    // The Overview's timeline carries no rates: prompt load lists them.
     assert!(!queue_text(&history, 8, Some(60)).contains("38.2 tok/s"));
     history.observe(
         &running("oMLX", 0, &[("a1", 340, None), ("b2", 4, None)]),
         10,
     );
-    let both = queue_text(&history, 8, Some(60));
-    for label in ["a1 340 out", "b2 4 out"] {
+    number_requests(&mut history);
+    let both = queue_text(&history, 16, None);
+    for label in ["#1    340 out", "#2    4 out"] {
         assert!(both.contains(label), "missing {label}\n{both}");
     }
     assert_eq!(both.matches("—│").count(), 2, "{both}");
-    // A runtime that never reports one keeps the usual queue.
+    // A runtime that never reports a speed lists no rows; its timeline stays.
     let mut vllm = History::default();
     vllm.observe(&running("vLLM", 0, &[("x", 30, None), ("y", 40, None)]), 10);
-    let usual = queue_text(&vllm, 8, Some(60));
-    assert!(
-        !usual.contains("—") && usual.contains("━ active"),
-        "{usual}"
-    );
+    let usual = queue_text(&vllm, 16, None);
+    assert!(!usual.contains("—│") && usual.contains('█'), "{usual}");
 }
 
 #[test]

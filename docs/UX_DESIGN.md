@@ -108,9 +108,19 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
   to ten rows on tall terminals; everything else goes to the host row.
   OS footprint remains in Processes and the static report, without a chart.
   Show measured latency beside Journal when space permits.
-- When the runtime reports each request, Queue lists them, one row each in
-  fixed columns: a state mark (`◐` prefill, `●` generating, `○` queued), the
-  uppercase state, the id's last six characters (Journal holds the full id),
+- Requests are named by their number, `#14`, counted in arrival order since
+  mlxtop started, the same in prompt load, the queue, the generation lanes and
+  Journal. A runtime's own id is a hash nobody relates to; exports keep it.
+- When the runtime lists its requests, Queue is their timeline on the shared
+  time axis: a lane each, reused once a request ends, drawn `░` waiting, `▒`
+  reading the prompt, `█` writing the answer, and named under its start by
+  its number, prompt size and where its time went (`#13 3.0k · waited 6s ·
+  prompt 4s · answer 30s`). The bottom edge keys the marks and gives the
+  window's worst (`2 at once · longest wait 6s`), the worst first when both
+  do not fit. Lanes that would not each get a row leave the count history.
+- Enlarged, Queue lists the requests in the server now above the timeline,
+  one row each in fixed columns: a state mark (`◐` prefill, `●` generating,
+  `○` queued), the uppercase state, the request's number,
   then the phase's own indicator: a progress bar and percentage while
   prefilling, tokens out and tok/s while generating (`—` without a rate), and
   prompt size while queued. Readings share the right edge. Work under way

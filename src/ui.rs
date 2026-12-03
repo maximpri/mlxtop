@@ -1407,6 +1407,7 @@ impl App {
                 history,
                 &self.collector.generation_requests,
                 visible_count,
+                &|id| self.collector.request_history.name_of_id(id),
             )
         {
             return;

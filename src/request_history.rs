@@ -106,6 +106,23 @@ impl History {
             .filter(|timing| timing.total() > 0.0)
     }
 
+    /// What a person reads a request by: its place in arrival order since
+    /// mlxtop started, `#14`, the same on every panel. A runtime's own id is
+    /// a hash nobody can relate to; it stays in exports.
+    pub(crate) fn name(&self, request: &domain::RequestUsage) -> String {
+        self.entry_for(request)
+            .map_or_else(|| "#?".into(), |entry| format!("#{}", entry.number))
+    }
+
+    /// `name` for a request known only by its runtime id.
+    pub(crate) fn name_of_id(&self, id: &str) -> String {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.usage.id == id)
+            .map_or_else(|| "#?".into(), |entry| format!("#{}", entry.number))
+    }
+
     pub(crate) fn entry_for(&self, request: &domain::RequestUsage) -> Option<&Entry> {
         self.entries
             .iter()

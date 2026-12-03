@@ -830,8 +830,8 @@ fn replay_counts_what_first_tokens_lost_as_the_live_journal_tells_it() {
         "KV cache full                  1         —         —",
         "FINDINGS    4",
         "14:06:29  OVERLAP       two requests at once gained no throughput (0.97× one at a time) and made first tokens wait 3.0× as long · oMLX is set to run 1 at a time",
-        "14:06:57  CACHE MISS    b · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
-        "14:06:58  MODEL LOAD    cold · first token waited 6.5s for the model to load",
+        "14:06:57  CACHE MISS    #34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
+        "14:06:58  MODEL LOAD    #35 · first token waited 6.5s for the model to load",
         "14:07:00  KV CACHE FULL 3 requests were recomputed",
     ] {
         assert!(report.contains(line), "missing {line}\n{report}");

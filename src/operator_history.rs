@@ -11,6 +11,20 @@ pub(crate) struct Point {
     pub(crate) provider: String,
     /// The requests running or waiting were unusual beside a slowdown.
     pub(crate) unusual: bool,
+    /// Each request in the server at this sample and where it was, for the
+    /// queue's timeline. Empty where the runtime lists none.
+    pub(crate) requests: Vec<InFlight>,
+}
+
+/// One request at one sample: who it is to a person and what it was doing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct InFlight {
+    pub(crate) id: String,
+    /// Its number, as every panel names it; set once the request history
+    /// has seen the sample.
+    pub(crate) name: String,
+    pub(crate) prompt: u64,
+    pub(crate) phase: Phase,
 }
 
 /// Where a request is in the server: reading its prompt, writing its answer,
@@ -27,6 +41,7 @@ pub(crate) enum Phase {
 #[derive(Clone)]
 pub(crate) struct Running {
     pub(crate) id: String,
+    pub(crate) name: String,
     pub(crate) prompt: u64,
     /// Prompt tokens the prefix cache held, which a prefill does not read.
     pub(crate) cached: u64,
@@ -50,13 +65,42 @@ pub(super) struct History {
 }
 
 impl History {
+    /// Names the latest sample's requests as the request history numbers
+    /// them, once it has seen the sample.
+    pub fn name_requests(&mut self, name: impl Fn(&str) -> String) {
+        if let Some(point) = self.points.back_mut() {
+            for request in &mut point.requests {
+                request.name = name(&request.id);
+            }
+        }
+        for request in &mut self.running {
+            request.name = name(&request.id);
+        }
+    }
+
     pub fn observe(&mut self, sample: &Sample, limit: usize) {
         let fresh = sample.llm_fresh();
+        let phase = |request: &crate::domain::RequestUsage| match request.prefilled {
+            _ if request.queued => Phase::Queued,
+            Some(done) => Phase::Prefill(done.min(request.prompt)),
+            None => Phase::Generate,
+        };
         self.points.push_back(Point {
             active: fresh.then_some(sample.llm_active_requests).flatten(),
             waiting: fresh.then_some(sample.llm_waiting_requests).flatten(),
             provider: sample.llm_provider.clone(),
             unusual: false,
+            requests: sample
+                .llm_requests
+                .iter()
+                .filter(|request| fresh && !request.completed)
+                .map(|request| InFlight {
+                    id: request.id.clone(),
+                    name: "#?".into(),
+                    prompt: request.prompt,
+                    phase: phase(request),
+                })
+                .collect(),
         });
         // A slowdown with unusually many requests running or waiting marks
         // its samples here too, back to its first slow one.
@@ -75,14 +119,11 @@ impl History {
             .filter(|request| fresh && !request.completed)
             .map(|request| Running {
                 id: request.id.clone(),
+                name: "#?".into(),
                 prompt: request.prompt,
                 cached: request.cached.unwrap_or(0),
                 // Runtimes report prefill progress only while the prompt is read.
-                phase: match request.prefilled {
-                    _ if request.queued => Phase::Queued,
-                    Some(done) => Phase::Prefill(done.min(request.prompt)),
-                    None => Phase::Generate,
-                },
+                phase: phase(request),
                 output: request.output,
                 tps: request.output_tps,
             })
