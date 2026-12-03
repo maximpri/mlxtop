@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.6.0-rc.8 — 2026-12-03
+
+### Overview
+
+- **The queue is a timeline of the requests.** With one request running it
+  was a flat line at 1 across most of the panel. It now draws each request
+  in the window on the same time axis as generation and GPU, a lane each:
+  `░` while it waited, `▒` while its prompt was read, `█` while it answered,
+  named under its start by its number, prompt size and where its time went
+  (`#13 3.0k · waited 6s · prompt 4s · answer 30s`). The bottom edge gives
+  the window's most at once and longest wait. Enlarged, the requests running
+  now are listed above it. With more at once than rows, or a runtime that
+  lists none, the counts over time stay.
+- **Requests have numbers instead of ids.** `#14` names a request in prompt
+  load's headline, the queue, the generation lanes and Journal, counted as
+  they arrive. Journal showed an id's first eight characters and the queue
+  its last six, so the same request had two names nobody could relate to.
+- **Prompt load shows the cached share of prompts that hit oMLX's cache.**
+  Those were the grey `unknown` bars: oMLX sizes a cached prompt by its
+  uncached part while reading it, so its totals as it ended never matched.
+  A blue bar with no green is a prompt the cache held none of, as oMLX's own
+  totals say.
+
 ## 3.6.0-rc.7 — 2026-12-02
 
 ### Overview
