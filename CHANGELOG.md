@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.6.0-rc.9 — 2026-12-03
+
+### Overview
+
+- **The queue is a bar for each request.** rc.8's timeline scrolled with
+  the clock, so a request slid away while you read it. Each request in the
+  window is now one vertical bar, in the order they arrived, newest on the
+  right: its height is its time, stacked as waited `░`, prompt (blue) and
+  answer (cyan), with its number and total seconds under it. A bar moves only
+  when a new request arrives. The bottom edge keeps the most at once and the
+  longest wait.
+- **Paging is one panel.** Swap, file I/O and compression are lanes of one
+  panel, each scaled to its own peak and coloured by how much it can hurt.
+  A quiet lane shrinks to a baseline (swap keeps `1.1 GiB of 2.0 GiB held`),
+  and the title says whether any of it can slow the model: `light swapping ·
+  memory not tight`, `file paging · memory is tight`, `swapping · memory is
+  short`.
+- **Memory is a bar, a headroom line and a chart of what is left.** Under
+  the RAM bar, one line gives what is left before the GPU limit (or RAM runs
+  out) and the context forecast; below it a chart of that margin over time
+  shows it shrinking. The kinds of memory and their sizes moved to the bottom
+  edge. The GPU % line and the by-app list are gone: the header and Processes
+  show them.
+- **KV cache charts its hit rate.** SSD read and write lanes appear under it
+  only while the disk moved in the window. The bottom edge gives the RAM and
+  SSD shares, the prefill time the cache saved, what the SSD is doing and its
+  size. A model reading its weights from disk still gets its warning row at
+  the top.
+
 ## 3.6.0-rc.8 — 2026-12-03
 
 ### Overview
