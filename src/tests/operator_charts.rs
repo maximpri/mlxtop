@@ -307,7 +307,7 @@ fn number_requests(history: &mut History) {
 }
 
 #[test]
-fn overview_queue_is_a_timeline_of_the_requests_named_by_their_number() {
+fn overview_queue_is_a_bar_for_each_request_named_by_its_number() {
     // oMLX reports a speed for every generating request; mlx-serve does the same.
     for provider in ["oMLX", "mlx-serve"] {
         let mut history = History::default();
@@ -317,7 +317,7 @@ fn overview_queue_is_a_timeline_of_the_requests_named_by_their_number() {
         for _ in 0..20 {
             history.observe(&running(provider, 0, &[("105", 1742, Some(41.0))]), 60);
         }
-        for _ in 0..20 {
+        for _ in 0..10 {
             history.observe(
                 &running(
                     provider,
@@ -329,12 +329,15 @@ fn overview_queue_is_a_timeline_of_the_requests_named_by_their_number() {
         }
         number_requests(&mut history);
         let overview = queue_text(&history, 10, Some(60));
-        // A lane each while they overlapped, each named by its number, its
-        // prompt and where its time went; never the runtime's id.
+        // A bar each in the order they came, its number and time under it;
+        // never the runtime's id, and nothing that scrolls with the clock.
         for label in [
             "2 active · 0 waiting",
-            "#1 20 · waited 1s",
-            "#2 20",
+            "#1",
+            "31s",
+            "#2",
+            "10s",
+            "40s",
             "2 at once · longest wait 1s",
         ] {
             assert!(
@@ -346,7 +349,22 @@ fn overview_queue_is_a_timeline_of_the_requests_named_by_their_number() {
             !overview.contains("105") && !overview.contains("tok/s"),
             "{overview}"
         );
-        // A wider panel has room for the whole story and the key to the marks.
+        let rows: Vec<&str> = overview.lines().collect();
+        let names = rows.iter().position(|row| row.contains("#1")).unwrap();
+        assert!(
+            rows[names].find("#1") < rows[names].find("#2"),
+            "{overview}"
+        );
+        // An idle sample moves nothing: a bar moves only for a new request.
+        let mut idle = running(provider, 0, &[]);
+        idle.llm_active_requests = Some(0);
+        history.observe(&idle, 60);
+        let after = queue_text(&history, 10, Some(60));
+        assert_eq!(
+            overview.lines().skip(1).collect::<Vec<_>>(),
+            after.lines().skip(1).collect::<Vec<_>>()
+        );
+        // A wider panel has room for the key to the parts beside the worst.
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(70, 10)).unwrap();
         terminal
             .draw(|frame| {
@@ -368,26 +386,26 @@ fn overview_queue_is_a_timeline_of_the_requests_named_by_their_number() {
                     + "\n"
             })
             .collect();
-        for label in [
-            "#1 20 · waited 1s · answer 40s",
-            "░ waiting ▒ prompt █ answer",
-            "2 at once · longest wait 1s",
-        ] {
+        for label in ["░ waited █ prompt █ answer", "2 at once · longest wait 1s"] {
             assert!(wide.contains(label), "missing {label}\n{wide}");
         }
-        assert_eq!(
-            overview.lines().filter(|line| line.contains('█')).count(),
-            6,
-            "{overview}"
+        // Enlarged, the requests in the server now are listed above the bars.
+        history.observe(
+            &running(
+                provider,
+                0,
+                &[("105", 1742, Some(41.0)), ("106", 918, Some(54.7))],
+            ),
+            60,
         );
-        // Enlarged, the requests in the server now are listed above it.
+        number_requests(&mut history);
         let enlarged = queue_text(&history, 16, None);
         for label in [
             "● GEN     #1    1.7k out",
             "41.0 tok/s│",
             "● GEN     #2    918 out",
             "54.7 tok/s│",
-            "#2 20 · answer 20s",
+            "#2",
         ] {
             assert!(
                 enlarged.contains(label),
@@ -395,13 +413,71 @@ fn overview_queue_is_a_timeline_of_the_requests_named_by_their_number() {
             );
         }
         assert_eq!(enlarged.matches("0 waiting").count(), 1, "{enlarged}");
-        // A short enlarged panel keeps the timeline alone.
+        // A short enlarged panel keeps the bars alone.
         let short = queue_text(&history, 10, None);
-        assert!(
-            !short.contains("tok/s") && short.contains("#2 20"),
-            "{short}"
-        );
+        assert!(!short.contains("tok/s") && short.contains("#2"), "{short}");
     }
+}
+
+/// A request's time stacks from the bottom: waited, then its prompt, then
+/// its answer, each in its colour, and whole cells are filled backgrounds so
+/// a bar is one block, not stripes.
+#[test]
+fn a_request_bar_stacks_its_wait_prompt_and_answer() {
+    let mut history = History::default();
+    let mut sample = running("oMLX", 0, &[("a", 10, Some(30.0))]);
+    for (phase, samples) in [(0, 4), (1, 4), (2, 8)] {
+        for _ in 0..samples {
+            sample.llm_requests[0].queued = phase == 0;
+            sample.llm_requests[0].prefilled = (phase == 1).then_some(5);
+            history.observe(&sample, 60);
+        }
+    }
+    number_requests(&mut history);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(30, 12)).unwrap();
+    terminal
+        .draw(|frame| {
+            queue(
+                frame,
+                frame.area(),
+                &history,
+                Duration::from_secs(1),
+                1,
+                Some(60),
+            )
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    // The bar's middle column, from the plot's bottom row up.
+    let x = (0..30)
+        .find(|x| buffer[(*x, 9)].symbol() == "#")
+        .expect("a name under the bar")
+        + 1;
+    let column: Vec<(String, Color, Color)> = (1..9)
+        .rev()
+        .map(|y| {
+            let cell = &buffer[(x, y)];
+            (cell.symbol().to_owned(), cell.fg, cell.bg)
+        })
+        .collect();
+    assert_eq!(column[0], ("░".into(), YELLOW, PANEL), "{column:?}");
+    assert!(
+        column.iter().any(|cell| cell == &(" ".into(), BLUE, BLUE)),
+        "{column:?}"
+    );
+    assert!(
+        column.iter().any(|cell| cell == &(" ".into(), CYAN, CYAN)),
+        "{column:?}"
+    );
+    let first = |color| {
+        column
+            .iter()
+            .position(|cell| cell.2 == color || cell.1 == color)
+    };
+    assert!(
+        first(YELLOW) < first(BLUE) && first(BLUE) < first(CYAN),
+        "{column:?}"
+    );
 }
 
 #[test]

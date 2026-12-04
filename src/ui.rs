@@ -555,7 +555,10 @@ impl App {
                         ChartMetric::Gpu,
                     ),
                     Chart::Memory => ("memory", &self.collector.load_history, ChartMetric::Memory),
-                    Chart::Paging => ("swap", &self.collector.swap_history, ChartMetric::Swap),
+                    Chart::Paging => {
+                        self.draw_paging_charts(frame, area);
+                        return;
+                    }
                     Chart::FileIo => (
                         "file I/O",
                         &self.collector.file_history,
@@ -742,17 +745,36 @@ impl App {
         self.draw_paging_charts(frame, columns[2]);
     }
 
-    /// Swap, file paging and, on macOS, compression, one above another.
-    /// Swap and file paging draw a chart only while what they measure can
-    /// slow the model: swap while anything is swapped in the window, file
-    /// paging while it counts against the system (memory tight). Otherwise
-    /// each says in one line that it cannot, and compression, where memory
-    /// pressure shows first on a Mac, takes the rows.
+    /// Swap, file paging and, on macOS, compression in one panel, a lane
+    /// each on the time axis every chart shares: its name and reading on the
+    /// left, its history beside them, each sample in its grade and on a
+    /// scale no lower than its warning rate, so a trickle stays small. A lane
+    /// with no traffic in the window keeps two rows; the others share the
+    /// rest. The title says whether any of it can slow the model.
     pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
+        self.charts.register(Chart::Paging, area);
+        let sample = &self.collector.current;
+        let mut lanes = vec![
+            ("swap", &self.collector.swap_history, ChartMetric::Swap),
+            (
+                "file I/O",
+                &self.collector.file_history,
+                ChartMetric::FileIo,
+            ),
+        ];
+        if self.shows_compression() {
+            lanes.push((
+                "compression",
+                &self.collector.compression_history,
+                ChartMetric::Compression,
+            ));
+        }
+        const GUTTER: u16 = 12;
+        let inner_width = area.width.saturating_sub(2 + GUTTER);
         let visible = self
             .charts
-            .visible_samples(Chart::Paging, usize::from(area.width.saturating_sub(14)));
-        let window = |history: &VecDeque<ChartPoint>| {
+            .visible_samples(Chart::Paging, usize::from(inner_width));
+        let shown = |history: &VecDeque<ChartPoint>| {
             history
                 .iter()
                 .rev()
@@ -761,42 +783,137 @@ impl App {
                 .map(|point| point.tone)
                 .collect::<Vec<_>>()
         };
-        let swap = &self.collector.swap_history;
-        let files = &self.collector.file_history;
-        let swapping = !window(swap).is_empty();
-        // File paging is blue while it does not count against the system.
-        let counted = window(files).iter().any(|tone| *tone != Tone::Blue);
-        let rows = |open: bool| {
-            if open {
-                Constraint::Fill(1)
+        // What the window says, worst first.
+        let swapped = shown(&self.collector.swap_history);
+        let counted: Vec<Tone> = shown(&self.collector.file_history)
+            .into_iter()
+            .filter(|tone| *tone != Tone::Blue)
+            .collect();
+        let compressing: Vec<Tone> = if self.shows_compression() {
+            shown(&self.collector.compression_history)
+                .into_iter()
+                .filter(|tone| matches!(tone, Tone::Yellow | Tone::Red))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let worst = |tones: &[Tone]| {
+            if tones.contains(&Tone::Red) {
+                Tone::Red
             } else {
-                Constraint::Length(3)
+                Tone::Yellow
             }
         };
-        if !self.shows_compression() {
-            // No compressor counters: an open panel takes the rest, and two
-            // closed ones leave it to file paging.
-            let constraints = match (swapping, counted) {
-                (true, false) => [Constraint::Fill(1), Constraint::Length(3)],
-                (false, _) => [Constraint::Length(3), Constraint::Fill(1)],
-                (true, true) => [Constraint::Fill(1), Constraint::Fill(1)],
-            };
-            let [top, bottom] = Layout::vertical(constraints).areas(area);
-            self.render_indicator_chart(frame, top, "swap", swap, ChartMetric::Swap);
-            self.render_indicator_chart(frame, bottom, "file I/O", files, ChartMetric::FileIo);
+        let graded = |tones: &[Tone]| tones.iter().any(|t| matches!(t, Tone::Yellow | Tone::Red));
+        let (verdict, tone) = if graded(&swapped) {
+            ("swapping · memory is short", worst(&swapped))
+        } else if !swapped.is_empty() && counted.is_empty() && compressing.is_empty() {
+            ("light swapping · memory not tight", Tone::Green)
+        } else if !counted.is_empty() {
+            ("file paging · memory is tight", worst(&counted))
+        } else if !compressing.is_empty() {
+            ("heavy compression · memory is tight", worst(&compressing))
+        } else {
+            ("memory not tight", Tone::Green)
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(DIM))
+            .style(Style::default().bg(PANEL))
+            .title(Span::styled(
+                " paging ",
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+            ))
+            .title(
+                Line::from(Span::styled(
+                    // Short of room, the cause alone.
+                    format!(
+                        " {} ",
+                        if verdict.chars().count() + 14 <= usize::from(area.width) {
+                            verdict
+                        } else {
+                            verdict.split(" · ").next().unwrap_or(verdict)
+                        }
+                    ),
+                    Style::default().fg(tone.color()),
+                ))
+                .right_aligned(),
+            );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.mark_if_linked(frame, area, Chart::Paging);
+        if inner.height == 0 || inner.width <= GUTTER {
             return;
         }
-        let [top, middle, bottom] =
-            Layout::vertical([rows(swapping), rows(counted), Constraint::Fill(1)]).areas(area);
-        self.render_indicator_chart(frame, top, "swap", swap, ChartMetric::Swap);
-        self.render_indicator_chart(frame, middle, "file I/O", files, ChartMetric::FileIo);
-        self.render_indicator_chart(
-            frame,
-            bottom,
-            "compression",
-            &self.collector.compression_history,
-            ChartMetric::Compression,
-        );
+        // Two rows for a quiet lane (name and reading), the rest to busy ones.
+        let busy: Vec<bool> = lanes
+            .iter()
+            .map(|(_, history, _)| !shown(history).is_empty())
+            .collect();
+        let quiet_rows = 2 * busy.iter().filter(|busy| !**busy).count() as u16;
+        let busy_count = busy.iter().filter(|busy| **busy).count() as u16;
+        let constraints: Vec<Constraint> = busy
+            .iter()
+            .map(|busy| {
+                if *busy || busy_count == 0 {
+                    Constraint::Fill(1)
+                } else if inner.height >= quiet_rows + 2 * busy_count {
+                    Constraint::Length(2)
+                } else {
+                    Constraint::Fill(1)
+                }
+            })
+            .collect();
+        let rows = Layout::vertical(constraints).split(inner);
+        for ((name, history, metric), lane) in lanes.into_iter().zip(rows.iter()) {
+            if lane.height == 0 {
+                continue;
+            }
+            let current = history.back().and_then(|point| point.value);
+            let reading_tone = history.back().map_or(Tone::Muted, |point| point.tone);
+            frame.render_widget(
+                Paragraph::new(name).style(Style::default().fg(Color::White)),
+                Rect::new(lane.x, lane.y, GUTTER - 1, 1),
+            );
+            frame.render_widget(
+                Paragraph::new(current.map_or_else(|| "—".into(), crate::formatting::rate)).style(
+                    Style::default().fg(if current.is_some_and(|value| value > 0) {
+                        reading_tone.color()
+                    } else {
+                        MUTED
+                    }),
+                ),
+                Rect::new(lane.x, lane.y + lane.height.min(2) - 1, GUTTER - 1, 1),
+            );
+            // The plot is as many columns as the window has samples, at the
+            // right edge like every chart's.
+            let width = (lane.width - GUTTER).min(visible as u16);
+            let plot = Rect::new(lane.right() - width, lane.y, width, lane.height);
+            let quiet = shown(history).is_empty();
+            if quiet {
+                // Nothing moved: a baseline, and for swap what it holds.
+                for x in plot.x..plot.right() {
+                    frame.buffer_mut()[(x, plot.bottom() - 1)]
+                        .set_symbol("─")
+                        .set_fg(DIM);
+                }
+                if metric == ChartMetric::Swap && sample.swap_total > 0 {
+                    let held = format!(
+                        " {} of {} held ",
+                        crate::formatting::bytes(sample.swap_used),
+                        crate::formatting::bytes(sample.swap_total)
+                    );
+                    if held.chars().count() as u16 + 2 <= plot.width {
+                        frame.render_widget(
+                            Paragraph::new(held).style(Style::default().fg(MUTED)),
+                            Rect::new(plot.x + 1, plot.bottom() - 1, plot.width - 1, 1),
+                        );
+                    }
+                }
+                continue;
+            }
+            self.draw_sparkline_scaled(frame, plot, history, metric, false);
+        }
     }
 
     /// Prompt load spans two grid columns for its bars; the queue takes the
@@ -812,16 +929,11 @@ impl App {
     /// reports it: per-request reuse is in prompt load, and disk is where a
     /// cache stalls an answer. Without it, the reuse of each interval.
     pub(crate) fn cache_panel(&self) -> (&'static str, &VecDeque<ChartPoint>, ChartMetric) {
-        let disk = &self.collector.disk_history;
-        if disk.iter().any(|point| point.value.is_some()) {
-            ("KV cache / model I/O", disk, ChartMetric::Disk)
-        } else {
-            (
-                "KV cache",
-                &self.collector.cache_history,
-                ChartMetric::Cache,
-            )
-        }
+        (
+            "KV cache",
+            &self.collector.cache_history,
+            ChartMetric::Cache,
+        )
     }
 
     pub(crate) fn draw_workload_charts(&self, frame: &mut Frame, area: Rect) {
@@ -859,6 +971,19 @@ impl App {
         history: &VecDeque<ChartPoint>,
         metric: ChartMetric,
     ) {
+        self.draw_sparkline_scaled(frame, area, history, metric, true);
+    }
+
+    /// `draw_sparkline`, on a scale no lower than the metric's warning rate
+    /// (`floored`) or on the visible peak alone, its grade in its colour.
+    pub(crate) fn draw_sparkline_scaled(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        history: &VecDeque<ChartPoint>,
+        metric: ChartMetric,
+        floored: bool,
+    ) {
         if area.is_empty() {
             return;
         }
@@ -870,6 +995,7 @@ impl App {
         // Paging and compression are judged against their warning rates, as
         // on the full chart: a trickle stays a small bar, not a full one.
         let floor = match metric {
+            _ if !floored => 1,
             ChartMetric::Swap | ChartMetric::FileIo => self.thresholds.swap_warn_rate,
             ChartMetric::Compression => self.thresholds.compression_warn_rate,
             _ => 1,

@@ -303,6 +303,13 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
             point.observed_at = now - Duration::from_secs(119 - index);
             history.push_back(point);
         }
+        // What RAM held over time, as the collector records each sample.
+        app.collector
+            .composition_history
+            .push_back(crate::memory_composition::segments(&app.collector.current));
+        app.collector
+            .gpu_memory_history
+            .push_back(app.collector.current.gpu_in_use);
         let mut historical = app.collector.current.clone();
         if let Some(memory) = historical.process_memory.as_mut() {
             memory.footprint = 17 * 1024 * MIB + (index.min(80) * 2 * 1024 * MIB / 80);

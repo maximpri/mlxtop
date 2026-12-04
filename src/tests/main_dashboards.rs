@@ -236,8 +236,8 @@ fn compact_resource_panels_use_capacity_bars_without_false_axes() {
             ChartMetric::Memory,
         )
     });
-    // One pool: RAM's reading, and how near the GPU is to its limit.
-    for label in ["17.2 / 36.0 GiB", "GPU 67% of limit"] {
+    // One pool: RAM's reading, and the room under the GPU limit.
+    for label in ["17.2 / 36.0 GiB", "to GPU limit"] {
         assert!(screen.contains(label), "missing {label}\n{screen}");
     }
     assert!(!screen.contains("│GPU  "), "no second meter\n{screen}");
@@ -415,9 +415,10 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert_eq!(screen.matches("┌ generation").count(), 1);
         assert!(!screen.contains("cache / queue"));
         let regions = app.charts.regions.borrow();
+        // Swap, file I/O and compression are one paging panel.
         let compression = regions
             .iter()
-            .find(|(chart, _)| *chart == Chart::Compression)
+            .find(|(chart, _)| *chart == Chart::Paging)
             .unwrap()
             .1;
         let queue = regions
@@ -763,8 +764,9 @@ fn overview_renders_the_first_glance_cards_at_reference_size() {
     for label in [
         "queue",
         "memory",
-        "┌ swap",
-        "┌ file I/O",
+        "┌ paging",
+        "│swap",
+        "│file I/O",
         "GPU",
         "cache",
         "generation",
@@ -835,7 +837,7 @@ fn tab_switches_views_and_arrows_stay_contextual() {
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Cache);
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert_eq!(app.charts.focused, Chart::Compression);
+    assert_eq!(app.charts.focused, Chart::Paging);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Prompt);
@@ -1084,7 +1086,7 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         assert!(region(Chart::Prompt).bottom() <= region(Chart::Generation).y);
         assert_eq!(region(Chart::Prompt).y, region(Chart::Queue).y);
         assert_eq!(
-            region(Chart::Compression).bottom(),
+            region(Chart::Paging).bottom(),
             region(Chart::Memory).bottom()
         );
         assert_eq!(region(Chart::Memory).y, region(Chart::Cache).y);
@@ -1098,7 +1100,6 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
             region(Chart::Generation).right()
         );
         assert_eq!(region(Chart::Cache).right(), region(Chart::Prompt).right());
-        assert_eq!(region(Chart::Paging).x, region(Chart::Compression).x);
         assert_eq!(region(Chart::Paging).x, region(Chart::Gpu).x);
         for chart in [Chart::Memory, Chart::Cache, Chart::Paging] {
             assert_eq!(region(chart).y, region(Chart::Memory).y);
@@ -1107,12 +1108,11 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         for chart in [Chart::Memory, Chart::Cache] {
             assert!(region(chart).height >= 6);
         }
-        // Swap, file I/O and compression share the third column; with no
-        // swapping and memory not tight, the first two keep one line each.
-        assert_eq!(region(Chart::FileIo).x, region(Chart::Paging).x);
-        assert_eq!(region(Chart::FileIo).y, region(Chart::Paging).bottom());
-        assert_eq!(region(Chart::Compression).y, region(Chart::FileIo).bottom());
-        assert!(region(Chart::Paging).height >= 3 && region(Chart::FileIo).height >= 3);
+        // Swap, file I/O and compression are one panel, as tall as memory.
+        assert_eq!(
+            region(Chart::Paging).bottom(),
+            region(Chart::Memory).bottom()
+        );
         assert_eq!(region(Chart::Generation).y, region(Chart::Gpu).y);
         assert!(
             region(Chart::Generation)
@@ -1869,8 +1869,8 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     for label in [
         "PRESSURE normal",
         // A narrow panel wraps the kinds; it never drops their sizes.
-        "█ wired 3.2  █ app 12.4",
-        "█ comp 1.6  █ cache 3.3 GiB",
+        "wired 3.2",
+        "cache 3.3 GiB",
         // The GPU limit is nearer than what RAM has left.
         "9.0 GiB to GPU limit",
     ] {
@@ -1885,14 +1885,13 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     let paging = region(Chart::Paging).unwrap();
     assert_eq!((memory.y, cache.y), (paging.y, paging.y));
     assert!(memory.right() <= cache.x && cache.right() <= paging.x);
-    let compression = region(Chart::Compression).unwrap();
     let queue = region(Chart::Queue).unwrap();
-    // Compression ends the host's memory column; the queue has the slot
-    // beside prompt load to itself.
-    assert_eq!(compression.x, paging.x);
-    assert_eq!(compression.bottom(), memory.bottom());
+    // Paging, compression with it, ends the host's third column; the queue
+    // has the slot beside prompt load to itself.
+    assert!(screen.contains("│compression"), "{screen}");
+    assert_eq!(paging.bottom(), memory.bottom());
     assert_eq!(queue.y, region(Chart::Prompt).unwrap().y);
-    assert_eq!(compression.x, queue.x);
+    assert_eq!(paging.x, queue.x);
     // Expanding compression keeps its own history and readings, the ratio among them.
     app.charts.focused = Chart::Compression;
     app.charts.expanded = true;
@@ -1908,9 +1907,7 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     app.collector.platform = Platform::Linux;
     render_app(&app, 120, 40);
     let regions = app.charts.regions.borrow().clone();
-    assert!(regions
-        .iter()
-        .all(|(chart, _)| *chart != Chart::Compression));
+    assert!(!render_app(&app, 120, 40).contains("│compression"));
     let find = |chart| regions.iter().find(|(c, _)| *c == chart).unwrap().1;
     assert_eq!(find(Chart::Memory).y, find(Chart::Cache).y);
     assert_eq!(find(Chart::Queue).y, find(Chart::Prompt).y);
@@ -2311,12 +2308,11 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "│RAM ",
         "28.0 / 36.0 GiB",
         "8.0 GiB left",
-        // How near wired memory is to the GPU limit, in words beside it.
-        "GPU at 63% of 32.0 GiB limit",
-        // The legend is the breakdown: each kind with its size.
+        // The legend is the breakdown, on the bottom edge: each kind with
+        // its size.
         "█ wired 20.0  █ app 6.0  █ comp 2.0  █ cache 4.0 GiB",
-        // The same pool over time, against all of RAM.
-        "│36.0 GiB ",
+        // What is left over time, on its own scale.
+        "    left ",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
     }
@@ -2325,14 +2321,26 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     assert!(!text.contains("│GPU "), "{text}");
     assert!(!text.contains("32.0 GiB \n"), "{text}");
     assert!(!text.contains("resident"), "{text}");
-    // The model load shows as the GPU band rising: 4 GiB, then 20.
-    let gpu_band = crate::memory_headroom::history_colors()[0];
-    let band = |x: u16| {
-        (0..20)
-            .filter(|y| buffer[(x, *y)].bg == gpu_band || buffer[(x, *y)].fg == gpu_band)
+    // The GPU's share of its limit is the header's; the panel says what
+    // is left.
+    assert!(!text.contains("GPU at "), "{text}");
+    // The model load shows as what is left falling, in the load's grade.
+    let left = |x: u16| {
+        (3..19)
+            .filter(|y| {
+                let cell = &buffer[(x, *y)];
+                [GREEN, YELLOW].contains(&cell.bg)
+                    || ([GREEN, YELLOW].contains(&cell.fg) && "▁▂▃▄▅▆▇█".contains(cell.symbol()))
+            })
             .count()
     };
-    assert!(band(57) > band(30) + 2, "{} vs {}", band(57), band(30));
+    assert!(
+        left(30) > left(57) + 2,
+        "{} vs {}\n{text}",
+        left(30),
+        left(57)
+    );
+    assert_eq!(buffer[(57, 18)].bg, YELLOW, "{text}");
 
     // With Metal's count and the model's size, wired RAM splits into the
     // model, the rest of what the GPU holds, and wired RAM that is not its.
@@ -2340,10 +2348,9 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.llm_model_memory = Some(16 * gib);
     let (buffer, text) = render(&app);
     for label in [
-        "█ model 16.0",
-        "█ KV cache & other 3.0",
-        "█ other wired 1.0",
-        "GPU at 59% of 32.0 GiB limit",
+        // One edge row: the most detailed split whose sizes fit, the GPU's
+        // part with the rest of wired RAM beside it.
+        "█GPU 19.0 █wired 1.0 █app 6.0 █comp 2.0 █cache 4.0 GiB",
         "28.0 / 36.0 GiB",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
@@ -2381,7 +2388,6 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         text.contains("█ wired 20.0") && !text.contains("other wired"),
         "{text}"
     );
-    assert!(text.contains("GPU at 75% of 32.0 GiB limit"), "{text}");
     app.collector.current.gpu_in_use = None;
     app.collector.current.anonymous = 6 * gib;
     app.collector.current.compressor = 2 * gib;
@@ -2435,12 +2441,8 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "RAM ",
         "28.0 / 36.0 GiB",
         "8.0 GiB left",
-        "█ wired 20.0  █ app 6.0  █ comp 2.0  █ cache 4.0 GiB",
-        // Each pool over time, against its own size.
-        "24.0 GiB ",
-        "    VRAM ",
-        "36.0 GiB ",
-        "     RAM ",
+        // What the card has left over time: the model's pool.
+        "    left ",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
     }
@@ -2454,7 +2456,6 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.metal.resource_limit = None;
     app.collector.current.mlx.recommended_working_set = None;
     let text = pools(&app, crate::gpu::memory(&app.collector.current.gpus));
-    assert!(text.contains("GPU shares this RAM"), "{text}");
     assert!(text.contains("28.0 / 36.0 GiB") && text.contains("8.0 GiB left"));
     assert!(!text.contains("VRAM"), "{text}");
     app.collector.current.gpus.clear();
@@ -2591,7 +2592,7 @@ fn disk_activity_is_storage_rates_and_cache_blocks_since_the_last_sample() {
 }
 
 #[test]
-fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
+fn the_cache_panel_charts_hits_and_adds_ssd_lanes_while_the_disk_is_busy() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     // Without disk readings the panel keeps each interval's reuse.
@@ -2635,31 +2636,40 @@ fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
             60,
         );
     }
-    assert!(app.cache_panel().2 == ChartMetric::Disk);
     let (name, history, metric) = app.cache_panel();
-    let disk_history = history.clone();
-    let history = &disk_history;
-    let tall = render_view(70, 10, |frame| {
+    let cache_history = history.clone();
+    let history = &cache_history;
+    let tall = render_view(70, 14, |frame| {
         app.render_indicator_chart(frame, frame.area(), name, history, metric)
     });
+    // The hit rate over time is the body; the disk's read and write lanes
+    // sit under it while it moved in the window; what the cache saved and
+    // what the SSD is doing are on the bottom edge.
     for label in [
-        "KV cache / model I/O",
-        "KV hit 90% · ≈30m 0s saved",
-        "session",
-        "90% of 1.2M",
+        "┌ KV cache ",
+        "hit 64%",
+        "100%",
         "read ",
         "write · none",
-        "loading prefixes from SSD",
-        "SSD 120.0 GiB · 0 blocks loaded · 0 saved · 0 evicted",
+        "≈30m 0s saved · loading prefixes from SSD · 120.0 GiB on SSD",
     ] {
         assert!(tall.contains(label), "missing {label}\n{tall}");
     }
-    // A short panel keeps the SSD row and draws the traffic, never a sentence.
-    let short = render_view(40, 5, |frame| {
+    assert!(
+        !tall.contains("model I/O") && !tall.contains("session"),
+        "{tall}"
+    );
+    // The disk quiet in the window: no lanes, the hit rate has the rows.
+    let busy = app.collector.disk_history.clone();
+    app.collector
+        .disk_history
+        .iter_mut()
+        .for_each(|point| point.value = Some(0));
+    let calm = render_view(70, 14, |frame| {
         app.render_indicator_chart(frame, frame.area(), name, history, metric)
     });
-    assert!(short.contains("KV hit 90%"), "{short}");
-    assert!(short.contains("SSD"), "{short}");
+    app.collector.disk_history = busy;
+    assert!(!calm.contains("read ") && calm.contains("SSD"), "{calm}");
     // The Overview and the enlarged view both use it.
     let screen = render_app(&app, 180, 50);
     assert!(screen.contains("KV cache"), "{screen}");
@@ -2913,12 +2923,12 @@ fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
     let screen = render_view(80, 10, |frame| {
         app.render_indicator_chart(frame, frame.area(), name, &history, metric)
     });
+    // Weights read while decoding lead the KV cache panel: they cost every
+    // token.
     for label in [
-        "KV cache / model I/O",
-        "streaming weights",
+        "┌ KV cache ",
         "weights",
         "25% of decode from disk · 18 vs 42 tok/s",
-        "streaming weights from disk",
     ] {
         assert!(screen.contains(label), "missing {label}\n{screen}");
     }
@@ -3007,7 +3017,7 @@ fn the_enlarged_memory_view_gives_each_kinds_size() {
         "{tall}"
     );
     assert!(tall.contains("cache 3.3 GiB"), "{tall}");
-    // Narrower, the kinds wrap onto a second row: sizes whole, never cut.
+    // Narrower, the kinds wrap onto two rows inside: sizes whole, never cut.
     let narrow = render_view(40, 20, |frame| {
         app.render_indicator_chart(frame, frame.area(), "memory", &history, ChartMetric::Memory)
     });
@@ -3070,15 +3080,8 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
             for y in area.top() + 1..area.bottom() - 1 {
                 for x in area.left() + 1..area.right() - 1 {
                     let marked = painted(x, y, UNUSUAL);
-                    // Memory plots RAM by kind in the kinds' own colours.
-                    let plotted = painted(x, y, GREEN)
-                        || (chart == Chart::Memory
-                            && x >= area.left() + 1 + crate::memory_headroom::AXIS_GUTTER
-                            && crate::memory_headroom::history_colors()
-                                .iter()
-                                .any(|color| {
-                                    buffer[(x, y)].bg == *color || buffer[(x, y)].fg == *color
-                                }));
+                    // Memory plots what is left in each sample's grade.
+                    let plotted = painted(x, y, GREEN);
                     if marked || plotted {
                         first = first.min(x);
                         last = last.max(x);
@@ -3311,25 +3314,21 @@ fn what_the_acceptance_run_found_stays_fixed() {
     assert!(!title.contains("avg") && !title.contains("peak"), "{title}");
     app.charts.expanded = false;
 
-    // A narrow KV panel shortens its name, not its reading.
+    // A narrow KV panel keeps its name and its reading.
     for _ in 0..30 {
         push_history_with_tone(&mut app.collector.disk_history, Some(0), Tone::Green, 60);
     }
-    let (name, _, metric) = app.cache_panel();
-    assert_eq!(name, "KV cache / model I/O");
-    let disk = app.collector.disk_history.clone();
-    let draw = |width| {
-        render_view(width, 8, |frame| {
-            app.render_indicator_chart(frame, frame.area(), name, &disk, metric)
-        })
-    };
-    let narrow = draw(26);
+    let (name, history, metric) = app.cache_panel();
+    assert_eq!(name, "KV cache");
+    let history = history.clone();
+    let narrow = render_view(26, 8, |frame| {
+        app.render_indicator_chart(frame, frame.area(), name, &history, metric)
+    });
     let title = narrow.lines().next().unwrap_or_default();
     assert!(
-        title.contains("┌ KV cache ─") && title.contains("KV hit 62% ┐"),
+        title.contains("┌ KV cache ─") && title.ends_with('┐'),
         "{title}"
     );
-    assert!(draw(60).contains("KV cache / model I/O"), "{}", draw(60));
 
     // The file I/O footer is a whole wording that fits, never a cut word.
     {
@@ -3597,7 +3596,7 @@ fn themes_recolour_the_palette_and_dark_leaves_it_alone() {
 }
 
 #[test]
-fn paging_panels_open_only_while_what_they_measure_can_slow_the_model() {
+fn paging_is_one_panel_whose_title_says_whether_it_can_slow_the_model() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     let fill = |history: &mut VecDeque<ChartPoint>, value, tone| {
@@ -3625,21 +3624,46 @@ fn paging_panels_open_only_while_what_they_measure_can_slow_the_model() {
             .unwrap()
             .1
     };
-    // No swapping, and file reads while memory is not tight (blue): both
-    // keep one line, and compression has the rows.
+    // Where a lane's name is: its first row in the panel.
+    let lane = |screen: &str, name: &str| {
+        screen
+            .lines()
+            .position(|line| line.contains(&format!("│{name} ")))
+            .unwrap_or_else(|| panic!("no {name} lane\n{screen}"))
+    };
+    // No swapping, and file reads while memory is not tight (blue): the
+    // title says memory is not tight, and quiet swap keeps two rows with
+    // what it holds on its baseline.
     fill(&mut app.collector.swap_history, 0, Tone::Green);
     fill(&mut app.collector.file_history, 400 * 1024, Tone::Blue);
     let screen = render_app(&app, 180, 50);
-    assert_eq!(region(&app, Chart::Paging).height, 3);
-    assert_eq!(region(&app, Chart::FileIo).height, 3);
-    assert!(region(&app, Chart::Compression).height > 6, "{screen}");
-    assert!(screen.contains("swap used"), "{screen}");
-    // Swapping opens swap; file paging that counts opens file I/O.
+    let paging = region(&app, Chart::Paging);
+    assert!(screen.contains("memory not tight ┐"), "{screen}");
+    assert_eq!(
+        lane(&screen, "file I/O") - lane(&screen, "swap"),
+        2,
+        "{screen}"
+    );
+    assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
+    assert!(paging.height > 6, "{screen}");
+    // Swapping, and file paging that counts: the title names the worst in
+    // its grade, and swap's lane opens.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
-    render_app(&app, 180, 50);
-    assert!(region(&app, Chart::Paging).height > 3);
-    assert!(region(&app, Chart::FileIo).height > 3);
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains("swapping · memory is short ┐"), "{screen}");
+    assert!(
+        lane(&screen, "file I/O") - lane(&screen, "swap") > 2,
+        "{screen}"
+    );
+    // A trickle of swap without a grade is light, not short.
+    fill(&mut app.collector.swap_history, 4096, Tone::Green);
+    fill(&mut app.collector.file_history, 0, Tone::Blue);
+    let screen = render_app(&app, 180, 50);
+    assert!(
+        screen.contains("light swapping · memory not tight ┐"),
+        "{screen}"
+    );
 }
 
 #[test]

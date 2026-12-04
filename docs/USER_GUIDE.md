@@ -70,32 +70,33 @@ bar:
   with the file cache as the bar's last segment. What the GPU holds is part
   of wired RAM and is the first part of the bar; where the runtime reports
   its model's size, that part splits into the model and `KV cache & other`.
-  The rest of wired RAM follows as `other wired`. Near the GPU limit the
+  The rest of wired RAM follows as `wired`. Near the GPU limit the
   GPU's part turns orange from 90% and red from 97%.
-- Under the bar: how near GPU memory is to its limit (`GPU at 75% of 32.0
-  GiB limit`) and what is left for a model to grow into. That is free memory
-  plus the cache, which the OS gives back on demand, or the room under the
-  GPU limit where that is less (`2.0 GiB to GPU limit`). On Linux the GPU's
-  part is what an AMD APU holds (its BIOS carve-out and GTT), or what the
-  processes on an integrated NVIDIA GPU hold (`nvidia-smi
-  --query-compute-apps`); where that count is missing the line reads `GPU
-  shares this RAM`.
+- Under the bar, on the right: what is left for a model to grow into. That
+  is free memory plus the cache, which the OS gives back on demand, or the
+  room under the GPU limit where that is less (`2.0 GiB to GPU limit`). How
+  near GPU memory is to its limit is the header's GPU meter. On Linux the
+  GPU's part is what an AMD APU holds (its BIOS carve-out and GTT), or what
+  the processes on an integrated NVIDIA GPU hold (`nvidia-smi
+  --query-compute-apps`).
 - Under what is left, how much more context fits: the tokens each request
   in flight can still add, or with none in flight the next request
   (`≈37k tokens at 2 requests`). It is an estimate, in muted text, never a
   warning colour, and the first row to go: it is drawn only where every
   other row keeps its own. Diagnostics (`d`) gives the arithmetic.
-- Then each part's size. A narrow panel wraps them onto a second row; it
-  does not drop the sizes.
-- **By app** names the runtime's own footprint and the largest other app.
-  The header's `LLM` figure is the same footprint.
-- Under them, the same pool over time in dimmed colours, against all of
-  RAM: GPU memory, other wired RAM, app and compressed. A model load or a
-  growing KV cache shows as the GPU band rising, another app as the app
-  band. Samples marked as part of a slowdown are marked here too.
+- Then **what is left over time** (`left`), on its own scale, so a margin
+  shrinking shows: a model load or a growing KV cache is the bars falling.
+  Each column is in its sample's pressure grade, and samples marked as part
+  of a slowdown are marked here too.
+- Each part's size is on the panel's bottom edge, the most detailed split
+  that fits (`█GPU 23.8 █wired 2.1 █app 4.4 █comp 2.1 █cache 2.3 GiB`). A
+  panel too narrow for the sizes on one row puts them on its last two rows
+  instead; names alone are the last resort. Which app holds the memory is in
+  Processes; the header's `LLM` figure is the runtime's footprint.
 
 Where cards have memory of their own there are two pools, so **VRAM** and
-**RAM** each get a meter with what is left, and a chart of their own.
+**RAM** each get a meter with what is left, and the chart is what the card
+has left.
 
 Without composition counters the history is an area of occupancy.
 
@@ -1108,7 +1109,7 @@ too.
 A model load lasts while the runtime's live telemetry names the same model;
 it ends when another model is named or the runtime goes away, and is kept
 after that, the last eight loads in all. Its peak is the runtime's
-footprint at its highest, the figure the memory panel gives as `by app` (on
+footprint at its highest, the header's `LLM` figure (on
 macOS it includes the GPU memory the runtime holds), with the context in
 flight at that moment, so a quant that fit only before its context grew
 shows:
@@ -1158,7 +1159,7 @@ its number, its prompt, the share the cache held and what it wrote, then,
 in a column of its own, where its time went, such as
 `#9    32.8k prompt · 98% cached · 1.4k out   prompt 5s → answer 25s`.
 mlxtop numbers requests as they arrive, `#1` onwards, and every panel names
-a request by that number: prompt load's headline, the queue's timeline, the
+a request by that number: prompt load's headline, the queue's bars, the
 generation lanes and Journal. The engine's own id stays in exports.
 A long prompt or answer stands out by its place. Requests are not written
 as they start: prompt load and the queue show them while they run.
@@ -2019,7 +2020,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | generation, prefill | bars from zero | live tok/s, or a labeled `LAST` reading |
 | GPU | area on 0–100% | utilization and load state |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
-| queue | a timeline of the requests, a lane each, while the runtime lists them; otherwise two series on a shared count axis; `●`/`○` marks when compact | running and waiting counts; the window's most at once and longest wait |
+| queue | a bar per request, its time split into waited, prompt and answer, while the runtime lists them; otherwise two series on a shared count axis; `●`/`○` marks when compact | running and waiting counts; the window's most at once and longest wait |
 | prompt load, first token | one bar per request | the selected request |
 
 All time-series panels share a visible sample window and zoom in Overview. The
@@ -2042,27 +2043,30 @@ maximum. Idle zeros are valid; stale, missing and client-reported values
 produce gaps. Queue length is a demand signal, not a latency measurement.
 
 When the runtime lists its requests (oMLX, mlx-serve, llama.cpp slots and
-others), the queue is their timeline on the same time axis as generation,
-prefill and GPU: a lane per request, reused once one ends, so the lanes
-are how many ran at once. Each is drawn as it waited (`░`), read its prompt
-(`▒`) and wrote its answer (`█`), and named under its start by its number,
-its prompt size and where its time went:
+others), the queue draws a bar for each, in the order they arrived with the
+newest at the right, as prompt load draws their prompts: prompt load says
+how many tokens each had, the queue how long each took. A bar's height is
+the request's time, stacked as it went: what it waited (`░`), reading its
+prompt (blue) and writing its answer (cyan). Under it are its number and its
+total time:
 
 ```text
-▒▒▒▒▒▒▒████████████████████████            ▒▒▒█████████████
-#12 3.9k · prompt 7s · answer 28s          #14 574 · prompt 3s
-                ░░░░░░▒▒▒▒████████████████████
-                #13 3.0k · waited 6s · prompt 4s · answer 30s
+40s            ██                    ██
+         ██    ██    ██        ██    ██
+         ██    ██    ██        ██    ▒▒    ██
+         ▒▒    ▒▒    ▒▒        ▒▒    ▒▒    ▒▒
+  0      ░░          ░░
+        #9    #10   #11       #12   #13   #14
+        21s   34s   19s       22s   30s   12s
 ```
 
-A prompt read while another request answers lines up with the dip it
-causes in generation. The bottom edge keys the marks and gives the window's
-worst, `2 at once · longest wait 6s`; when both do not fit, the worst stays.
-With more requests at once than rows, or a runtime that lists none, the
-queue shows the active and waiting counts over time as above.
+Nothing scrolls: a bar moves only when a newer request arrives. The bottom
+edge keys the parts and gives the worst seen, `2 at once · longest wait 3s`;
+when both do not fit, the worst stays. With a runtime that lists no
+requests, the queue shows the active and waiting counts over time as above.
 
-Enlarged, the queue lists the requests in the server now above the
-timeline, one per line: its number, the tokens it has generated and its own
+Enlarged, the queue lists the requests in the server now above the bars,
+one per line: its number, the tokens it has generated and its own
 speed, such as `● GEN     #11   1.7k out    41.0 tok/s`. Compare a row with
 what that request's client measures; the generation panel reports the whole
 server. A request without a speed yet, or one the runtime can't measure on

@@ -86,8 +86,10 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
   line until the first request); compression and queue stack in the third, and
   on Linux, which has no compressor counters, the queue takes it alone. Each
   prompt bar carries its cached share as a green segment. The KV cache panel
-  (`KV cache / model I/O`) shows what the runtime's disk work costs and saves, never raw
-  disk speeds. Reads made while decoding, with no prompt prefilling and no
+  charts the KV cache hit rate over time; while the runtime's disk moved in
+  the window, read and write lanes sit under it. Its bottom edge gives the
+  hits' tiers (`RAM 88% · SSD <1%`), the prefill time the cache saved, what
+  the SSD tier is doing and how much it holds, the most that fits. Reads made while decoding, with no prompt prefilling and no
   prompt-cache block loaded, are weights (an engine streaming MoE experts):
   those samples are blue, and a blue `weights` bar gives the share of
   decoding that read from disk with the median decode speed then and from
@@ -111,14 +113,18 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
 - Requests are named by their number, `#14`, counted in arrival order since
   mlxtop started, the same in prompt load, the queue, the generation lanes and
   Journal. A runtime's own id is a hash nobody relates to; exports keep it.
-- When the runtime lists its requests, Queue is their timeline on the shared
-  time axis: a lane each, reused once a request ends, drawn `░` waiting, `▒`
-  reading the prompt, `█` writing the answer, and named under its start by
-  its number, prompt size and where its time went (`#13 3.0k · waited 6s ·
-  prompt 4s · answer 30s`). The bottom edge keys the marks and gives the
-  window's worst (`2 at once · longest wait 6s`), the worst first when both
-  do not fit. Lanes that would not each get a row leave the count history.
-- Enlarged, Queue lists the requests in the server now above the timeline,
+- When the runtime lists its requests, Queue is a bar per request in
+  arrival order, newest at the right, beside prompt load's bars for the same
+  requests: tokens there, seconds here. A bar stacks what it waited (`░`),
+  its prompt (blue) and its answer (cyan), whole cells filled so a bar is one
+  block; its number and total time are under it. Nothing scrolls with the
+  clock. The bottom edge keys the parts and gives the worst seen (`2 at once
+  · longest wait 3s`), the worst first when both do not fit.
+- Paging is one panel: a lane each for swap, file I/O and compression, name
+  and reading on the left, history on the shared time axis in each sample's
+  grade. A quiet lane keeps two rows; the title says whether any of it can
+  slow the model.
+- Enlarged, Queue lists the requests in the server now above its bars,
   one row each in fixed columns: a state mark (`◐` prefill, `●` generating,
   `○` queued), the uppercase state, the request's number,
   then the phase's own indicator: a progress bar and percentage while

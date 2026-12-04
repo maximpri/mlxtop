@@ -222,8 +222,12 @@ fn context_left_passes_the_qa_judge_at_every_size() {
 
 #[test]
 fn the_forecast_takes_no_row_from_anything_else() {
-    // The history chart starts at its top label: all of RAM.
-    let chart = |rows: &[String]| rows.iter().position(|row| row.starts_with("36.0 GiB"));
+    // The history chart starts at its top label, the row above its name.
+    let chart = |rows: &[String]| {
+        rows.iter()
+            .position(|row| row.trim_start().starts_with("left"))
+            .map(|at| at - 1)
+    };
     for (case, label) in cases() {
         let Some(label) = label else {
             continue;
@@ -277,20 +281,22 @@ fn the_forecast_takes_no_row_from_anything_else() {
 #[test]
 fn at_80_by_24_the_forecast_fits_beside_ram_and_the_legend() {
     // The owner's Overview at 80×24: with the runtime strip one row, the
-    // panel keeps RAM, what is left, the forecast, the GPU note and the
-    // legend with sizes.
+    // panel keeps RAM, what is left and the forecast, then what is left
+    // over time; the kinds are on the bottom edge.
     let rows = memory_rows(&splash(&[63_673]), 80, 24);
+    let rows: Vec<&str> = rows.iter().map(|row| row.trim()).collect();
     assert_eq!(
-        rows.iter().map(|row| row.trim()).collect::<Vec<_>>(),
+        rows[..3],
         [
             "RAM       17.2 / 36.0 GiB",
             "9.0 GiB to GPU limit",
             "≈67k tokens at 1 request",
-            "GPU 67% of 27.0 GiB",
-            // At this width the sizes fit only with the swatches tight.
-            "█wired 3.2 █app 12.4 GiB",
-            "█comp 1.6 █cache 3.3 GiB",
-        ]
+        ],
+        "{rows:#?}"
+    );
+    assert!(
+        rows[3..].iter().any(|row| row.starts_with("left")),
+        "{rows:#?}"
     );
 }
 
@@ -419,14 +425,15 @@ fn the_forecast_yields_at_every_panel_height() {
         let mut blind = sample.clone();
         blind.model.context_configured = None;
         blind.model.context_trained = None;
-        // Where the history starts: its top label, VRAM's or RAM's.
+        // Where the history starts: its top label, the row above its name.
         let chart = |rows: &[String]| {
             rows.iter()
-                .position(|row| row.starts_with("24.0 GiB") || row.starts_with("36.0 GiB"))
+                .position(|row| row.trim_start().starts_with("left"))
+                .map(|at| at - 1)
         };
         let charts = |rows: &[String]| {
             rows.iter()
-                .filter(|row| row.starts_with("24.0 GiB") || row.starts_with("36.0 GiB"))
+                .filter(|row| row.trim_start().starts_with("left"))
                 .count()
         };
         for width in [26, 40, 66] {

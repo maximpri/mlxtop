@@ -353,8 +353,8 @@ pub(super) fn queue(
     zoom: u16,
     window: Option<usize>,
 ) {
-    // When the runtime lists its requests, the panel is their timeline.
-    // Enlarged, the requests in the server now are listed above it.
+    // When the runtime lists its requests, the panel is a bar for each.
+    // Enlarged, the requests in the server now are listed above them.
     if area.height > 5 && window.is_none() && !history.running.is_empty() && area.height >= 12 {
         let rows = (history.running.len() as u16 + 2).min(area.height / 2);
         request_list(
@@ -364,55 +364,43 @@ pub(super) fn queue(
             false,
         );
         let below = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
-        if !timeline(frame, below, history, interval, zoom, window) {
+        if !request_bars(frame, below, history, interval) {
             queue_history(frame, below, history, interval, zoom, window);
         }
         return;
     }
-    if area.height > 5 && timeline(frame, area, history, interval, zoom, window) {
+    if area.height > 5 && request_bars(frame, area, history, interval) {
         return;
     }
     queue_history(frame, area, history, interval, zoom, window);
 }
 
-/// One request's stretch of the window, in samples from the window's start.
-struct Stretch<'a> {
+/// One request as the queue saw it: its name and the samples it spent
+/// waiting, reading its prompt and writing its answer.
+struct Seen<'a> {
     id: &'a str,
     name: &'a str,
-    prompt: u64,
-    first: usize,
-    last: usize,
     waited: usize,
     reading: usize,
     answering: usize,
-    lane: usize,
 }
 
-/// What each phase is drawn with: waiting hatched, reading the prompt
-/// shaded, writing the answer solid. Glyphs tell them apart without colour.
-fn phase_cell(phase: Phase) -> (&'static str, Color) {
-    match phase {
-        Phase::Queued => ("░", YELLOW),
-        Phase::Prefill(_) => ("▒", BLUE),
-        Phase::Generate => ("█", CYAN),
+impl Seen<'_> {
+    fn samples(&self) -> usize {
+        self.waited + self.reading + self.answering
     }
 }
 
-/// The requests in the window as a timeline on the time axis every chart
-/// shares: a lane each, reused once a request ends, so there are as many
-/// lanes as requests were in the server at once. Each is drawn as it waited,
-/// read its prompt and wrote its answer, and named under its start by its
-/// number (as Journal and prompt load name it), its prompt size and how long
-/// it waited. Returns false, drawing nothing, where the runtime lists no
-/// requests or the lanes do not fit.
-fn timeline(
-    frame: &mut Frame,
-    area: Rect,
-    history: &History,
-    interval: Duration,
-    zoom: u16,
-    window: Option<usize>,
-) -> bool {
+/// Columns each request takes: a bar four wide and its name under it.
+const SLOT: u16 = 7;
+
+/// The requests as bars in the order they arrived, newest at the right, as
+/// prompt load draws their prompts: a bar's height is the request's time,
+/// waited (`░`) under reading its prompt under writing its answer, its
+/// number and total under it. Nothing scrolls: a bar moves only when a newer
+/// request arrives. Returns false, drawing nothing, where the runtime lists
+/// no requests.
+fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Duration) -> bool {
     if !history
         .points
         .iter()
@@ -420,66 +408,37 @@ fn timeline(
     {
         return false;
     }
-    let (gutter, _, visible) = queue_axis(history, area.width.saturating_sub(2), zoom, window);
-    let start = history.points.len().saturating_sub(visible);
-    let shown: Vec<_> = history.points.iter().skip(start).collect();
-    let mut stretches: Vec<Stretch> = Vec::new();
-    for (offset, point) in shown.iter().enumerate() {
+    let mut seen: Vec<Seen> = Vec::new();
+    for point in &history.points {
         for request in &point.requests {
-            let stretch = match stretches.iter_mut().find(|s| s.id == request.id) {
-                Some(stretch) => stretch,
+            let entry = match seen.iter_mut().position(|s| s.id == request.id) {
+                Some(index) => &mut seen[index],
                 None => {
-                    stretches.push(Stretch {
+                    seen.push(Seen {
                         id: &request.id,
                         name: &request.name,
-                        prompt: 0,
-                        first: offset,
-                        last: offset,
                         waited: 0,
                         reading: 0,
                         answering: 0,
-                        lane: 0,
                     });
-                    stretches.last_mut().unwrap()
+                    seen.last_mut().unwrap()
                 }
             };
-            stretch.last = offset;
-            // A prompt read past its cached part is sized by that part
-            // until it answers: the largest size is the prompt's.
-            stretch.prompt = stretch.prompt.max(request.prompt);
-            stretch.name = &request.name;
-        }
-    }
-    // Where each one's time went, including before the window.
-    for point in &history.points {
-        for request in &point.requests {
-            if let Some(stretch) = stretches.iter_mut().find(|s| s.id == request.id) {
-                match request.phase {
-                    Phase::Queued => stretch.waited += 1,
-                    Phase::Prefill(_) => stretch.reading += 1,
-                    Phase::Generate => stretch.answering += 1,
-                }
+            entry.name = &request.name;
+            match request.phase {
+                Phase::Queued => entry.waited += 1,
+                Phase::Prefill(_) => entry.reading += 1,
+                Phase::Generate => entry.answering += 1,
             }
         }
     }
-    // A lane is free once its request's last sample is behind.
-    let mut ends: Vec<usize> = Vec::new();
-    for stretch in &mut stretches {
-        match ends.iter().position(|end| *end < stretch.first) {
-            Some(lane) => {
-                ends[lane] = stretch.last;
-                stretch.lane = lane;
-            }
-            None => {
-                ends.push(stretch.last);
-                stretch.lane = ends.len() - 1;
-            }
-        }
-    }
-    let last = history.points.back();
-    let active = last.and_then(|p| p.active);
-    let waiting = last.and_then(|p| p.waiting);
-    let peak = shown
+    let now: Vec<&str> = history
+        .points
+        .back()
+        .map(|point| point.requests.iter().map(|r| r.id.as_str()).collect())
+        .unwrap_or_default();
+    let peak = history
+        .points
         .iter()
         .map(|point| {
             point
@@ -490,9 +449,13 @@ fn timeline(
         })
         .max()
         .unwrap_or(0);
-    let seconds =
-        |samples: usize| crate::formatting::phase_seconds(samples as f64 * interval.as_secs_f64());
-    let longest_wait = stretches.iter().map(|s| s.waited).max().unwrap_or(0);
+    let step = interval.as_secs_f64();
+    let seconds = |samples: usize| crate::formatting::phase_seconds(samples as f64 * step);
+    let longest_wait = seen.iter().map(|s| s.waited).max().unwrap_or(0);
+
+    let last = history.points.back();
+    let active = last.and_then(|p| p.active);
+    let waiting = last.and_then(|p| p.waiting);
     let waiting_color = if waiting.is_some_and(|n| n > 0) {
         YELLOW
     } else {
@@ -520,12 +483,12 @@ fn timeline(
         ]);
     }
     let mut block = panel("queue", Tone::Cyan).title(counts.right_aligned());
-    // The bottom edge: what the marks mean, then the window's worst.
+    // The bottom edge: what the parts mean, then the worst seen.
     let inner_width = usize::from(area.width.saturating_sub(4));
     let mut legend = Line::from(vec![
         Span::styled("░", Style::default().fg(YELLOW)),
-        Span::styled(" waiting ", Style::default().fg(MUTED)),
-        Span::styled("▒", Style::default().fg(BLUE)),
+        Span::styled(" waited ", Style::default().fg(MUTED)),
+        Span::styled("█", Style::default().fg(BLUE)),
         Span::styled(" prompt ", Style::default().fg(MUTED)),
         Span::styled("█", Style::default().fg(CYAN)),
         Span::styled(" answer ", Style::default().fg(MUTED)),
@@ -541,7 +504,7 @@ fn timeline(
         format!(" {} ", worst.join(" · ")),
         Style::default().fg(if longest_wait > 0 { YELLOW } else { MUTED }),
     );
-    // The window's worst outranks the key to the marks when both don't fit.
+    // The worst outranks the key to the parts when both don't fit.
     let worst_width = if worst.width() > 2 {
         worst.width() + 1
     } else {
@@ -556,125 +519,99 @@ fn timeline(
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if inner.width <= gutter {
+    // Under each bar its number, then its time when there is a row for it.
+    let footer: u16 = if inner.height >= 6 { 2 } else { 1 };
+    if inner.height < footer + 2 {
         return true;
     }
+    let slots = |gutter: u16| usize::from(inner.width.saturating_sub(gutter) / SLOT);
+    // The scale fits the bars shown, the axis label its widest tick.
+    let mut gutter = 3;
+    let (shown, ceiling) = loop {
+        let shown = &seen[seen.len().saturating_sub(slots(gutter))..];
+        let top = shown.iter().map(Seen::samples).max().unwrap_or(0) as f64 * step;
+        let ceiling = chart_scale::ceiling(top.ceil() as u64, 1);
+        let width = format!("{ceiling}s").len() as u16 + 1;
+        if width <= gutter {
+            break (shown, ceiling);
+        }
+        gutter = width;
+    };
     let plot = Rect::new(
         inner.x + gutter,
         inner.y,
-        inner.width - gutter,
-        inner.height,
+        inner.width.saturating_sub(gutter),
+        inner.height - footer,
     );
-    if stretches.is_empty() {
+    for (y, label) in [
+        (plot.y, format!("{ceiling}s")),
+        (plot.bottom() - 1, "0".into()),
+    ] {
         frame.render_widget(
-            Paragraph::new("No requests in this window").style(Style::default().fg(MUTED)),
-            Rect::new(
-                plot.x,
-                plot.y + plot.height.saturating_sub(1) / 2,
-                plot.width,
-                1,
-            ),
+            Paragraph::new(label).style(Style::default().fg(MUTED)),
+            Rect::new(inner.x, y, gutter - 1, 1),
         );
-        return true;
     }
-    let lanes = ends.len();
-    let height = usize::from(plot.height);
-    if lanes > height {
-        // Too many at once for a row each: the counts say it instead.
-        return false;
-    }
-    // Each lane: its bar, up to three rows, and a row naming its requests.
-    let named = height >= 2 * lanes;
-    let lane_height = if named { (height / lanes).min(4) } else { 1 };
-    let bar_rows = if named { lane_height - 1 } else { 1 };
-    // The window's samples across the plot, the newest in the last column
-    // however many samples share one.
-    let columns: Vec<Option<usize>> = (0..usize::from(plot.width))
-        .map(|column| {
-            let offset = ((column + 1) * visible / usize::from(plot.width)).saturating_sub(1);
-            history
-                .points
-                .len()
-                .checked_sub(visible - offset)
-                .and_then(|index| index.checked_sub(start))
-        })
-        .collect();
-    for stretch in &stretches {
-        let top = plot.y + (stretch.lane * lane_height) as u16;
-        let mut label_column = None;
-        for (column, offset) in columns.iter().enumerate() {
-            let Some(offset) = *offset else { continue };
-            let point = shown[offset];
-            let Some(request) = point.requests.iter().find(|r| r.id == stretch.id) else {
-                continue;
-            };
-            label_column.get_or_insert(column);
-            let (glyph, color) = phase_cell(request.phase);
-            let color = if point.unusual {
-                Tone::Unusual.color()
-            } else {
-                color
-            };
-            for row in 0..bar_rows {
-                frame.buffer_mut()[(plot.x + column as u16, top + row as u16)]
-                    .set_symbol(glyph)
-                    .set_fg(color);
-            }
-        }
-        // Its name under its start, up to where the lane's next one starts.
-        let Some(from) = label_column.filter(|_| named) else {
-            continue;
+    let blocks = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+    let rows = u64::from(plot.height);
+    let eighths = |samples: usize| {
+        ((samples as f64 * step / ceiling as f64) * (rows * 8) as f64).round() as u64
+    };
+    let first_x = plot.right() - shown.len() as u16 * SLOT;
+    for (index, request) in shown.iter().enumerate() {
+        let x = first_x + index as u16 * SLOT;
+        // Waited, then reading, then answering, stacked from the bottom.
+        let tops = {
+            let waited = eighths(request.waited);
+            let read = waited + eighths(request.reading);
+            [waited, read, eighths(request.samples()).max(read)]
         };
-        let next = stretches
-            .iter()
-            .filter(|other| other.lane == stretch.lane && other.first > stretch.last)
-            .filter_map(|other| {
-                columns
-                    .iter()
-                    .position(|offset| offset.is_some_and(|offset| offset >= other.first))
-            })
-            .min()
-            .unwrap_or(usize::from(plot.width));
-        let room = next.saturating_sub(from + 1);
-        // Where its time went, as Journal tells it, while the panel saw it.
-        let mut words = vec![stretch.name.to_string(), compact_tokens(stretch.prompt)];
-        for (part, samples) in [
-            ("waited", stretch.waited),
-            ("prompt", stretch.reading),
-            ("answer", stretch.answering),
-        ] {
-            if samples > 0 {
-                words.push(format!("{part} {}", seconds(samples)));
+        let part = |level: u64| tops.iter().position(|top| level < *top);
+        let color = |part: usize| [YELLOW, BLUE, CYAN][part];
+        for row in 0..rows {
+            let low = row * 8;
+            let Some(bottom) = part(low) else { break };
+            let filled = (tops[bottom].min(low + 8) - low) as usize;
+            let above = part(low + filled as u64).filter(|p| *p != bottom);
+            let cell = (plot.bottom() - 1 - row as u16, color(bottom));
+            for column in 1..SLOT - 2 {
+                let target = &mut frame.buffer_mut()[(x + column, cell.0)];
+                if bottom == 0 && filled == 8 {
+                    target.set_symbol("░").set_fg(YELLOW).set_bg(PANEL);
+                } else if filled == 8 {
+                    // Full cells are filled backgrounds: terminals leave a
+                    // gap between rows of block glyphs.
+                    target.set_symbol(" ").set_fg(cell.1).set_bg(cell.1);
+                } else {
+                    target
+                        .set_symbol(blocks[filled])
+                        .set_fg(cell.1)
+                        .set_bg(above.map_or(PANEL, color));
+                }
             }
         }
-        let mut text = String::new();
-        for (i, word) in words.iter().enumerate() {
-            let next = if i == 0 {
-                word.clone()
-            } else if i == 1 {
-                format!("{text} {word}")
-            } else {
-                format!("{text} · {word}")
-            };
-            if next.chars().count() > room.max(stretch.name.chars().count()) {
-                break;
-            }
-            text = next;
-        }
-        let live = stretch.last + 1 == shown.len();
+        let live = now.contains(&request.id);
+        let style = if live {
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(MUTED)
+        };
         frame.render_widget(
-            Paragraph::new(text).style(Style::default().fg(if live {
-                Color::White
-            } else {
-                MUTED
-            })),
-            Rect::new(
-                plot.x + from as u16,
-                top + bar_rows as u16,
-                plot.width - from as u16,
-                1,
-            ),
+            Paragraph::new(request.name.to_string())
+                .alignment(ratatui::layout::Alignment::Center)
+                .style(style),
+            Rect::new(x, plot.bottom(), SLOT, 1),
         );
+        if footer > 1 {
+            frame.render_widget(
+                Paragraph::new(seconds(request.samples()))
+                    .alignment(ratatui::layout::Alignment::Center)
+                    .style(Style::default().fg(MUTED)),
+                Rect::new(x, plot.bottom() + 1, SLOT, 1),
+            );
+        }
     }
     true
 }

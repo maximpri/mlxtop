@@ -367,6 +367,30 @@ impl App {
             ChartMetric::Disk => cache_impact::activity(sample).map(|(state, _)| state.to_owned()),
             // The title has the latest interval's hit rate; these are the
             // session-wide figures it is measured against.
+            // With an SSD tier: where the hits came from and what the SSD
+            // is doing, its lanes appearing in the panel while it is busy.
+            ChartMetric::Cache if sample.ssd_cache.is_some() => {
+                let ssd = sample.ssd_cache?;
+                let room = usize::from(area.width.saturating_sub(4));
+                let tiers = cache_impact::tiers(sample).map(cache_impact::tiers_label);
+                let state = cache_impact::activity(sample)
+                    .map(|(state, _)| state.replace("disk idle", "SSD idle"));
+                let size = format!("{} on SSD", crate::formatting::bytes(ssd.used));
+                let saved = cache_impact::saved_label(
+                    sample,
+                    cache_impact::prefill_speed(&self.collector.prefill_history, sample),
+                );
+                [
+                    [tiers.clone(), saved.clone(), state.clone(), Some(size)],
+                    [tiers.clone(), saved.clone(), state.clone(), None],
+                    [tiers.clone(), saved, None, None],
+                    [tiers.clone(), state, None, None],
+                    [tiers, None, None, None],
+                ]
+                .into_iter()
+                .map(|fields| fields.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+                .find(|text| text.chars().count() <= room)
+            }
             ChartMetric::Cache => Some(if area.width < 38 {
                 format!("since start {}", percent(sample.llm_cache_efficiency))
             } else {
@@ -603,6 +627,43 @@ impl App {
                 *inner,
             );
             return true;
+        }
+        // Weights read while decoding come first: they cost every token.
+        if metric == ChartMetric::Cache && inner.height >= 4 {
+            if let Some(weights) = cache_impact::weights(&self.collector.decode_reads) {
+                cache_impact::draw_weights(
+                    frame,
+                    Rect::new(inner.x, inner.y, inner.width, 1),
+                    weights,
+                );
+                inner.y += 1;
+                inner.height -= 1;
+            }
+        }
+        // The engine's disk traffic, read and written, in lanes under the
+        // hit rate while there is any in the window.
+        if metric == ChartMetric::Cache && inner.height >= 7 {
+            let disk = &self.collector.disk_history;
+            let visible = self
+                .charts
+                .visible_samples(Chart::Cache, usize::from(inner.width.saturating_sub(14)));
+            if disk
+                .iter()
+                .rev()
+                .take(visible)
+                .any(|point| point.value.is_some_and(|value| value > 0))
+            {
+                let rows = (inner.height / 3).max(2);
+                crate::lane_chart::draw(
+                    frame,
+                    Rect::new(inner.x, inner.bottom() - rows, inner.width, rows),
+                    disk,
+                    visible,
+                    14,
+                    crate::domain::MIB,
+                );
+                inner.height -= rows;
+            }
         }
         if metric == ChartMetric::Cache && area.width < 38 && inner.height >= 4 {
             frame.render_widget(

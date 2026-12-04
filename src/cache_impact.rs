@@ -91,6 +91,17 @@ pub(crate) fn headline(sample: &Sample, speed: Option<f64>, width: u16) -> Strin
     }
 }
 
+/// The prefill time the cache saved since mlxtop started watching:
+/// `≈2m 4s saved`. The runtime's lifetime total would credit days of work
+/// nobody here saw.
+pub(crate) fn saved_label(sample: &Sample, speed: Option<f64>) -> Option<String> {
+    sample
+        .llm_watched_cached_tokens
+        .filter(|cached| *cached > 0)
+        .and_then(|cached| saved_seconds(cached, speed))
+        .map(|seconds| format!("≈{} saved", duration_label(seconds)))
+}
+
 /// What the SSD tier did in the last interval, from the runtime's block
 /// counts, or the disk traffic where the runtime keeps no such counts.
 pub(crate) fn activity(sample: &Sample) -> Option<(&'static str, Tone)> {
@@ -215,6 +226,24 @@ pub(crate) fn draw_weights(
         Span::styled(format!(" {note}"), Style::default().fg(BLUE)),
     ]);
     frame.render_widget(Paragraph::new(line).style(Style::default().bg(PANEL)), row);
+}
+
+/// Where the session's cached prompt tokens came from, in whole percentages
+/// of its prompt tokens: `RAM 88% · SSD <1%`. The RAM share is what is left
+/// of the hit rate after the SSD share, so the two add up to the title's.
+pub(crate) fn tiers_label(tiers: Tiers) -> String {
+    let share = |tokens: u64| tokens as f64 / tiers.prompt as f64 * 100.0;
+    let disk = share(tiers.disk);
+    let whole = |percent: f64| format!("{percent:.0}").parse::<f64>().unwrap_or(percent);
+    let small_disk = tiers.disk > 0 && disk < 1.0;
+    let disk_whole = if small_disk { 0.0 } else { whole(disk) };
+    let memory_whole = (whole(share(tiers.memory + tiers.disk)) - disk_whole).max(0.0);
+    let disk_label = if small_disk {
+        "<1%".to_owned()
+    } else {
+        format!("{disk_whole:.0}%")
+    };
+    format!("RAM {memory_whole:.0}% · SSD {disk_label}")
 }
 
 /// The session's prompt tokens as one bar: green from memory, cyan loaded
