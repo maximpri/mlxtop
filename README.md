@@ -36,6 +36,8 @@ when the model slowed.
 - **Live inference:** generation and prefill speed, prompt sizes, cached
   tokens, queues and prefill progress from the engine itself, never
   estimated from CPU or GPU use.
+- **The GPU's own power and clock:** on Apple silicon, read without sudo
+  and without Apple's private libraries; on NVIDIA and AMD, from the driver.
 - **Memory first:** what RAM holds (wired, app, compressed, cache), OS
   pressure, compression and paging, each judged against its warning rate.
 - **A plain verdict:** a single line reads `✓ Healthy`, or names the problem,

@@ -270,6 +270,15 @@ impl App {
                             .map(|busy| format!("mem busy {busy}%")),
                     );
                 }
+                // The Apple GPU's own power, and its clock against its
+                // highest while it works: a clock held low shows here.
+                if let Some(soc) = sample.soc.filter(|_| sample.gpus.is_empty()) {
+                    fields.extend(soc.gpu_mw.map(crate::ioreport::watts_label));
+                    fields.extend(
+                        soc.gpu_clock()
+                            .map(|(mhz, max)| crate::gpu::clock_label(Some(mhz), max)),
+                    );
+                }
                 (!fields.is_empty()).then(|| fields.join(" · "))
             }
             // A short panel's title already has the rate; the split would

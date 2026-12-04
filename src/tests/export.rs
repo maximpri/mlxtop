@@ -113,6 +113,26 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             cpu_speed_limit: None,
         },
         system_power_mw: Some(35_712),
+        // What the M4 Max read decoding: the GPU busy at its top clock, one
+        // performance cluster's worth of work on the CPU.
+        soc: Some(crate::ioreport::SocReading {
+            gpu_mw: Some(21_400),
+            gpu: Some(crate::ioreport::Activity {
+                busy: 97,
+                mhz: Some(1_578),
+                max_mhz: Some(1_578),
+            }),
+            efficiency: Some(crate::ioreport::Activity {
+                busy: 12,
+                mhz: Some(1_020),
+                max_mhz: Some(2_892),
+            }),
+            performance: Some(crate::ioreport::Activity {
+                busy: 31,
+                mhz: Some(3_912),
+                max_mhz: Some(4_512),
+            }),
+        }),
         model: owner_model_facts(),
         llm_count: 1,
         llm_rss: 17 * GIB,
@@ -632,16 +652,16 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["schema_version"], SCHEMA_VERSION);
     assert_eq!(value["ts_ms"], TS);
-    // About 2.5–4 KB: more while a slowdown and its requests are named, less
-    // with no runtime and no model facts to report on.
+    // About 2.5–4.2 KB: more while a slowdown and its requests are named,
+    // less with no runtime and no model facts to report on.
     let busy = text.len();
     let idle = line(&mac_studio_idle(), Platform::MacOs).len();
     let quiet = line(&mac_no_runtime(), Platform::MacOs).len();
     assert!(
-        (2_500..=3_500).contains(&idle) && busy <= 4_000 && quiet < idle && idle < busy,
+        (2_500..=3_600).contains(&idle) && busy <= 4_200 && quiet < idle && idle < busy,
         "busy {busy}, idle {idle}, quiet {quiet} bytes"
     );
-    // The fullest line has its own bound, about 4.3 KB: on top of the busy
+    // The fullest line has its own bound, about 4.6 KB: on top of the busy
     // one, the runtime counts its own KV room and draft, so decode
     // efficiency, the context left and the session's best are known too,
     // and the session says what first tokens lost.
@@ -652,7 +672,7 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     )
     .unwrap();
     assert!(
-        busy < full.len() && full.len() <= 4_500,
+        busy < full.len() && full.len() <= 4_700,
         "busy {busy}, full {} bytes",
         full.len()
     );

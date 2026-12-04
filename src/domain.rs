@@ -798,6 +798,10 @@ pub(crate) struct Sample {
     pub(crate) thermal_state: ThermalState,
     /// Power the whole machine draws, in milliwatts, where macOS reports it.
     pub(crate) system_power_mw: Option<u64>,
+    /// The Apple GPU's power and clock and the CPU clusters' clocks since
+    /// the last poll, from IOReport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) soc: Option<crate::ioreport::SocReading>,
     /// The vm_stat counters the memory reading parsed, handed on to the
     /// rate calculation so one call serves both. Never recorded.
     #[serde(skip)]
@@ -1065,6 +1069,7 @@ impl Default for Sample {
             thermal: "unavailable".into(),
             thermal_state: ThermalState::default(),
             system_power_mw: None,
+            soc: None,
             vm_counters: None,
             llm_count: 0,
             llm_rss: 0,

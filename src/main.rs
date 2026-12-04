@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-#![forbid(unsafe_code)]
+// No unsafe code, except `ioreport::native`'s IOKit calls, which allow it
+// by name: `deny` (not `forbid`) so that one module can.
+#![deny(unsafe_code)]
 
 mod analysis;
 mod anomaly;
@@ -31,6 +33,7 @@ mod gpu_dashboard;
 mod gpu_findings;
 mod history;
 mod host;
+mod ioreport;
 mod json;
 mod lane_chart;
 mod logging;

@@ -379,3 +379,38 @@ fn the_chips_bandwidth_sits_beside_it_and_is_the_first_field_to_go() {
     sample.metal.gpu_cores = None;
     assert!(!text(&machine(&sample, 160)).contains("GB/s"));
 }
+
+#[test]
+fn the_header_gives_the_apple_gpu_s_power_and_its_clock_while_it_works() {
+    use crate::ioreport::{Activity, SocReading};
+    let mut sample = live_sample();
+    let history = request_history::History::default();
+    sample.system_power_mw = Some(61_400);
+    sample.soc = Some(SocReading {
+        gpu_mw: Some(21_400),
+        gpu: Some(Activity {
+            busy: 97,
+            mhz: Some(1_578),
+            max_mhz: Some(1_578),
+        }),
+        ..SocReading::default()
+    });
+    let screen = render(&sample, &history, 160, 6);
+    assert!(screen.contains("61 W · GPU 21 W 1578 MHz"), "{screen}");
+    // Idle, a clock averaged over a few busy ticks says nothing.
+    sample.soc = Some(SocReading {
+        gpu_mw: Some(300),
+        gpu: Some(Activity {
+            busy: 2,
+            mhz: Some(795),
+            max_mhz: Some(1_578),
+        }),
+        ..SocReading::default()
+    });
+    let screen = render(&sample, &history, 160, 6);
+    assert!(screen.contains("GPU 0.3 W"), "{screen}");
+    assert!(!screen.contains("795"), "{screen}");
+    // Without the reading, nothing new.
+    sample.soc = None;
+    assert!(!render(&sample, &history, 160, 6).contains("GPU 0.3 W"));
+}
