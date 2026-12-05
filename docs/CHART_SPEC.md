@@ -203,7 +203,8 @@ newer sample's colour, so a slowdown's mark stays whole along it. GPU Journal
 events use load terms such as saturated, eased and idle; they must not call
 utilization critical or report recovery from missing readings. Recovery colors
 follow measured load. GPU power has no grade: one colour, red only where the
-clock was held. Thresholds stay in the original
+clock was held, and the slowdown colour over a slowdown linked to the GPU
+chart (mark_unusual marks the power samples with the load's). Thresholds stay in the original
 units when an axis changes. A history sample keeps its captured color when a
 new sample arrives, the axis rescales, or the viewport changes.
 

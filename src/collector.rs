@@ -1064,6 +1064,11 @@ impl Collector {
         if charts.contains(&Chart::Paging) && sample.memory_tight() {
             charts.push(Chart::FileIo);
         }
+        // A slowdown put on the GPU marks its power too, so a drop in watts
+        // lines up with the slow samples.
+        if charts.contains(&Chart::Gpu) && !charts.contains(&Chart::GpuPower) {
+            charts.push(Chart::GpuPower);
+        }
         if insight.slow {
             charts.push(match insight.phase {
                 crate::domain::Phase::Generation => Chart::Generation,
@@ -1090,6 +1095,8 @@ impl Collector {
                 .rev()
                 .take(span)
                 .filter(|point| point.value.is_some())
+                // A power sample whose clock was held keeps its red.
+                .filter(|point| chart != Chart::GpuPower || point.tone != Tone::Red)
             {
                 point.tone = Tone::Unusual;
                 if let Some(split) = &mut point.split {

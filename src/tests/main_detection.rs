@@ -1470,6 +1470,53 @@ fn a_slowdown_colours_its_samples_on_the_charts_of_what_was_unusual() {
 }
 
 #[test]
+fn a_slowdown_put_on_the_gpu_marks_its_power_too_and_others_do_not() {
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let reset = |collector: &mut Collector| {
+        let points = || {
+            (0..6)
+                .map(|_| ChartPoint::new(Some(10), Tone::Blue))
+                .collect()
+        };
+        collector.gpu_history = points();
+        collector.gpu_power_history = points();
+        // A sample whose clock was held stays red.
+        collector.gpu_power_history[5].tone = Tone::Red;
+    };
+    let unusual = |history: &VecDeque<ChartPoint>| -> Vec<bool> {
+        history.iter().map(|p| p.tone == Tone::Unusual).collect()
+    };
+    // Heat put on the GPU: its load and its power are marked over the span.
+    reset(&mut collector);
+    let mut sample = slowed_by_paging();
+    sample.correlation.episode.as_mut().unwrap().samples = 3;
+    sample.correlation.unusual = vec![CorrelationCause::Thermal];
+    collector.mark_unusual(&sample);
+    assert_eq!(
+        unusual(&collector.gpu_history),
+        [false, false, false, true, true, true]
+    );
+    assert_eq!(
+        unusual(&collector.gpu_power_history),
+        [false, false, false, true, true, false]
+    );
+    assert_eq!(collector.gpu_power_history[5].tone, Tone::Red);
+    // Paging alone leaves both GPU charts as they were.
+    reset(&mut collector);
+    let mut sample = slowed_by_paging();
+    sample.correlation.episode.as_mut().unwrap().samples = 3;
+    collector.mark_unusual(&sample);
+    assert!(unusual(&collector.gpu_history).iter().all(|u| !u));
+    assert!(unusual(&collector.gpu_power_history).iter().all(|u| !u));
+}
+
+#[test]
 fn outside_a_slowdown_a_sample_still_says_what_is_unusual_in_it() {
     let usual = |second: u64| {
         let mut sample = paging(second, 50.0, 0);

@@ -748,6 +748,8 @@ With these readings the GPU column holds two charts:
 - **GPU power:** its watts as bars on an axis of their own: 0 to a round
   number of watts at or above the window's peak, never below 5 W, so an idle
   GPU stays near the bottom. The title gives the newest reading, `45 W`.
+  Its point is to line up with speed: a slowdown put on the GPU colours
+  the power bars of its samples as it does the generation chart's.
   A machine with NVIDIA or AMD cards gets the same chart from their board
   power, with their cap on its bottom edge.
 - **clock held:** the clock is not drawn. While the GPU is at least 90% busy
@@ -2109,7 +2111,9 @@ Resize the terminal, expand a chart or change zoom to change the visible span.
 GPU and paging samples retain green/orange/red value bands.
 GPU defaults are green below 75%, orange from 75% and red from 90%; these are
 load bands, not proof of a bottleneck. GPU power has no bands: one colour,
-red only where the clock was held. Configured thresholds apply consistently
+red only where the clock was held, and in the slowdown colour over a
+slowdown put on the GPU (heat, a held clock, an idle GPU), so a drop in watts
+lines up with the slow samples. Configured thresholds apply consistently
 to numeric readings, traces and device meters. Percentage axes stay at 0–100;
 all other axes use the real measured unit and fit the visible data.
 
