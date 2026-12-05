@@ -133,16 +133,21 @@ RAM, with its axis never below the warning rate, drawn as a dotted orange
 line, so a trickle stays a short bar.
 
 Compression and decompression are told apart, because they mean different
-things. Pages being **compressed** at the warning rate (`compression_warn_rate`,
-64 MiB/s) are memory being squeezed: the lane turns orange and the paging
-title says `heavy compression · memory is tight`. Pages being **read back**
-at that rate, with none compressed at it, are a process that had been idle
-touching its own memory again: nothing is short, so the lane draws that
-sample blue, the state (`COMPRESSION ACTIVE`) is not raised, and the title
-says `decompression up to 64.5 MiB/s`, never "memory is tight".
+things. Pages being **compressed** are memory being squeezed, once it is
+**heavy**: at the warning rate (`compression_warn_rate`, 64 MiB/s) for three
+seconds or more, or a gibibyte compressed in one spike. Then the lane turns
+orange (the bars of that spike drawn before it counted included), the state
+is `COMPRESSION ACTIVE`, the paging title says `compressing 865.6 MiB/s`
+and the Journal tells it. A second of compression, however fast, is a
+**blip**: it keeps the lane's own green, raises no state and writes
+nothing. Pages being **read back** at the warning rate, with no heavy
+compression, are a process that had been idle touching its own memory
+again: nothing is short, so the lane draws that sample blue, no state is
+raised, and the title says `decompressing 64.5 MiB/s`, in blue.
 
-A spike that reaches the warning rate is **put on the processes whose memory
-it moved**. macOS counts compressor traffic for the whole machine only, so
+A spike that is worth telling (heavy compression, or decompression at the
+warning rate) is **put on the processes whose memory it moved**. macOS
+counts compressor traffic for the whole machine only, so
 mlxtop reads each process's compressed memory and footprint from `top`
 every five seconds, and about once a second while the compressor moves, and
 compares the last reading from before the spike with one from after it:
@@ -151,15 +156,18 @@ compares the last reading from before the spike with one from after it:
   that read it back: `WindowServer read back 140.0 MiB`;
 - **compression:** the processes whose compressed memory rose were squeezed,
   and the process whose footprint grew most in the same span is what they
-  were squeezed for: `Safari, Notes squeezed for splash`.
+  were squeezed for: `Safari, Notes squeezed for splash`. Where the process
+  that grew is the one squeezed (a runtime growing into its own compressed
+  memory), that is said once: `splash grew 553.8 MiB, 324.0 MiB of it
+  compressed`.
 
 At most two processes a side are named, every process of one name together,
 and only those that moved at least 16 MiB and a fifth of the spike's bytes;
-when none does the title says `no single process`. A process that exited
-between the readings is not named: it freed its memory, it did not read it
-back. The names go in the paging panel's title while the spike is in its
-window (on the panel's bottom edge where the title has room for the cause
-alone), and in one Journal row when the spike ends (see [Journal](#journal)).
+when none does nothing is named. A process that exited between the readings
+is not named: it freed its memory, it did not read it back. The names go on
+the paging panel's bottom edge while the spike moves and for half a minute
+after it (the title is for what moves now), and in the Journal (see
+[Journal](#journal)).
 Two limits: `top` prints sizes to three or four digits, so a process moving
 under a mebibyte of a large total can go unseen, and a spike that begins
 before mlxtop's first reading has nothing from before it to compare. Reading
@@ -174,8 +182,27 @@ off` when none is allocated). File paging, the file pages the OS reads in
 and writes out, has no lane: outside tight memory it is every process's
 ordinary file reading, and the runtime disk chart's `weights` row shows the
 runtime's own reads from disk. It still counts in the paging panel's title,
-which says `file paging · memory is tight` when it is heavy while memory is
-tight. Swap draws a chart while anything is swapped in the window.
+which says `file paging 8.0 MiB/s` while it runs at the warning rate and
+memory is tight. Swap draws a chart while anything is swapped in the window.
+
+**The paging panel's title says what memory is doing now**: the last ten
+seconds, not the worst of the window. The lanes keep the history. With the
+OS's pressure level normal and nothing moving it reads `memory not tight`.
+Otherwise it leads with the OS's level where that is not normal (`pressure
+watch`, `pressure critical`, the words the memory panel uses), then names
+what moves, the worst first, with the most it reached in those seconds:
+`swapping 12.0 MiB/s` (swap at its warning rate), `compressing 865.6 MiB/s`
+(heavy compression), `file paging 8.0 MiB/s` (while memory is tight). Under
+pressure lighter traffic is named too, since the pressure is why:
+`pressure watch · swapping 614.4 KiB/s`. Its colour is the worst of what it
+names. A storm that ended a minute ago is in the lanes, not the title: an
+idle machine with normal pressure reads `memory not tight` whatever the
+window still shows.
+
+**A bar is coloured by its own rate.** A swap bar is green under the swap
+warning rate, orange from it and red from the critical rate, whatever state
+the machine is in: a trickle of swap beside heavy file paging is still a
+trickle, and is drawn as one.
 Otherwise each says its state on one row, such as `no swapping · 0 B swap
 used`, and compression takes the rows; the queue has the slot beside prompt
 load to itself. That row describes the panel's whole window rather than the
@@ -186,7 +213,8 @@ Each, like the runtime disk chart, draws two lanes: `read` above
 left. A lane with nothing in the window keeps one line, `write · none`, and
 the other takes the rows. Without swap,
 macOS drops file-backed pages, model weights included, and reads them back
-from disk. Swap is graded against the warning rates always; file paging only
+from disk. Swap is graded against the warning rates always, by its own
+rate alone; file paging only
 while memory is tight (warning pressure; with pressure normal, 5% free or less, or 10% free or less while file paging is heavy, 16 MiB/s), and is blue
 otherwise, as while a model loads (`file paging · memory not tight`).
 Each lane's axis tops out at no less than the warning rate. A panel with no
@@ -1447,7 +1475,7 @@ so a steady stream of ordinary requests cannot push the changes out.
 A state that goes back to the one it left within 30 seconds was
 flip-flopping, and the rows of that excursion leave the preview and stay in
 the full Journal. That holds for each state the Journal follows: the host's
-(`COMPRESSION` for a second, then `LLM READY` again), paging (`light`, then
+(`THERMAL LIMIT` for a few seconds, then `LLM READY` again), paging (`light`, then
 `cleared`), the runtime's status (`status idle → untracked`, then back) and
 the GPU's load. Any healthy host state (`LLM READY`, `GPU BUSY`, `IDLE`)
 counts as a return to a healthy host. Three things still show:
@@ -1467,17 +1495,55 @@ shorter tag in the Journal, in the preview and the full view alike:
 OS reports critical pressure), `SWAP THRASH` (swap thrashing) and `PAGE-IN`
 (page-in recovery).
 
-A compression or decompression spike that reached the warning rate is one
-`COMPRESSION` row, written when it ends (three quiet seconds, or a minute at
-most): how much moved, for how long, and the
+**A stretch of tight memory is one story.** When memory runs short the OS
+raises its pressure level, the compressor works, swap moves, and the host's
+state changes and changes back: told a row each, that was seven rows for
+one event, in an order that hid what came first. It is one **memory
+episode** now. It begins in the sample where the OS's pressure level leaves
+normal, compression turns heavy, or swap reaches its warning rate, and it
+is over once none of those has held for half a minute. The Journal writes
+one `MEMORY` row when it begins, with what is measured then:
+
+```text
+MEMORY  pressure watch · 2.1 GiB left for models · GPU memory 27.8 GiB, +1.2 GiB in 4m · while a 261.9k prompt is read
+```
+
+the level (or, with pressure normal, what began it: `heavy compression
+120.0 MiB/s`, `swapping 2.0 MiB/s`), what models have left as the memory
+panel's headline has it, what grew in the five minutes before where that is
+half a gibibyte or more (GPU memory, which holds the model and its KV
+cache; else the runtime's own memory), and the size of a prompt being read.
+And one when it is over:
+
+```text
+MEMORY  normal again after 1m 45s · compressed 1.6 GiB · swap peak 614.4 KiB/s · splash grew 553.8 MiB, 324.0 MiB of it compressed
+```
+
+how long it lasted, what it compressed, the most swap moved, and the
+processes its last compression spike moved. The rows the same stretch
+writes one by one (`PRESSURE`, `PAGING`, `COMPRESSION`, `MEMORY STRESS` and
+the states it passes through and returns to, `LLM READY` among them) stay
+in the full Journal and out of the preview, whose bottom edge counts them
+(`4 events · 9 more in full journal`). A state told in red (`MEMORY FULL`,
+`HEAVY PAGING`, critical pressure) keeps its own row in the preview.
+`MEMORY` rows follow the `journal.memory` setting and are among the
+pressure events in the filter.
+
+A compression or decompression spike worth telling is one `COMPRESSION`
+row, written when it ends (three quiet seconds, or a minute at most): how
+much moved, for how long, and the
 [processes whose memory it was](#what-it-shows), such as
 `decompressed 150.0 MiB in 2s · WindowServer read back 140.0 MiB` or
 `compressed 1.2 GiB in 9s · Safari, Notes squeezed 390.0 MiB · splash grew
-2.1 GiB`. Readings that name no one say `no single process`; with
-`compressed_processes` off, or nothing read before it began, the row gives
-the size and time alone. There is no row when a spike starts and none for
-the state the machine returns to after it, and a decompression spike changes
-no state at all. The row is among the paging events in the filter.
+2.1 GiB`. Heavy compression is a memory episode, so its row is one of that
+episode's details and its processes go on the episode's closing row; a
+decompression spike is not, and its row shows in the preview. A blip of
+compression (under three seconds at the warning rate and under a gibibyte)
+writes no row at all. Readings that name no one say `no single process`;
+with `compressed_processes` off, or nothing read before it began, the row
+gives the size and time alone. There is no row when a spike starts and none
+for the state the machine returns to after it, and a decompression spike
+changes no state at all. The row is among the paging events in the filter.
 
 The full Journal's filter (`f`) runs through the kinds of event, then one
 filter for each session it has rows about (`session A`, `session B`), then
@@ -2147,9 +2213,9 @@ you leave out keeps its built-in default.
 | `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated" and shown in red; the Journal clears saturation 10 points lower; never an alarm by itself |
 | `gpu_warn_exit` | integer | 70 | GPU load (%) below which "GPU BUSY" clears |
 | `swap_warn_rate` | integer | 1 MiB/s | Swap churn that counts as light paging |
-| `swap_critical_rate` | integer | 16 MiB/s | Swap rate that counts as thrashing (in and out); critical paging findings turn the paging chart red |
+| `swap_critical_rate` | integer | 16 MiB/s | Swap rate that counts as thrashing (in and out); a swap bar is red from this rate |
 | `swap_warn_exit` | integer | 2 MiB/s | Swap churn below which "PAGING ACTIVE" clears |
-| `compression_warn_rate` | integer | 64 MiB/s | Compression (pages being compressed) that raises "COMPRESSION ACTIVE"; a compression or decompression spike that reaches it is told in the paging title and the Journal |
+| `compression_warn_rate` | integer | 64 MiB/s | Compression (pages being compressed) that is heavy, and raises "COMPRESSION ACTIVE", once it has held for three seconds (or a spike has compressed 1 GiB); decompression that reaches it is told in the paging title and the Journal |
 | `compression_warn_exit` | integer | 32 MiB/s | Compression below which it clears |
 | `compressed_processes` | boolean | true | macOS: read each process's compressed memory from `top` (every 5 s, and about once a second while the compressor moves) to [name the processes a compressor spike moved](#what-it-shows) and fill Processes' COMPRESSED column; `false` never runs `top`, and a spike is told with its size alone |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |

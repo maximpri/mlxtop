@@ -416,15 +416,15 @@ pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, threshold
         PAGING_ACTIVE_ENTER_RATE,
         thresholds.swap_warn_exit,
     );
-    // Compression is memory being squeezed. Pages read back are a process
-    // waking with its memory in the compressor, not a shortage, so
-    // decompression neither raises the state nor holds it.
-    let compression_active = threshold_with_hysteresis(
-        sample.compress,
-        was_compressing,
-        thresholds.compression_warn_rate,
-        thresholds.compression_warn_exit,
-    );
+    // Compression is memory being squeezed, once it is heavy: at the
+    // warning rate for three seconds or more, or a gibibyte compressed in
+    // one spike (`compression_heavy`, which the collector's spike tracker
+    // sets). A second of compression is a blip and raises nothing; the
+    // state then holds until the rate falls under the exit rate. Pages read
+    // back are a process waking with its memory in the compressor, not a
+    // shortage, so decompression neither raises the state nor holds it.
+    let compression_active = sample.compression_heavy
+        || (was_compressing && sample.compress >= thresholds.compression_warn_exit);
     let watch_paging = swap_churn >= thresholds.swap_warn_rate;
     let swap_thrashing =
         sample.swap_in >= swap_critical_rate && sample.swap_out >= swap_critical_rate;

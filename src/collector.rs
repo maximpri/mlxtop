@@ -15,8 +15,8 @@ use crate::formatting::{
     llm_prefill_rate_label, pressure_state_label, rate,
 };
 use crate::history::{
-    compression_tone, delta, paging_tone, push_history, push_history_with_tone, push_split_history,
-    rate_bytes, signed_rate_bytes,
+    compression_tone, delta, push_history, push_history_with_tone, push_split_history, rate_bytes,
+    signed_rate_bytes, swap_tone,
 };
 use crate::host::{now_clock, Host, Platform};
 use crate::logging::{
@@ -292,6 +292,9 @@ pub(crate) struct Collector {
     /// The stretch of long first-token waits the Journal has told, until
     /// it has been over for [`WAITS_OVER`].
     pub(crate) first_token_wait: Option<WaitEpisode>,
+    /// The stretch of tight memory the Journal is telling as one story:
+    /// one row when it begins, one when it is over.
+    pub(crate) memory: crate::memory_episode::Episodes,
     /// The runtime connection state last written to the log.
     pub(crate) runtime_logged: Option<String>,
     /// Why config.json was ignored at start, told once in the Journal.
@@ -432,6 +435,7 @@ impl Collector {
             last_stall_row: None,
             stall_row_skipped: false,
             first_token_wait: None,
+            memory: crate::memory_episode::Episodes::default(),
             runtime_logged: None,
             config_ignored: None,
             slow_read_at: None,
@@ -868,6 +872,24 @@ impl Collector {
         };
         steady_gpu_reading(&mut sample, previous.as_ref());
         sample.correlation = self.correlation.observe(&sample, self.thresholds);
+        // The compressor spike this sample belongs to, and what the
+        // readings say it moved. Followed before the sample is judged:
+        // whether compression is heavy (three seconds at the warning rate,
+        // or a gibibyte in one spike) is the spike's to say, and the host's
+        // state, the lane's colour and the Journal all go by it. Only macOS
+        // counts compressor traffic, so elsewhere nothing ever moves.
+        if sample.vm_available && sample.rate_ready {
+            self.compressed.follow(
+                sample
+                    .ts
+                    .or_else(|| epoch_millis(SystemTime::now()))
+                    .unwrap_or_default(),
+                sample.compress,
+                sample.decompress,
+                self.thresholds,
+            );
+        }
+        sample.compression_heavy = self.compressed.heavy_now();
         classify(&mut sample, previous.as_ref(), self.thresholds);
 
         // A rate chart restarts when a different runtime or model produces a
@@ -1002,12 +1024,13 @@ impl Collector {
         // the system (swap, and file paging while memory is tight).
         // Swap and file paging are charted apart, each with what was read
         // and what was written in lanes of their own. Swap is graded
-        // always; file paging only while memory is tight, when it counts
-        // against the system, and is blue otherwise: the file cache at work.
+        // always, by its own rate and nothing else; file paging only while
+        // memory is tight, when it counts against the system, and is blue
+        // otherwise: the file cache at work.
         let measured = sample.paging_measured();
         let swap = measured.then_some(sample.swap_in.saturating_add(sample.swap_out));
         let swap_tone = swap
-            .map(|churn| paging_tone(churn, &sample.impact, self.thresholds))
+            .map(|churn| swap_tone(churn, self.thresholds))
             .unwrap_or(Tone::Muted);
         push_split_history(
             &mut self.view.swap_history,
@@ -1039,49 +1062,62 @@ impl Collector {
             },
             self.history_limit,
         );
-        // The lane plots all compressor traffic; its grade is what squeezes
-        // memory, pages being compressed. Pages read back at that rate with
-        // none compressed are a process waking, not memory running short:
-        // blue, as file reads are while memory is not tight.
+        // The lane plots all compressor traffic; its grade is heavy
+        // compression: pages compressed at the warning rate for three
+        // seconds or more, or a gibibyte in one spike. A second of
+        // compression is a blip and keeps the lane's own colour. Pages read
+        // back at that rate with none compressed are a process waking, not
+        // memory running short: blue, as file reads are while memory is not
+        // tight. Each bar carries how much of it was compression.
         let compression = (sample.vm_available && sample.rate_ready)
             .then_some(sample.compress.saturating_add(sample.decompress));
-        let previous_tone = self
-            .view
-            .compression_history
-            .back()
-            .filter(|point| point.value.is_some())
-            .map(|point| point.tone);
-        push_history_with_tone(
+        let compression_tone = match compression {
+            None => Tone::Muted,
+            Some(_) => {
+                compression_tone(sample.decompress, sample.compression_heavy, self.thresholds)
+            }
+        };
+        // The samples of a spike drawn before it counted as heavy were part
+        // of it: they take its colour once it does.
+        if let Some(samples) = self.compressed.turned_heavy() {
+            let exit = self.thresholds.compression_warn_exit;
+            for point in self
+                .view
+                .compression_history
+                .iter_mut()
+                .rev()
+                .take(samples.saturating_sub(1))
+                .filter(|point| matches!(point.tone, Tone::Green | Tone::Blue))
+                .filter(|point| point.split.is_some_and(|split| split.lower >= exit))
+            {
+                point.tone = Tone::Yellow;
+            }
+        }
+        push_split_history(
             &mut self.view.compression_history,
             compression,
-            match compression {
-                None => Tone::Muted,
-                Some(_) => {
-                    match compression_tone(sample.compress, previous_tone, self.thresholds) {
-                        Tone::Green
-                            if sample.decompress >= self.thresholds.compression_warn_rate =>
-                        {
-                            Tone::Blue
-                        }
-                        tone => tone,
-                    }
-                }
+            compression_tone,
+            crate::domain::Split {
+                lower: sample.compress,
+                lower_tone: compression_tone,
+                upper_tone: compression_tone,
             },
             self.history_limit,
         );
-        // The compressor spike this sample belongs to, and what the
-        // readings say it moved. Only macOS counts compressor traffic, so
-        // elsewhere nothing ever moves.
-        if sample.vm_available && sample.rate_ready {
-            self.compressed.follow(
-                sample
-                    .ts
-                    .or_else(|| epoch_millis(SystemTime::now()))
-                    .unwrap_or_default(),
-                sample.compress,
-                sample.decompress,
-                self.thresholds,
-            );
+        // The paging panel's title is about the last ten seconds, by the
+        // samples' own clock: a sample taken elsewhere (a recording, a test)
+        // is as old as it says, not as old as when it was drawn.
+        if let Some(at) = sample_time(&sample) {
+            let view = &mut self.view;
+            for history in [
+                &mut view.swap_history,
+                &mut view.file_history,
+                &mut view.compression_history,
+            ] {
+                if let Some(point) = history.back_mut() {
+                    point.observed_at = at;
+                }
+            }
         }
         self.view.compressed = self.compressed.view();
         push_history(
@@ -1349,6 +1385,24 @@ impl Collector {
                 add("PROMPT", summary, Tone::Cyan);
             }
         }
+
+        // A stretch of tight memory is one story: a `MEMORY` row when it
+        // begins and one when it is over. The rows it would otherwise write
+        // one by one stay out of the preview while it lasts.
+        let heavy_spike = self.compressed.heavy_spike().and_then(|(started, bytes)| {
+            Some((
+                SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(started))?,
+                bytes,
+            ))
+        });
+        let memory_row = self.memory.observe(
+            sample,
+            sample_time(sample).unwrap_or_else(SystemTime::now),
+            self.thresholds,
+            heavy_spike,
+        );
+        let in_memory_episode = self.memory.active() || memory_row.is_some();
+        let mut memory_row = memory_row;
 
         let previous_gpu_band = self.gpu_band;
         // Saturation that begins with GPU BUSY goes on that row, not its own.
@@ -1734,6 +1788,11 @@ impl Collector {
                 }
             }
 
+            // The episode's own row first: the rows after it, in the full
+            // Journal, are its details.
+            if let Some(row) = memory_row.take() {
+                add("MEMORY", row.summary, row.tone);
+            }
             if previous.pressure != sample.pressure && !sample.pressure.is_empty() {
                 add(
                     "PRESSURE",
@@ -1852,11 +1911,19 @@ impl Collector {
                     Tone::Cyan,
                 );
             }
+            // A session that starts while memory is already short says so
+            // after it has said it started.
+            if let Some(row) = memory_row.take() {
+                add("MEMORY", row.summary, row.tone);
+            }
         }
 
         // A compressor spike that ended with this sample: how much it moved,
         // for how long, and the processes whose memory it was.
         if let Some(spike) = self.compressed.ended.take() {
+            if spike.kind == crate::compressed_memory::Kind::Compression {
+                self.memory.spike(spike.who());
+            }
             add("COMPRESSION", spike.journal(), spike.tone());
         }
 
@@ -1888,6 +1955,21 @@ impl Collector {
                     preview = false;
                 }
                 self.journal_turns.told(track, recorded_at);
+            }
+            // Inside a memory episode its own row tells the story: the
+            // pressure, paging and compression rows, and the host states it
+            // passes through, are kept for the full Journal only.
+            if in_memory_episode
+                && crate::memory_episode::belongs(
+                    &state,
+                    tone,
+                    previous.is_some_and(|previous| {
+                        crate::memory_episode::memory_state(&previous.impact)
+                    }),
+                )
+            {
+                preview = false;
+                self.memory.hide(recorded_at);
             }
             self.view.signals.push_back(SignalEvent {
                 time: sample.updated.clone(),
@@ -1926,7 +2008,11 @@ impl Collector {
                         .iter()
                         .rposition(|event| on_track(event) && tells(event))
                 });
-            if let Some(event) = told.and_then(|index| signals.get_mut(index)) {
+            if let Some(event) = told
+                .and_then(|index| signals.get_mut(index))
+                // A memory episode's rows stay out: its own row told it.
+                .filter(|event| !self.memory.hidden(event.recorded_at))
+            {
                 event.preview = true;
             }
         }
@@ -1952,6 +2038,7 @@ impl Collector {
         self.last_stall_row = None;
         self.stall_row_skipped = false;
         self.first_token_wait = None;
+        self.memory = crate::memory_episode::Episodes::default();
         self.previous_llm_cache = None;
         self.gpu_band = None;
         self.telemetry_online = None;
@@ -2377,7 +2464,7 @@ pub(crate) fn journal_records(
         "PROMPT" | "DONE" => journal.prompts,
         "LLM" => journal.llm,
         "QUEUE" | "FIRST TOKEN" => journal.queue,
-        "PRESSURE" if !critical_pressure => journal.memory,
+        "PRESSURE" | "MEMORY" if !critical_pressure => journal.memory,
         "PAGING" => journal.paging,
         "GPU" | "GPU BUSY" => journal.gpu,
         "THERMAL" => journal.thermal,

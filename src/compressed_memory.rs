@@ -17,8 +17,11 @@
 //! A reading is taken every few seconds, and at once while the compressor
 //! moves, never for more than a small share of the time `top` itself takes.
 //! Only what the bookkeeping needs is kept: the last reading from before a
-//! spike, the newest one, and the spike being followed. A spike is told once
-//! it has reached the compression warning rate: decompression alone is a
+//! spike, the newest one, and the spike being followed. Compression is
+//! heavy, and told, only once it has stayed at the warning rate for three
+//! seconds or the spike has compressed a gibibyte: a second of compression
+//! is a blip, drawn in the lane's own colour and told nowhere.
+//! Decompression that reaches the warning rate is told too, but it is a
 //! process reading its own memory back, not memory running short, so it is
 //! told in a neutral colour and never as tight memory.
 //!
@@ -26,7 +29,7 @@
 //! log carries them.
 use crate::config::{Config, Thresholds};
 use crate::domain::{Tone, MIB};
-use crate::formatting::{bytes, compact_label, duration_label, rate};
+use crate::formatting::{bytes, compact_label, duration_label};
 use crate::host::Host;
 use crate::logging::diagnostics_log;
 use std::collections::HashMap;
@@ -54,11 +57,20 @@ const SLOW_WAIT_MOST: Duration = Duration::from_secs(600);
 /// is told after this long at the latest.
 const ENDS_AFTER_MS: u64 = 3_000;
 const LONGEST_MS: u64 = 60_000;
+/// Compression is heavy once it has stayed at or above the warning rate
+/// this long, or the spike has compressed this much. The sampler's ticks
+/// are not exact seconds, so three samples a little short of three seconds
+/// still count.
+pub(crate) const HEAVY_AFTER_MS: u64 = 3_000;
+const HEAVY_JITTER_MS: u64 = 300;
+pub(crate) const HEAVY_BYTES: u64 = 1 << 30;
 /// A process is named for at least this much moved, and at least this
 /// share of the spike's bytes; two a side at most.
 const NAMED_LEAST: u64 = 16 * MIB;
 const NAMED_SHARE: f64 = 0.20;
 const NAMED_MOST: usize = 2;
+/// How long after a spike stops the paging panel keeps naming its processes.
+pub(crate) const RECENT_MS: u64 = 30_000;
 /// The longest a process name runs on screen.
 const NAME_WIDTH: usize = 24;
 /// How many holders the Processes view's edge can name.
@@ -184,7 +196,8 @@ pub(crate) enum Attribution {
     },
 }
 
-/// A compressor spike worth telling: one that reached the warning rate.
+/// A compressor spike worth telling: heavy compression, or decompression
+/// that reached the warning rate.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Report {
     pub(crate) kind: Kind,
@@ -227,18 +240,30 @@ impl Report {
         }
     }
 
-    /// What moved, as the paging title leads with it: `heavy compression`
-    /// or `decompression up to 64.5 MiB/s`.
-    pub(crate) fn cause(&self) -> String {
-        match self.kind {
-            Kind::Compression => "heavy compression".into(),
-            Kind::Decompression => format!("decompression up to {}", rate(self.peak)),
-        }
+    /// The processes squeezed other than the one that grew, and how much
+    /// of the grower's own memory was compressed: a runtime that grows is
+    /// often the one squeezed too, and that is one fact, not two.
+    fn squeezed(&self) -> (Vec<(String, u64)>, Option<u64>) {
+        let Attribution::Named { movers, grower } = &self.attribution else {
+            return (Vec::new(), None);
+        };
+        let grower = grower.as_ref().map(|(name, _)| name.as_str());
+        let own = movers
+            .iter()
+            .find(|(name, _)| Some(name.as_str()) == grower)
+            .map(|(_, bytes)| *bytes);
+        let others = movers
+            .iter()
+            .filter(|(name, _)| Some(name.as_str()) != grower)
+            .cloned()
+            .collect();
+        (others, own)
     }
 
-    /// Whose memory it was, in the title's words: `WindowServer read back
-    /// 140.0 MiB`, `Safari, Notes squeezed for splash`, `no single process`.
-    /// `None` where no readings could be compared.
+    /// Whose memory it was, as the paging panel's edge says it:
+    /// `WindowServer read back 140.0 MiB`, `Safari, Notes squeezed for
+    /// splash`, `splash grew 553.8 MiB, 324.0 MiB of it compressed`, `no
+    /// single process`. `None` where no readings could be compared.
     pub(crate) fn who(&self) -> Option<String> {
         match (&self.attribution, self.kind) {
             (Attribution::Unread, _) => None,
@@ -248,19 +273,16 @@ impl Report {
                 names(movers),
                 bytes(moved(movers))
             )),
-            (Attribution::Named { movers, grower }, Kind::Compression) => {
-                Some(match (movers.is_empty(), grower) {
+            (Attribution::Named { grower, .. }, Kind::Compression) => {
+                let (others, own) = self.squeezed();
+                Some(match (others.is_empty(), grower) {
                     (false, Some((grower, _))) => format!(
                         "{} squeezed for {}",
-                        names(movers),
+                        names(&others),
                         compact_label(grower, NAME_WIDTH)
                     ),
-                    (false, None) => format!("{} squeezed", names(movers)),
-                    (true, Some((grower, grew))) => format!(
-                        "{} grew {}",
-                        compact_label(grower, NAME_WIDTH),
-                        bytes(*grew)
-                    ),
+                    (false, None) => format!("{} squeezed", names(&others)),
+                    (true, Some((grower, grew))) => grew_label(grower, *grew, own),
                     (true, None) => "no single process".into(),
                 })
             }
@@ -268,8 +290,10 @@ impl Report {
     }
 
     /// The Journal's row: `decompressed 150.0 MiB in 2s · WindowServer read
-    /// back 140.0 MiB`, or `compressed 1.2 GiB in 9s · Safari, Notes
-    /// squeezed 390.0 MiB · splash grew 2.1 GiB`.
+    /// back 140.0 MiB`, `compressed 1.2 GiB in 9s · Safari, Notes squeezed
+    /// 390.0 MiB · splash grew 2.1 GiB`, or, where the process that grew is
+    /// the one squeezed, `compressed 1.6 GiB in 10s · splash grew 553.8 MiB,
+    /// 324.0 MiB of it compressed`.
     pub(crate) fn journal(&self) -> String {
         let mut row = format!(
             "{} {} in {}",
@@ -290,24 +314,31 @@ impl Report {
                     bytes(moved(movers))
                 ));
             }
-            (Attribution::Named { movers, grower }, Kind::Compression) => {
-                if !movers.is_empty() {
+            (Attribution::Named { grower, .. }, Kind::Compression) => {
+                let (others, own) = self.squeezed();
+                if !others.is_empty() {
                     row.push_str(&format!(
                         " · {} squeezed {}",
-                        names(movers),
-                        bytes(moved(movers))
+                        names(&others),
+                        bytes(moved(&others))
                     ));
                 }
                 if let Some((grower, grew)) = grower {
-                    row.push_str(&format!(
-                        " · {} grew {}",
-                        compact_label(grower, NAME_WIDTH),
-                        bytes(*grew)
-                    ));
+                    row.push_str(&format!(" · {}", grew_label(grower, *grew, own)));
                 }
             }
         }
         row
+    }
+}
+
+/// `splash grew 553.8 MiB`, with how much of its own memory was compressed
+/// where it was squeezed too: `…, 324.0 MiB of it compressed`.
+fn grew_label(grower: &str, grew: u64, own: Option<u64>) -> String {
+    let grew_by = format!("{} grew {}", compact_label(grower, NAME_WIDTH), bytes(grew));
+    match own {
+        Some(own) => format!("{grew_by}, {} of it compressed", bytes(own)),
+        None => grew_by,
     }
 }
 
@@ -385,15 +416,26 @@ struct Spike {
     decompressed: f64,
     peak_compress: u64,
     peak_decompress: u64,
+    /// How long compression has now stayed at or above the warning rate,
+    /// and whether the spike has counted as heavy compression (it stays so).
+    over_warn_ms: u64,
+    heavy: bool,
+    /// Once heavy: whether pages are still being compressed. It holds down
+    /// to the exit rate and takes the warning rate to come back, as the
+    /// state it raises does.
+    active: bool,
+    /// Samples it has run for, this one included.
+    samples: usize,
     /// The last reading taken before it began.
     before: Option<Arc<Vec<Holder>>>,
 }
 
 impl Spike {
-    /// What it comes to so far, once it has reached `warn`; compared with
+    /// What it comes to so far, once it is worth telling: compression that
+    /// became heavy, or decompression that reached `warn`. Compared with
     /// `after`, a reading taken no earlier than its last moving sample.
     fn report(&self, after: Option<&[Holder]>, warn: u64, open: bool) -> Option<Report> {
-        let kind = if self.peak_compress >= warn {
+        let kind = if self.heavy {
             Kind::Compression
         } else if self.peak_decompress >= warn {
             Kind::Decompression
@@ -431,6 +473,9 @@ pub(crate) struct View {
     /// name together, most first.
     pub(crate) largest: Arc<Vec<(String, u64)>>,
     pub(crate) spike: Option<Report>,
+    /// When the newest sample followed was taken, in milliseconds since the
+    /// Unix epoch.
+    pub(crate) at_ms: Option<u64>,
 }
 
 impl View {
@@ -442,12 +487,13 @@ impl View {
             .map(|holder| holder.compressed)
     }
 
-    /// The spike to tell beside a window that began at `since_ms`: one that
-    /// was still moving at or after that moment.
-    pub(crate) fn spike_since(&self, since_ms: u64) -> Option<&Report> {
+    /// The spike whose processes the paging panel still names: one that is
+    /// moving, or stopped within the last [`RECENT_MS`].
+    pub(crate) fn recent_spike(&self) -> Option<&Report> {
+        let now = self.at_ms?;
         self.spike
             .as_ref()
-            .filter(|spike| spike.open || spike.ended_ms >= since_ms)
+            .filter(|spike| spike.open || now.saturating_sub(spike.ended_ms) <= RECENT_MS)
     }
 }
 
@@ -497,6 +543,12 @@ pub(crate) struct Tracker {
     told: Option<Report>,
     /// A spike that ended in the sample just followed, for the Journal.
     pub(crate) ended: Option<Report>,
+    /// Whether the sample just followed is heavy compression: its spike has
+    /// counted as heavy and pages are still being compressed.
+    heavy_now: bool,
+    /// Set in the sample a spike first counts as heavy: how many samples it
+    /// has run for, so the lane can colour the ones already drawn.
+    turned_heavy: Option<usize>,
 }
 
 impl Default for Tracker {
@@ -517,6 +569,8 @@ impl Default for Tracker {
             last_ms: None,
             told: None,
             ended: None,
+            heavy_now: false,
+            turned_heavy: None,
         }
     }
 }
@@ -549,6 +603,32 @@ impl Tracker {
         self.told = None;
         self.ended = None;
         self.last_ms = None;
+        self.heavy_now = false;
+        self.turned_heavy = None;
+    }
+
+    /// Whether the sample just followed is heavy compression: at or above
+    /// the warning rate for three seconds or more, or in a spike that has
+    /// compressed a gibibyte, and still compressing.
+    pub(crate) fn heavy_now(&self) -> bool {
+        self.heavy_now
+    }
+
+    /// In the sample a spike first counts as heavy, how many samples it has
+    /// run for (this one included): those before it were drawn as a blip.
+    pub(crate) fn turned_heavy(&self) -> Option<usize> {
+        self.turned_heavy
+    }
+
+    /// The spike being followed, once it counts as heavy compression: when
+    /// it began (milliseconds since the Unix epoch) and the bytes it has
+    /// compressed so far. Heavy compression is known three seconds in, and
+    /// a story that begins with it began with the spike.
+    pub(crate) fn heavy_spike(&self) -> Option<(u64, u64)> {
+        self.spike
+            .as_ref()
+            .filter(|spike| spike.heavy)
+            .map(|spike| (spike.started_ms, spike.compressed.round() as u64))
     }
 
     /// Take a reading if one is due at `now`: every few seconds while the
@@ -632,6 +712,8 @@ impl Tracker {
     ) {
         self.followed += 1;
         self.ended = None;
+        self.heavy_now = false;
+        self.turned_heavy = None;
         let elapsed_ms = self
             .last_ms
             .and_then(|last| at_ms.checked_sub(last))
@@ -652,6 +734,10 @@ impl Tracker {
                 decompressed: 0.0,
                 peak_compress: 0,
                 peak_decompress: 0,
+                over_warn_ms: 0,
+                heavy: false,
+                active: false,
+                samples: 0,
                 before: self.calm.clone(),
             });
         }
@@ -661,12 +747,36 @@ impl Tracker {
         // Its quiet tail is part of it: the same memory, still moving.
         spike.compressed += compress as f64 * seconds;
         spike.decompressed += decompress as f64 * seconds;
+        spike.samples += 1;
         if moving {
             spike.peak_compress = spike.peak_compress.max(compress);
             spike.peak_decompress = spike.peak_decompress.max(decompress);
             spike.last_moving_ms = at_ms;
             spike.last_moving = self.followed;
         }
+        // Heavy compression: three seconds at the warning rate, or a
+        // gibibyte compressed. A second of it is a blip.
+        spike.over_warn_ms = if compress >= thresholds.compression_warn_rate {
+            spike.over_warn_ms + elapsed_ms
+        } else {
+            0
+        };
+        if !spike.heavy
+            && (spike.over_warn_ms + HEAVY_JITTER_MS >= HEAVY_AFTER_MS
+                || spike.compressed >= HEAVY_BYTES as f64)
+        {
+            spike.heavy = true;
+            spike.active = compress >= thresholds.compression_warn_exit;
+            self.turned_heavy = Some(spike.samples);
+        } else if spike.heavy {
+            spike.active = compress
+                >= if spike.active {
+                    thresholds.compression_warn_exit
+                } else {
+                    thresholds.compression_warn_rate
+                };
+        }
+        self.heavy_now = spike.heavy && spike.active;
         let over = at_ms.saturating_sub(spike.last_moving_ms) >= ENDS_AFTER_MS
             || at_ms.saturating_sub(spike.started_ms) >= LONGEST_MS;
         // A reading from before its last moving sample has not seen all of
@@ -743,6 +853,7 @@ impl Tracker {
             holders: self.latest.clone().unwrap_or_default(),
             largest: self.largest.clone(),
             spike: self.told.clone(),
+            at_ms: self.last_ms,
         }
     }
 }

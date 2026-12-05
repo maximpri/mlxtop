@@ -227,21 +227,43 @@ fn draw_bars(
     }
 }
 
-/// The paging panel's verdict: what moved, what it means or whose memory it
-/// was, its grade, and whether the second part names processes.
+/// How far back "now" reaches for the paging panel's title: what moved in
+/// the last ten seconds, so a title does not come and go with every sample.
+pub(crate) const PAGING_NOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The paging panel's verdict: what memory is doing now. The OS's pressure
+/// level where it is not normal, then what moves and how fast; nothing of
+/// either is `memory not tight`. The lanes keep what happened earlier.
 pub(crate) struct PagingVerdict {
-    pub(crate) cause: String,
-    pub(crate) meaning: Option<String>,
+    /// The OS's level, `pressure watch` or `pressure critical`.
+    pub(crate) level: Option<&'static str>,
+    /// What moves now, with its rate: `compressing 865.6 MiB/s`.
+    pub(crate) moving: Option<String>,
+    /// The worst of the two.
     pub(crate) tone: Tone,
-    pub(crate) named: bool,
+    /// The processes a compressor spike still recent moved, and the colour
+    /// that spike is told in: the panel's bottom edge.
+    pub(crate) who: Option<(String, Tone)>,
 }
 
 impl PagingVerdict {
-    /// `cause · meaning`, as the panel's title says it with room.
+    /// The title with room for all of it: `pressure watch · compressing
+    /// 865.6 MiB/s`, one of the two, or `memory not tight`.
     pub(crate) fn text(&self) -> String {
-        match &self.meaning {
-            Some(meaning) => format!("{} · {meaning}", self.cause),
-            None => self.cause.clone(),
+        match (self.level, &self.moving) {
+            (Some(level), Some(moving)) => format!("{level} · {moving}"),
+            (Some(level), None) => level.to_owned(),
+            (None, Some(moving)) => moving.clone(),
+            (None, None) => "memory not tight".into(),
+        }
+    }
+
+    /// The title short of room: the level alone, else what moves.
+    pub(crate) fn short(&self) -> String {
+        match (self.level, &self.moving) {
+            (Some(level), _) => level.to_owned(),
+            (None, Some(moving)) => moving.clone(),
+            (None, None) => "memory not tight".into(),
         }
     }
 }
@@ -990,134 +1012,121 @@ impl App {
         );
     }
 
-    /// Whether paging can slow the model, over the last `visible` samples,
-    /// worst first, in words and in its grade: the paging panel's title,
-    /// and the digest's on a terminal too small for the panel. File paging
-    /// has no lane, so its verdict carries its own reading: the most it
-    /// reached in the window while memory was tight. A compressor spike in
-    /// the window is put on the processes whose memory the readings say it
-    /// moved; pages read back alone are a process waking, not a shortage.
-    pub(crate) fn paging_verdict(&self, visible: usize) -> PagingVerdict {
-        let shown = |history: &VecDeque<ChartPoint>| {
-            history
-                .iter()
-                .rev()
-                .take(visible)
-                .filter(|point| point.value.is_some_and(|value| value > 0))
-                .map(|point| point.tone)
-                .collect::<Vec<_>>()
+    /// What memory is doing now, in words and in its grade: the paging
+    /// panel's title, and the digest's on a terminal too small for the
+    /// panel. "Now" is the last ten seconds ([`PAGING_NOW`]); what happened
+    /// before that is in the lanes, not the title. It leads with the OS's
+    /// pressure level where that is not normal, then names what moves, the
+    /// worst first, with the most it reached: swap at its warning rate,
+    /// heavy compression, file paging while memory is tight. Under pressure
+    /// lighter traffic is named too, since the pressure explains it. Pages
+    /// read back alone are a process waking, not a shortage. File paging
+    /// has no lane, so the title is where its rate is.
+    pub(crate) fn paging_verdict(&self) -> PagingVerdict {
+        // The points of the last ten seconds, by the newest one's clock.
+        fn recent(history: &VecDeque<ChartPoint>) -> impl Iterator<Item = &ChartPoint> {
+            let newest = history.back().map(|point| point.observed_at);
+            history.iter().rev().take_while(move |point| {
+                newest.is_some_and(|newest| {
+                    newest
+                        .duration_since(point.observed_at)
+                        .map_or(true, |age| age <= PAGING_NOW)
+                })
+            })
+        }
+        let thresholds = self.thresholds;
+        let sample = &self.collector.current;
+        let level = match sample.pressure.as_str() {
+            "YELLOW" => Some(("pressure watch", Tone::Yellow)),
+            "RED" => Some(("pressure critical", Tone::Red)),
+            _ => None,
         };
-        // What the window says, worst first.
-        let swapped = shown(&self.collector.swap_history);
-        let counted: Vec<Tone> = shown(&self.collector.file_history)
-            .into_iter()
-            .filter(|tone| *tone != Tone::Blue)
-            .collect();
-        let compressing: Vec<Tone> = if self.shows_compression() {
-            shown(&self.collector.compression_history)
-                .into_iter()
-                .filter(|tone| matches!(tone, Tone::Yellow | Tone::Red))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let worst = |tones: &[Tone]| {
-            if tones.contains(&Tone::Red) {
-                Tone::Red
-            } else {
-                Tone::Yellow
-            }
-        };
-        let graded = |tones: &[Tone]| tones.iter().any(|t| matches!(t, Tone::Yellow | Tone::Red));
-        let file_peak = self
-            .collector
-            .file_history
-            .iter()
-            .rev()
-            .take(visible)
+        let swap = recent(&self.collector.swap_history)
+            .filter_map(|point| point.value)
+            .max()
+            .unwrap_or(0);
+        // File paging counts only while memory is tight: blue otherwise.
+        let file = recent(&self.collector.file_history)
             .filter(|point| point.tone != Tone::Blue)
             .filter_map(|point| point.value)
             .max()
             .unwrap_or(0);
-        // The compressor spike in the window, and the processes whose memory
-        // the readings say it moved.
-        let spike = self
-            .collector
-            .compression_history
-            .iter()
-            .rev()
-            .take(visible)
-            .next_back()
-            .and_then(|oldest| crate::collector::epoch_millis(oldest.observed_at))
-            .and_then(|since| self.collector.compressed.spike_since(since))
-            .filter(|_| self.shows_compression());
-        // What moved, then what it means or whose memory it was; `named`
-        // where that second part names processes, which is worth a place
-        // of its own when the title has no room for it.
-        let (cause, meaning, tone, named): (String, Option<String>, Tone, bool) =
-            if graded(&swapped) {
-                (
-                    "swapping".into(),
-                    Some("memory is short".into()),
-                    worst(&swapped),
-                    false,
-                )
-            } else if !swapped.is_empty() && counted.is_empty() && compressing.is_empty() {
-                (
-                    "light swapping".into(),
-                    Some("memory not tight".into()),
-                    Tone::Green,
-                    false,
-                )
-            } else if !counted.is_empty() {
-                (
-                    format!("file paging up to {}", crate::formatting::rate(file_peak)),
-                    Some("memory is tight".into()),
-                    worst(&counted),
-                    false,
-                )
-            } else if !compressing.is_empty() {
-                // Pages being compressed at the warning rate: memory is
-                // tight, and where the readings name them, whose was
-                // squeezed and for what.
-                let who = spike
-                    .filter(|spike| spike.kind == crate::compressed_memory::Kind::Compression)
-                    .and_then(|spike| spike.who())
-                    .filter(|who| who != "no single process");
-                let named = who.is_some();
-                (
-                    "heavy compression".into(),
-                    Some(who.unwrap_or_else(|| "memory is tight".into())),
-                    worst(&compressing),
-                    named,
-                )
-            } else if let Some(spike) =
-                spike.filter(|spike| spike.kind == crate::compressed_memory::Kind::Decompression)
-            {
-                // Pages read back alone: a process waking, not a shortage.
-                let who = spike.who();
-                let named = who.is_some();
-                (spike.cause(), who, spike.tone(), named)
+        let compression =
+            || recent(&self.collector.compression_history).filter(|_| self.shows_compression());
+        let compressed = |point: &ChartPoint| point.split.map_or(0, |split| split.lower);
+        // Heavy compression: the samples the lane grades (a slowdown's
+        // mark, drawn over one, does not make it less so).
+        let heavy = compression()
+            .filter(|point| matches!(point.tone, Tone::Yellow | Tone::Red | Tone::Unusual))
+            .map(compressed)
+            .filter(|rate| *rate >= thresholds.compression_warn_exit)
+            .max();
+        let lighter = compression().map(compressed).max().unwrap_or(0);
+        let read_back = compression()
+            .filter(|point| point.tone == Tone::Blue)
+            .filter_map(|point| Some(point.value?.saturating_sub(compressed(point))))
+            .max();
+        let rate = crate::formatting::rate;
+        let swap_tone = ChartMetric::Swap.tone(swap, thresholds);
+        let file_tone = ChartMetric::FileIo.tone(file, thresholds);
+        let (moving, moving_tone) = if swap >= thresholds.swap_warn_rate && swap > 0 {
+            (Some(format!("swapping {}", rate(swap))), swap_tone)
+        } else if let Some(heavy) = heavy {
+            (Some(format!("compressing {}", rate(heavy))), Tone::Yellow)
+        } else if file > 0 && matches!(file_tone, Tone::Yellow | Tone::Red) {
+            (Some(format!("file paging {}", rate(file))), file_tone)
+        } else if level.is_some() {
+            // Under pressure, what moves at all: the pressure is why.
+            if lighter >= crate::compressed_memory::trigger(thresholds) {
+                (Some(format!("compressing {}", rate(lighter))), Tone::Green)
+            } else if swap > 0 {
+                (Some(format!("swapping {}", rate(swap))), Tone::Green)
+            } else if file > 0 {
+                (Some(format!("file paging {}", rate(file))), Tone::Green)
             } else {
-                ("memory not tight".into(), None, Tone::Green, false)
-            };
+                (None, Tone::Green)
+            }
+        } else if let Some(read_back) = read_back {
+            (
+                Some(format!("decompressing {}", rate(read_back))),
+                Tone::Blue,
+            )
+        } else {
+            (None, Tone::Green)
+        };
+        let worst = |a: Tone, b: Tone| match (a, b) {
+            (Tone::Red, _) | (_, Tone::Red) => Tone::Red,
+            (Tone::Yellow, _) | (_, Tone::Yellow) => Tone::Yellow,
+            (Tone::Blue, _) | (_, Tone::Blue) => Tone::Blue,
+            _ => Tone::Green,
+        };
+        // The processes a spike moved, while it is moving or just over.
+        let who = self
+            .collector
+            .compressed
+            .recent_spike()
+            .filter(|_| self.shows_compression())
+            .and_then(|spike| Some((spike.who()?, spike.tone())))
+            .filter(|(who, _)| who != "no single process");
         PagingVerdict {
-            cause,
-            meaning,
-            tone,
-            named,
+            level: level.map(|(words, _)| words),
+            moving,
+            tone: worst(level.map_or(Tone::Green, |(_, tone)| tone), moving_tone),
+            who,
         }
     }
 
     /// Swap and, on macOS, compression in one panel, a lane each on the
     /// time axis every chart shares: its name and reading on the left, its
-    /// history beside them, each sample in its grade and on a scale no lower
-    /// than its warning rate, so a trickle stays small. A lane with no
-    /// traffic in the window keeps two rows; the others share the rest. The
-    /// title says whether any of it can slow the model, file paging included:
-    /// it has no lane, since outside tight memory it is every process's
-    /// ordinary file reading, and the cache panel's `weights` row shows the
-    /// runtime's own reads from disk.
+    /// history beside them, each sample in the grade of its own rate and on
+    /// a scale no lower than its warning rate, so a trickle stays small. A
+    /// lane with no traffic in the window keeps two rows; the others share
+    /// the rest. The title says what memory is doing now (the lanes keep
+    /// what it did before), file paging included: it has no lane, since
+    /// outside tight memory it is every process's ordinary file reading, and
+    /// the cache panel's `weights` row shows the runtime's own reads from
+    /// disk. The bottom edge names the processes a compressor spike moved,
+    /// while it moves and for half a minute after.
     pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
         self.charts.register(Chart::Paging, area);
         let sample = &self.collector.current;
@@ -1143,19 +1152,12 @@ impl App {
                 .map(|point| point.tone)
                 .collect::<Vec<_>>()
         };
-        let PagingVerdict {
-            cause,
-            meaning,
-            tone,
-            named,
-        } = self.paging_verdict(visible);
-        let verdict = match &meaning {
-            Some(meaning) => format!("{cause} · {meaning}"),
-            None => cause.clone(),
-        };
-        // Short of room, the cause alone; then the processes go on the
-        // bottom edge, which nothing else of this panel uses.
-        let whole = verdict.chars().count() + 14 <= usize::from(area.width);
+        let verdict = self.paging_verdict();
+        // Short of room, the level alone, else what moves.
+        let title = Some(verdict.text())
+            .filter(|title| title.chars().count() + 14 <= usize::from(area.width))
+            .unwrap_or_else(|| verdict.short());
+        let tone = verdict.tone;
         let mut block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(DIM))
@@ -1166,18 +1168,20 @@ impl App {
             ))
             .title(
                 Line::from(Span::styled(
-                    format!(" {} ", if whole { &verdict } else { &cause }),
+                    format!(" {title} "),
                     Style::default().fg(tone.color()),
                 ))
                 .right_aligned(),
             );
-        if let Some(who) = meaning
-            .filter(|_| named && !whole)
-            .filter(|who| who.chars().count() + 4 <= usize::from(area.width))
+        // The processes a recent spike moved: the bottom edge, which nothing
+        // else of this panel uses.
+        if let Some((who, spike_tone)) = verdict
+            .who
+            .filter(|(who, _)| who.chars().count() + 4 <= usize::from(area.width))
         {
             block = block.title_bottom(Line::from(Span::styled(
                 format!(" {who} "),
-                Style::default().fg(tone.color()),
+                Style::default().fg(spike_tone.color()),
             )));
         }
         let inner = block.inner(area);

@@ -431,8 +431,14 @@ fn classification_reports_unknown_data_and_actionable_compression() {
     classify(&mut sample, None, defaults());
     assert_eq!(sample.impact, "DATA LIMITED");
 
+    // A second of compression at the warning rate is a blip; once it is
+    // heavy (three seconds at the rate, or a gibibyte in one spike, as the
+    // collector's spike tracker says) it is the state.
     sample.vm_available = true;
     sample.compress = COMPRESSION_WARN_RATE;
+    classify(&mut sample, None, defaults());
+    assert_eq!(sample.impact, "LLM READY");
+    sample.compression_heavy = true;
     classify(&mut sample, None, defaults());
     assert_eq!(sample.impact, "COMPRESSION ACTIVE");
 }

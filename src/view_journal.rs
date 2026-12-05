@@ -42,9 +42,25 @@ impl App {
             .filter(|event| event.preview)
             .collect();
         let hidden = self.collector.signals.len() - shown.len();
+        // What the full Journal has besides: finished requests that did not
+        // stand out, and the details of a story told in one row here (a
+        // memory episode's pressure and paging rows, a state that flipped
+        // and flipped back).
+        let requests = self
+            .collector
+            .signals
+            .iter()
+            .filter(|event| !event.preview && matches!(event.state.as_str(), "DONE" | "PROMPT"))
+            .count();
         if !self.collector.signals.is_empty() {
             let mut count = format!(" {} events ", shown.len());
-            let more = format!("· {hidden} requests in full journal ");
+            let more = match (requests, hidden - requests) {
+                (_, 0) => format!("· {requests} requests in full journal "),
+                (0, others) => format!("· {others} more in full journal "),
+                (requests, others) => {
+                    format!("· {requests} requests and {others} more in full journal ")
+                }
+            };
             if hidden > 0 && count.len() + more.chars().count() + 4 <= usize::from(area.width) {
                 count.push_str(&more);
             }

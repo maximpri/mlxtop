@@ -706,9 +706,12 @@ fn chart_colors_follow_load_thresholds() {
         ChartMetric::Swap.tone(16 * 1024 * 1024, defaults()),
         Tone::Red
     );
+    assert_eq!(crate::history::swap_tone(32 * MIB, defaults()), Tone::Red);
+    // A swap bar is its own rate: a trickle is green whatever state the
+    // host is in (it was red under any critical paging state).
     assert_eq!(
-        crate::history::paging_tone(32 * MIB, "SWAP THRASHING", defaults()),
-        Tone::Red
+        crate::history::swap_tone(600 * 1024, defaults()),
+        Tone::Green
     );
 }
 
@@ -1707,14 +1710,35 @@ fn configured_compression_rate_changes_the_classified_impact() {
         ..Sample::default()
     };
 
+    // Compression is heavy, and the state, once it has stayed at the
+    // warning rate for three seconds.
+    let heavy = |thresholds: Thresholds| {
+        let mut spike = crate::compressed_memory::Tracker::default();
+        for second in 0..3 {
+            spike.follow(
+                1_800_000_000_000 + second * 1_000,
+                COMPRESSION_WARN_RATE,
+                0,
+                thresholds,
+            );
+        }
+        spike.heavy_now()
+    };
     let mut sample = template.clone();
+    sample.compression_heavy = heavy(defaults());
     classify(&mut sample, None, defaults());
     assert_eq!(sample.impact, "COMPRESSION ACTIVE");
+    // A second of it is a blip, not a state.
+    let mut blip = template.clone();
+    classify(&mut blip, None, defaults());
+    assert_eq!(blip.impact, "LLM READY");
 
     let config: Config = serde_json::from_str(r#"{"compression_warn_rate":268435456}"#)
         .expect("valid json should parse");
+    let configured = Thresholds::from_config(&config);
     let mut sample = template;
-    classify(&mut sample, None, Thresholds::from_config(&config));
+    sample.compression_heavy = heavy(configured);
+    classify(&mut sample, None, configured);
     assert_eq!(sample.impact, "LLM READY");
 }
 
@@ -1939,7 +1963,7 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
 
 #[test]
 fn chart_colors_agree_with_the_assessment_at_every_threshold() {
-    use crate::history::{compression_tone, paging_tone};
+    use crate::history::{compression_tone, swap_tone};
     let t = defaults();
     let host = Sample {
         rate_ready: true,
@@ -1979,7 +2003,7 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
             None,
         );
         assert_eq!(sample.impact, impact, "{swap_in}/{swap_out}");
-        let tone = paging_tone(swap_in + swap_out, &sample.impact, t);
+        let tone = swap_tone(swap_in + swap_out, t);
         assert_eq!(tone, chart, "{swap_in}/{swap_out}");
         if impact != "IDLE" {
             assert_eq!(
@@ -1988,28 +2012,50 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
             );
         }
     }
-    // Compression: the chart keeps the finding's enter/exit hysteresis.
+    // Compression: heavy from the third second at the warning rate, and
+    // the chart keeps the finding's enter/exit hysteresis from there. A
+    // second at the rate is a blip: neither a finding nor a graded bar.
     let mut previous: Option<Sample> = None;
-    let mut previous_tone = None;
-    for (rate, active) in [
+    let mut spike = crate::compressed_memory::Tracker::default();
+    for (second, (rate, active)) in [
         (63 * MIB, false),
+        (64 * MIB, false),
+        (64 * MIB, false),
         (64 * MIB, true),
         (40 * MIB, true),
         (32 * MIB, true),
         (31 * MIB, false),
         (40 * MIB, false),
-    ] {
-        let sample = classified(&|s| s.compress = rate, previous.as_ref());
-        let tone = compression_tone(rate, previous_tone, t);
-        assert_eq!(sample.impact == "COMPRESSION ACTIVE", active, "{rate}");
+        (64 * MIB, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        spike.follow(1_800_000_000_000 + second as u64 * 1_000, rate, 0, t);
+        let heavy = spike.heavy_now();
+        let sample = classified(
+            &|s| {
+                s.compress = rate;
+                s.compression_heavy = heavy;
+            },
+            previous.as_ref(),
+        );
+        let tone = compression_tone(0, heavy, t);
+        assert_eq!(
+            sample.impact == "COMPRESSION ACTIVE",
+            active,
+            "second {second}"
+        );
         assert_eq!(
             tone == Tone::Yellow,
             active,
-            "chart follows the finding at {rate}"
+            "chart follows the finding at second {second}"
         );
         previous = Some(sample);
-        previous_tone = Some(tone);
     }
+    // Pages read back at the warning rate, none compressed: blue.
+    assert_eq!(compression_tone(64 * MIB, false, t), Tone::Blue);
+    assert_eq!(compression_tone(63 * MIB, false, t), Tone::Green);
     // GPU utilization uses its configured bands.
     for (load, tone) in [
         (74, Tone::Green),
@@ -3616,9 +3662,10 @@ fn themes_recolour_the_palette_and_dark_leaves_it_alone() {
 }
 
 #[test]
-fn paging_is_one_panel_whose_title_says_whether_it_can_slow_the_model() {
+fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
+    app.collector.current.pressure = "GREEN".into();
     let fill = |history: &mut VecDeque<ChartPoint>, value, tone| {
         history.clear();
         for _ in 0..40 {
@@ -3656,6 +3703,8 @@ fn paging_is_one_panel_whose_title_says_whether_it_can_slow_the_model() {
     // swap keeps two rows with what it holds on its baseline.
     fill(&mut app.collector.swap_history, 0, Tone::Green);
     fill(&mut app.collector.file_history, 400 * 1024, Tone::Blue);
+    // A trickle of compression: the lane is busy, nothing is heavy.
+    fill(&mut app.collector.compression_history, 4 * MIB, Tone::Green);
     let screen = render_app(&app, 180, 50);
     let paging = region(&app, Chart::Paging);
     assert!(screen.contains("memory not tight ┐"), "{screen}");
@@ -3668,31 +3717,60 @@ fn paging_is_one_panel_whose_title_says_whether_it_can_slow_the_model() {
     assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
     assert!(paging.height > 6, "{screen}");
     // File paging that counts, with no swapping: no lane, but the title
-    // still says so.
+    // still says so, with its rate.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
-    // It has no lane, so the title gives its reading.
-    assert!(
-        screen.contains("file paging up to 8.0 MiB/s · memory is tight ┐"),
-        "{screen}"
-    );
-    // Swapping too: the title names the worst in its grade, and swap's
+    assert!(screen.contains(" file paging 8.0 MiB/s ┐"), "{screen}");
+    // Swapping too: the title names the worst, with its rate, and swap's
     // lane opens.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
-    assert!(screen.contains("swapping · memory is short ┐"), "{screen}");
+    assert!(screen.contains(" swapping 2.0 MiB/s ┐"), "{screen}");
     assert!(
         lane(&screen, "compression") - lane(&screen, "swap") > 2,
         "{screen}"
     );
-    // A trickle of swap without a grade is light, not short.
-    fill(&mut app.collector.swap_history, 4096, Tone::Green);
+    // Under the OS's own warning the title leads with the level.
+    app.collector.current.pressure = "YELLOW".into();
+    let screen = render_app(&app, 180, 50);
+    assert!(
+        screen.contains(" pressure watch · swapping 2.0 MiB/s ┐"),
+        "{screen}"
+    );
+    // A trickle of swap is not memory running short: with pressure normal
+    // the title has nothing to say of it; under pressure it is named,
+    // since the pressure is why, and never as "memory is short".
+    fill(&mut app.collector.swap_history, 600 * 1024, Tone::Green);
     fill(&mut app.collector.file_history, 0, Tone::Blue);
     let screen = render_app(&app, 180, 50);
     assert!(
-        screen.contains("light swapping · memory not tight ┐"),
+        screen.contains(" pressure watch · swapping 600.0 KiB/s ┐"),
         "{screen}"
     );
+    assert!(!screen.contains("memory is short"), "{screen}");
+    app.collector.current.pressure = "RED".into();
+    let screen = render_app(&app, 180, 50);
+    assert!(
+        screen.contains(" pressure critical · swapping 600.0 KiB/s ┐"),
+        "{screen}"
+    );
+    app.collector.current.pressure = "GREEN".into();
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains(" memory not tight ┐"), "{screen}");
+    // What the lanes drew more than ten seconds ago is their history, not
+    // the title's: an old swap storm leaves `memory not tight`.
+    fill(&mut app.collector.swap_history, 20 * MIB, Tone::Red);
+    for point in app.collector.swap_history.iter_mut() {
+        point.observed_at -= Duration::from_secs(60);
+    }
+    crate::history::push_history_with_tone(
+        &mut app.collector.swap_history,
+        Some(0),
+        Tone::Green,
+        300,
+    );
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains(" memory not tight ┐"), "{screen}");
 }
 
 #[test]

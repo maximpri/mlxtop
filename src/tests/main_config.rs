@@ -331,10 +331,13 @@ fn every_threshold_field_changes_an_observable_result() {
         Probe {
             field: "compression_warn_rate",
             config: r#"{"compression_warn_rate":134217728}"#,
+            // Three seconds at the warning rate are heavy compression.
             observe: |thresholds| {
-                impact_after_classify(thresholds, None, |sample| {
-                    sample.compress = 64 * MIB;
-                })
+                let mut spike = crate::compressed_memory::Tracker::default();
+                for second in 0..3 {
+                    spike.follow(1_800_000_000_000 + second * 1_000, 64 * MIB, 0, thresholds);
+                }
+                spike.heavy_now().to_string()
             },
         },
         Probe {

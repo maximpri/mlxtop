@@ -51,10 +51,6 @@ const CHART_ROWS: u16 = 3;
 const CHARTS_ABREAST: u16 = 60;
 /// Columns a small history's name and reading take at its left.
 const CHART_GUTTER: u16 = 6;
-/// The paging verdict is over this many samples: about a minute, as the
-/// paging panel's window is at its usual width.
-const PAGING_WINDOW: usize = 60;
-
 /// One field of a digest line. Fields are joined in order; when the line
 /// is too long for the width the fields with the highest `rank` go first,
 /// whole and together (every session's speed or none), never cut mid-word.
@@ -615,7 +611,7 @@ impl App {
             ));
         }
         if sample.vm_available {
-            let paging = self.paging_verdict(PAGING_WINDOW);
+            let paging = self.paging_verdict();
             let (verdict, tone) = (paging.text(), paging.tone);
             // The cause first; what it means for memory after it.
             for (index, part) in verdict.split(" · ").enumerate() {

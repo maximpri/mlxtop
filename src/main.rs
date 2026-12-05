@@ -41,6 +41,7 @@ mod json;
 mod lane_chart;
 mod logging;
 mod memory_composition;
+mod memory_episode;
 mod memory_headroom;
 mod model_dashboard;
 mod model_facts;

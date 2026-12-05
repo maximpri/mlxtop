@@ -258,7 +258,6 @@ fn a_spike_is_told_in_the_journals_and_the_titles_words() {
         read_back.journal(),
         "decompressed 150.0 MiB in 2s · WindowServer read back 140.0 MiB"
     );
-    assert_eq!(read_back.cause(), "decompression up to 67.0 MiB/s");
     assert_eq!(
         read_back.who().as_deref(),
         Some("WindowServer read back 140.0 MiB")
@@ -281,12 +280,52 @@ fn a_spike_is_told_in_the_journals_and_the_titles_words() {
         squeezed.journal(),
         "compressed 1.2 GiB in 9s · Safari, Notes squeezed 390.0 MiB · splash grew 2.1 GiB"
     );
-    assert_eq!(squeezed.cause(), "heavy compression");
     assert_eq!(
         squeezed.who().as_deref(),
         Some("Safari, Notes squeezed for splash")
     );
     assert_eq!(squeezed.tone(), Tone::Yellow);
+
+    // The process that grew is the one squeezed (the owner's server,
+    // 2026-12-05 02:52): one fact, said once, not `splash squeezed … ·
+    // splash grew …`.
+    let own = Report {
+        bytes: GIB + 614 * MIB,
+        ended_ms: 1_010_000,
+        ..report(
+            Kind::Compression,
+            Attribution::Named {
+                movers: vec![("splash".into(), 324 * MIB)],
+                grower: Some(("splash".into(), 553 * MIB + 819 * 1024)),
+            },
+        )
+    };
+    assert_eq!(
+        own.journal(),
+        "compressed 1.6 GiB in 10s · splash grew 553.8 MiB, 324.0 MiB of it compressed"
+    );
+    assert_eq!(
+        own.who().as_deref(),
+        Some("splash grew 553.8 MiB, 324.0 MiB of it compressed")
+    );
+    // Others squeezed beside it: they are named, and the grower's own part
+    // goes with its growth.
+    let both = Report {
+        bytes: GIB + 614 * MIB,
+        ended_ms: 1_010_000,
+        ..report(
+            Kind::Compression,
+            Attribution::Named {
+                movers: vec![("Safari".into(), 400 * MIB), ("splash".into(), 324 * MIB)],
+                grower: Some(("splash".into(), 2 * GIB)),
+            },
+        )
+    };
+    assert_eq!(
+        both.journal(),
+        "compressed 1.6 GiB in 10s · Safari squeezed 400.0 MiB · splash grew 2.0 GiB, 324.0 MiB of it compressed"
+    );
+    assert_eq!(both.who().as_deref(), Some("Safari squeezed for splash"));
 
     // Readings that name no one say so; no readings say nothing of who.
     let nobody = report(Kind::Decompression, Attribution::NoSingleProcess);
@@ -430,7 +469,7 @@ fn a_decompression_spike_is_put_on_the_process_that_read_its_memory_back() {
         ended.journal(),
         "decompressed 150.0 MiB in 2s · WindowServer read back 140.0 MiB"
     );
-    assert_eq!(ended.cause(), "decompression up to 67.0 MiB/s");
+    assert_eq!(ended.peak, 67 * MIB);
     assert!(!ended.open);
     assert_eq!(tracker.view().spike, Some(ended));
     // The next sample has nothing to tell; the screen keeps the last told.
@@ -597,20 +636,85 @@ fn a_spike_that_never_rests_is_told_after_a_minute() {
 }
 
 #[test]
-fn the_view_tells_a_spike_only_beside_a_window_that_holds_it() {
+fn the_view_names_a_spike_while_it_moves_and_for_half_a_minute_after() {
     let told = report(Kind::Decompression, Attribution::Unread);
-    let view = View {
+    let at = |ms: u64| View {
         spike: Some(told.clone()),
+        at_ms: Some(told.ended_ms + ms),
         ..View::default()
     };
-    assert_eq!(view.spike_since(told.ended_ms), Some(&told));
-    assert_eq!(view.spike_since(told.ended_ms + 1), None);
-    // One still moving is in every window.
+    assert_eq!(at(0).recent_spike(), Some(&told));
+    assert_eq!(at(RECENT_MS).recent_spike(), Some(&told));
+    assert_eq!(at(RECENT_MS + 1).recent_spike(), None);
+    // One still moving is recent however long it has run.
     let open = View {
         spike: Some(Report { open: true, ..told }),
+        at_ms: Some(u64::MAX),
         ..View::default()
     };
-    assert!(open.spike_since(u64::MAX).is_some());
+    assert!(open.recent_spike().is_some());
+    // No sample followed yet: nothing to be recent against.
+    assert_eq!(View::default().recent_spike(), None);
+}
+
+#[test]
+fn a_second_of_compression_is_a_blip_and_three_are_heavy() {
+    let host = FakeHost::default();
+    // The owner's build-up, 2026-12-05 02:50–02:52: about a second at a
+    // time, up to 110 MiB/s. Never heavy, never told.
+    let mut blips = Tracker::default();
+    for (second, compress) in [0, 40, 0, 0, 110, 0, 0, 0, 91, 0, 0, 0, 87, 59, 0, 0, 0, 0]
+        .iter()
+        .enumerate()
+    {
+        follow_on(&mut blips, &host, second as u64, &[(*compress, 0)]);
+        assert!(!blips.heavy_now(), "second {second}");
+        assert_eq!(blips.turned_heavy(), None);
+        assert_eq!(blips.ended, None, "a blip writes nothing");
+    }
+    assert_eq!(blips.view().spike, None);
+
+    // Three seconds at the warning rate: heavy from the third, which says
+    // how many samples of the spike were drawn before it counted.
+    let mut sustained = Tracker::default();
+    follow(&mut sustained, &host, &[(0, 0), (70, 0), (70, 0)]);
+    assert!(!sustained.heavy_now());
+    follow_on(&mut sustained, &host, 3, &[(70, 0)]);
+    assert!(sustained.heavy_now());
+    assert_eq!(sustained.turned_heavy(), Some(3));
+    // It stays heavy while pages are still compressed above the exit rate,
+    // and is not once they are not.
+    follow_on(&mut sustained, &host, 4, &[(40, 0)]);
+    assert!(sustained.heavy_now());
+    assert_eq!(sustained.turned_heavy(), None, "said once");
+    follow_on(&mut sustained, &host, 5, &[(10, 0)]);
+    assert!(!sustained.heavy_now());
+    follow_on(&mut sustained, &host, 6, &[(0, 0), (0, 0)]);
+    assert_eq!(
+        sustained.ended.clone().map(|spike| spike.kind),
+        Some(Kind::Compression)
+    );
+
+    // A gibibyte in one spike is heavy however short: 865 MiB/s for a
+    // second is not yet, the second sample takes it past.
+    let mut burst = Tracker::default();
+    follow(&mut burst, &host, &[(0, 0), (865, 0)]);
+    assert!(!burst.heavy_now());
+    follow_on(&mut burst, &host, 2, &[(400, 0)]);
+    assert!(burst.heavy_now());
+    assert_eq!(burst.turned_heavy(), Some(2));
+
+    // Sampler ticks a little short of a second still add up to three.
+    let mut jitter = Tracker::default();
+    for (index, ms) in [0u64, 900, 1_800, 2_700].iter().enumerate() {
+        jitter.follow(
+            1_800_000_000_000 + ms,
+            if index == 0 { 0 } else { 70 * MIB },
+            0,
+            thresholds(),
+        );
+    }
+    assert!(jitter.heavy_now());
 }
 
 #[test]
@@ -772,12 +876,48 @@ fn a_compression_spike_is_one_row_when_it_ends_not_a_state_row_at_each_edge() {
         "{:?}",
         rows(&collector)
     );
-    // Pages compressed at the warning rate are still graded in the lane,
-    // and were the state while they lasted.
-    assert!(collector
+    // Three seconds at the warning rate are heavy compression: graded in
+    // the lane, the two samples drawn before it counted included, and the
+    // state while they lasted.
+    let tones: Vec<Tone> = collector
         .compression_history
         .iter()
-        .any(|point| point.tone == Tone::Yellow));
+        .map(|point| point.tone)
+        .collect();
+    assert_eq!(
+        tones,
+        [
+            Tone::Green,
+            Tone::Yellow,
+            Tone::Yellow,
+            Tone::Yellow,
+            Tone::Green,
+            Tone::Green,
+            Tone::Green,
+            Tone::Green
+        ]
+    );
+    // Heavy compression is a memory episode: its own row tells it in the
+    // preview, and the spike's row is kept for the full Journal.
+    let memory: Vec<&crate::domain::SignalEvent> = collector
+        .signals
+        .iter()
+        .filter(|event| event.state == "MEMORY")
+        .collect();
+    assert_eq!(memory.len(), 1, "{:?}", rows(&collector));
+    assert!(
+        memory[0]
+            .summary
+            .starts_with("heavy compression 100.0 MiB/s"),
+        "{}",
+        memory[0].summary
+    );
+    assert!(memory[0].preview);
+    assert!(collector
+        .signals
+        .iter()
+        .filter(|event| event.state == "COMPRESSION")
+        .all(|event| !event.preview));
     assert_eq!(
         collector
             .signals
@@ -853,10 +993,14 @@ fn overview(app: &crate::app::App, width: u16) -> (Vec<String>, ratatui::buffer:
     (rows, buffer)
 }
 
-/// An Overview whose paging panel has nothing but this compressor lane.
-fn app_with_lane(lane: &[(u64, Tone)]) -> crate::app::App {
+/// An Overview whose paging panel has nothing but this compressor lane:
+/// each point is all traffic, how much of it was compression, its colour
+/// and how many seconds ago it was sampled.
+fn app_with_lane(lane: &[(u64, u64, Tone, u64)]) -> crate::app::App {
     let mut app = crate::tests::test_app(0);
     crate::tests::populate_dashboard_fixture(&mut app);
+    app.collector.current.pressure = "GREEN".into();
+    let now = std::time::SystemTime::now();
     let quiet = |history: &mut std::collections::VecDeque<crate::domain::ChartPoint>, tone| {
         history.clear();
         for _ in 0..lane.len() {
@@ -866,14 +1010,25 @@ fn app_with_lane(lane: &[(u64, Tone)]) -> crate::app::App {
     quiet(&mut app.collector.swap_history, Tone::Green);
     quiet(&mut app.collector.file_history, Tone::Blue);
     app.collector.compression_history.clear();
-    for (value, tone) in lane {
-        crate::history::push_history_with_tone(
+    for (value, compress, tone, ago) in lane {
+        crate::history::push_split_history(
             &mut app.collector.compression_history,
             Some(*value),
             *tone,
+            crate::domain::Split {
+                lower: *compress,
+                lower_tone: *tone,
+                upper_tone: *tone,
+            },
             300,
         );
+        app.collector
+            .compression_history
+            .back_mut()
+            .unwrap()
+            .observed_at = now - Duration::from_secs(*ago);
     }
+    app.collector.compressed.at_ms = crate::collector::epoch_millis(now);
     app
 }
 
@@ -886,12 +1041,27 @@ fn told_now(kind: Kind, attribution: Attribution) -> Report {
     }
 }
 
+/// The colour of the first cell of `words` on the screen.
+fn colour_of(
+    rows: &[String],
+    buffer: &ratatui::buffer::Buffer,
+    words: &str,
+) -> ratatui::style::Color {
+    let (y, row) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row.contains(words))
+        .unwrap_or_else(|| panic!("{words}\n{}", rows.join("\n")));
+    let x = row[..row.find(words).unwrap()].chars().count();
+    buffer[(x as u16, y as u16)].fg
+}
+
 #[test]
-fn the_paging_title_names_who_read_memory_back_and_never_calls_that_tight() {
+fn the_paging_title_says_memory_is_read_back_now_and_the_edge_names_who() {
     let mut app = app_with_lane(&[
-        (0, Tone::Green),
-        (67 * MIB, Tone::Blue),
-        (9 * MIB, Tone::Green),
+        (0, 0, Tone::Green, 2),
+        (67 * MIB, 0, Tone::Blue, 1),
+        (9 * MIB, 0, Tone::Green, 0),
     ]);
     app.collector.compressed.spike = Some(told_now(
         Kind::Decompression,
@@ -900,76 +1070,80 @@ fn the_paging_title_names_who_read_memory_back_and_never_calls_that_tight() {
             grower: None,
         },
     ));
-    // The usual width: the title has room for the cause, so the process
-    // goes on the panel's bottom edge.
+    // The title is what moves now; the process is on the bottom edge.
     let (rows, buffer) = overview(&app, 180);
     let screen = rows.join("\n");
-    assert!(
-        screen.contains(" decompression up to 67.0 MiB/s ┐"),
-        "{screen}"
-    );
+    assert!(screen.contains(" decompressing 67.0 MiB/s ┐"), "{screen}");
     assert!(
         screen.contains("└ WindowServer read back 140.0 MiB ─"),
         "{screen}"
     );
     assert!(!screen.contains("memory is tight"), "{screen}");
     assert!(!screen.contains("heavy compression"), "{screen}");
-    // Neutral: the blue of a reading, not a warning colour.
-    let (y, row) = rows
-        .iter()
-        .enumerate()
-        .find(|(_, row)| row.contains("decompression up to"))
-        .unwrap();
-    let x = row[..row.find("decompression up to").unwrap()]
-        .chars()
-        .count();
-    assert_eq!(buffer[(x as u16, y as u16)].fg, Tone::Blue.color());
-    // With room, cause and process share the title and nothing repeats.
-    let wide = overview(&app, 260).0.join("\n");
-    assert!(
-        wide.contains(" decompression up to 67.0 MiB/s · WindowServer read back 140.0 MiB ┐"),
-        "{wide}"
+    // Neutral: the blue of a reading, not a warning colour, title and edge.
+    assert_eq!(
+        colour_of(&rows, &buffer, "decompressing"),
+        Tone::Blue.color()
     );
+    assert_eq!(
+        colour_of(&rows, &buffer, "WindowServer read back"),
+        Tone::Blue.color()
+    );
+    // With more room the process still has the edge, once.
+    let wide = overview(&app, 260).0.join("\n");
+    assert!(wide.contains(" decompressing 67.0 MiB/s ┐"), "{wide}");
     assert_eq!(wide.matches("WindowServer read back").count(), 1, "{wide}");
     // For a look at it: MLXTOP_SPIKE_RENDER_OUT=FILE writes this screen.
     if let Some(path) = std::env::var_os("MLXTOP_SPIKE_RENDER_OUT") {
         std::fs::write(path, crate::tests::render_app(&app, 180, 43)).unwrap();
     }
 
-    // Readings that name no one, and no readings at all.
+    // Readings that name no one, and no readings at all: nothing on the edge.
     app.collector.compressed.spike =
         Some(told_now(Kind::Decompression, Attribution::NoSingleProcess));
     let screen = overview(&app, 180).0.join("\n");
-    assert!(screen.contains("└ no single process ─"), "{screen}");
+    assert!(!screen.contains("no single process"), "{screen}");
     app.collector.compressed.spike = Some(told_now(Kind::Decompression, Attribution::Unread));
     let screen = overview(&app, 180).0.join("\n");
-    assert!(
-        screen.contains(" decompression up to 67.0 MiB/s ┐"),
-        "{screen}"
-    );
-    assert!(!screen.contains("no single process"), "{screen}");
+    assert!(screen.contains(" decompressing 67.0 MiB/s ┐"), "{screen}");
 
-    // A spike that ended before the window began is not this window's.
-    let mut old = told_now(Kind::Decompression, Attribution::Unread);
-    old.ended_ms -= 3_600_000;
-    old.started_ms -= 3_600_000;
+    // More than half a minute after a spike its processes leave the edge;
+    // and what the lane drew more than ten seconds ago is not "now".
+    let mut app = app_with_lane(&[
+        (0, 0, Tone::Green, 60),
+        (67 * MIB, 0, Tone::Blue, 45),
+        (9 * MIB, 0, Tone::Green, 0),
+    ]);
+    let mut old = told_now(
+        Kind::Decompression,
+        Attribution::Named {
+            movers: vec![("WindowServer".into(), 140 * MIB)],
+            grower: None,
+        },
+    );
+    old.ended_ms -= 45_000;
+    old.started_ms -= 45_000;
     app.collector.compressed.spike = Some(old);
     let screen = overview(&app, 180).0.join("\n");
     assert!(screen.contains(" memory not tight ┐"), "{screen}");
+    assert!(!screen.contains("WindowServer read back"), "{screen}");
 }
 
 #[test]
-fn the_paging_title_names_who_was_squeezed_for_what_under_heavy_compression() {
+fn the_paging_title_says_what_is_compressed_now_and_the_edge_names_who() {
     let mut app = app_with_lane(&[
-        (0, Tone::Green),
-        (200 * MIB, Tone::Yellow),
-        (200 * MIB, Tone::Yellow),
+        (0, 0, Tone::Green, 2),
+        (200 * MIB, 200 * MIB, Tone::Yellow, 1),
+        (210 * MIB, 200 * MIB, Tone::Yellow, 0),
     ]);
-    // No readings: memory is tight, as before.
-    let screen = overview(&app, 180).0.join("\n");
-    assert!(
-        screen.contains(" heavy compression · memory is tight ┐"),
-        "{screen}"
+    // No readings: the rate alone.
+    let (rows, buffer) = overview(&app, 180);
+    let screen = rows.join("\n");
+    assert!(screen.contains(" compressing 200.0 MiB/s ┐"), "{screen}");
+    // Graded, as the lane is.
+    assert_eq!(
+        colour_of(&rows, &buffer, "compressing 200.0"),
+        Tone::Yellow.color()
     );
     app.collector.compressed.spike = Some(told_now(
         Kind::Compression,
@@ -980,34 +1154,34 @@ fn the_paging_title_names_who_was_squeezed_for_what_under_heavy_compression() {
     ));
     let (rows, buffer) = overview(&app, 180);
     let screen = rows.join("\n");
-    assert!(screen.contains(" heavy compression ┐"), "{screen}");
+    assert!(screen.contains(" compressing 200.0 MiB/s ┐"), "{screen}");
     assert!(
         screen.contains("└ Safari, Notes squeezed for splash ─"),
         "{screen}"
     );
-    // Graded, as the lane is.
-    let (y, row) = rows
-        .iter()
-        .enumerate()
-        .find(|(_, row)| row.contains("heavy compression"))
-        .unwrap();
-    let x = row[..row.find("heavy compression").unwrap()]
-        .chars()
-        .count();
-    assert_eq!(buffer[(x as u16, y as u16)].fg, Tone::Yellow.color());
-    let wide = overview(&app, 260).0.join("\n");
-    assert!(
-        wide.contains(" heavy compression · Safari, Notes squeezed for splash ┐"),
-        "{wide}"
+    assert_eq!(
+        colour_of(&rows, &buffer, "Safari, Notes squeezed"),
+        Tone::Yellow.color()
     );
-    // Readings that name no one leave the old words.
-    app.collector.compressed.spike =
-        Some(told_now(Kind::Compression, Attribution::NoSingleProcess));
+    // Under the OS's own warning the title leads with it.
+    app.collector.current.pressure = "YELLOW".into();
     let screen = overview(&app, 180).0.join("\n");
     assert!(
-        screen.contains(" heavy compression · memory is tight ┐"),
+        screen.contains(" pressure watch · compressing 200.0 MiB/s ┐"),
         "{screen}"
     );
+    app.collector.current.pressure = "GREEN".into();
+
+    // A second of compression (the lane's own green) is a blip: the title
+    // has nothing to say of it.
+    let app = app_with_lane(&[
+        (0, 0, Tone::Green, 2),
+        (105 * MIB, 105 * MIB, Tone::Green, 1),
+        (0, 0, Tone::Green, 0),
+    ]);
+    let screen = overview(&app, 180).0.join("\n");
+    assert!(screen.contains(" memory not tight ┐"), "{screen}");
+    assert!(!screen.contains("compressing"), "{screen}");
 }
 
 #[test]
@@ -1054,6 +1228,7 @@ fn processes_shows_who_holds_compressed_memory_and_sorts_by_it() {
         largest: Arc::new(largest(&holders)),
         holders: Arc::new(holders),
         spike: None,
+        at_ms: None,
     };
     let screen = crate::tests::render_app(&app, 130, 30);
     assert!(screen.contains("COMPRESSED"), "{screen}");

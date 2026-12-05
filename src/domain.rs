@@ -56,7 +56,7 @@ impl EventKind {
                 Self::Llm
             }
             "QUEUE" | "FIRST TOKEN" => Self::Queue,
-            "PRESSURE" | "MEMORY BOTTLENECK" | "MEMORY STRESS" => Self::Pressure,
+            "PRESSURE" | "MEMORY" | "MEMORY BOTTLENECK" | "MEMORY STRESS" => Self::Pressure,
             "PAGING" | "SWAP THRASHING" | "HEAVY PAGING" | "PAGE-IN RECOVERY" | "PAGING ACTIVE"
             | "WATCH PAGING" | "COMPRESSION" => Self::Paging,
             "GPU" | "GPU BUSY" | "CPU OFFLOAD" | "VRAM FULL" | "GPU THROTTLED" => Self::Gpu,
@@ -802,6 +802,12 @@ pub(crate) struct Sample {
     pub(crate) swap_growth: i64,
     pub(crate) compress: u64,
     pub(crate) decompress: u64,
+    /// Compression in this sample counts as heavy: it has stayed at or
+    /// above the warning rate for three seconds or more, or its spike has
+    /// compressed a gibibyte, and pages are still being compressed. A
+    /// second of compression is a blip and is not heavy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) compression_heavy: bool,
     pub(crate) reactivated: u64,
     pub(crate) vm_available: bool,
     pub(crate) gpu_util: Option<u8>,
@@ -1103,6 +1109,7 @@ impl Default for Sample {
             swap_growth: 0,
             compress: 0,
             decompress: 0,
+            compression_heavy: false,
             reactivated: 0,
             vm_available: false,
             gpu_util: None,
