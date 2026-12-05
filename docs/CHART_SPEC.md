@@ -15,11 +15,19 @@ tall card.
 | Row | Space allocation |
 | --- | --- |
 | Context | Three-row runtime card, a two-row borderless assessment (one line, plus one for an action or missing reading), then the compact NVIDIA table when present |
-| Grid | Three equal columns shared by every row, so panel edges align |
+| Grid | Three equal columns shared by every row, so panel edges align (or the dragged shares, each at least twenty columns) |
 | Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each on macOS (memory spans two columns on Linux and Windows); about 30% of the chart height, six to sixteen rows, plus the rows prompt load does not need until the first request; process footprint stays in Processes and the static report |
 | Requests | Prompt load spans two columns; Cache above Queue in the third; about 28% of the chart height, nine to sixteen rows (seven compact); until the first request the row scales with the terminal, five to twelve rows (six compact), when prompt load is one line |
 | Throughput | Generation, prefill and GPU one column each, the GPU power chart under the GPU load while there is a power reading and four rows for each; every row the others leave (at least four), sized as if requests had arrived so their arrival never moves it |
 | Recent events | About 18% of the chart height, four to fourteen rows including borders; omitted on compact terminals |
+
+A user arrangement overrides these shares: rows, grid columns and the two
+stacked splits dragged by their borders (or nudged with Ctrl/Alt+arrows) are
+kept in `config.json`'s `layout` as shares, applied at every size with each
+part at its minimum (rows 6/5/4/3, columns 20, stacked charts 4 each);
+compact terminals (under 30 Overview rows) keep their own rows. On compact
+terminals the host row takes about two fifths and throughput the rest,
+sized as if requests had arrived.
 
 Keep a stable layout across workload changes. At 170×42 with requests, the
 host row uses eleven rows, requests ten, throughput ten and Journal six; before

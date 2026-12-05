@@ -1055,7 +1055,7 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
 fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
     let mut app = test_app(0);
     for (width, height, rates_rows, request_rows) in [
-        (80, 24, 4, 6),
+        (80, 24, 5, 6),
         (100, 40, 10, 7),
         (170, 42, 10, 7),
         (180, 50, 12, 9),

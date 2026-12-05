@@ -72,7 +72,11 @@ impl App {
                 ("Space", if self.paused { "resume" } else { "pause" }),
             ]
         } else {
+            let on_border =
+                !self.charts.hover.get().splits().is_empty() || self.charts.drag.borrow().is_some();
             match self.tab {
+                // Over a border, what it does there.
+                0 if on_border => vec![("drag", "to resize · double-click resets")],
                 0 => vec![
                     (
                         "Enter",
@@ -213,6 +217,9 @@ impl App {
                 Line::from("+ / - / wheel   zoom (time series linked); 0 reset"),
                 Line::from("Enter / Esc     enlarge / restore chart"),
                 Line::from("Mouse click     select chart; double / right-click enlarge"),
+                Line::from("Drag a border   resize panels; double-click it resets"),
+                Line::from("Ctrl/Alt-arrows widen, narrow, heighten, shorten the chart"),
+                Line::from("L               reset the panels' arrangement"),
                 Line::from("Shift-↑↓        newer / older prompt"),
                 Line::from("Home / End      newest / oldest prompt"),
                 Line::from("PgUp / PgDn     move by ten requests"),

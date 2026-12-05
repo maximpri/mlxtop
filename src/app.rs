@@ -250,7 +250,13 @@ impl App {
             key_prompted: false,
             compact: Default::default(),
             request_scroll: 0,
-            charts: chart_navigation::Navigation::default(),
+            charts: {
+                let charts = chart_navigation::Navigation::default();
+                charts
+                    .pointer_shapes
+                    .set(config.pointer_shapes.unwrap_or(true));
+                charts
+            },
             gpu_selected: 0,
             help: false,
             summary_open: false,
@@ -637,6 +643,17 @@ impl App {
                         self.request_scroll.saturating_add(1).min(last)
                     };
                 }
+                direction @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right)
+                    if !self.charts.expanded
+                        && key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.nudge_focused(direction);
+                }
+                KeyCode::Char('L') => {
+                    self.set_arrangement(Default::default());
+                }
                 direction @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
                     if self.charts.expanded {
                         self.charts
@@ -711,6 +728,9 @@ impl App {
 
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) {
         if self.diagnostics_open {
+            self.charts
+                .hover
+                .set(crate::overview_layout::Target::Elsewhere);
             let key = match mouse.kind {
                 MouseEventKind::ScrollUp => Some(KeyCode::Up),
                 MouseEventKind::ScrollDown => Some(KeyCode::Down),
@@ -724,7 +744,33 @@ impl App {
         // The charts under an overlay are not what the pointer is on.
         if self.help || self.summary_open || self.quit_prompt || self.reset_prompt || self.tab != 0
         {
+            self.charts
+                .hover
+                .set(crate::overview_layout::Target::Elsewhere);
             return;
+        }
+        // What the pointer is over: its shape, and the border highlighted.
+        self.charts
+            .hover
+            .set(self.target_at(mouse.column, mouse.row));
+        // Borders between panels: a press arms a drag, moving resizes,
+        // release saves; a double click on a border resets it.
+        match mouse.kind {
+            MouseEventKind::Moved => return,
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.drag_border(mouse.column, mouse.row);
+                return;
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.end_drag();
+                return;
+            }
+            MouseEventKind::Down(MouseButton::Left)
+                if self.press_border(mouse.column, mouse.row) =>
+            {
+                return;
+            }
+            _ => {}
         }
         let Some(chart) = self.charts.at(mouse.column, mouse.row) else {
             return;
@@ -756,6 +802,197 @@ impl App {
         }
     }
 
+    /// A press on a movable border (or a corner, where a row border meets a
+    /// column border) arms a drag and selects the chart under it, as any
+    /// click does; a second press there within the double-click time resets
+    /// it instead of enlarging the chart. Returns whether the press was on
+    /// a border.
+    fn press_border(&mut self, x: u16, y: u16) -> bool {
+        use crate::overview_layout::Drag;
+        if self.charts.expanded {
+            return false;
+        }
+        let geometry = self.charts.geometry.get();
+        let Some(target) = geometry.grab_at(x, y) else {
+            return false;
+        };
+        let now = Instant::now();
+        let double = self.charts.border_click.get().is_some_and(|(at, clicked)| {
+            clicked == target && now.saturating_duration_since(at) <= DOUBLE_CLICK
+        });
+        if double {
+            self.charts.border_click.set(None);
+            self.charts.drag.replace(None);
+            let arranged = target
+                .splits()
+                .into_iter()
+                .fold(self.charts.arrangement.get(), |arranged, split| {
+                    arranged.reset(split)
+                });
+            self.set_arrangement(arranged);
+            self.last_click = None;
+            return true;
+        }
+        self.charts.border_click.set(Some((now, target)));
+        self.charts
+            .drag
+            .replace(Drag::start(&geometry, target, x, y));
+        if let Some(chart) = self.charts.at(x, y) {
+            self.charts.focused = chart;
+        }
+        self.last_click = None;
+        true
+    }
+
+    /// The dragged border follows the pointer, each panel kept at its
+    /// minimum; measured from the press, so the panels never drift.
+    fn drag_border(&mut self, x: u16, y: u16) {
+        let arranged = {
+            let mut drag = self.charts.drag.borrow_mut();
+            let Some(drag) = drag.as_mut() else {
+                return;
+            };
+            let (arranged, away) = drag.apply(self.charts.arrangement.get(), x, y);
+            if !away && !drag.moved {
+                return;
+            }
+            drag.moved = true;
+            arranged
+        };
+        self.charts.arrangement.set(arranged);
+    }
+
+    /// Releasing a moved border saves the arrangement.
+    fn end_drag(&mut self) {
+        if let Some(drag) = self.charts.drag.take() {
+            if drag.moved {
+                // A press that dragged is not half of a double click.
+                self.charts.border_click.set(None);
+                self.save_layout();
+            }
+        }
+    }
+
+    /// What the pointer at (`x`, `y`) is over: a border or corner to drag,
+    /// a chart to click, or nothing, on the Overview without an overlay.
+    pub(crate) fn target_at(&self, x: u16, y: u16) -> crate::overview_layout::Target {
+        use crate::overview_layout::Target;
+        if self.tab != 0 || self.overlay_open() {
+            return Target::Elsewhere;
+        }
+        if !self.charts.expanded {
+            if let Some(target) = self.charts.geometry.get().grab_at(x, y) {
+                return target;
+            }
+        }
+        if self.charts.at(x, y).is_some() {
+            Target::Chart
+        } else {
+            Target::Elsewhere
+        }
+    }
+
+    /// Whether something covers the Overview's charts.
+    fn overlay_open(&self) -> bool {
+        self.help
+            || self.summary_open
+            || self.quit_prompt
+            || self.reset_prompt
+            || self.diagnostics_open
+    }
+
+    /// The OSC 22 request that sets the mouse pointer's shape for what it
+    /// is over (a drag keeps its resize shape), when that differs from the
+    /// last one asked; `None` when nothing changes. With `pointer_shapes`
+    /// off, at most one request back to the default.
+    pub(crate) fn pointer_update(&self) -> Option<String> {
+        use crate::overview_layout::Target;
+        let wanted = if !self.charts.pointer_shapes.get() {
+            "default"
+        } else if let Some(drag) = self.charts.drag.borrow().as_ref() {
+            match drag.splits().as_slice() {
+                [row, column] => Target::Corner(*row, *column).shape(),
+                [split] => Target::Border(*split).shape(),
+                _ => "default",
+            }
+        } else if self.tab != 0 || self.overlay_open() {
+            "default"
+        } else {
+            self.charts.hover.get().shape()
+        };
+        self.pointer_to(wanted)
+    }
+
+    /// The request that puts the pointer back to the terminal's own, if it
+    /// was changed: on leaving.
+    pub(crate) fn pointer_reset(&self) -> Option<String> {
+        self.pointer_to("default")
+    }
+
+    fn pointer_to(&self, shape: &'static str) -> Option<String> {
+        (self.charts.pointer_shown.get() != shape).then(|| {
+            self.charts.pointer_shown.set(shape);
+            crate::overview_layout::pointer_shape_request(shape)
+        })
+    }
+
+    /// Ctrl/Alt with an arrow: the selected chart grows (→ wider, ↓ taller)
+    /// or shrinks (← narrower, ↑ shorter) by one cell, its neighbour giving
+    /// or taking it.
+    pub(crate) fn nudge_focused(&mut self, direction: KeyCode) {
+        let Some(region) = self
+            .charts
+            .regions
+            .borrow()
+            .iter()
+            .find(|(chart, _)| *chart == self.charts.focused)
+            .map(|(_, area)| *area)
+        else {
+            return;
+        };
+        let horizontal = matches!(direction, KeyCode::Left | KeyCode::Right);
+        let grow = matches!(direction, KeyCode::Right | KeyCode::Down);
+        let geometry = self.charts.geometry.get();
+        let Some((split, delta)) = geometry.nudge(region, horizontal, grow) else {
+            return;
+        };
+        let Some(sizes) = geometry.sizes(split) else {
+            return;
+        };
+        let arranged = self.charts.arrangement.get().moved(split, &sizes, delta);
+        self.set_arrangement(arranged);
+    }
+
+    /// Use `arranged` from the next frame on, and save it.
+    pub(crate) fn set_arrangement(&mut self, arranged: crate::overview_layout::Arrangement) {
+        if arranged != self.charts.arrangement.get() {
+            self.charts.arrangement.set(arranged);
+            self.save_layout();
+        }
+    }
+
+    /// The arrangement the config file keeps (`layout`), read at start.
+    pub(crate) fn load_layout(&mut self) {
+        self.settings.reload();
+        let arranged =
+            crate::overview_layout::Arrangement::from_value(self.settings.doc.get("layout"));
+        self.charts.arrangement.set(arranged);
+    }
+
+    /// Write the arrangement to the config file, as Settings writes it: the
+    /// file is re-read first, so nothing else in it is lost. With nothing
+    /// arranged, the key is removed (and no file is created for it).
+    pub(crate) fn save_layout(&mut self) {
+        self.settings.reload();
+        let value = self.charts.arrangement.get().to_value();
+        if value.is_none() && !self.settings.doc.contains_key("layout") {
+            return;
+        }
+        if let Err(message) = self.settings.store_key("layout", value) {
+            diagnostics_log("WARN", "layout_not_saved", log_field(&message));
+        }
+    }
+
     pub(crate) fn handle_global_key(&mut self, key: KeyEvent) {
         let previous_tab = self.tab;
         self.handle_global_action(key);
@@ -777,6 +1014,10 @@ impl App {
             "history" => self
                 .sampler
                 .send(SamplerCommand::SetHistory(config_history(config).0)),
+            "pointer_shapes" => self
+                .charts
+                .pointer_shapes
+                .set(config.pointer_shapes.unwrap_or(true)),
             "alarms" => {
                 self.alarms = config.alarms.unwrap_or(true);
                 if !self.alarms {

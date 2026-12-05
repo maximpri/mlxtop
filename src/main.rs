@@ -44,6 +44,7 @@ mod model_facts;
 mod omlx;
 mod operator_charts;
 mod operator_history;
+mod overview_layout;
 mod parsing;
 mod platform;
 mod process_memory;

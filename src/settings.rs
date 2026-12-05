@@ -118,6 +118,13 @@ pub(crate) const FIELDS: &[Field] = &[
         },
     },
     Field {
+        key: "pointer_shapes",
+        section: "General",
+        label: "Pointer shapes",
+        help: "Over the Overview, ask the terminal to show a resize pointer on a border you can drag and a hand on a chart you can click (OSC 22: terminals that implement it, such as kitty, Ghostty and foot, change the pointer; others ignore the request). Turn off if your terminal prints stray characters. Hovered borders are highlighted either way.",
+        kind: Kind::Toggle { default: true },
+    },
+    Field {
         key: "api_key",
         section: "Inference engine",
         label: "API key",
@@ -493,13 +500,19 @@ impl Settings {
     /// Set `field` to `value`, or remove it with `None`, and save the file.
     /// Returns the config the file now holds.
     pub(crate) fn store(&mut self, field: &Field, value: Option<Value>) -> Result<Config, String> {
+        self.store_key(field.key, value)
+    }
+
+    /// `store` for a key no setting edits, such as the Overview's `layout`;
+    /// `object.key` sets a key inside an object.
+    pub(crate) fn store_key(&mut self, key: &str, value: Option<Value>) -> Result<Config, String> {
         if let Some(reason) = &self.broken {
             return Err(format!(
                 "{reason}. Fix it by hand; Settings won't overwrite it"
             ));
         }
         let mut doc = self.doc.clone();
-        match field.key.split_once('.') {
+        match key.split_once('.') {
             Some((object, key)) => {
                 let mut inner = match doc.remove(object) {
                     Some(Value::Object(inner)) => inner,
@@ -515,8 +528,8 @@ impl Settings {
             }
             None => {
                 match value {
-                    Some(value) => doc.insert(field.key.into(), value),
-                    None => doc.remove(field.key),
+                    Some(value) => doc.insert(key.into(), value),
+                    None => doc.remove(key),
                 };
             }
         }

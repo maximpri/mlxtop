@@ -519,6 +519,8 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
     let mut app = App::new(interval, history, config);
+    // The panels as the user last arranged them.
+    app.load_layout();
     // A terminal that goes away without SIGHUP (no controlling terminal)
     // leaves crossterm's reader spinning; end the session instead.
     let mut events = |timeout: Duration| {
@@ -528,6 +530,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         next_terminal_event(timeout)
     };
     let result = run_app(&mut terminal, &mut app, &mut events);
+    // The terminal's own pointer back before leaving.
+    if let Some(request) = app.pointer_reset() {
+        let _ = terminal.backend_mut().write_all(request.as_bytes());
+    }
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),

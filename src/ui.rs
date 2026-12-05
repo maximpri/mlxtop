@@ -40,11 +40,6 @@ const HOST_MAX_HEIGHT: u16 = 16;
 /// The runtime strip: one row, no box.
 const OVERVIEW_INFO_HEIGHT: u16 = 1;
 
-/// The shared Overview column grid: three equal columns.
-fn overview_grid(area: Rect) -> [Rect; 3] {
-    Layout::horizontal([Constraint::Ratio(1, 3); 3]).areas(area)
-}
-
 /// The last `visible` samples of a per-sample history spread over `width`
 /// plot columns, right-aligned, as every Overview chart's window is.
 fn window_columns<T: Copy>(
@@ -168,6 +163,7 @@ impl App {
     fn draw_frame(&self, frame: &mut Frame) {
         let area = frame.area();
         self.charts.regions.borrow_mut().clear();
+        self.charts.geometry.set(Default::default());
         self.charts.overview_samples.set(None);
         self.compact.set(area.width < 72 || area.height < 24);
         if self.compact.get() {
@@ -228,9 +224,12 @@ impl App {
             if self.charts.expanded {
                 frame.render_widget(Clear, outer[1]);
                 self.charts.overview_samples.set(None);
+                // An enlarged chart has no borders to drag.
+                self.charts.geometry.set(Default::default());
                 self.draw_selected_chart(frame, outer[1]);
             }
             self.charts.decorate(frame);
+            self.highlight_dragged_border(frame);
         }
         if self.alert.is_some() {
             if self.alert_uses_assessment_strip() {
@@ -672,7 +671,7 @@ impl App {
         // cache and a runtime disk chart of five rows each at 42 rows),
         // prompt bars and a few Journal events, now only changes and the
         // requests that stand out. Throughput takes every remaining row.
-        let journal_height = if compact {
+        let mut journal_height = if compact {
             0
         } else {
             (available * 18 / 100).clamp(4, JOURNAL_MAX_HEIGHT)
@@ -680,7 +679,7 @@ impl App {
         // With no requests yet, prompt load is one line: the row hugs what
         // compression and queue need but still scales with the terminal, like the
         // Journal, instead of pinning six rows on every screen size.
-        let request_height = match (compact, devices) {
+        let mut request_height = match (compact, devices) {
             (true, _) if self.collector.request_history.len() == 0 => 6,
             (true, true) => 6,
             (true, false) => 7,
@@ -691,7 +690,16 @@ impl App {
         // moves only the prompt row's lower edge and the host row's; until
         // then the host row keeps the rows prompt load does not need.
         let mut rates_height = if compact {
-            RATES_COMPACT_HEIGHT
+            // Short terminals: the host row keeps about two fifths and
+            // throughput the rest, rather than the host row taking every
+            // spare row while the speeds keep two.
+            // Sized as if requests had arrived, as on taller terminals, so
+            // the first request moves only the host row's lower edge.
+            let live_request = if devices { 6 } else { 7 };
+            let host = (available * 40 / 100).clamp(HOST_MIN_HEIGHT, HOST_MAX_HEIGHT);
+            available
+                .saturating_sub(live_request + host)
+                .max(RATES_COMPACT_HEIGHT)
         } else {
             let live_request = (available * 28 / 100).clamp(9, REQUEST_MAX_HEIGHT);
             let host = (available * 30 / 100).clamp(HOST_MIN_HEIGHT, HOST_MAX_HEIGHT);
@@ -707,10 +715,17 @@ impl App {
             rates_height -= borrowed;
             host_height += borrowed;
         }
+        // Rows the user arranged keep their shares at any size, each at
+        // least its minimum; compact terminals keep their own rows.
+        if let Some(shares) = self.charts.arrangement.get().rows.filter(|_| !compact) {
+            let total = host_height + request_height + rates_height + journal_height;
+            [host_height, request_height, rates_height, journal_height] =
+                crate::overview_layout::apportion(total, shares, crate::overview_layout::ROW_MIN);
+        }
         // Fit every captured observation into even the narrowest plot, then
         // widen those same observations across larger panels. No decimation.
         let host = self.host_columns(area);
-        let grid = overview_grid(area);
+        let grid = self.grid(area);
         let queue_width =
             operator_charts::queue_plot_width(&self.collector.operator_history, grid[2].width);
         let samples = [
@@ -766,6 +781,10 @@ impl App {
                 self.thresholds,
             );
         }
+        let mut geometry = self.charts.geometry.get();
+        geometry.rows = (!compact).then_some([rows[3], rows[4], rows[5], rows[6]]);
+        geometry.columns = Some(self.grid(area));
+        self.charts.geometry.set(geometry);
         self.draw_resource_charts(frame, rows[3]);
         self.draw_supporting_charts(frame, rows[4]);
         self.draw_workload_charts(frame, rows[5]);
@@ -788,10 +807,35 @@ impl App {
         self.collector.platform == Platform::MacOs
     }
 
+    /// The shared Overview column grid: three equal columns, or the shares
+    /// the user dragged them to.
+    pub(crate) fn grid(&self, area: Rect) -> [Rect; 3] {
+        crate::overview_layout::columns(area, self.charts.arrangement.get().columns)
+    }
+
+    /// The border being dragged, or the one under the pointer, drawn in
+    /// cyan along its whole length: a resize cue every terminal shows,
+    /// pointer shapes or not.
+    fn highlight_dragged_border(&self, frame: &mut Frame) {
+        let splits = match self.charts.drag.borrow().as_ref() {
+            Some(drag) => drag.splits(),
+            None => self.charts.hover.get().splits(),
+        };
+        let area = frame.area();
+        let geometry = self.charts.geometry.get();
+        for split in splits {
+            for (x, y) in geometry.border_cells(split) {
+                if x < area.right() && y < area.bottom() {
+                    frame.buffer_mut()[(x, y)].set_fg(CYAN);
+                }
+            }
+        }
+    }
+
     /// Every Overview row shares one three-column grid, so panel edges line
     /// up vertically.
     pub(crate) fn host_columns(&self, area: Rect) -> Vec<Rect> {
-        overview_grid(area).to_vec()
+        self.grid(area).to_vec()
     }
 
     /// Memory, the runtime's cache and paging: what the model's memory holds,
@@ -843,7 +887,10 @@ impl App {
             return;
         }
         let [cache, disk] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
+            crate::overview_layout::stacked(area, self.charts.arrangement.get().cache_split);
+        let mut geometry = self.charts.geometry.get();
+        geometry.cache = Some([cache, disk]);
+        self.charts.geometry.set(geometry);
         self.render_indicator_chart(frame, cache, name, history, metric);
         self.render_indicator_chart(
             frame,
@@ -1025,7 +1072,7 @@ impl App {
     /// third, with room to list each running request. Compression is with
     /// the host's memory charts above.
     pub(crate) fn draw_supporting_charts(&self, frame: &mut Frame, area: Rect) {
-        let [first, second, third] = overview_grid(area);
+        let [first, second, third] = self.grid(area);
         self.draw_request_chart(frame, first.union(second));
         self.draw_operator_chart(frame, third, Chart::Queue);
     }
@@ -1042,7 +1089,7 @@ impl App {
     }
 
     pub(crate) fn draw_workload_charts(&self, frame: &mut Frame, area: Rect) {
-        let columns = overview_grid(area);
+        let columns = self.grid(area);
         self.render_indicator_chart(
             frame,
             columns[0],
@@ -1068,7 +1115,10 @@ impl App {
         self.charts.gpu_power_split.set(split);
         let (load, power) = if split {
             let [load, power] =
-                Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
+                crate::overview_layout::stacked(area, self.charts.arrangement.get().gpu_split);
+            let mut geometry = self.charts.geometry.get();
+            geometry.gpu = Some([load, power]);
+            self.charts.geometry.set(geometry);
             (load, Some(power))
         } else {
             (area, None)

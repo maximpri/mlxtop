@@ -1057,6 +1057,41 @@ space. The complete Journal remains accessible with `3`.
 | `Home` / `End` | Select newest / oldest prompt |
 | `PgUp` / `PgDn` | Move through prompt history by ten requests |
 | `[` / `]` | Select a GPU card on Linux |
+| Drag a border | Resize the panels on either side of it; a corner, where a row border meets a column border, moves both |
+| Double-click a border | Reset that border to its default |
+| `Ctrl` or `Alt` + arrow | Widen (→), narrow (←), heighten (↓) or shorten (↑) the selected chart by one cell |
+| `L` | Reset the whole arrangement |
+
+#### Arrange the Overview
+
+Every border between two Overview panels can be dragged: between the host
+row, prompt load, throughput and the recent Journal; between the grid's
+columns (the column borders line up through every row that shares them, so
+memory, generation and the panels in between move together); and between
+two stacked charts, the KV cache over runtime disk and GPU load over GPU
+power. Grab a horizontal border by the lower panel edge above it (a panel's
+title row stays a click that selects it) and a vertical one by either edge.
+Where a row border meets a column border, dragging moves both. While the
+pointer is over a border, that border is drawn in cyan and the footer says
+`drag to resize · double-click resets`; it stays cyan while dragged. No panel
+goes below its minimum: six rows for the host row, five for prompt load,
+four for throughput, three for the Journal, twenty columns for a grid column
+and four rows for each stacked chart.
+
+Where the terminal supports it, the mouse pointer also changes shape (OSC 22):
+an up-down arrow over a row border, a left-right arrow over a column border,
+a move cross over a corner and a hand over a chart you can click. Terminals
+that implement OSC 22, such as kitty, Ghostty and foot, show it; others
+ignore the request. The pointer goes back to the terminal's own when it
+leaves the Overview, when an overlay opens and when mlxtop exits. If your
+terminal prints stray characters instead, turn **Pointer shapes** off in
+Settings (`pointer_shapes`); the cyan highlight works either way.
+
+The arrangement is saved when you release a border, as shares of the screen
+rather than cells, in `config.json`'s `layout` object, so it applies at any
+terminal size; it comes back the next time mlxtop starts. Terminals under 32
+rows keep their own compact rows. `L` puts everything back, and removes the
+key from the file.
 
 Time-series charts share zoom. Prompt and latency bars retain their own zoom. Zoom widens captured observations and shows a
 shorter history range; it does not change the sampling interval or the values.
@@ -1914,6 +1949,8 @@ you leave out keeps its built-in default.
 | `compression_warn_rate` | integer | 64 MiB/s | Compression churn that raises "COMPRESSION ACTIVE" |
 | `compression_warn_exit` | integer | 32 MiB/s | Compression churn below which it clears |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
+| `pointer_shapes` | boolean | true | Ask the terminal to change the mouse pointer's shape over the Overview's borders and charts (OSC 22); `false` never asks. See [Arrange the Overview](#arrange-the-overview) |
+| `layout` | object | unset | The Overview's arrangement, written when you drag a border and removed by `L`: `rows` (four shares: host, requests, throughput, Journal), `columns` (three shares), `gpu_split` and `cache_split` (the upper chart's share, 0–1). Shares need not sum to 1; a malformed part is ignored. Not shown in Settings |
 | `baselines` | boolean | true | `false` keeps no [usual speeds across sessions](#usual-speeds-across-sessions): the file is neither read nor written |
 | `journal.prompts` | boolean | true | Record a row for each finished request: prompt, cached share, output and where its time went |
 | `journal.llm` | boolean | true | Record model, status, telemetry and request start/finish changes |

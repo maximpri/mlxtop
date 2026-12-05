@@ -67,6 +67,7 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "alarms": false,
     "baselines": false,
     "theme": "light",
+    "pointer_shapes": false,
     "journal": {
         "prompts": false, "llm": false, "queue": false, "memory": false,
         "paging": false, "gpu": false, "thermal": false
@@ -752,6 +753,8 @@ mod detection_kv;
 mod detection_per_pass;
 #[path = "main_journal.rs"]
 mod journal;
+#[path = "main_layout.rs"]
+mod layout;
 #[path = "main_other.rs"]
 mod other;
 #[path = "main_qa.rs"]

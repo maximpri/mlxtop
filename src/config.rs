@@ -66,6 +66,9 @@ pub(crate) struct Config {
     pub(crate) baselines: Option<bool>,
     /// The colour scheme: dark, light, contrast, colorblind or terminal.
     pub(crate) theme: Option<String>,
+    /// `false` never asks the terminal to change the mouse pointer's shape
+    /// (OSC 22) over the Overview's borders and charts. Unset changes it.
+    pub(crate) pointer_shapes: Option<bool>,
     pub(crate) journal: Option<JournalConfig>,
 }
 

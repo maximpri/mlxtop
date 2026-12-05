@@ -115,6 +115,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         alarms,
         baselines,
         theme,
+        pointer_shapes,
         journal,
     } = config.clone();
     let OmxConfig { host, port } = omx.expect("the fixture sets omx");
@@ -183,6 +184,10 @@ fn every_config_field_reaches_the_resolved_settings() {
     assert_eq!(
         Some(app.theme),
         crate::theme::Theme::parse(&theme.expect("the fixture sets theme"))
+    );
+    assert_eq!(
+        app.charts.pointer_shapes.get(),
+        pointer_shapes.expect("the fixture sets pointer_shapes")
     );
 
     let journal = journal.expect("the fixture sets journal");

@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: MIT
+//! Arranging the Overview: dragging borders, nudging with Ctrl/Alt+arrows,
+//! resetting, saving the shares, and the layout at every terminal size.
+use super::*;
+use crate::overview_layout::{Arrangement, COLUMN_MIN, ROW_MIN};
+use crate::test_support::TempDir;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+/// A loaded Overview, with GPU power under the GPU and runtime disk under
+/// the KV cache, saving its layout to a scratch config.
+fn arranged_app(dir: &TempDir) -> App {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.gpu_power_history = (0..30)
+        .map(|second| ChartPoint::new(Some(20_000 + second * 500), Tone::Blue))
+        .collect();
+    app.settings = crate::settings::Settings::new(dir.0.join("mlxtop/config.json"));
+    app
+}
+
+fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
+    app.handle_mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+}
+
+fn drag(app: &mut App, from: (u16, u16), to: (u16, u16)) {
+    mouse(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+    mouse(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+    mouse(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+}
+
+fn rows(app: &App) -> [Rect; 4] {
+    app.charts
+        .geometry
+        .get()
+        .rows
+        .expect("the full layout was drawn")
+}
+
+fn region(app: &App, chart: Chart) -> Rect {
+    app.charts
+        .regions
+        .borrow()
+        .iter()
+        .find(|(id, _)| *id == chart)
+        .map(|(_, area)| *area)
+        .unwrap_or_else(|| panic!("{chart:?} was not drawn"))
+}
+
+fn saved(dir: &TempDir) -> serde_json::Value {
+    let text = std::fs::read_to_string(dir.0.join("mlxtop/config.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn dragging_a_row_border_moves_it_saves_the_shares_and_keeps_the_rest_of_the_file() {
+    let dir = TempDir::new("layout-rows");
+    dir.write("mlxtop/config.json", r#"{"interval": 2, "custom": "kept"}"#);
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let before = rows(&app);
+    let edge = before[0].bottom() - 1;
+    drag(&mut app, (40, edge), (40, edge + 3));
+    let screen = render_app(&app, 180, 50);
+    let after = rows(&app);
+    assert_eq!(after[0].height, before[0].height + 3, "{screen}");
+    assert_eq!(after[1].height, before[1].height - 3, "{screen}");
+    assert_eq!(after[2].height, before[2].height, "{screen}");
+    assert_eq!(after[3].height, before[3].height, "{screen}");
+    let file = saved(&dir);
+    assert_eq!(file["interval"], 2);
+    assert_eq!(file["custom"], "kept");
+    assert_eq!(file["layout"]["rows"].as_array().unwrap().len(), 4);
+    // The saved shares come back in a new session, at another size too.
+    let mut again = arranged_app(&dir);
+    again.load_layout();
+    assert_eq!(again.charts.arrangement.get(), app.charts.arrangement.get());
+    render_app(&again, 180, 50);
+    assert_eq!(rows(&again), after);
+    render_app(&again, 250, 70);
+    assert!(rows(&again)[0].height > before[0].height);
+}
+
+#[test]
+fn a_border_stops_where_a_panel_reaches_its_minimum() {
+    let dir = TempDir::new("layout-clamp");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let edge = rows(&app)[0].bottom() - 1;
+    drag(&mut app, (40, edge), (40, edge + 30));
+    render_app(&app, 180, 50);
+    assert_eq!(rows(&app)[1].height, ROW_MIN[1]);
+    let edge = rows(&app)[0].bottom() - 1;
+    drag(&mut app, (40, edge), (40, 0));
+    render_app(&app, 180, 50);
+    assert_eq!(rows(&app)[0].height, ROW_MIN[0]);
+}
+
+#[test]
+fn dragging_a_column_border_moves_it_in_every_row_that_shares_it() {
+    let dir = TempDir::new("layout-columns");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let memory = region(&app, Chart::Memory);
+    let border = memory.right() - 1;
+    drag(
+        &mut app,
+        (border, memory.y + 3),
+        (border - 15, memory.y + 3),
+    );
+    let screen = render_app(&app, 180, 50);
+    let (memory, generation) = (region(&app, Chart::Memory), region(&app, Chart::Generation));
+    assert_eq!(memory.width, 45, "{screen}");
+    // Generation below shares the column; prompt load still spans two.
+    assert_eq!(generation.width, memory.width, "{screen}");
+    assert_eq!(region(&app, Chart::Cache).x, memory.right(), "{screen}");
+    assert_eq!(
+        region(&app, Chart::Prompt).right(),
+        region(&app, Chart::Queue).x,
+        "{screen}"
+    );
+    // No column narrower than its minimum, however far it is dragged.
+    let border = region(&app, Chart::Memory).right() - 1;
+    drag(&mut app, (border, memory.y + 3), (0, memory.y + 3));
+    render_app(&app, 180, 50);
+    assert_eq!(region(&app, Chart::Memory).width, COLUMN_MIN);
+}
+
+#[test]
+fn the_stacked_charts_split_where_they_are_dragged() {
+    let dir = TempDir::new("layout-stacks");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let (load, power) = (region(&app, Chart::Gpu), region(&app, Chart::GpuPower));
+    drag(
+        &mut app,
+        (load.x + 10, load.bottom() - 1),
+        (load.x + 10, load.bottom() + 1),
+    );
+    let screen = render_app(&app, 180, 50);
+    assert_eq!(region(&app, Chart::Gpu).height, load.height + 2, "{screen}");
+    assert_eq!(
+        region(&app, Chart::GpuPower).height,
+        power.height - 2,
+        "{screen}"
+    );
+    assert!(app.charts.arrangement.get().gpu_split.is_some());
+}
+
+#[test]
+fn a_double_click_on_a_border_resets_it_and_l_resets_all() {
+    let dir = TempDir::new("layout-reset");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let default_rows = rows(&app);
+    let edge = default_rows[0].bottom() - 1;
+    drag(&mut app, (40, edge), (40, edge + 2));
+    let memory = {
+        render_app(&app, 180, 50);
+        region(&app, Chart::Memory)
+    };
+    drag(
+        &mut app,
+        (memory.right() - 1, memory.y + 2),
+        (memory.right() + 9, memory.y + 2),
+    );
+    render_app(&app, 180, 50);
+    assert_ne!(rows(&app), default_rows);
+    // Double click the row border: rows back, columns kept.
+    let edge = rows(&app)[0].bottom() - 1;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 40, edge);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 40, edge);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 40, edge);
+    render_app(&app, 180, 50);
+    assert_eq!(rows(&app), default_rows);
+    assert!(
+        !app.charts.expanded,
+        "a double click on a border does not enlarge"
+    );
+    assert!(app.charts.arrangement.get().columns.is_some());
+    assert!(saved(&dir)["layout"].get("rows").is_none());
+    // L: everything back, and the key leaves the file.
+    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
+    assert_eq!(app.charts.arrangement.get(), Arrangement::default());
+    assert!(saved(&dir).get("layout").is_none());
+}
+
+#[test]
+fn a_click_on_a_border_still_selects_and_a_click_inside_does_not_drag() {
+    let dir = TempDir::new("layout-click");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let memory = region(&app, Chart::Memory);
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        20,
+        memory.bottom() - 1,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        20,
+        memory.bottom() - 1,
+    );
+    assert_eq!(app.charts.focused, Chart::Memory);
+    assert_eq!(app.charts.arrangement.get(), Arrangement::default());
+    // Inside a panel a drag moves nothing.
+    drag(&mut app, (20, memory.y + 3), (20, memory.y + 6));
+    assert_eq!(app.charts.arrangement.get(), Arrangement::default());
+    assert!(
+        !dir.0.join("mlxtop/config.json").exists(),
+        "nothing to save"
+    );
+}
+
+#[test]
+fn ctrl_or_alt_arrows_resize_the_selected_chart_by_a_cell() {
+    let dir = TempDir::new("layout-keys");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let generation = region(&app, Chart::Generation);
+    app.charts.focused = Chart::Generation;
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+    render_app(&app, 180, 50);
+    assert_eq!(region(&app, Chart::Generation).width, generation.width + 1);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+    render_app(&app, 180, 50);
+    assert_eq!(
+        region(&app, Chart::Generation).height,
+        generation.height + 1
+    );
+    // A plain arrow still moves the selection.
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    assert_ne!(app.charts.focused, Chart::Generation);
+    assert!(saved(&dir)["layout"].get("columns").is_some());
+}
+
+#[test]
+fn the_dragged_border_is_drawn_in_cyan_while_it_moves() {
+    let dir = TempDir::new("layout-highlight");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let edge = rows(&app)[0].bottom() - 1;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 40, edge);
+    mouse(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        40,
+        edge + 1,
+    );
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(180, 50)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let edge = rows(&app)[0].bottom() - 1;
+    let buffer = terminal.backend().buffer();
+    assert_eq!(
+        buffer[(5, edge)].fg,
+        app.theme.color(crate::theme::CYAN, false)
+    );
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 40, edge);
+    // Still over it: still highlighted, and the footer says what it does.
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let cyan = app.theme.color(crate::theme::CYAN, false);
+    assert_eq!(terminal.backend().buffer()[(5, edge)].fg, cyan);
+    let footer: String = (0..180)
+        .map(|x| terminal.backend().buffer()[(x, 49)].symbol().to_owned())
+        .collect();
+    assert!(
+        footer.contains("drag to resize · double-click resets"),
+        "{footer}"
+    );
+    // Away from it: plain again, and the usual keys.
+    mouse(&mut app, MouseEventKind::Moved, 40, edge - 4);
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    assert_ne!(terminal.backend().buffer()[(5, edge)].fg, cyan);
+    let footer: String = (0..180)
+        .map(|x| terminal.backend().buffer()[(x, 49)].symbol().to_owned())
+        .collect();
+    assert!(footer.contains("Enter expand"), "{footer}");
+}
+
+#[test]
+fn the_pointer_takes_the_shape_of_what_it_is_over_and_is_asked_only_on_change() {
+    use crate::overview_layout::Target;
+    let dir = TempDir::new("layout-pointer");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let host = rows(&app)[0];
+    let memory = region(&app, Chart::Memory);
+    let request = |name: &str| format!("\x1b]22;{name}\x1b\\");
+    // Nothing asked before the pointer moves.
+    assert_eq!(app.pointer_update(), None);
+    for ((x, y), shape) in [
+        ((40, host.bottom() - 1), "ns-resize"),
+        ((memory.right() - 1, memory.y + 3), "ew-resize"),
+        ((memory.right() - 1, host.bottom() - 1), "move"),
+        ((20, memory.y + 3), "pointer"),
+        ((20, 0), "default"),
+    ] {
+        mouse(&mut app, MouseEventKind::Moved, x, y);
+        assert_eq!(app.charts.hover.get().shape(), shape, "at {x},{y}");
+        let asked = app.pointer_update();
+        if shape == "default" {
+            assert_eq!(asked, Some(request("default")));
+        } else {
+            assert_eq!(asked, Some(request(shape)), "at {x},{y}");
+        }
+        // The same place again: nothing new to ask.
+        mouse(&mut app, MouseEventKind::Moved, x, y);
+        assert_eq!(app.pointer_update(), None);
+    }
+    // Another view, or an overlay: the default, once.
+    mouse(&mut app, MouseEventKind::Moved, 20, memory.y + 3);
+    assert_eq!(app.pointer_update(), Some(request("pointer")));
+    app.help = true;
+    assert_eq!(app.pointer_update(), Some(request("default")));
+    assert_eq!(app.pointer_update(), None);
+    app.help = false;
+    // On leaving, the terminal's own pointer back, if it was changed.
+    assert_eq!(app.pointer_update(), Some(request("pointer")));
+    assert_eq!(app.pointer_reset(), Some(request("default")));
+    assert_eq!(app.pointer_reset(), None);
+    assert_eq!(Target::Elsewhere.shape(), "default");
+}
+
+#[test]
+fn pointer_shapes_off_asks_the_terminal_for_nothing() {
+    let dir = TempDir::new("layout-pointer-off");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let host = rows(&app)[0];
+    app.charts.pointer_shapes.set(false);
+    mouse(&mut app, MouseEventKind::Moved, 40, host.bottom() - 1);
+    assert_eq!(app.pointer_update(), None);
+    assert_eq!(app.pointer_reset(), None);
+    // Turned off while a shape is shown: one request back to the default.
+    app.charts.pointer_shapes.set(true);
+    assert!(app.pointer_update().is_some());
+    app.charts.pointer_shapes.set(false);
+    assert!(app.pointer_update().is_some());
+    assert_eq!(app.pointer_update(), None);
+    // The highlight stays: it works in every terminal.
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains("drag to resize"), "{screen}");
+}
+
+#[test]
+fn dragging_a_corner_moves_its_row_and_column_borders_together() {
+    let dir = TempDir::new("layout-corner");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 180, 50);
+    let before = rows(&app);
+    let memory = region(&app, Chart::Memory);
+    let corner = (memory.right() - 1, before[0].bottom() - 1);
+    drag(&mut app, corner, (corner.0 + 6, corner.1 + 2));
+    let screen = render_app(&app, 180, 50);
+    assert_eq!(rows(&app)[0].height, before[0].height + 2, "{screen}");
+    assert_eq!(
+        region(&app, Chart::Memory).width,
+        memory.width + 6,
+        "{screen}"
+    );
+    let saved = saved(&dir);
+    assert!(saved["layout"].get("rows").is_some() && saved["layout"].get("columns").is_some());
+}
+
+/// The Overview at every common terminal size, as it comes and as arranged
+/// to extremes: no panel off screen or overlapping another, and on the full
+/// layout every chart big enough to read.
+#[test]
+fn the_overview_fits_every_terminal_size_arranged_or_not() {
+    let dir = TempDir::new("layout-sizes");
+    let extreme = Arrangement {
+        rows: Some([0.01, 0.01, 0.97, 0.01]),
+        columns: Some([0.9, 0.05, 0.05]),
+        gpu_split: Some(0.99),
+        cache_split: Some(0.01),
+    };
+    for arrangement in [Arrangement::default(), extreme] {
+        for (width, height) in [
+            (80, 24),
+            (100, 30),
+            (120, 40),
+            (150, 45),
+            (180, 50),
+            (250, 70),
+        ] {
+            let app = arranged_app(&dir);
+            app.charts.arrangement.set(arrangement);
+            let screen = render_app(&app, width, height);
+            if let Some(out) = std::env::var_os("MLXTOP_RENDER_DIR") {
+                if arrangement.is_default() {
+                    let path =
+                        std::path::Path::new(&out).join(format!("overview_{width}x{height}.txt"));
+                    std::fs::write(path, &screen).unwrap();
+                }
+            }
+            let regions = app.charts.regions.borrow().clone();
+            assert!(!regions.is_empty(), "{width}x{height}\n{screen}");
+            for (chart, area) in &regions {
+                assert!(
+                    area.right() <= width && area.bottom() <= height,
+                    "{chart:?} {area:?} at {width}x{height}"
+                );
+                for (other, next) in &regions {
+                    if other != chart {
+                        assert!(
+                            area.intersection(*next).is_empty(),
+                            "{chart:?} {area:?} overlaps {other:?} {next:?} at {width}x{height}\n{screen}"
+                        );
+                    }
+                }
+                if height >= 30 {
+                    assert!(
+                        area.height >= 4 && area.width >= 20,
+                        "{chart:?} {area:?} too small at {width}x{height}\n{screen}"
+                    );
+                }
+            }
+        }
+    }
+}
