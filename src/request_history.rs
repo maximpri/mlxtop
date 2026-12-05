@@ -119,6 +119,35 @@ impl History {
         listed: &[domain::RequestUsage],
         except: &domain::RequestUsage,
     ) -> Vec<f64> {
+        self.totals_where(listed, except, |_| true)
+    }
+
+    /// `finished_totals` of `except`'s own session, when that session has
+    /// finished five requests or more: two conversations differ in how long
+    /// their turns take, so a request is long against its own. Otherwise
+    /// every session's, as before.
+    pub(crate) fn session_totals(
+        &self,
+        listed: &[domain::RequestUsage],
+        except: &domain::RequestUsage,
+    ) -> Vec<f64> {
+        let session = self.entry_for(except).and_then(|entry| entry.session);
+        let own = self.totals_where(listed, except, |entry| {
+            session.is_some() && entry.session == session
+        });
+        if own.len() >= 5 {
+            own
+        } else {
+            self.finished_totals(listed, except)
+        }
+    }
+
+    fn totals_where(
+        &self,
+        listed: &[domain::RequestUsage],
+        except: &domain::RequestUsage,
+        include: impl Fn(&Entry) -> bool,
+    ) -> Vec<f64> {
         let mut totals: Vec<f64> = self
             .entries
             .iter()
@@ -127,6 +156,7 @@ impl History {
                 !entry.usage.queued
                     && !same_request(&entry.usage, except)
                     && !listed.iter().any(|now| same_request(now, &entry.usage))
+                    && include(entry)
             })
             .map(|entry| entry.timing.total())
             .filter(|total| *total > 0.0)
@@ -134,6 +164,39 @@ impl History {
             .collect();
         totals.reverse();
         totals
+    }
+
+    /// Who took the room a cache miss lost: the largest prompt another
+    /// lettered session sent between the request with runtime id `id` and
+    /// the one before it in its own session, as `B's 45.7k prompt`. `None`
+    /// without that evidence (no session, no earlier request of it, nothing
+    /// from another session between them).
+    pub(crate) fn room_taken_before(&self, id: &str) -> Option<String> {
+        let index = self
+            .entries
+            .iter()
+            .rposition(|entry| entry.usage.id == id)?;
+        let session = self.entries[index].session?;
+        let previous = self
+            .entries
+            .iter()
+            .take(index)
+            .rposition(|entry| entry.session == Some(session))?;
+        let (letter, prompt) = self
+            .entries
+            .iter()
+            .take(index)
+            .skip(previous + 1)
+            .filter(|entry| entry.session.is_some_and(|other| other != session))
+            .filter_map(|entry| {
+                let letter = self.sessions.get(entry.session?)?.letter.clone()?;
+                Some((letter, entry.usage.prompt))
+            })
+            .max_by_key(|(_, prompt)| *prompt)?;
+        Some(format!(
+            "{letter}'s {} prompt",
+            crate::formatting::compact_tokens(prompt)
+        ))
     }
 
     /// What a person reads a request by: its place in arrival order since
@@ -151,6 +214,26 @@ impl History {
         match self.sessions.named(entry.session) {
             Some(letter) => format!("{letter}·{}", entry.number),
             None => format!("#{}", entry.number),
+        }
+    }
+
+    /// The letter of the client session `request` was inferred to belong
+    /// to, once that session has a lane of its own (`A`); `None` for a side
+    /// call or a request whose size is not known yet.
+    pub(crate) fn session_letter(&self, request: &domain::RequestUsage) -> Option<String> {
+        self.entry_for(request)
+            .and_then(|entry| entry.session)
+            .and_then(|session| self.sessions.get(session))
+            .and_then(|session| session.letter.clone())
+    }
+
+    /// `name` with its session: `A·16` for request 16 of session A, `#16`
+    /// for one outside any lettered session. The Journal's rows use it, so a
+    /// finished request says whose it was.
+    pub(crate) fn display_name(&self, request: &domain::RequestUsage) -> String {
+        match (self.entry_for(request), self.session_letter(request)) {
+            (Some(entry), Some(letter)) => format!("{letter}·{}", entry.number),
+            _ => self.name(request),
         }
     }
 

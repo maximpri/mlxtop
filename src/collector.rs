@@ -1212,6 +1212,8 @@ impl Collector {
         // Finished requests that do not stand out: the full Journal keeps
         // their rows, the Overview's recent Journal leaves them out.
         let mut ordinary: Vec<String> = Vec::new();
+        // The session each finished request's row is about, by its summary.
+        let mut done_sessions: Vec<(String, String)> = Vec::new();
         let mut add = |state: &str, summary: String, tone: Tone| {
             events.push((state.to_string(), summary, tone));
         };
@@ -1365,14 +1367,17 @@ impl Collector {
             }) {
                 let history = &self.view.request_history;
                 let timing = history.timing(done);
-                let summary = done_summary(done, &history.name(done), timing);
+                let summary = done_summary(done, &history.display_name(done), timing);
                 if !stands_out(
                     done,
                     timing,
-                    &history.finished_totals(&sample.llm_requests, done),
+                    &history.session_totals(&sample.llm_requests, done),
                     sample.correlation.is_material_drop(),
                 ) {
                     ordinary.push(summary.clone());
+                }
+                if let Some(letter) = history.session_letter(done) {
+                    done_sessions.push((summary.clone(), letter));
                 }
                 add("DONE", summary, Tone::Cyan);
             }
@@ -1654,15 +1659,39 @@ impl Collector {
                 continue;
             }
             let kind = EventKind::from_state(&state);
-            let preview = !(state == "DONE" && ordinary.contains(&summary));
+            let mut preview = !(state == "DONE" && ordinary.contains(&summary));
+            let session = (state == "DONE")
+                .then(|| {
+                    done_sessions
+                        .iter()
+                        .find(|(row, _)| *row == summary)
+                        .map(|(_, letter)| letter.clone())
+                })
+                .flatten();
+            let recorded_at = SystemTime::now();
+            // A status or GPU load that changes again within half a minute
+            // was flip-flopping: neither row is news for the preview.
+            if let Some(key) = flip_flop_key(&state, &summary) {
+                for earlier in self.view.signals.iter_mut().rev().take_while(|earlier| {
+                    recorded_at
+                        .duration_since(earlier.recorded_at)
+                        .is_ok_and(|age| age <= FLIP_FLOP)
+                }) {
+                    if flip_flop_key(&earlier.state, &earlier.summary) == Some(key) {
+                        earlier.preview = false;
+                        preview = false;
+                    }
+                }
+            }
             self.view.signals.push_back(SignalEvent {
                 time: sample.updated.clone(),
-                recorded_at: SystemTime::now(),
+                recorded_at,
                 kind,
                 state,
                 summary,
                 tone,
                 preview,
+                session,
             });
         }
         let journal_limit = self.history_limit.clamp(40, 240);
@@ -1826,6 +1855,22 @@ pub(crate) fn weight_reads(sample: &Sample) -> u64 {
 /// at least twice the median of the requests before it (once five are
 /// known), or ended during a slowdown. Ordinary requests stay in the full
 /// Journal only, so a steady stream of them cannot push the changes out.
+/// How soon a status or GPU load must change again to count as flip-flopping.
+pub(crate) const FLIP_FLOP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The kind of change a row reports, for rows that can flip-flop: the
+/// runtime's status (`status idle → untracked`) and the GPU's load (`GPU
+/// BUSY`, `GPU load saturated`, `eased`). Two rows of one kind within
+/// [`FLIP_FLOP`] are a reversal, kept out of the Overview's preview; a change
+/// that sticks still shows. `None` for every other row.
+pub(crate) fn flip_flop_key(state: &str, summary: &str) -> Option<&'static str> {
+    match state {
+        "LLM" if summary.starts_with("status ") => Some("status"),
+        "GPU BUSY" | "GPU" => Some("gpu"),
+        _ => None,
+    }
+}
+
 pub(crate) fn stands_out(
     done: &crate::domain::RequestUsage,
     timing: Option<crate::request_history::Timing>,

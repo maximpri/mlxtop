@@ -584,10 +584,11 @@ fn a_healthy_verdict_notes_decode_near_its_best() {
     assert_eq!(crate::diagnosis::assess_session(&slow, &record).next, "");
     let mut learning = sample.clone();
     learning.correlation.direction = ThroughputDirection::Unknown;
-    assert_eq!(
-        crate::diagnosis::assess_session(&learning, &record).next,
-        "Waiting for a live throughput baseline."
-    );
+    learning.correlation.usual_speed = None;
+    // While it learns, the title says so and no second line repeats it.
+    let finding = crate::diagnosis::assess_session(&learning, &record);
+    assert_eq!(finding.title, "Host healthy · learning usual speed");
+    assert_eq!(finding.next, "");
     let mut pressed = sample.clone();
     pressed.pressure = "YELLOW".into();
     pressed.rate_ready = true;

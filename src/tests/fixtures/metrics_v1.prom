@@ -155,6 +155,12 @@ mlxtop_llm_requests_active 1
 # HELP mlxtop_llm_requests_waiting Requests queued
 # TYPE mlxtop_llm_requests_waiting gauge
 mlxtop_llm_requests_waiting 0
+# HELP mlxtop_sessions_active Estimate: client sessions with a request in the last ten minutes, inferred from how each conversation's context grows
+# TYPE mlxtop_sessions_active gauge
+mlxtop_sessions_active 0
+# HELP mlxtop_sessions_running Estimate: client sessions with a request in the runtime now
+# TYPE mlxtop_sessions_running gauge
+mlxtop_sessions_running 0
 # HELP mlxtop_llm_requests_prefilling Running requests reading their prompt, where the runtime lists its requests
 # TYPE mlxtop_llm_requests_prefilling gauge
 mlxtop_llm_requests_prefilling 0

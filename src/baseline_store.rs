@@ -1006,6 +1006,7 @@ impl Collector {
             summary: notice,
             tone: Tone::Cyan,
             preview: true,
+            session: None,
         });
         let limit = self.history_limit.clamp(40, 240);
         while self.view.signals.len() > limit {

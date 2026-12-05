@@ -877,6 +877,23 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         whole(s.runtime.requests.waiting)
     }),
     gauge(
+        "mlxtop_sessions_active",
+        "Estimate: client sessions with a request in the last ten minutes, inferred from how each conversation's context grows",
+        |s| s.sessions.as_ref().map(|sessions| sessions.len() as f64),
+    ),
+    gauge(
+        "mlxtop_sessions_running",
+        "Estimate: client sessions with a request in the runtime now",
+        |s| {
+            s.sessions.as_ref().map(|sessions| {
+                sessions
+                    .iter()
+                    .filter(|session| session.state != "client_turn")
+                    .count() as f64
+            })
+        },
+    ),
+    gauge(
         "mlxtop_llm_requests_prefilling",
         "Running requests reading their prompt, where the runtime lists its requests",
         |s| whole(s.runtime.requests.prefilling),

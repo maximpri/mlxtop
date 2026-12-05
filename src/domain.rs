@@ -213,6 +213,9 @@ pub(crate) struct SignalEvent {
     /// a finished request only when it stands out
     /// ([`crate::collector::stands_out`]). The full Journal shows all.
     pub(crate) preview: bool,
+    /// The client session a request's row is about (`A`), for the full
+    /// Journal's per-session filters; `None` for every other row.
+    pub(crate) session: Option<String>,
 }
 
 #[derive(Default)]

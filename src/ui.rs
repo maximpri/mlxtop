@@ -2000,7 +2000,7 @@ impl App {
             } else {
                 format!(
                     " {event_count} {} of {total_count} events",
-                    self.journal_filter.label()
+                    self.journal_filter_label()
                 )
             },
             Style::default()

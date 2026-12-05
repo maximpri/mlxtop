@@ -577,6 +577,7 @@ fn dashboard_terminal_preview() {
         summary: summary.into(),
         tone,
         preview: true,
+        session: None,
     })
     .collect();
     if preview_state == "single-idle" {
@@ -600,6 +601,7 @@ fn dashboard_terminal_preview() {
                 summary: summary.into(),
                 tone: Tone::Green,
                 preview: true,
+                session: None,
             });
         }
     }
@@ -3179,6 +3181,7 @@ fn the_oldest_journal_event_is_reachable_with_wrapped_rows() {
             ),
             tone: Tone::Unusual,
             preview: true,
+            session: None,
         });
     }
     render_app(&app, 80, 24);

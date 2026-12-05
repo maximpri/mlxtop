@@ -120,6 +120,7 @@ fn noticed(tab: usize) -> App {
         summary: NOTICE.into(),
         tone: Tone::Cyan,
         preview: true,
+        session: None,
     });
     app
 }

@@ -28,6 +28,9 @@ pub(crate) enum JournalFilter {
     Gpu,
     Thermal,
     System,
+    /// The rows about one client session's requests: the `n`th session the
+    /// Journal has seen ([`App::journal_sessions`]).
+    Session(usize),
 }
 
 impl JournalFilter {
@@ -40,6 +43,7 @@ impl JournalFilter {
             Self::Gpu => "GPU",
             Self::Thermal => "THERMAL",
             Self::System => "SYSTEM",
+            Self::Session(_) => "SESSION",
         }
     }
 
@@ -51,13 +55,13 @@ impl JournalFilter {
             Self::Paging => Self::Gpu,
             Self::Gpu => Self::Thermal,
             Self::Thermal => Self::System,
-            Self::System => Self::All,
+            Self::System | Self::Session(_) => Self::All,
         }
     }
 
     pub(crate) fn previous(self) -> Self {
         match self {
-            Self::All => Self::System,
+            Self::All | Self::Session(_) => Self::System,
             Self::Llm => Self::All,
             Self::Pressure => Self::Llm,
             Self::Paging => Self::Pressure,
@@ -76,6 +80,8 @@ impl JournalFilter {
             Self::Gpu => kind == EventKind::Gpu,
             Self::Thermal => kind == EventKind::Thermal,
             Self::System => kind == EventKind::System,
+            // A session's rows are chosen by their session, not their kind.
+            Self::Session(_) => false,
         }
     }
 }
@@ -688,12 +694,12 @@ impl App {
                     return;
                 }
                 KeyCode::Char('f') | KeyCode::Char(']') => {
-                    self.journal_filter = self.journal_filter.next();
+                    self.journal_filter = self.next_journal_filter(true);
                     self.journal_scroll = 0;
                     return;
                 }
                 KeyCode::Char('[') => {
-                    self.journal_filter = self.journal_filter.previous();
+                    self.journal_filter = self.next_journal_filter(false);
                     self.journal_scroll = 0;
                     return;
                 }
@@ -910,11 +916,65 @@ impl App {
     }
 
     pub(crate) fn filtered_journal_events(&self) -> Vec<&SignalEvent> {
+        let session = match self.journal_filter {
+            JournalFilter::Session(index) => Some(self.journal_sessions().get(index).cloned()),
+            _ => None,
+        };
         self.collector
             .signals
             .iter()
-            .filter(|event| self.journal_filter.matches(event.kind))
+            .filter(|event| match &session {
+                Some(letter) => letter.is_some() && event.session == *letter,
+                None => self.journal_filter.matches(event.kind),
+            })
             .collect()
+    }
+
+    /// The client sessions the Journal has rows about, in the order it first
+    /// wrote one: each gets a filter after the kinds.
+    pub(crate) fn journal_sessions(&self) -> Vec<String> {
+        let mut letters: Vec<String> = Vec::new();
+        for letter in self
+            .collector
+            .signals
+            .iter()
+            .filter_map(|e| e.session.as_ref())
+        {
+            if !letters.contains(letter) {
+                letters.push(letter.clone());
+            }
+        }
+        letters
+    }
+
+    /// The filter after (or before) the current one: the kinds, then one per
+    /// session the Journal has seen, then all again.
+    pub(crate) fn next_journal_filter(&self, forward: bool) -> JournalFilter {
+        let sessions = self.journal_sessions().len();
+        match (self.journal_filter, forward) {
+            (JournalFilter::System, true) if sessions > 0 => JournalFilter::Session(0),
+            (JournalFilter::Session(index), true) if index + 1 < sessions => {
+                JournalFilter::Session(index + 1)
+            }
+            (JournalFilter::All, false) if sessions > 0 => JournalFilter::Session(sessions - 1),
+            (JournalFilter::Session(0), false) => JournalFilter::System,
+            (JournalFilter::Session(index), false) if index <= sessions => {
+                JournalFilter::Session(index - 1)
+            }
+            (filter, true) => filter.next(),
+            (filter, false) => filter.previous(),
+        }
+    }
+
+    /// The current filter's name: a kind, or `session A`.
+    pub(crate) fn journal_filter_label(&self) -> String {
+        match self.journal_filter {
+            JournalFilter::Session(index) => self
+                .journal_sessions()
+                .get(index)
+                .map_or_else(|| "SESSION".into(), |letter| format!("session {letter}")),
+            filter => filter.label().into(),
+        }
     }
 }
 

@@ -5,6 +5,9 @@ use crate::formatting::{
     bytes, count, llm_generation_rate_label, percent_u8, pressure_state_label, rate,
 };
 
+/// The line under a verdict while no usual speed is known yet.
+const NO_BASELINE_YET: &str = "Waiting for a live throughput baseline.";
+
 pub(crate) struct Finding {
     /// What the verdict is, by name; `title` says it in words.
     pub verdict: Verdict,
@@ -237,6 +240,10 @@ pub(crate) fn assess_session(sample: &Sample, decode: &crate::efficiency::Record
         } else if insight.usual_speed.is_none() && insight.direction == ThroughputDirection::Unknown
         {
             finding.title = "Host healthy · learning usual speed".into();
+            // The title says it: no second line repeating it.
+            if finding.next == NO_BASELINE_YET {
+                finding.next.clear();
+            }
         }
         if let (Some(speed), Some((usual, _))) = (speed, insight.usual_speed) {
             if finding.next.is_empty() {
@@ -495,7 +502,7 @@ fn assess_observation(sample: &Sample) -> Finding {
             pressure_state_label(sample),
             sample.thermal
         ),
-        next: "Waiting for a live throughput baseline.".into(),
+        next: NO_BASELINE_YET.into(),
         actionable: false,
         tone: Tone::Muted,
     };

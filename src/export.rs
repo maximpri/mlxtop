@@ -93,13 +93,17 @@ pub(crate) struct Snapshot {
     pub(crate) slowdown_ended: Option<SlowdownEnd>,
     /// What first tokens lost this session, while a runtime is found.
     pub(crate) lost_before_first_tokens: Option<LostBeforeFirstTokens>,
+    /// The client sessions active in the last ten minutes, as mlxtop infers
+    /// them (an estimate: runtimes report no session); `null` without a
+    /// session watching (`--once --json`).
+    pub(crate) sessions: Option<Vec<ClientSession>>,
 }
 
 /// The snapshot of `sample`, taken `interval_s` seconds after the one
 /// before it on a `platform` machine, with no session behind it: what
 /// `--once --json` prints.
 pub(crate) fn snapshot(sample: &Sample, platform: Platform, interval_s: u64) -> Snapshot {
-    build(sample, platform, interval_s, None)
+    build(sample, platform, interval_s, None, None)
 }
 
 /// The snapshot of `sample`, the sample `collector` just took, as its
@@ -117,6 +121,7 @@ pub(crate) fn session_snapshot(
         collector.platform,
         interval_s,
         Some(&collector.session),
+        Some(&collector.request_history),
     )
 }
 
@@ -125,6 +130,7 @@ fn build(
     platform: Platform,
     interval_s: u64,
     session: Option<&Session>,
+    requests: Option<&crate::request_history::History>,
 ) -> Snapshot {
     let insight = &sample.correlation;
     let decode = session.map(|session| &session.decode);
@@ -152,6 +158,88 @@ fn build(
         slowdown_ended: insight.ended.map(|end| SlowdownEnd::of(end, insight.phase)),
         lost_before_first_tokens: session
             .and_then(|session| LostBeforeFirstTokens::of(sample, &session.request_findings)),
+        sessions: requests.map(|history| ClientSession::all(sample, history)),
+    }
+}
+
+/// One client session, inferred from how its context grows (see
+/// [`crate::sessions`]): a conversation with a lane of its own; side calls
+/// are left out.
+#[derive(Serialize)]
+pub(crate) struct ClientSession {
+    /// `A`, `B`, … as every panel names it.
+    pub(crate) letter: String,
+    /// When its first known request began.
+    pub(crate) first_seen_ms: Option<u64>,
+    /// When it last had a request in the server.
+    pub(crate) last_active_ms: Option<u64>,
+    pub(crate) requests: u32,
+    /// Its latest prompt: the context the conversation has now.
+    pub(crate) context_tokens: u64,
+    /// `waiting`, `reading_prompt`, `answering`, or `client_turn` while no
+    /// request of it is in the server.
+    pub(crate) state: &'static str,
+    /// Seconds its requests spent waiting in the runtime's queue.
+    pub(crate) waited_s: f64,
+}
+
+impl ClientSession {
+    /// The sessions with a request in the ten minutes before `sample`.
+    fn all(sample: &Sample, history: &crate::request_history::History) -> Vec<Self> {
+        let now = sample
+            .llm_observed_at
+            .unwrap_or_else(std::time::SystemTime::now);
+        history
+            .sessions
+            .sessions
+            .iter()
+            .filter(|session| {
+                now.duration_since(session.last_active)
+                    .map_or(true, |idle| idle < crate::sessions::IDLE)
+            })
+            .filter_map(|session| {
+                let letter = session.letter.clone()?;
+                let entries: Vec<_> = history
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.session == Some(session.id))
+                    .collect();
+                let first_seen = entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let end = entry.finished_at.unwrap_or(entry.last_seen);
+                        end.checked_sub(Duration::from_secs_f64(entry.timing.total().max(0.0)))
+                    })
+                    .min();
+                let listed = sample.llm_requests.iter().filter(|request| {
+                    !request.completed
+                        && entries.iter().any(|entry| {
+                            crate::request_history::same_request(&entry.usage, request)
+                        })
+                });
+                let state = listed
+                    .map(|request| {
+                        if request.queued {
+                            (0, "waiting")
+                        } else if request.prefilled.is_some() {
+                            (1, "reading_prompt")
+                        } else {
+                            (2, "answering")
+                        }
+                    })
+                    .max()
+                    .map_or("client_turn", |(_, state)| state);
+                Some(Self {
+                    letter,
+                    first_seen_ms: first_seen.and_then(epoch_millis),
+                    last_active_ms: epoch_millis(session.last_active),
+                    requests: session.requests,
+                    context_tokens: session.last_prompt,
+                    state,
+                    waited_s: round(entries.iter().map(|entry| entry.timing.queued).sum(), 1),
+                })
+            })
+            .collect()
     }
 }
 

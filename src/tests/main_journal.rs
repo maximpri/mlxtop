@@ -154,6 +154,7 @@ fn overview_journal_retains_three_recent_events_at_screenshot_size() {
             summary: format!("Event {index:02} · request observed"),
             tone: Tone::Cyan,
             preview: true,
+            session: None,
         });
     }
     let screen = render_app(&app, 170, 42);
@@ -189,6 +190,7 @@ fn recent_journal_wraps_messages_without_overwriting_the_next_event() {
             summary,
             tone: Tone::Green,
             preview: true,
+            session: None,
         });
     }
     let screen = render_view(80, 6, |frame| app.draw_signal_log(frame, frame.area()));
@@ -220,6 +222,7 @@ fn recent_journal_keeps_two_event_rows_after_header_compaction() {
             summary: "request started".into(),
             tone: Tone::Cyan,
             preview: true,
+            session: None,
         },
         SignalEvent {
             time: "12:00:01".into(),
@@ -229,6 +232,7 @@ fn recent_journal_keeps_two_event_rows_after_header_compaction() {
             summary: "compute burst started".into(),
             tone: Tone::Yellow,
             preview: true,
+            session: None,
         },
     ]);
     let rendered = render_app(&app, 180, 50);
@@ -385,13 +389,20 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
     assert_eq!(
         rows,
         // Starting and queued requests are prompt load's and the queue's:
-        // a request's one row is written when it ends.
+        // a request's one row is written when it ends, named with the
+        // session it continues (one conversation: A).
         [
-            "DONE #1    67.8k prompt · 99% cached · 1.2k out",
-            "DONE #2    67.8k prompt · 99% cached · ended while prefilling",
+            "DONE A·1   67.8k prompt · 99% cached · 1.2k out",
+            "DONE A·2   67.8k prompt · 99% cached · ended while prefilling",
         ],
         "{rows:#?}"
     );
+    let sessions: Vec<Option<String>> = collector
+        .signals
+        .iter()
+        .map(|e| e.session.clone())
+        .collect();
+    assert_eq!(sessions, [Some("A".into()), Some("A".into())]);
     // The Overview's recent Journal shows only the one that ended without
     // an answer; the full Journal keeps both.
     let preview: Vec<bool> = collector.signals.iter().map(|e| e.preview).collect();
@@ -599,6 +610,7 @@ fn the_recent_journal_keeps_a_finished_requests_time_in_its_column() {
             summary: summary.into(),
             tone: Tone::Cyan,
             preview: true,
+            session: None,
         });
     }
     let screen = render_view(120, 6, |frame| app.draw_signal_log(frame, frame.area()));
@@ -666,6 +678,7 @@ fn the_recent_journal_leaves_ordinary_requests_to_the_full_journal() {
             summary: summary.into(),
             tone: Tone::Cyan,
             preview,
+            session: None,
         });
     }
     let recent = render_view(120, 8, |frame| app.draw_signal_log(frame, frame.area()));
@@ -685,4 +698,216 @@ fn the_recent_journal_leaves_ordinary_requests_to_the_full_journal() {
     for row in ["#1", "#2", "#3", "detected oMLX"] {
         assert!(full.contains(row), "missing {row}\n{full}");
     }
+}
+
+/// Two interleaved conversations, A growing from 60.0k and B from 9.0k, as
+/// the owner's two agent sessions ran: request numbers 1–6 in arrival order.
+/// (A request continues the largest context it can, so the larger one comes
+/// first: started the other way round, 60.0k would continue 9.0k's chain.)
+fn two_sessions() -> crate::request_history::History {
+    let mut history = crate::request_history::History::default();
+    for (n, prompt) in [60_000u64, 9_000, 61_000, 9_900, 62_500, 14_500]
+        .into_iter()
+        .enumerate()
+    {
+        history.observe(&[RequestUsage {
+            provider: "Splash".into(),
+            model: "m".into(),
+            id: format!("r{n}"),
+            prompt,
+            output: Some(100),
+            observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(n as u64 * 10)),
+            ..RequestUsage::default()
+        }]);
+    }
+    history
+}
+
+#[test]
+fn a_finished_request_is_named_with_its_session() {
+    let history = two_sessions();
+    let request = |n: usize| history.entries[n].usage.clone();
+    assert_eq!(history.display_name(&request(0)), "A·1");
+    assert_eq!(history.display_name(&request(1)), "B·2");
+    assert_eq!(history.display_name(&request(4)), "A·5");
+    assert_eq!(history.session_letter(&request(5)).as_deref(), Some("B"));
+    // A side call has no letter and keeps its number alone.
+    let mut with_side = history.clone();
+    with_side.observe(&[RequestUsage {
+        provider: "Splash".into(),
+        model: "m".into(),
+        id: "title".into(),
+        prompt: 626,
+        observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(70)),
+        ..RequestUsage::default()
+    }]);
+    let side = with_side.entries.back().unwrap().usage.clone();
+    assert_eq!(with_side.display_name(&side), "#7");
+}
+
+#[test]
+fn a_cache_miss_says_whose_prompt_came_between() {
+    let history = two_sessions();
+    // A's third request (r4) came after B's 9.9k prompt (r3), sent since
+    // A's previous one (r2).
+    assert_eq!(
+        history.room_taken_before("r4").as_deref(),
+        Some("B's 9.9k prompt")
+    );
+    // A session's first request has nothing before it to lose.
+    assert_eq!(history.room_taken_before("r0"), None);
+}
+
+#[test]
+fn a_request_is_long_against_its_own_session_once_it_has_five() {
+    let mut history = crate::request_history::History::default();
+    let mut n = 0u64;
+    let mut add = |history: &mut crate::request_history::History, prompt: u64, seconds: f64| {
+        n += 1;
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(n * 100);
+        let usage = RequestUsage {
+            provider: "Splash".into(),
+            model: "m".into(),
+            id: format!("r{n}"),
+            prompt,
+            output: Some(10),
+            observed_at: Some(at),
+            ..RequestUsage::default()
+        };
+        history.observe(std::slice::from_ref(&usage));
+        history.entries.back_mut().unwrap().timing.decode = seconds;
+        usage
+    };
+    // Session A takes about 40 s a turn; B about 4 s. A's larger context
+    // comes first, so B's starts a session of its own.
+    let mut last = None;
+    for step in 0..6u64 {
+        add(&mut history, 60_000 + step * 1_000, 40.0);
+        last = Some(add(&mut history, 10_000 + step * 1_000, 4.0));
+    }
+    let b = last.unwrap();
+    let own = history.session_totals(&[], &b);
+    assert!(own.iter().all(|total| *total == 4.0), "{own:?}");
+    // Mixed in with A's, B's 9 s turn would not be long; against its own
+    // 4 s turns it is.
+    let mixed = history.finished_totals(&[], &b);
+    assert!(mixed.contains(&40.0));
+    let timing = crate::request_history::Timing {
+        decode: 9.0,
+        ..Default::default()
+    };
+    assert!(crate::collector::stands_out(&b, Some(timing), &own, false));
+    assert!(!crate::collector::stands_out(
+        &b,
+        Some(timing),
+        &mixed,
+        false
+    ));
+}
+
+#[test]
+fn the_full_journal_filters_by_session_after_the_kinds() {
+    let mut app = test_app(0);
+    for (state, summary, session) in [
+        ("DONE", "A·1   9.1k prompt · 100 out", Some("A")),
+        ("DONE", "B·2   63.9k prompt · 100 out", Some("B")),
+        ("PRESSURE", "pressure normal → warning", None),
+        ("DONE", "A·3   10.0k prompt · 100 out", Some("A")),
+    ] {
+        app.collector.signals.push_back(SignalEvent {
+            time: "12:00:00".into(),
+            recorded_at: SystemTime::now(),
+            kind: EventKind::from_state(state),
+            state: state.into(),
+            summary: summary.into(),
+            tone: Tone::Cyan,
+            preview: true,
+            session: session.map(str::to_owned),
+        });
+    }
+    assert_eq!(app.journal_sessions(), ["A", "B"]);
+    // f walks the kinds, then each session, then back to all.
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        app.journal_filter = app.next_journal_filter(true);
+        seen.push(app.journal_filter_label());
+    }
+    assert_eq!(
+        &seen[5..10],
+        ["SYSTEM", "session A", "session B", "ALL", "LLM"],
+        "{seen:?}"
+    );
+    app.journal_filter = JournalFilter::Session(0);
+    let rows: Vec<&str> = app
+        .filtered_journal_events()
+        .iter()
+        .map(|event| event.summary.as_str())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "A·1   9.1k prompt · 100 out",
+            "A·3   10.0k prompt · 100 out"
+        ]
+    );
+    // [ goes back the same way.
+    assert_eq!(app.next_journal_filter(false), JournalFilter::System);
+    app.journal_filter = JournalFilter::All;
+    assert_eq!(app.next_journal_filter(false), JournalFilter::Session(1));
+}
+
+#[test]
+fn a_status_or_gpu_load_that_flips_back_within_half_a_minute_stays_out_of_the_preview() {
+    use crate::collector::flip_flop_key;
+    assert_eq!(
+        flip_flop_key("LLM", "status idle → untracked · oMLX"),
+        Some("status")
+    );
+    assert_eq!(flip_flop_key("GPU BUSY", "GPU 100% busy"), Some("gpu"));
+    assert_eq!(
+        flip_flop_key("GPU", "GPU load eased · 40% busy"),
+        Some("gpu")
+    );
+    assert_eq!(flip_flop_key("LLM", "detected oMLX · m"), None);
+    assert_eq!(flip_flop_key("DONE", "status"), None);
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let sample = |status: &str| Sample {
+        impact: "LLM READY".into(),
+        llm_status: status.into(),
+        llm_provider: "oMLX".into(),
+        llm_model: "m".into(),
+        llm_source: TelemetrySource::Live,
+        llm_active_requests: Some(0),
+        ..Sample::default()
+    };
+    // idle → untracked and back within seconds: both rows leave the
+    // preview; the full Journal keeps them.
+    collector.record_journal_events(Some(&sample("idle")), &sample("untracked"));
+    let first = collector.signals.back().unwrap();
+    assert!(first.summary.starts_with("status idle → untracked"));
+    assert!(first.preview, "a change shows until it reverses");
+    collector.record_journal_events(Some(&sample("untracked")), &sample("idle"));
+    let statuses: Vec<bool> = collector
+        .signals
+        .iter()
+        .filter(|event| event.summary.starts_with("status "))
+        .map(|event| event.preview)
+        .collect();
+    assert_eq!(statuses, [false, false]);
+    // A status that sticks still shows: one row of its kind in 30 s.
+    let mut later = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    later.record_journal_events(Some(&sample("idle")), &sample("error"));
+    assert!(later.signals.back().unwrap().preview);
 }

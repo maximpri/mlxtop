@@ -429,7 +429,10 @@ colour means a change in generation speed: each is a Journal row, the
   the median of the prefill speeds measured this session, else the
   runtime's own figure. oMLX lists no cached count beside a request; it
   adds each request's prompt and cached tokens to its totals as the request
-  ends, and mlxtop reads the request's count from that rise.
+  ends, and mlxtop reads the request's count from that rise. With
+  [sessions](#operator-charts) running together, the row says who took the
+  room: the largest prompt another session sent since this session's
+  previous request, `· after B's 45.7k prompt`.
 - **The first token waited for the model to load** (`MODEL LOAD`): a load
   of a second or more that a runtime reported for the request: Ollama's
   `load_duration`, LM Studio's `model_load_time_seconds`, oMLX's
@@ -1219,7 +1222,8 @@ in a column of its own, where its time went, such as
 mlxtop numbers requests as they arrive, `#1` onwards, and every panel names
 a request by that number: prompt load's headline, the enlarged sessions
 panel's list, the generation lanes and Journal. With two sessions or more
-the number carries the session's letter, `A·16`. The engine's own id stays in exports.
+the number carries the [session](#operator-charts)'s letter: `A·16` is request
+16 of session A; a side call keeps `#16`. The engine's own id stays in exports.
 A long prompt or answer stands out by its place. Requests are not written
 as they start: prompt load and the sessions panel show them while they run.
 Slowdowns, memory pressure, paging and engine changes keep rows of their own.
@@ -1227,10 +1231,19 @@ Slowdowns, memory pressure, paging and engine changes keep rows of their own.
 The Overview's recent Journal is for what changed. It shows every change,
 but a finished request only when it stands out: it ended without an answer
 or while reading its prompt, waited 2 s or more, took at least twice the
-median time of the requests before it (once five have finished), or ended
-during a slowdown. The others stay in the full Journal, and the preview's
-bottom edge counts them, `6 events · 14 requests in full journal`, so a
-steady stream of ordinary requests cannot push the changes out.
+median time of the requests before it (its own session's, once that
+session has finished five; else every session's, once five have finished),
+or ended during a slowdown. The others stay in the full Journal, and the
+preview's bottom edge counts them, `6 events · 14 requests in full journal`,
+so a steady stream of ordinary requests cannot push the changes out. A
+status or GPU load that changes and changes again within 30 seconds (`status
+idle → untracked`, then back; `GPU BUSY`, then `GPU load eased`) was
+flip-flopping: both rows leave the preview and stay in the full Journal. A
+change that sticks still shows.
+
+The full Journal's filter (`f`) runs through the kinds of event, then one
+filter for each session it has rows about (`session A`, `session B`), then
+back to all.
 
 | Key | Action |
 | --- | --- |
@@ -1633,6 +1646,14 @@ Every field follows the same rules:
 | `lost_before_first_tokens.model_loads_s` | The model loads the runtime reported first tokens waiting for |
 | `lost_before_first_tokens.overlap_s` | How much longer requests that started beside another writing waited for their first token than the median request that started alone; 0 until the overlap is told |
 | `lost_before_first_tokens.overlap_told` | The session has told the overlap: two requests at once gained no throughput and made first tokens wait longer |
+| `sessions` | The client sessions with a request in the last ten minutes, as the [sessions panel](#operator-charts) infers them (an estimate: runtimes report no session; side calls are left out). Only from `stream` and `serve`; `null` from `--once --json` |
+| `sessions[].letter` | `A`, `B`, … as every panel names the session |
+| `sessions[].first_seen_ms` | When its first known request began |
+| `sessions[].last_active_ms` | When it last had a request in the server |
+| `sessions[].requests` | How many requests it has sent |
+| `sessions[].context_tokens` | Its latest prompt: the context the conversation has now |
+| `sessions[].state` | `waiting`, `reading_prompt`, `answering`, or `client_turn` while none of its requests is in the server |
+| `sessions[].waited_s` | Seconds its requests spent waiting in the runtime's queue |
 
 ## Prometheus endpoint
 
@@ -1767,6 +1788,8 @@ the model it was measured for, join the info metric:
 | `mlxtop_llm_prefill_expected_tokens` | gauge | Prompt tokens the prefill in flight will read |
 | `mlxtop_llm_requests_active` | gauge | Requests running |
 | `mlxtop_llm_requests_waiting` | gauge | Requests queued |
+| `mlxtop_sessions_active` | gauge | Estimate: client sessions with a request in the last ten minutes (from `stream`'s and `serve`'s session) |
+| `mlxtop_sessions_running` | gauge | Estimate: client sessions with a request in the runtime now |
 | `mlxtop_llm_requests_prefilling` | gauge | Running requests reading their prompt, where the runtime lists its requests |
 | `mlxtop_llm_requests_generating` | gauge | Running requests writing their answer, where the runtime lists its requests |
 | `mlxtop_llm_context_tokens` | gauge | Tokens the requests writing an answer hold, prompt and output together |
@@ -2057,7 +2080,9 @@ timestamp stays in the headline once it is no longer live. Spacing represents re
 remains visible during jumps and overflow. When request-specific cache counts are reported, bars stack
 green cached tokens below uncached tokens (cyan for live requests, blue for
 history). Without a cache count the bar is grey, `unknown` in the legend:
-it does not mean zero reuse. A blue bar with no green is a prompt the cache
+it does not mean zero reuse. The headline says `cached unknown this
+request` only where other requests' counts are known; a runtime that never
+reports them (Splash) leaves the legend to say it once. A blue bar with no green is a prompt the cache
 held none of. oMLX no longer lists a request's cached count while it runs;
 mlxtop takes it from oMLX's totals as the request ends, which works whenever
 one request ends between two polls. Two ending within one poll leave theirs

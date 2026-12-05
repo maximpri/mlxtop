@@ -1019,7 +1019,9 @@ fn parses_captured_live_omlx_generating_and_cached_prefill_rows() {
     let screen = render_view(100, 10, |frame| {
         crate::request_dashboard::draw(frame, frame.area(), &history, &sample, 0, 1)
     });
-    assert!(screen.contains("cached unknown"), "{screen}");
+    // oMLX lists no cached count for any request here: the legend's key
+    // says unknown once, not every request's headline.
+    assert!(!screen.contains("cached unknown"), "{screen}");
     assert!(screen.contains("prefill"), "{screen}");
     assert!(screen.contains("72,000 / 74,666"), "{screen}");
 }

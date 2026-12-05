@@ -285,6 +285,7 @@ fn widest(view: char) -> App {
             summary,
             tone: Tone::Cyan,
             preview: true,
+            session: None,
         });
     }
     app.collector.current.request_findings = Evidence {

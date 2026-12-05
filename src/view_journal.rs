@@ -180,7 +180,7 @@ impl App {
         };
         let title = format!(
             "EVENTS · {} · {}–{} of {}",
-            self.journal_filter.label(),
+            self.journal_filter_label(),
             if filtered_events.is_empty() {
                 0
             } else {

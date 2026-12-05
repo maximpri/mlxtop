@@ -578,7 +578,17 @@ pub(super) fn draw(
             };
             format!("cached {:.0}% this request", ratio * 100.0)
         })
-        .unwrap_or_else(|| "cached unknown this request".into());
+        // A runtime that never says what its requests reused (Splash) gets
+        // no words on each request: the legend's `unknown` key and the grey
+        // bar say it. Where others are known, this one's gap is news.
+        .or_else(|| {
+            history
+                .entries
+                .iter()
+                .any(|entry| entry.usage.cached.is_some())
+                .then(|| "cached unknown this request".to_owned())
+        })
+        .unwrap_or_default();
     // The cache chart's bands; reuse barely matters for small prompts.
     let cache_color = match cached {
         None => MUTED,
@@ -644,8 +654,10 @@ pub(super) fn draw(
             cache_span = Span::styled(short.to_owned(), cache_span.style);
         }
     }
-    let cache_in_header = headline.width() + cache_span.width() + 2 <= usize::from(inner.width);
-    if cache_in_header {
+    let unsaid = cache_span.content.is_empty();
+    let cache_in_header =
+        unsaid || headline.width() + cache_span.width() + 2 <= usize::from(inner.width);
+    if cache_in_header && !unsaid {
         headline.spans.push(Span::raw(
             " ".repeat(usize::from(inner.width) - headline.width() - cache_span.width()),
         ));

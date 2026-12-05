@@ -1812,3 +1812,76 @@ fn once_with_json_prints_the_snapshot_and_nothing_else() {
     assert!(value["host"]["memory"]["swap"]["in_bytes_per_s"].is_u64());
     assert_eq!(value["host"]["ram_bytes"], 16_000_000_u64 * 1024);
 }
+
+/// `stream` and `serve` list the client sessions of the last ten minutes,
+/// each with what it is doing now; `--once --json` has none to list.
+#[test]
+fn the_snapshot_lists_each_client_session() {
+    let mut collector = watching(watched());
+    let at = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds);
+    let request = |id: &str, prompt: u64, seconds: u64| crate::domain::RequestUsage {
+        provider: "Splash".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        output: Some(100),
+        observed_at: Some(at(seconds)),
+        ..crate::domain::RequestUsage::default()
+    };
+    // A (60k, growing) and B (9k, growing), interleaved; B's last request
+    // waited 3 s in the queue.
+    for (id, prompt, seconds) in [
+        ("a1", 60_000, 0),
+        ("b1", 9_000, 10),
+        ("a2", 61_000, 20),
+        ("b2", 9_900, 30),
+    ] {
+        collector
+            .request_history
+            .observe(&[request(id, prompt, seconds)]);
+    }
+    collector
+        .request_history
+        .entries
+        .back_mut()
+        .unwrap()
+        .timing
+        .queued = 3.0;
+    // A's next request is answering now.
+    let running = request("a3", 62_500, 40);
+    collector
+        .request_history
+        .observe(std::slice::from_ref(&running));
+    let mut sample = splash_slowdown();
+    sample.llm_observed_at = Some(at(45));
+    sample.llm_requests = vec![running];
+    let snapshot = super::session_snapshot(&collector, &sample, 1);
+    let json = serde_json::to_value(&snapshot).unwrap();
+    let sessions = json["sessions"].as_array().unwrap();
+    let field = |n: usize, name: &str| sessions[n][name].clone();
+    assert_eq!(sessions.len(), 2, "{sessions:#?}");
+    assert_eq!(field(0, "letter"), "A");
+    assert_eq!(field(0, "state"), "answering");
+    assert_eq!(field(0, "requests"), 3);
+    assert_eq!(field(0, "context_tokens"), 62_500);
+    assert_eq!(field(1, "letter"), "B");
+    assert_eq!(field(1, "state"), "client_turn");
+    assert_eq!(field(1, "waited_s"), 3.0);
+    assert!(field(1, "last_active_ms").as_u64() >= field(1, "first_seen_ms").as_u64());
+    // Prometheus counts them, without a label per session.
+    let taken = crate::exporter::Taken {
+        snapshot,
+        at: Instant::now(),
+    };
+    let metrics = crate::exporter::metrics(Some(&taken), taken.at + Duration::from_millis(250));
+    assert!(metrics.contains("mlxtop_sessions_active 2\n"), "{metrics}");
+    assert!(metrics.contains("mlxtop_sessions_running 1\n"), "{metrics}");
+    // Ten minutes after its last request a session is over.
+    sample.llm_observed_at = Some(at(45 + 11 * 60));
+    sample.llm_requests.clear();
+    let later = serde_json::to_value(super::session_snapshot(&collector, &sample, 1)).unwrap();
+    assert_eq!(later["sessions"], serde_json::json!([]));
+    // A single report watches no session.
+    let once = serde_json::to_value(super::snapshot(&sample, Platform::MacOs, 1)).unwrap();
+    assert!(once["sessions"].is_null());
+}

@@ -670,6 +670,11 @@ impl Findings {
             if let Some(seconds) = seconds {
                 summary.push_str(&format!(" · ≈{} of prompt reading", seconds_label(seconds)));
             }
+            // With sessions running together, who took the room: the largest
+            // prompt another session sent since this one's previous request.
+            if let Some(taken) = history.room_taken_before(&seen.key.2) {
+                summary.push_str(&format!(" · after {taken}"));
+            }
             rows.push((CACHE_MISS, summary));
             self.evidence.full_reads += 1;
             self.evidence.full_read_seconds += seconds.unwrap_or(0.0);
