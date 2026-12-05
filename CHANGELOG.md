@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.6.0-rc.19 — 2026-12-04
+
+### What caused a memory spike
+
+- **Compressor spikes are put on the processes they moved** (macOS). mlxtop
+  reads every process's compressed memory with `top` every 5 s, and at once
+  when the compressor moves 16 MiB/s or more; a spike is compared before
+  and after. Pages read back: the processes whose compressed memory fell
+  (`WindowServer read back 140 MiB`). Pages compressed: the processes that
+  were squeezed and the one that grew (`Safari, Notes squeezed · splash grew
+  2.1 GiB`); `no single process` when none stands out.
+- **Decompression alone is not tight memory.** It is drawn in blue, changes
+  no state and is never titled "memory is tight"; orange and `heavy
+  compression` are for pages being compressed.
+- **Paging title:** `decompression up to 67.0 MiB/s · WindowServer read back
+  140.0 MiB`; the names go on the panel's bottom edge when the title has no
+  room.
+- **Journal:** one `COMPRESSION` row when a spike ends, with its size, time
+  and names, instead of `compression churn` and the `LLM READY` after it.
+- **Processes:** a `COMPRESSED` column and sort order, and the machine's
+  largest holders on the table's edge.
+- **Switch and cost:** `compressed_processes` ("Name memory spikes" in
+  Settings), on by default; about 3 points of one core on the M4 Max server.
+  A reading that takes 0.5 s or more backs off. Names stay on screen and in
+  the Journal: not in exports, recordings or the log.
+
 ## 3.6.0-rc.18 — 2026-12-04
 
 - **The border to drag is unmistakable.** Over a border between panels, the
