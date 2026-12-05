@@ -45,7 +45,13 @@ impl App {
             }
             let mut lines = Vec::new();
             let mut line = String::new();
-            for word in event.summary.split_whitespace() {
+            // A row that fits keeps its spacing: a finished request's time
+            // stands in a column of its own. Only a longer one is rewrapped.
+            let fits = Line::from(event.summary.as_str()).width() <= usize::from(message_width);
+            if fits {
+                lines.push(event.summary.clone());
+            }
+            for word in event.summary.split_whitespace().filter(|_| !fits) {
                 let next = if line.is_empty() {
                     word.to_owned()
                 } else {

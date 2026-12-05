@@ -3839,3 +3839,47 @@ fn the_gpu_chart_edge_gives_the_apple_gpu_s_power_and_clock_against_its_highest(
     let top: String = rendered.lines().take(3).collect();
     assert!(top.contains("GPU 8.5 W 1204 MHz"), "{top}");
 }
+
+#[test]
+fn a_finished_requests_time_counts_the_poll_it_ended_in() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let mut sample = app.collector.current.clone();
+    sample.llm_status = "generating".into();
+    sample.llm_waiting_requests = Some(0);
+    let request = RequestUsage {
+        provider: sample.llm_provider.clone(),
+        model: sample.llm_model.clone(),
+        id: "answering".into(),
+        prompt: 1_200,
+        output: Some(241),
+        ..RequestUsage::default()
+    };
+    let poll = |listed: bool, second| {
+        let mut sample = sample.clone();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+        let mut request = request.clone();
+        request.observed_at = Some(at);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(u64::from(listed));
+        sample.llm_requests = if listed { vec![request] } else { Vec::new() };
+        sample
+    };
+    let mut history = crate::request_history::History::default();
+    let polls = [
+        poll(true, 100),
+        poll(true, 101),
+        poll(true, 102),
+        poll(false, 103),
+    ];
+    history.observe_sample(None, &polls[0]);
+    for pair in polls.windows(2) {
+        history.observe_sample(Some(&pair[0]), &pair[1]);
+    }
+    // Seen in three polls, a second apart, and gone by the fourth: three
+    // seconds, as the queue's bar counts it, not the two between sightings.
+    assert_eq!(history.timing(&request).unwrap().decode, 3.0);
+    // It is not counted again while it stays gone.
+    history.observe_sample(Some(&polls[3]), &poll(false, 104));
+    assert_eq!(history.timing(&request).unwrap().decode, 3.0);
+}

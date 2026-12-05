@@ -566,3 +566,35 @@ fn a_finished_requests_time_lines_up_in_a_column_of_its_own() {
     assert!(!long.contains("5594") && !long.contains("1eff"));
     assert_eq!(long.find("prompt 5s"), short.find("prompt 1m 38s"));
 }
+
+#[test]
+fn the_recent_journal_keeps_a_finished_requests_time_in_its_column() {
+    let mut app = test_app(0);
+    for (time, summary) in [
+        (
+            "12:00:00",
+            "#13   1.2k prompt · 241 out                         answer 3s",
+        ),
+        (
+            "12:00:01",
+            "#14   16.5k prompt · 292 out                        answer 3s",
+        ),
+    ] {
+        app.collector.signals.push_back(SignalEvent {
+            time: time.into(),
+            recorded_at: SystemTime::now(),
+            kind: EventKind::Llm,
+            state: "DONE".into(),
+            summary: summary.into(),
+            tone: Tone::Cyan,
+        });
+    }
+    let screen = render_view(120, 6, |frame| app.draw_signal_log(frame, frame.area()));
+    let column = |name: &str| {
+        let line = screen.lines().find(|line| line.contains(name)).unwrap();
+        line.find("answer 3s")
+    };
+    // Padding survives: the times line up instead of following each row.
+    assert!(screen.contains("241 out     "), "{screen}");
+    assert_eq!(column("#13"), column("#14"), "{screen}");
+}

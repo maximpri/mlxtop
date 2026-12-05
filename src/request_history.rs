@@ -163,14 +163,24 @@ impl History {
                     .iter()
                     .any(|r| same_request(r, &entry.usage))
             });
-            if was_present
+            let ended = was_present
                 && !entry.usage.queued
-                && complete_roster
                 && !sample
                     .llm_requests
                     .iter()
-                    .any(|r| same_request(r, &entry.usage))
-            {
+                    .any(|r| same_request(r, &entry.usage));
+            // The poll it ended in counts too, in the phase it was last
+            // seen in, as every poll before it did: without it a short
+            // answer reads a second or two short of the queue's bar.
+            if ended && !entry.usage.completed && entry.finished_at.is_none() {
+                if let Some(gap) = sample
+                    .llm_observed_at
+                    .and_then(|now| now.duration_since(entry.last_seen).ok())
+                {
+                    entry.timing.add(&entry.usage, gap.as_secs_f64());
+                }
+            }
+            if ended && complete_roster {
                 entry.finished_at.get_or_insert(entry.last_seen);
             }
         }
