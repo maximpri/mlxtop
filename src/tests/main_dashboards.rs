@@ -1513,6 +1513,16 @@ fn file_paging_counts_against_the_system_only_while_memory_is_tight() {
     assert_eq!(full.impact_tone, Tone::Red);
     assert!(signal_summary(&full).starts_with("page-in 900.0 MiB/s"));
 
+    // The owner's server: 10% free with pressure normal and light file
+    // paging is a model filling RAM, not tight memory.
+    let serving = Sample {
+        availability: Some(TIGHT_FREE_PERCENT),
+        page_in: 800 * 1024,
+        page_out: 80 * 1024,
+        ..roomy.clone()
+    };
+    assert!(!serving.memory_tight());
+
     // Lighter file paging under pressure is active paging, not yet heavy.
     let mut pressured = Sample {
         pressure: "YELLOW".into(),
@@ -3618,8 +3628,9 @@ fn paging_is_one_panel_whose_title_says_whether_it_can_slow_the_model() {
     // still says so.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
+    // It has no lane, so the title gives its reading.
     assert!(
-        screen.contains("file paging · memory is tight ┐"),
+        screen.contains("file paging up to 8.0 MiB/s · memory is tight ┐"),
         "{screen}"
     );
     // Swapping too: the title names the worst in its grade, and swap's

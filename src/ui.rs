@@ -957,17 +957,39 @@ impl App {
             }
         };
         let graded = |tones: &[Tone]| tones.iter().any(|t| matches!(t, Tone::Yellow | Tone::Red));
-        let (verdict, tone) = if graded(&swapped) {
-            ("swapping · memory is short", worst(&swapped))
+        // File paging has no lane, so its verdict carries its own reading:
+        // the most it reached in the window while memory was tight.
+        let file_peak = self
+            .collector
+            .file_history
+            .iter()
+            .rev()
+            .take(visible)
+            .filter(|point| point.tone != Tone::Blue)
+            .filter_map(|point| point.value)
+            .max()
+            .unwrap_or(0);
+        let (verdict, tone): (String, Tone) = if graded(&swapped) {
+            ("swapping · memory is short".into(), worst(&swapped))
         } else if !swapped.is_empty() && counted.is_empty() && compressing.is_empty() {
-            ("light swapping · memory not tight", Tone::Green)
+            ("light swapping · memory not tight".into(), Tone::Green)
         } else if !counted.is_empty() {
-            ("file paging · memory is tight", worst(&counted))
+            (
+                format!(
+                    "file paging up to {} · memory is tight",
+                    crate::formatting::rate(file_peak)
+                ),
+                worst(&counted),
+            )
         } else if !compressing.is_empty() {
-            ("heavy compression · memory is tight", worst(&compressing))
+            (
+                "heavy compression · memory is tight".into(),
+                worst(&compressing),
+            )
         } else {
-            ("memory not tight", Tone::Green)
+            ("memory not tight".into(), Tone::Green)
         };
+        let verdict = verdict.as_str();
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(DIM))

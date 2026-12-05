@@ -146,7 +146,7 @@ left. A lane with nothing in the window keeps one line, `write · none`, and
 the other takes the rows. Without swap,
 macOS drops file-backed pages, model weights included, and reads them back
 from disk. Swap is graded against the warning rates always; file paging only
-while memory is tight (warning pressure, or 10% free or less), and is blue
+while memory is tight (warning pressure; with pressure normal, 5% free or less, or 10% free or less while file paging is heavy, 16 MiB/s), and is blue
 otherwise, as while a model loads (`file paging · memory not tight`).
 Each lane's axis tops out at no less than the warning rate. A panel with no
 traffic in the window keeps one line, such as `no swapping`, and the other
@@ -1500,7 +1500,7 @@ Every field follows the same rules:
 | `host.published_bandwidth_source` | `estimate`: which chip this is, and so its figure, is mlxtop's judgement from its name, GPU cores and memory |
 | `host.memory.layout` | `unified` (the GPU's memory is RAM: Apple Silicon, DGX Spark), `dedicated` (cards with VRAM), or `null` with no GPU reading |
 | `host.memory.pressure` | The operating system's memory pressure: `normal`, `warning` (shown as "watch") or `critical` |
-| `host.memory.tight` | Pressure is raised or little memory is free, so file paging counts against the machine |
+| `host.memory.tight` | Pressure is raised, or almost no memory is free (5%; 10% while file paging is heavy), so file paging counts against the machine |
 | `host.memory.available_ratio` | The share of RAM the operating system reports available |
 | `host.memory.ram.used_bytes` | Wired, app and compressed memory: what the RAM meter fills |
 | `host.memory.model_room_bytes` | What models can still use before macOS pages or swaps, as the memory panel's headline: free memory and file cache, or the room under the GPU limit where that is less; 0 once over the limit |
@@ -1773,7 +1773,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_ram_total_bytes` | gauge | All of RAM |
 | `mlxtop_ram_available_ratio` | gauge | The share of RAM the operating system reports available |
 | `mlxtop_memory_pressure_level` | gauge | The operating system's memory pressure: 0 normal, 1 warning, 2 critical |
-| `mlxtop_memory_tight` | gauge | 1 while pressure is raised or little memory is free, so file paging counts against the machine |
+| `mlxtop_memory_tight` | gauge | 1 while pressure is raised, or almost no memory is free (5%; 10% while file paging is heavy), so file paging counts against the machine |
 | `mlxtop_ram_used_bytes` | gauge | Wired, app and compressed memory: what the RAM meter fills |
 | `mlxtop_memory_model_room_bytes` | gauge | What models can still use before swapping: free memory and file cache, or the room under the GPU limit where that is less |
 | `mlxtop_ram_left_bytes` | gauge | Free memory and file cache: what RAM can still take before swapping |

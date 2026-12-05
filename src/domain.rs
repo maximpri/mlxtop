@@ -1003,14 +1003,30 @@ impl Sample {
         self.swap_available && self.rate_ready && !self.paging_unavailable
     }
 
-    /// RAM is short: macOS reports pressure, or little memory is free. Only
-    /// then is file paging the system paging under load rather than a model
-    /// or an app reading its files.
+    /// RAM is short: the OS's pressure level says so; or, while it says
+    /// normal, almost nothing is free (5% or less), or little is free (10%)
+    /// and file pages are being evicted and read straight back, heavily (a
+    /// critical paging rate); or, where the OS
+    /// reports no level, little memory is free. Only then is file paging the
+    /// system paging under load rather than a model or an app reading its
+    /// files. A low free share with light paging is not tight: a Mac serving
+    /// a model that fills most of its RAM runs at 10% free with pressure
+    /// normal, and the memory panel's room is what it has left.
     pub(crate) fn memory_tight(&self) -> bool {
-        matches!(self.pressure.as_str(), "YELLOW" | "RED")
-            || self
-                .availability
-                .is_some_and(|free| free <= TIGHT_FREE_PERCENT)
+        let little_free = self
+            .availability
+            .is_some_and(|free| free <= TIGHT_FREE_PERCENT);
+        match self.pressure.as_str() {
+            "YELLOW" | "RED" => true,
+            "GREEN" => {
+                self.availability
+                    .is_some_and(|free| free <= TIGHT_FREE_PERCENT / 2)
+                    || little_free
+                        && self.page_in.saturating_add(self.page_out)
+                            >= crate::config::SWAP_CRITICAL_RATE
+            }
+            _ => little_free,
+        }
     }
 
     /// Disk paging that counts against the system: swap always, file paging
