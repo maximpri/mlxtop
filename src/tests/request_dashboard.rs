@@ -1425,15 +1425,33 @@ fn a_count_settled_from_totals_does_not_make_the_next_requests_gap_news() {
     assert!(!screen.contains("cached unknown"), "{screen}");
 }
 
+/// The max-prompt event's history with a live request that continues the
+/// main session (100k after 53.2k is within a conversation's growth), so it
+/// has a change against its previous request.
+fn continuing_prompt_event() -> (History, Sample) {
+    let (mut history, sample) = max_prompt_event();
+    // Drop the one-off test prompt: it opens a session of its own.
+    history.entries.pop_back();
+    let mut next = usage("next", 100_000);
+    next.prefilled = Some(86_000);
+    next.observed_at = Some(at(200));
+    history.observe(std::slice::from_ref(&next));
+    let sample = Sample {
+        llm_requests: vec![next],
+        ..sample
+    };
+    (history, sample)
+}
+
 #[test]
 fn a_wide_panel_puts_the_change_and_the_progress_on_one_row() {
-    let (history, sample) = max_prompt_event();
+    let (history, sample) = continuing_prompt_event();
     // Wide: the progress leads, the change after it, and the plot starts a
     // row higher.
     let wide = rows_of(&drawn(&history, &sample, 110, 12));
     assert!(wide[2].contains("prefill "), "{}", wide.join("\n"));
     assert!(
-        wide[2].contains("86% · 225,280 / 261,889 · 30s left · Δ +208,689 (+392.3%) vs previous"),
+        wide[2].contains("86% · 86,000 / 100,000 · 11s left · Δ +46,800 (+88.0%) vs previous"),
         "{}",
         wide.join("\n")
     );
@@ -1459,8 +1477,23 @@ fn a_wide_panel_puts_the_change_and_the_progress_on_one_row() {
     let later = rows_of(&drawn(&history, &sample, 110, 12));
     assert!(later[2].contains("out 40"), "{}", later.join("\n"));
     assert!(later[2].contains("vs previous"), "{}", later.join("\n"));
-    let labels = |rows: &[String]| rows.iter().position(|row| row.contains("261.9k"));
+    let labels = |rows: &[String]| rows.iter().position(|row| row.contains("100.0k"));
     assert_eq!(labels(&wide), labels(&later));
+
+    // The one-off test prompt opens a session of its own: it has no
+    // previous request to compare with, so the progress has the row alone.
+    let (history, sample) = max_prompt_event();
+    let wide = rows_of(&drawn(&history, &sample, 110, 12));
+    assert!(
+        wide[2].contains("86% · 225,280 / 261,889 · 30s left"),
+        "{}",
+        wide.join("\n")
+    );
+    assert!(
+        !wide.join("\n").contains("vs previous"),
+        "{}",
+        wide.join("\n")
+    );
 }
 
 #[test]
@@ -1659,10 +1692,12 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     );
     assert!(!screen.contains("300,000"), "{screen}");
     assert!(screen.contains("261.9k▲"), "{screen}");
+    // It opens a session of its own, so there is no previous to compare.
     assert!(
-        screen.contains("86% · 225,280 / 261,889 · 30s left · Δ +208,689 (+392.3%) vs previous"),
+        screen.contains("86% · 225,280 / 261,889 · 30s left"),
         "{screen}"
     );
+    assert!(!screen.contains("(+392.3%)"), "{screen}");
     assert!(!screen.contains("cached unknown"), "{screen}");
     // The KV cache and generation charts say what is in hand, not that
     // nothing was read or sampled.
