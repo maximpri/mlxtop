@@ -392,7 +392,7 @@ fn native_last_prefill_labels_itself_last_instead_of_live() {
 }
 
 #[test]
-fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
+fn consolidated_dashboard_keeps_metrics_once_and_gpu_in_one_colour() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
@@ -436,14 +436,8 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert!(!screen.contains("GPU / COMPUTE"));
         assert!(!screen.contains("0–100 log"));
     }
-    for (value, tone) in [
-        (74, Tone::Green),
-        (75, Tone::Yellow),
-        (89, Tone::Yellow),
-        (90, Tone::Red),
-        (100, Tone::Red),
-    ] {
-        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), tone);
+    for value in [74, 75, 89, 90, 100] {
+        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), Tone::Blue);
     }
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(90, 12)).unwrap();
     terminal
@@ -457,16 +451,18 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
             )
         })
         .unwrap();
+    // A busy GPU is drawn in the chart's own colour, never as an alarm.
+    let line = |color| {
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .any(|cell| cell.fg == color && matches!(cell.symbol(), "━" | "┃"))
+    };
+    assert!(line(Tone::Blue.color()), "the GPU line in its own colour");
     for color in [GREEN, YELLOW, RED] {
-        assert!(
-            terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .any(|cell| cell.fg == color && matches!(cell.symbol(), "━" | "┃")),
-            "missing GPU load band {color:?}"
-        );
+        assert!(!line(color), "no load band {color:?}");
     }
 }
 
@@ -1300,38 +1296,48 @@ fn percent_midpoint_trace_lines_up_with_its_tick_at_even_and_odd_heights() {
 
 #[test]
 fn stepped_chart_connectors_follow_the_level_being_crossed() {
-    let mut cells = vec![
+    let blank = || {
         vec![
-            TraceCell {
-                glyph: ' ',
-                tone: Tone::Muted,
-                fill: false,
-            };
-            3
-        ];
-        7
-    ];
+            vec![
+                TraceCell {
+                    glyph: ' ',
+                    tone: Tone::Muted,
+                    fill: false,
+                };
+                3
+            ];
+            7
+        ]
+    };
+    // Compression is graded by its rate: a connector from a warning down to
+    // a quiet sample is orange above the warning rate and green below it.
+    let mut cells = blank();
     trace_connector(
         &mut cells,
         1,
         0,
         6,
         TraceStyle {
-            metric: ChartMetric::Gpu,
-            previous_tone: Tone::Red,
+            metric: ChartMetric::Compression,
+            previous_tone: Tone::Yellow,
             tone: Tone::Green,
-            thresholds: defaults(),
+            thresholds: Thresholds {
+                compression_warn_rate: 50,
+                ..defaults()
+            },
             scale: (0, 100),
         },
     );
     assert_eq!(cells[0][1].glyph, '┓');
-    assert_eq!(cells[0][1].tone, Tone::Red);
     assert_eq!(cells[1][1].glyph, '┃');
     assert_eq!(cells[1][1].tone, Tone::Yellow);
-    assert_eq!(cells[2][1].tone, Tone::Green);
+    assert_eq!(cells[5][1].tone, Tone::Green);
     assert_eq!(cells[6][1].glyph, '┗');
     assert_eq!(cells[6][1].tone, Tone::Green);
 
+    // GPU load is not graded: a connector takes its newer sample's colour,
+    // so a slowdown's mark keeps its colour all the way down.
+    let mut cells = blank();
     trace_connector(
         &mut cells,
         2,
@@ -1339,18 +1345,17 @@ fn stepped_chart_connectors_follow_the_level_being_crossed() {
         0,
         TraceStyle {
             metric: ChartMetric::Gpu,
-            previous_tone: Tone::Green,
-            tone: Tone::Yellow,
+            previous_tone: Tone::Blue,
+            tone: Tone::Unusual,
             thresholds: defaults(),
             scale: (0, 100),
         },
     );
     assert_eq!(cells[0][2].glyph, '┏');
-    assert_eq!(cells[0][2].tone, Tone::Yellow);
-    assert_eq!(cells[1][2].tone, Tone::Yellow);
-    assert_eq!(cells[2][2].tone, Tone::Green);
+    for (row, cell) in cells.iter().enumerate().take(6).skip(1) {
+        assert_eq!(cell[2].tone, Tone::Unusual, "row {row}");
+    }
     assert_eq!(cells[6][2].glyph, '┛');
-    assert_eq!(cells[6][2].tone, Tone::Green);
 }
 
 #[test]
@@ -1988,14 +1993,9 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
         previous = Some(sample);
         previous_tone = Some(tone);
     }
-    // GPU utilization uses its configured bands.
-    for (load, tone) in [
-        (74, Tone::Green),
-        (75, Tone::Yellow),
-        (89, Tone::Yellow),
-        (90, Tone::Red),
-    ] {
-        assert_eq!(ChartMetric::Gpu.tone(load, t), tone);
+    // GPU utilization is not graded: a busy GPU is the server working.
+    for load in [0, 74, 75, 89, 90, 100] {
+        assert_eq!(ChartMetric::Gpu.tone(load, t), Tone::Blue);
     }
 }
 

@@ -246,6 +246,25 @@ pub(crate) fn shows_requests(
     plan(history, speeds, visible).is_some_and(|plan| plan.lanes.len() <= height)
 }
 
+/// The top of the request lanes' shared scale, in the chart's tok/s × 10,
+/// when the generation chart draws them: the bottom edge says it once.
+pub(crate) fn requests_top(
+    history: &VecDeque<ChartPoint>,
+    speeds: &VecDeque<Vec<(String, u64)>>,
+    visible: usize,
+) -> Option<u64> {
+    plan(history, speeds, visible).map(|plan| lanes_top(&plan.samples))
+}
+
+fn lanes_top(samples: &[(Tone, &Vec<(String, u64)>)]) -> u64 {
+    let peak = samples
+        .iter()
+        .flat_map(|(_, speeds)| speeds.iter().map(|(_, speed)| *speed))
+        .max()
+        .unwrap_or(0);
+    crate::chart_scale::ceiling(peak, 10)
+}
+
 /// Generation as a lane per request while more than one shared the model
 /// in the window, every lane on one scale: the request getting less of the
 /// model is the shorter lane, where the summed speed hides it. A request
@@ -272,12 +291,7 @@ pub(crate) fn requests(
     if lanes.len() > height || width == 0 {
         return false;
     }
-    let peak = samples
-        .iter()
-        .flat_map(|(_, speeds)| speeds.iter().map(|(_, speed)| *speed))
-        .max()
-        .unwrap_or(0);
-    let top = crate::chart_scale::ceiling(peak, 10);
+    let top = lanes_top(&samples);
     // Earlier lanes take the rows left over.
     let rows: Vec<usize> = (0..lanes.len())
         .map(|lane| height / lanes.len() + usize::from(lane < height % lanes.len()))
@@ -294,13 +308,9 @@ pub(crate) fn requests(
         let lane_rows = rows[lane];
         let bottom = first + lane_rows - 1;
         let latest = occupants.last().copied().unwrap_or_default();
+        // Only the request's name: the lanes share one scale, which the
+        // bottom edge gives once (`0–400 tok/s per request`).
         labels[bottom] = (format!("{} ", name(latest)), MUTED);
-        if lane_rows > 1 {
-            labels[first] = (
-                format!("{} ", chart_axis_label(ChartMetric::Generation, top)),
-                DIM,
-            );
-        }
         for column in 0..width {
             let index = column * columns / width;
             if gaps && (column + 1) * columns / width != index {

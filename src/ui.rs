@@ -1021,7 +1021,7 @@ impl App {
     /// The Apple GPU in three lanes on the time axis every chart shares, as
     /// the paging panel draws its own: how busy it was, what it drew and
     /// its clock while it worked, each with its name and reading in the
-    /// gutter. Busy is on 0–100% in its load grade; power on its visible
+    /// gutter. Busy is on 0–100% in the chart's own colour; power on its visible
     /// peak but no less than 5 W, so an idle GPU stays a sliver; the clock
     /// on the GPU's highest, so a clock held back is a dip. The clock lane is
     /// empty while the GPU idles, where an average clock means nothing.

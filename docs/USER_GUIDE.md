@@ -259,10 +259,11 @@ slowdown it turns solid yellow, so the gap under it is the drop.
 
 When more than one request writes its answer at once, the generation chart
 gives each its own lane, named by its number (`#14`), all on
-one scale: the request getting less of the model is the shorter lane. A
-request that starts after another has ended takes its lane. The usual speed
-is then for all of them together, so the edge says it in words, with no
-line.
+one scale: the request getting less of the model is the shorter lane. The
+lanes' gutter holds only their names; the bottom edge gives the scale once,
+`0–400 tok/s per request`. A request that starts after another has ended
+takes its lane. The usual speed is then for all of them together, so the
+edge says it in words, with no line.
 
 Yellow means impact and nothing else. It appears only while the model is
 slowed or stalled:
@@ -728,7 +729,7 @@ recorded once it worked a fifth of the time.
 With these readings the GPU panel draws three lanes on the shared time axis,
 as the paging panel does, each with its name and current reading at the left:
 
-- **busy:** the GPU's busy share on 0–100%, in its load grade.
+- **busy:** the GPU's busy share on 0–100%, in the chart's own colour.
 - **power:** its watts, scaled to the window's peak but never below 5 W, so
   an idle GPU stays a sliver.
 - **clock:** its average clock while it worked, scaled to its highest, so a
@@ -1847,8 +1848,8 @@ you leave out keeps its built-in default.
 | `omx.port` | integer | 8000 | oMLX server port; unset, discovered as described in [oMLX telemetry](#omlx-telemetry) |
 | `memory_warn_load` | integer | 70 | Unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `memory_critical_load` | integer | 85 | Critical unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
-| `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on, shown in orange |
-| `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated" and shown in red; the Journal clears saturation 10 points lower; never an alarm by itself |
+| `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on and is called `busy` |
+| `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated"; the Journal clears saturation 10 points lower; never an alarm, and never shown in red, by itself |
 | `gpu_warn_exit` | integer | 70 | GPU load (%) below which "GPU BUSY" clears |
 | `swap_warn_rate` | integer | 1 MiB/s | Swap churn that counts as light paging |
 | `swap_critical_rate` | integer | 16 MiB/s | Swap rate that counts as thrashing (in and out); critical paging findings turn the paging chart red |
@@ -2082,10 +2083,12 @@ window in the top bar, such as `window 46s`, is the rolling history span, not
 elapsed runtime. The span stays fixed while new samples enter on the right.
 Resize the terminal, expand a chart or change zoom to change the visible span.
 
-GPU and paging samples retain green/orange/red value bands.
-GPU defaults are green below 75%, orange from 75% and red from 90%; these are
-load bands, not proof of a bottleneck. Configured thresholds apply consistently
-to numeric readings, traces and device meters. Percentage axes stay at 0–100;
+Paging samples retain green/orange/red value bands. GPU load keeps one
+colour at every level: a model server's GPU is meant to be busy. Its words
+follow the thresholds, `busy` from 75% and `saturated` from 90% by default,
+and the chart turns another colour only where a slowdown is blamed on the
+GPU. Configured thresholds apply consistently to numeric readings, traces
+and device meters. Percentage axes stay at 0–100;
 all other axes use the real measured unit and fit the visible data.
 
 **Queue** plots active requests in cyan and waiting requests in orange on one

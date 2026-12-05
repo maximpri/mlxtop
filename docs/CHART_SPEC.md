@@ -43,7 +43,7 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; generated tokens under the sizes when the panel keeps four bar rows |
 | memory | PRESSURE in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it what is left (free plus cache, or the room under the GPU limit) and how much more context fits (muted, the first row to drop); then what is left over time on its own scale, each column in its sample's grade; the parts with their sizes on the bottom edge (two inside rows, or names, when narrow). The GPU's share of its limit is the header's |
 | compression | macOS compress + decompress traffic bars (B/s, axis at least `compression_warn_rate`), stored/compressor bytes and ratio, compressing/decompressing rates and the compressor's share of RAM; orange from `compression_warn_rate`, never red |
-| GPU | Utilization area and load state; on the bottom edge, while it has room, the cards' power against their caps and a lone card's memory activity; hardware belongs in the runtime card. On Apple silicon with the GPU's own readings, three lanes instead, as paging draws them (12-column gutter, name and reading): busy (0–100%, load grade), power (window peak, at least 5 W), clock (to its highest; empty and `—` while idle); the busy % in the title |
+| GPU | Utilization area and load state; on the bottom edge, while it has room, the cards' power against their caps and a lone card's memory activity; hardware belongs in the runtime card. On Apple silicon with the GPU's own readings, three lanes instead, as paging draws them (12-column gutter, name and reading): busy (0–100%, the chart's own colour), power (window peak, at least 5 W), clock (to its highest; empty and `—` while idle); the busy % in the title |
 | paging | One panel, a lane each for swap, file I/O and (macOS) compression on the shared time axis: name and reading in a 12-column gutter, history scaled to its own peak in each sample's grade; a lane quiet in the window keeps two rows (swap's baseline says what it holds), busy lanes share the rest. The title is the verdict: `swapping · memory is short` (swap graded orange or red), `file paging · memory is tight`, `heavy compression · memory is tight`, `light swapping · memory not tight` or `memory not tight`; the cause alone when narrow |
 | cache | Interval hit % bars; a `weights` row first while decoding reads weights from disk; read and write lanes under the bars while the runtime's disk moved in the window. Bottom edge: with an SSD tier, the hits' tiers, the prefill time saved, the SSD's activity and size, the most that fits; else reuse since start and prefix hit |
 | queue | While the runtime lists its requests, a bar per request in arrival order, newest at the right, as prompt load draws them (nothing scrolls): height is its time, `░` waited (muted; yellow for a wait of 2 s or more and at least a quarter of its time) under running (cyan: prompt and answer alike, which one-second polls cannot tell apart for a short prompt), full cells filled; its number and total time under it; counts in the title, `░ waited ▌ running` and the most at once and longest wait on the bottom edge; enlarged, the requests now listed above. Otherwise independent active/waiting request history and counts; request marks when compact |
@@ -133,7 +133,6 @@ The current configured defaults are:
 | Metric | Green | Orange | Red |
 | --- | --- | --- | --- |
 | PRESSURE label and memory ribbon (or trace) | normal pressure | warning pressure | critical pressure |
-| GPU utilization | below 75% | 75% to below 90% (`busy`) | 90% or more (`saturated`) |
 | Paging rate (swap, plus file paging while memory is tight) | below 1 MiB/s | 1 MiB/s to below 16 MiB/s | 16 MiB/s or more, or a critical paging finding (swap thrashing, heavy paging, page-in recovery) |
 | Compression traffic | below 64 MiB/s, or below 32 MiB/s once active | 64 MiB/s or more; stays orange down to 32 MiB/s | none: no critical threshold is defined |
 | Cache reuse (interval and prompt CACHED share) | 50% or more | 20% to below 50% | below 20% |
@@ -149,11 +148,13 @@ line (`┄`) while the speed is healthy, one solid yellow line (`━`) during a
 slowdown. Until a usual speed is known the chart keeps the grey midline every
 chart has. While more than one request generated at once in the window, the
 chart draws a lane per request instead, all on one scale and each named by
-its latest request's number (`#14`); a request that starts after
+its latest request's number (`#14`), with no axis numbers in the gutter: the
+bottom edge gives the shared scale once (`0–400 tok/s per request`, or
+`0–400 tok/s` when narrow); a request that starts after
 another ended takes its lane. Lanes draw no reference line: the usual speed
 is for all requests together. If the lanes would not each get a row, the
 summed chart is drawn. The GPU's load word on the bottom edge (`busy`,
-`saturated`) takes the load's grade, as its line and reading do. Prompt CACHED shares below 4,096 tokens stay
+`saturated`) is in the chart's own colour, as its line and reading are. Prompt CACHED shares below 4,096 tokens stay
 neutral cyan.
 
 Chart colors agree with the assessment where both grade the same signal:
@@ -189,11 +190,15 @@ pressure is authoritative. Linux derives pressure from unavailable memory
 of 1%/5% escalating to watch/critical. Occupancy is never a pressure threshold.
 
 Use resolved configuration thresholds, not duplicated constants in renderers.
-GPU bands mean utilization/load: `busy` is orange and `saturated` red.
-Utilization alone does not establish a bottleneck, so it never sounds an alarm
-or becomes a finding without a measured slowdown. GPU Journal events use load terms
-such as saturated, eased and idle; they must not call utilization critical or
-report recovery from missing readings. Recovery colors follow measured load. Thresholds stay in the original
+GPU load is not graded by colour: a model server's GPU is meant to be busy,
+so its line, reading, lanes, device meters and Journal rows keep the chart's
+own blue at every load. The bands only name it: `busy` from `gpu_warn_load`,
+`saturated` from `gpu_critical_load`. Utilization alone does not establish a
+bottleneck, so it never sounds an alarm or becomes a finding without a
+measured slowdown; then the slowdown's mark is the GPU chart's only other
+colour. GPU Journal events use load terms such as saturated, eased and idle;
+they must not call utilization critical or report recovery from missing
+readings. Thresholds stay in the original
 units when an axis changes. A history sample keeps its captured color when a
 new sample arrives, the axis rescales, or the viewport changes.
 

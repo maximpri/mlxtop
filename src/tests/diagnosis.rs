@@ -29,8 +29,11 @@ fn high_gpu_usage_is_evidence_not_a_slowdown_or_alarm() {
     assert_eq!(finding.tone, Tone::Green);
     assert!(finding.evidence.contains("99%"));
     assert_eq!(finding.next, "", "nothing to say beyond Healthy");
-    // The chart grades saturation red; the finding still reports no bottleneck.
-    assert_eq!(ChartMetric::Gpu.tone(100, Thresholds::default()), Tone::Red);
+    // The chart keeps its own colour at saturation; nothing says alarm.
+    assert_eq!(
+        ChartMetric::Gpu.tone(100, Thresholds::default()),
+        Tone::Blue
+    );
     // Without normal OS pressure the verdict stays neutral.
     sample.pressure = "YELLOW".into();
     let finding = assess(&sample);

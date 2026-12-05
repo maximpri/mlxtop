@@ -2090,19 +2090,20 @@ fn a_zero_gpu_reading_while_generating_on_unified_memory_is_not_taken() {
     assert_eq!(idle.gpu_util, Some(0));
 }
 
-/// The load bands describe utilization in every runtime phase.
+/// A model server's GPU is meant to be busy: every load is the chart's own
+/// colour in every runtime phase, whatever the configured bands.
 #[test]
-fn gpu_history_preserves_configured_load_bands_in_every_phase() {
+fn gpu_history_is_one_colour_at_every_load_in_every_phase() {
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
     collector.thresholds.gpu_warn_load = 65;
     collector.thresholds.gpu_critical_load = 85;
     for status in ["prefilling", "generating", "untracked", "idle"] {
         for (load, tone) in [
             (None, Tone::Muted),
-            (Some(64), Tone::Green),
-            (Some(65), Tone::Yellow),
-            (Some(85), Tone::Red),
-            (Some(99), Tone::Red),
+            (Some(64), Tone::Blue),
+            (Some(65), Tone::Blue),
+            (Some(85), Tone::Blue),
+            (Some(99), Tone::Blue),
         ] {
             collector.conclude(
                 Sample {
@@ -2212,7 +2213,7 @@ fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_tota
 #[test]
 fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
     use crate::chart_navigation::Chart;
-    use crate::theme::{Theme, AREA_FILL, RED};
+    use crate::theme::{Theme, AREA_FILL};
     use ratatui::{backend::TestBackend, Terminal};
 
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
@@ -2251,7 +2252,7 @@ fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
             let y = (area.top() + 1..area.bottom() - 1)
                 .find(|y| buffer[(x, *y)].symbol() == "━")
                 .expect("sustained 99% trace");
-            assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
+            assert_eq!(buffer[(x, y)].fg, theme.color(Tone::Blue.color(), false));
             // The terminal theme's fill is the terminal's own background.
             let fill = theme.color(AREA_FILL, true);
             if fill != ratatui::style::Color::Reset {

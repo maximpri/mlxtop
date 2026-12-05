@@ -429,8 +429,9 @@ pub(crate) fn chart_transition_tone(
         // Pressure has no numeric relationship to the connector's RAM height.
         // Use the newly captured state; never synthesize a warning while
         // crossing an occupancy percentage between two normal observations.
-        ChartMetric::Cache | ChartMetric::Memory | ChartMetric::Disk => tone,
-        ChartMetric::Gpu => metric.tone(display_value, thresholds),
+        // GPU load is one colour; a slowdown's mark is the only other, and
+        // the connector keeps it.
+        ChartMetric::Cache | ChartMetric::Memory | ChartMetric::Disk | ChartMetric::Gpu => tone,
         ChartMetric::Compression => metric.tone(display_value, thresholds),
         // The chart plots all disk paging but grades what counted against the
         // system, so a connector never outranks both of its captured points.

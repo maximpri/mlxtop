@@ -114,13 +114,10 @@ impl ChartMetric {
                 thresholds.memory_warn_load,
                 thresholds.memory_critical_load,
             ),
-            // Saturation is graded red on the chart; it never rings the
-            // alarm or becomes a finding without a measured slowdown.
-            Self::Gpu => load_tone(
-                value,
-                thresholds.gpu_warn_load,
-                thresholds.gpu_critical_load,
-            ),
+            // A model server's GPU is meant to be busy: every load is the
+            // chart's own colour. The words (busy, saturated) still follow
+            // the thresholds; red comes only from a slowdown blamed on it.
+            Self::Gpu => Tone::Blue,
             // File paging counts against the system only while memory is
             // tight; then it is graded as swap is, in the collector.
             Self::Swap | Self::FileIo => load_tone(

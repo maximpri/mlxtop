@@ -192,10 +192,32 @@ impl App {
             // oMLX and Splash report generation summed over running requests;
             // say so when there are several, since each gets only its share.
             ChartMetric::Generation => {
-                let mut unit = match generating_requests(sample) {
-                    n if n > 1 && area.width >= 38 => format!("tok/s · total of {n} requests"),
-                    n if n > 1 => format!("tok/s · {n} req"),
-                    _ => "tok/s".into(),
+                // Request lanes share one scale: their names are in the
+                // gutter, and the scale is said here, once.
+                let lanes = crate::lane_chart::shows_requests(
+                    history,
+                    &self.collector.generation_requests,
+                    visible,
+                    usize::from(area.height.saturating_sub(2)),
+                );
+                let lanes_top = lanes
+                    .then(|| {
+                        crate::lane_chart::requests_top(
+                            history,
+                            &self.collector.generation_requests,
+                            visible,
+                        )
+                    })
+                    .flatten()
+                    .map(|top| crate::chart_render::chart_axis_label(metric, top));
+                let mut unit = match (lanes_top, generating_requests(sample)) {
+                    (Some(top), _) if area.width >= 38 => format!("0–{top} tok/s per request"),
+                    (Some(top), _) => format!("0–{top} tok/s"),
+                    (None, n) if n > 1 && area.width >= 38 => {
+                        format!("tok/s · total of {n} requests")
+                    }
+                    (None, n) if n > 1 => format!("tok/s · {n} req"),
+                    (None, _) => "tok/s".into(),
                 };
                 // What speculative decoding earns: often the largest reason
                 // one answer runs faster than another on a healthy machine.
@@ -210,16 +232,7 @@ impl App {
                     .filter(|_| insight.concerns(metric) && insight.is_material_drop());
                 // Request lanes draw no usual-speed line: the speed is for
                 // all requests together, so it is said in words alone.
-                let (dashed, solid) = if crate::lane_chart::shows_requests(
-                    history,
-                    &self.collector.generation_requests,
-                    visible,
-                    usize::from(area.height.saturating_sub(2)),
-                ) {
-                    ("", "")
-                } else {
-                    ("┄ ", "━ ")
-                };
+                let (dashed, solid) = if lanes { ("", "") } else { ("┄ ", "━ ") };
                 let usual = insight
                     .usual_speed
                     .filter(|_| insight.concerns(metric))

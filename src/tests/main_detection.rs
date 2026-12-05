@@ -21,18 +21,18 @@ fn parses_memory_pressure_stall_average() {
 }
 
 #[test]
-fn gpu_journal_uses_load_words_and_measured_recovery_colors() {
+fn gpu_journal_uses_load_words_in_one_neutral_colour() {
     let transition = |previous: u8, current: u8, thresholds: Thresholds| {
         let mut band = None;
         gpu_journal_transition(&mut band, Some(previous), thresholds);
         gpu_journal_transition(&mut band, Some(current), thresholds)
     };
     for (previous, current, label, tone) in [
-        (20, 95, "GPU load saturated · 95% busy", Tone::Red),
-        (98, 78, "GPU load eased · 78% busy", Tone::Yellow),
-        (98, 0, "GPU idle · 0% busy", Tone::Green),
-        (20, 85, "busy burst started · 85% busy", Tone::Yellow),
-        (85, 40, "GPU load eased · 40% busy", Tone::Green),
+        (20, 95, "GPU load saturated · 95% busy", Tone::Blue),
+        (98, 78, "GPU load eased · 78% busy", Tone::Blue),
+        (98, 0, "GPU idle · 0% busy", Tone::Blue),
+        (20, 85, "busy burst started · 85% busy", Tone::Blue),
+        (85, 40, "GPU load eased · 40% busy", Tone::Blue),
     ] {
         let (summary, actual) = transition(previous, current, defaults()).unwrap();
         assert_eq!(summary, label);
@@ -1610,10 +1610,14 @@ fn requests_sharing_the_model_get_a_lane_each() {
     assert!(first.is_some() && second.is_some(), "{text}");
     assert!(first < second, "{text}");
     assert!(!text.contains("#1 ") && !text.contains("cccccc"), "{text}");
-    // One scale for both: its top on each lane's first row.
-    assert_eq!(text.matches("   60 ").count(), 2, "{text}");
+    // One scale for both, said once on the bottom edge; the gutter holds
+    // only the requests' names.
+    assert!(!text.contains("   60 "), "{text}");
     assert!(!text.contains('┄') && !text.contains('━'), "{text}");
-    assert!(rows[9].contains("tok/s · usual 50.0"), "{text}");
+    assert!(
+        rows[9].contains("0–60 tok/s per request · usual 50.0"),
+        "{text}"
+    );
 
     // One request at a time in the window: the summed chart and its line.
     app.collector.generation_requests = (0..16).map(|_| speeds(&[(a, 500)])).collect();
