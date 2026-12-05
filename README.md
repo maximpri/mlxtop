@@ -11,7 +11,7 @@ See whether memory, paging or the GPU is what's slowing your model down.
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-![mlxtop Overview on a Mac Studio running oMLX through Splash](docs/screenshots/overview-3.1.png)
+![mlxtop 3.6 Overview on a Mac Studio running oMLX through Splash: memory room for models, KV cache and runtime disk, an agent session answering, generation, GPU load and GPU power](docs/screenshots/overview-3.6.png)
 
 [Install](#install) · [Quick start](#quick-start) · [Engines](#supported-inference-engines) · [Export](#export-and-integrations) · [Why mlxtop](#why-mlxtop) · [User guide](docs/USER_GUIDE.md) · [Changelog](CHANGELOG.md)
 
