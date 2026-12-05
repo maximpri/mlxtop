@@ -34,15 +34,16 @@ pub(crate) fn saved_seconds(cached: u64, speed: Option<f64>) -> Option<f64> {
     speed.map(|speed| cached as f64 / speed)
 }
 
-/// The session's prompt tokens and the share of them the cache served.
-pub(crate) fn session(sample: &Sample) -> Option<(u64, u64)> {
+/// The runtime's own totals (its session, oMLX's `scope=session`): its
+/// prompt tokens and the share of them the cache served.
+pub(crate) fn runtime_totals(sample: &Sample) -> Option<(u64, u64)> {
     sample
         .llm_total_prompt_tokens
         .zip(sample.llm_total_cached_tokens)
         .filter(|(prompt, cached)| *prompt > 0 && cached <= prompt)
 }
 
-/// Where the session's prompt tokens came from: held in memory, loaded back
+/// Where the runtime's prompt tokens came from: held in memory, loaded back
 /// from the SSD, or computed. Known where the cache tier counts its own hits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tiers {
@@ -52,7 +53,7 @@ pub(crate) struct Tiers {
 }
 
 pub(crate) fn tiers(sample: &Sample) -> Option<Tiers> {
-    let (prompt, cached) = session(sample)?;
+    let (prompt, cached) = runtime_totals(sample)?;
     let ssd = sample.ssd_cache?;
     let disk = ssd.disk_hit_tokens?;
     // The same hits the title's rate counts: the bar's two tiers add up to
@@ -171,7 +172,7 @@ pub(crate) fn draw_weights(
     frame.render_widget(Paragraph::new(line).style(Style::default().bg(PANEL)), row);
 }
 
-/// Where the session's cached prompt tokens came from, in whole percentages
+/// Where the runtime's cached prompt tokens came from, in whole percentages
 /// of its prompt tokens: `RAM 88% · SSD <1%`. The RAM share is what is left
 /// of the hit rate after the SSD share, so the two add up to the title's.
 pub(crate) fn tiers_label(tiers: Tiers) -> String {

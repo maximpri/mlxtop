@@ -19,7 +19,7 @@ pub(crate) enum SamplerCommand {
     /// Settings saved a new config: new thresholds, and a new endpoint if `omx` changed.
     SetConfig(Box<Config>),
     Reset,
-    /// Reset, and forget the usual speeds kept across sessions for this machine.
+    /// Reset, and forget the usual speeds kept across runs for this machine.
     Forget,
     Stop,
 }
@@ -131,7 +131,7 @@ impl Sampler {
                                 break;
                             }
                         },
-                        Output::Latest(latest) => latest.publish(crate::export::session_snapshot(
+                        Output::Latest(latest) => latest.publish(crate::export::run_snapshot(
                             &collector,
                             &sample,
                             interval.as_secs(),

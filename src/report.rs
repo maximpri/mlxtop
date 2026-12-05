@@ -275,13 +275,13 @@ fn usual_for(insight: &crate::domain::CorrelationInsight) -> String {
 }
 
 /// The expanded panel and doctor report share facts and wording. The panel
-/// passes the session's `decode` record, for the best decode reached here.
+/// passes the run's `decode` record, for the best decode reached here.
 pub(crate) fn diagnostic_lines(
     sample: &Sample,
     decode: Option<&crate::efficiency::Record>,
 ) -> Vec<String> {
     let finding = match decode {
-        Some(decode) => diagnosis::assess_session(sample, decode),
+        Some(decode) => diagnosis::assess_run(sample, decode),
         None => diagnosis::assess(sample),
     };
     let mut lines = vec![

@@ -182,9 +182,9 @@ fn paint(
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
-/// What a generation lane's key begins with when the lane is a session's:
-/// `session:A`. Any other key is a request's id.
-pub(crate) const SESSION_KEY: &str = "session:";
+/// What a generation lane's key begins with when the lane is a
+/// conversation's: `conversation:A`. Any other key is a request's id.
+pub(crate) const CONVERSATION_KEY: &str = "conversation:";
 
 /// One lane: the keys that took it in turn, and the last sample any of
 /// them wrote in.
@@ -196,10 +196,10 @@ struct Lane<'a> {
 /// The window's samples and its lanes; None while no two requests
 /// generated at once.
 ///
-/// A session keeps a lane of its own, and the sessions' lanes come first,
-/// in the order of their letters: the same session is in the same place
-/// for as long as the same sessions are in the window. Requests outside any
-/// session share lanes under them, a request that starts after another
+/// A conversation keeps a lane of its own, and the conversations' lanes come first,
+/// in the order of their letters: the same conversation is in the same place
+/// for as long as the same conversations are in the window. Requests outside any
+/// conversation share lanes under them, a request that starts after another
 /// ended taking its lane, so there are as many as ran at once.
 struct Lanes<'a> {
     samples: Vec<(Tone, &'a Vec<(String, u64)>)>,
@@ -253,14 +253,14 @@ fn plan<'a>(
             }
         }
     }
-    // A session's lane is its own, by its letter (A … Z, then AA …).
-    let letter = |id: &str| id.strip_prefix(SESSION_KEY).map(str::to_owned);
-    let mut sessions: Vec<(String, &str, usize)> = spans
+    // A conversation's lane is its own, by its letter (A … Z, then AA …).
+    let letter = |id: &str| id.strip_prefix(CONVERSATION_KEY).map(str::to_owned);
+    let mut conversations: Vec<(String, &str, usize)> = spans
         .iter()
         .filter_map(|(id, _, last)| Some((letter(id)?, *id, *last)))
         .collect();
-    sessions.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
-    let mut lanes: Vec<Lane> = sessions
+    conversations.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+    let mut lanes: Vec<Lane> = conversations
         .into_iter()
         .map(|(_, id, last)| Lane {
             occupants: vec![id],
@@ -331,10 +331,10 @@ fn lanes_top(samples: &[(Tone, &Vec<(String, u64)>)]) -> u64 {
 /// that starts after another ended takes its lane, so there are as many
 /// lanes as requests ran at once; each is named by its latest request.
 ///
-/// With several sessions the caller keys `speeds` by session
-/// ([`SESSION_KEY`]), so a lane is a session's, named by its letter in its
+/// With several conversations the caller keys `speeds` by conversation
+/// ([`CONVERSATION_KEY`]), so a lane is a conversation's, named by its letter in its
 /// colour (`name` gives a lane's label and colour from its key), and the
-/// sessions' lanes are in the order of their letters.
+/// conversations' lanes are in the order of their letters.
 ///
 /// Every lane drawn is the same height, so two bars the same height are the
 /// same speed whichever lanes they are in; rows left over stay empty above

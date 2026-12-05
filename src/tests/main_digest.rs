@@ -170,7 +170,7 @@ fn five_sessions() -> App {
             summary: summary.into(),
             tone,
             preview: true,
-            session: None,
+            conversation: None,
         });
     }
     app
@@ -272,18 +272,18 @@ fn below_the_dashboards_size_the_digest_says_what_matters() {
         .unwrap_or_else(|| panic!("no speeds\n{screen}"));
     assert!(lines[speeds].contains("B 56") && lines[speeds].contains("D 57"));
     // A line per session, in letter order, each saying what it is doing.
-    let session = |letter: &str| {
+    let conversation = |letter: &str| {
         lines
             .iter()
             .position(|line| line.trim_start().starts_with(&format!("{letter} ")))
             .unwrap_or_else(|| panic!("no session {letter}\n{screen}"))
     };
     let (a, b, c, d, e) = (
-        session("A"),
-        session("B"),
-        session("C"),
-        session("D"),
-        session("E"),
+        conversation("A"),
+        conversation("B"),
+        conversation("C"),
+        conversation("D"),
+        conversation("E"),
     );
     assert!(speeds < a && a < b && b < c && c < d && d < e, "{screen}");
     assert!(lines[a].contains("91.2k idle"), "{screen}");

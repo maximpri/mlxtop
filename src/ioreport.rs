@@ -23,7 +23,7 @@
 //! - memory type 0 maps the element buffer;
 //! - 3, with the subscription id, refreshes it.
 //!
-//! If a call fails, the reading stays off for the session.
+//! If a call fails, the reading stays off for the run.
 //!
 //! The power manager's own "Energy Model" totals (CPU, ANE, DRAM) never
 //! change for a process without root, so only the GPU driver's

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! What limits this server: the session's own measurements, each as one
+//! What limits this server: the run's own measurements, each as one
 //! finding, ranked by what it cost.
 //!
 //! A verdict says what is happening now and scrolls away with the moment;
 //! this keeps the total. Each finding is one sentence of what was measured
-//! (with its numbers and how much of the session it covers), its cost in
+//! (with its numbers and how much of the run it covers), its cost in
 //! seconds, and the one step the measurement supports. Nothing is guessed:
 //! a finding appears only once it has enough samples, says how it was
 //! measured, and names no cause it did not see.
@@ -94,11 +94,11 @@ pub(crate) struct Limit {
     pub(crate) title: String,
     /// The Overview's phrase, after "Biggest limit this session:".
     pub(crate) headline: String,
-    /// What was measured, with its numbers and how much of the session.
+    /// What was measured, with its numbers and how much of the run.
     pub(crate) what: String,
     /// The cost in words (`16m 40s waited`); empty when none was measured.
     pub(crate) cost: String,
-    /// The seconds it cost this session, where that was measured.
+    /// The seconds it cost this run, where that was measured.
     pub(crate) lost_s: Option<f64>,
     /// The one step the measurement supports.
     pub(crate) step: String,
@@ -135,7 +135,7 @@ fn push(kept: &mut VecDeque<f64>, value: f64) {
 
 fn median(values: &VecDeque<f64>) -> Option<f64> {
     let values: Vec<f64> = values.iter().copied().collect();
-    crate::sessions::median(&values)
+    crate::conversations::median(&values)
 }
 
 /// One stretch of memory pressure above normal.
@@ -158,7 +158,7 @@ pub(crate) struct Episode {
     calm: f64,
 }
 
-/// What the session measured sample by sample, for the findings that the
+/// What the run measured sample by sample, for the findings that the
 /// request history alone cannot give.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Tally {
@@ -338,7 +338,7 @@ impl Tally {
 /// What the findings are made from.
 pub(crate) struct Inputs<'a> {
     pub(crate) sample: &'a Sample,
-    pub(crate) session: &'a crate::session::Session,
+    pub(crate) run: &'a crate::run::Run,
     pub(crate) requests: &'a History,
     /// Server speeds with one answer being written, and with more.
     pub(crate) alone: &'a VecDeque<f64>,
@@ -347,7 +347,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) room: Option<u64>,
 }
 
-/// The findings for the session `view` has watched, ranked.
+/// The findings for the run `view` has watched, ranked.
 pub(crate) fn of(view: &crate::collector::CollectorView) -> Vec<Limit> {
     let sample = &view.current;
     let memory = match view.platform {
@@ -356,7 +356,7 @@ pub(crate) fn of(view: &crate::collector::CollectorView) -> Vec<Limit> {
     };
     list(&Inputs {
         sample,
-        session: &view.session,
+        run: &view.run,
         requests: &view.request_history,
         alone: &view.operator_history.alone,
         together: &view.operator_history.together,
@@ -423,11 +423,11 @@ pub(crate) fn fit_line(line: &str, room: usize) -> Option<String> {
 }
 
 /// Seconds the model ran below its usual speed for any of `causes`, as the
-/// session counted them.
-fn lost_to(session: &crate::session::Session, causes: &[crate::domain::CorrelationCause]) -> f64 {
+/// run counted them.
+fn lost_to(run: &crate::run::Run, causes: &[crate::domain::CorrelationCause]) -> f64 {
     causes
         .iter()
-        .filter_map(|cause| session.lost.get(cause.label()))
+        .filter_map(|cause| run.lost.get(cause.label()))
         .sum()
 }
 
@@ -437,7 +437,7 @@ fn percent(share: f64) -> String {
 
 /// The model's weights read from disk while it answers.
 fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
-    let tally = &inputs.session.limits;
+    let tally = &inputs.run.limits;
     let sample = inputs.sample;
     let (disk, memory) = (&tally.from_disk, &tally.in_memory);
     let answering = disk.seconds + memory.seconds;
@@ -612,7 +612,7 @@ fn seconds_label(seconds: f64) -> String {
 }
 
 fn median_of(values: &[f64]) -> f64 {
-    crate::sessions::median(values).unwrap_or(0.0)
+    crate::conversations::median(values).unwrap_or(0.0)
 }
 
 /// `5 requests`, `1 request`.
@@ -674,7 +674,7 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
     }
     // What the machine did while they waited and nothing was read or
     // written: what was seen, not a cause.
-    let tally = &inputs.session.limits;
+    let tally = &inputs.run.limits;
     let mut reads_disk = false;
     if tally.waiting_idle >= IDLE_WAIT_ENOUGH && tally.waiting > 0.0 {
         let gpu_idle = tally.waiting_gpu_idle >= 0.8 * tally.waiting_idle;
@@ -732,7 +732,7 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
 /// Memory pressure above normal.
 fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
     use crate::domain::CorrelationCause as Cause;
-    let episodes = inputs.session.limits.all_episodes();
+    let episodes = inputs.run.limits.all_episodes();
     let seconds: f64 = episodes.iter().map(|episode| episode.seconds).sum();
     if seconds < PRESSURE_ENOUGH {
         return None;
@@ -783,7 +783,7 @@ fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
         ));
     }
     let lost = lost_to(
-        inputs.session,
+        inputs.run,
         &[
             Cause::Paging,
             Cause::Compression,
@@ -820,7 +820,7 @@ fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
 
 /// Follow-up prompts that lost their cache.
 fn lost_cache(inputs: &Inputs) -> Option<Limit> {
-    let evidence = inputs.session.request_findings.evidence();
+    let evidence = inputs.run.request_findings.evidence();
     let seconds = evidence.full_read_seconds;
     if seconds < CACHE_LOST && evidence.recomputed == 0 {
         return None;
@@ -873,7 +873,7 @@ fn lost_cache(inputs: &Inputs) -> Option<Limit> {
 
 /// Heat, or a GPU clock held below its top.
 fn heat(inputs: &Inputs) -> Option<Limit> {
-    let tally = &inputs.session.limits;
+    let tally = &inputs.run.limits;
     let (hot, held) = (tally.hot >= HEAT_ENOUGH, tally.held >= HEAT_ENOUGH);
     if !hot && !held {
         return None;
@@ -897,7 +897,7 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
             ),
         });
     }
-    let lost = lost_to(inputs.session, &[crate::domain::CorrelationCause::Thermal]);
+    let lost = lost_to(inputs.run, &[crate::domain::CorrelationCause::Thermal]);
     Some(Limit {
         id: "heat",
         title: "Heat held the machine back".into(),

@@ -359,8 +359,8 @@ impl App {
         }
     }
 
-    /// `r`: a reset clears what the session drew and counted, and `f`
-    /// forgets the usual speeds kept across sessions as well.
+    /// `r`: a reset clears what the run drew and counted, and `f`
+    /// forgets the usual speeds kept across runs as well.
     pub(crate) fn draw_reset_prompt(&self, frame: &mut Frame, area: Rect) {
         let key = Style::default()
             .fg(Color::White)
@@ -404,7 +404,7 @@ impl App {
         );
     }
 
-    /// Esc with nothing open: quitting discards the session's charts, prompts and Journal.
+    /// Esc with nothing open: quitting discards the run's charts, prompts and Journal.
     pub(crate) fn draw_quit_prompt(&self, frame: &mut Frame, area: Rect) {
         let width = area.width.min(44);
         let height = area.height.min(5);
@@ -1434,18 +1434,19 @@ impl App {
     }
 
     /// Each sample's answer speeds for the generation lanes, keyed by what a
-    /// lane is: with several sessions a session (`session:A`, speeds of its
-    /// requests at once added up), so its lane keeps its letter from one
-    /// request to the next; otherwise the request's id.
+    /// lane is: with several conversations a conversation
+    /// (`conversation:A`, speeds of its requests at once added up), so its
+    /// lane keeps its letter from one request to the next; otherwise the
+    /// request's id.
     pub(crate) fn generation_lane_speeds(
         &self,
     ) -> std::borrow::Cow<'_, VecDeque<Vec<(String, u64)>>> {
         let history = &self.collector.request_history;
-        if !history.sessions.several() {
+        if !history.conversations.several() {
             return std::borrow::Cow::Borrowed(&self.collector.generation_requests);
         }
-        let key = |id: &str| match history.sessions.named(history.session_of_id(id)) {
-            Some(letter) => format!("{}{letter}", crate::lane_chart::SESSION_KEY),
+        let key = |id: &str| match history.conversations.named(history.conversation_of_id(id)) {
+            Some(letter) => format!("{}{letter}", crate::lane_chart::CONVERSATION_KEY),
             None => id.to_owned(),
         };
         std::borrow::Cow::Owned(
@@ -1467,11 +1468,11 @@ impl App {
         )
     }
 
-    /// A generation lane's label and colour: a session's letter in its
+    /// A generation lane's label and colour: a conversation's letter in its
     /// colour, or a request's name.
     pub(crate) fn generation_lane_name(&self, key: &str) -> (String, Color) {
-        match key.strip_prefix(crate::lane_chart::SESSION_KEY) {
-            Some(letter) => (letter.to_owned(), crate::sessions::color(letter)),
+        match key.strip_prefix(crate::lane_chart::CONVERSATION_KEY) {
+            Some(letter) => (letter.to_owned(), crate::conversations::color(letter)),
             None => (self.collector.request_history.name_of_id(key), MUTED),
         }
     }

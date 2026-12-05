@@ -28,9 +28,9 @@ pub(crate) enum JournalFilter {
     Gpu,
     Thermal,
     System,
-    /// The rows about one client session's requests: the `n`th session the
-    /// Journal has seen ([`App::journal_sessions`]).
-    Session(usize),
+    /// The rows about one conversation's requests: the `n`th conversation the
+    /// Journal has seen ([`App::journal_conversations`]).
+    Conversation(usize),
 }
 
 impl JournalFilter {
@@ -43,7 +43,7 @@ impl JournalFilter {
             Self::Gpu => "GPU",
             Self::Thermal => "THERMAL",
             Self::System => "SYSTEM",
-            Self::Session(_) => "SESSION",
+            Self::Conversation(_) => "SESSION",
         }
     }
 
@@ -55,13 +55,13 @@ impl JournalFilter {
             Self::Paging => Self::Gpu,
             Self::Gpu => Self::Thermal,
             Self::Thermal => Self::System,
-            Self::System | Self::Session(_) => Self::All,
+            Self::System | Self::Conversation(_) => Self::All,
         }
     }
 
     pub(crate) fn previous(self) -> Self {
         match self {
-            Self::All | Self::Session(_) => Self::System,
+            Self::All | Self::Conversation(_) => Self::System,
             Self::Llm => Self::All,
             Self::Pressure => Self::Llm,
             Self::Paging => Self::Pressure,
@@ -80,8 +80,8 @@ impl JournalFilter {
             Self::Gpu => kind == EventKind::Gpu,
             Self::Thermal => kind == EventKind::Thermal,
             Self::System => kind == EventKind::System,
-            // A session's rows are chosen by their session, not their kind.
-            Self::Session(_) => false,
+            // A conversation's rows are chosen by their conversation, not their kind.
+            Self::Conversation(_) => false,
         }
     }
 }
@@ -181,7 +181,7 @@ pub(crate) struct App {
     pub(crate) journal_scroll: usize,
     /// The furthest the Journal could scroll when last drawn (rows wrap).
     pub(crate) journal_max_scroll: std::cell::Cell<usize>,
-    /// Whether this session has already opened Settings to ask for the
+    /// Whether this run has already opened Settings to ask for the
     /// inference engine's key.
     pub(crate) key_prompted: bool,
     /// The terminal was too small for the dashboard when last drawn.
@@ -192,19 +192,19 @@ pub(crate) struct App {
     pub(crate) help: bool,
     /// The session summary overlay.
     pub(crate) summary_open: bool,
-    /// What limits this server (`b`): the session's findings, ranked.
+    /// What limits this server (`b`): the run's findings, ranked.
     pub(crate) limits_open: bool,
     pub(crate) limits_scroll: u16,
     pub(crate) diagnostics_open: bool,
     pub(crate) diagnostics_scroll: u16,
     pub(crate) diagnostics_max_scroll: std::cell::Cell<u16>,
     pub(crate) quit: bool,
-    /// Esc at the top level asks before quitting, because quitting discards the session's history.
+    /// Esc at the top level asks before quitting, because quitting discards the run's history.
     pub(crate) quit_prompt: bool,
-    /// `r` asks before clearing the session, and offers to forget the usual
-    /// speeds kept across sessions too.
+    /// `r` asks before clearing the run, and offers to forget the usual
+    /// speeds kept across runs too.
     pub(crate) reset_prompt: bool,
-    /// Whether usual speeds are kept across sessions (`baselines` in the config).
+    /// Whether usual speeds are kept across runs (`baselines` in the config).
     pub(crate) baselines: bool,
     /// The colour scheme every frame is drawn in (`theme` in the config).
     pub(crate) theme: crate::theme::Theme,
@@ -293,7 +293,7 @@ impl App {
 
     /// The first time the inference engine asks for a key mlxtop does not
     /// have, or refuses the one in the config: open Settings on the key,
-    /// ready to type. Once a session, and never over something the user has
+    /// ready to type. Once a run, and never over something the user has
     /// open; Esc carries on without it.
     pub(crate) fn prompt_for_key(&mut self) {
         use crate::runtime_diagnostics::KeyNeed;
@@ -472,7 +472,7 @@ impl App {
         // and only what it shows acts: quitting, pausing (its verdict says
         // PAUSED), acknowledging the alarm it leads with, and its help. A
         // key whose effect cannot be seen must not act: r clears the
-        // session's history, a digit changes a view nobody sees, and Space
+        // run's history, a digit changes a view nobody sees, and Space
         // would toggle a setting if the Settings view were the one hidden.
         if self.compact.get() && !self.quit_prompt && !self.reset_prompt {
             // No diagnostics, no session summary, no text being typed: a
@@ -1130,7 +1130,7 @@ impl App {
                 self.paused = !self.paused;
                 self.sampler.send(SamplerCommand::SetPaused(self.paused));
             }
-            // Clearing the session cannot be undone: it asks first (F-069).
+            // Clearing the run cannot be undone: it asks first (F-069).
             KeyCode::Char('r') => self.reset_prompt = true,
             KeyCode::Char('t') | KeyCode::Char('2') => {
                 self.tab = 1;
@@ -1161,9 +1161,9 @@ impl App {
         }
     }
 
-    /// Start the session over, as the reset prompt was answered: charts,
-    /// Journal, session totals and alarm go, and with `forget` the usual
-    /// speeds kept across sessions for this machine too.
+    /// Start the run over, as the reset prompt was answered: charts,
+    /// Journal, run totals and alarm go, and with `forget` the usual
+    /// speeds kept across runs for this machine too.
     fn reset(&mut self, forget: bool) {
         self.sampler.send(if forget {
             SamplerCommand::Forget
@@ -1239,29 +1239,31 @@ impl App {
     }
 
     pub(crate) fn filtered_journal_events(&self) -> Vec<&SignalEvent> {
-        let session = match self.journal_filter {
-            JournalFilter::Session(index) => Some(self.journal_sessions().get(index).cloned()),
+        let conversation = match self.journal_filter {
+            JournalFilter::Conversation(index) => {
+                Some(self.journal_conversations().get(index).cloned())
+            }
             _ => None,
         };
         self.collector
             .signals
             .iter()
-            .filter(|event| match &session {
-                Some(letter) => letter.is_some() && event.session == *letter,
+            .filter(|event| match &conversation {
+                Some(letter) => letter.is_some() && event.conversation == *letter,
                 None => self.journal_filter.matches(event.kind),
             })
             .collect()
     }
 
-    /// The client sessions the Journal has rows about, in the order it first
+    /// The conversations the Journal has rows about, in the order it first
     /// wrote one: each gets a filter after the kinds.
-    pub(crate) fn journal_sessions(&self) -> Vec<String> {
+    pub(crate) fn journal_conversations(&self) -> Vec<String> {
         let mut letters: Vec<String> = Vec::new();
         for letter in self
             .collector
             .signals
             .iter()
-            .filter_map(|e| e.session.as_ref())
+            .filter_map(|e| e.conversation.as_ref())
         {
             if !letters.contains(letter) {
                 letters.push(letter.clone());
@@ -1271,18 +1273,20 @@ impl App {
     }
 
     /// The filter after (or before) the current one: the kinds, then one per
-    /// session the Journal has seen, then all again.
+    /// conversation the Journal has seen, then all again.
     pub(crate) fn next_journal_filter(&self, forward: bool) -> JournalFilter {
-        let sessions = self.journal_sessions().len();
+        let conversations = self.journal_conversations().len();
         match (self.journal_filter, forward) {
-            (JournalFilter::System, true) if sessions > 0 => JournalFilter::Session(0),
-            (JournalFilter::Session(index), true) if index + 1 < sessions => {
-                JournalFilter::Session(index + 1)
+            (JournalFilter::System, true) if conversations > 0 => JournalFilter::Conversation(0),
+            (JournalFilter::Conversation(index), true) if index + 1 < conversations => {
+                JournalFilter::Conversation(index + 1)
             }
-            (JournalFilter::All, false) if sessions > 0 => JournalFilter::Session(sessions - 1),
-            (JournalFilter::Session(0), false) => JournalFilter::System,
-            (JournalFilter::Session(index), false) if index <= sessions => {
-                JournalFilter::Session(index - 1)
+            (JournalFilter::All, false) if conversations > 0 => {
+                JournalFilter::Conversation(conversations - 1)
+            }
+            (JournalFilter::Conversation(0), false) => JournalFilter::System,
+            (JournalFilter::Conversation(index), false) if index <= conversations => {
+                JournalFilter::Conversation(index - 1)
             }
             (filter, true) => filter.next(),
             (filter, false) => filter.previous(),
@@ -1292,8 +1296,8 @@ impl App {
     /// The current filter's name: a kind, or `session A`.
     pub(crate) fn journal_filter_label(&self) -> String {
         match self.journal_filter {
-            JournalFilter::Session(index) => self
-                .journal_sessions()
+            JournalFilter::Conversation(index) => self
+                .journal_conversations()
                 .get(index)
                 .map_or_else(|| "SESSION".into(), |letter| format!("session {letter}")),
             filter => filter.label().into(),

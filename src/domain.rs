@@ -213,9 +213,9 @@ pub(crate) struct SignalEvent {
     /// a finished request only when it stands out
     /// ([`crate::collector::stands_out`]). The full Journal shows all.
     pub(crate) preview: bool,
-    /// The client session a request's row is about (`A`), for the full
-    /// Journal's per-session filters; `None` for every other row.
-    pub(crate) session: Option<String>,
+    /// The conversation a request's row is about (`A`), for the full
+    /// Journal's per-conversation filters; `None` for every other row.
+    pub(crate) conversation: Option<String>,
 }
 
 #[derive(Default)]
@@ -402,9 +402,9 @@ pub(crate) enum CorrelationCause {
     DraftAcceptance,
     /// The runtime recomputed requests because its KV cache was full.
     KvPreemption,
-    /// Below the usual speed earlier sessions kept for this work, with
+    /// Below the usual speed earlier runs kept for this work, with
     /// nothing else unusual: judged against them alone.
-    EarlierSessions,
+    EarlierRuns,
 }
 
 impl CorrelationCause {
@@ -425,7 +425,7 @@ impl CorrelationCause {
             Self::GpuIdle => "GPU underused",
             Self::DraftAcceptance => "draft acceptance",
             Self::KvPreemption => "KV cache full",
-            Self::EarlierSessions => "below earlier sessions",
+            Self::EarlierRuns => "below earlier sessions",
         }
     }
 
@@ -442,7 +442,7 @@ impl CorrelationCause {
             | Self::GpuIdle
             | Self::DraftAcceptance
             | Self::KvPreemption
-            | Self::EarlierSessions => Tone::Yellow,
+            | Self::EarlierRuns => Tone::Yellow,
             Self::None => Tone::Muted,
         }
     }
@@ -516,7 +516,7 @@ pub(crate) struct CorrelationInsight {
     /// The work that usual speed is for (`1 request · 40k context`), or
     /// empty when it is taken over every kind of work.
     pub(crate) usual_for: String,
-    /// When speed is judged against earlier sessions' usual alone and is
+    /// When speed is judged against earlier runs' usual alone and is
     /// below it: how far, and the runtime's version then and now. Its
     /// sentence reads `This model now generates 31% below its usual from
     /// earlier sessions at this depth`.
@@ -651,7 +651,8 @@ pub(crate) struct SsdCache {
     pub(crate) loads: u64,
     pub(crate) saves: u64,
     pub(crate) evictions: u64,
-    /// Prompt tokens served from cached KV this session, and the part of
+    /// Prompt tokens served from cached KV in the runtime's own totals
+    /// (oMLX's `scope=session`), and the part of
     /// them loaded back from the SSD rather than held in memory.
     pub(crate) hit_tokens: Option<u64>,
     pub(crate) disk_hit_tokens: Option<u64>,
@@ -767,7 +768,7 @@ pub(crate) struct Sample {
     #[serde(skip)]
     pub(crate) runtime: crate::runtime_diagnostics::RuntimeReport,
     pub(crate) updated: String,
-    /// Which sample of the session this is; turns the heartbeat.
+    /// Which sample of the run this is; turns the heartbeat.
     #[serde(skip)]
     pub(crate) sequence: u64,
     /// Local offset from UTC in seconds, read alongside `updated`. Request
@@ -921,7 +922,7 @@ pub(crate) struct Sample {
     pub(crate) llm_remote: bool,
     #[serde(skip)]
     pub(crate) correlation: CorrelationInsight,
-    /// What the session's requests lost before their first tokens (cache
+    /// What the run's requests lost before their first tokens (cache
     /// misses, model loads, overlap) and the evidence: derived, like the
     /// correlation, never recorded.
     #[serde(skip)]

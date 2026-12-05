@@ -343,23 +343,23 @@ fn doing(requests: &[(&str, u64, QPhase)]) -> Sample {
 /// Ties each request to its session as the request history would, in the
 /// order they arrived.
 fn sessionize(history: &mut History) {
-    let mut tracker = crate::sessions::Tracker::default();
+    let mut tracker = crate::conversations::Tracker::default();
     let mut joined: Vec<(String, u64)> = Vec::new();
     for (index, point) in history.points.iter_mut().enumerate() {
         for request in &mut point.requests {
-            let session = match joined.iter().find(|(id, _)| *id == request.id) {
-                Some((_, session)) => *session,
+            let conversation = match joined.iter().find(|(id, _)| *id == request.id) {
+                Some((_, conversation)) => *conversation,
                 None => {
                     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(index as u64);
-                    let session = tracker.join(request.prompt, at);
-                    joined.push((request.id.clone(), session));
-                    session
+                    let conversation = tracker.join(request.prompt, at);
+                    joined.push((request.id.clone(), conversation));
+                    conversation
                 }
             };
-            request.session = Some(session);
+            request.conversation = Some(conversation);
         }
     }
-    history.sessions = tracker;
+    history.conversations = tracker;
 }
 
 /// The panel at `width` × `height` on the Overview, and its buffer for
@@ -397,14 +397,14 @@ fn ago(seconds: u64) -> SystemTime {
 }
 
 fn stretch(
-    session: u64,
+    conversation: u64,
     id: &str,
     ended: u64,
     (waiting, prompt, answer): (f64, f64, f64),
     running: bool,
-) -> crate::sessions::Stretch {
-    crate::sessions::Stretch::ending(
-        Some(session),
+) -> crate::conversations::Stretch {
+    crate::conversations::Stretch::ending(
+        Some(conversation),
         id,
         ago(ended),
         crate::request_history::Timing {
@@ -421,7 +421,7 @@ fn stretch(
 /// answering its second request at 96 tok/s; B's last request (3 s waiting,
 /// 4 s prompt, 30 s answer) ended 38 s ago, so B is idle.
 fn two_sessions() -> History {
-    let mut tracker = crate::sessions::Tracker::default();
+    let mut tracker = crate::conversations::Tracker::default();
     let a = tracker.join(30_000, ago(400));
     let b = tracker.join(9_000, ago(300));
     let side = tracker.join(600, ago(200));
@@ -439,7 +439,7 @@ fn two_sessions() -> History {
         tps: Some(96.0),
     }];
     let now = ago(0);
-    history.mark_sessions(
+    history.mark_conversations(
         |id| (id == "a2").then_some(a),
         &tracker,
         vec![
@@ -540,12 +540,12 @@ fn timelines_never_fill_their_cells_so_two_rows_do_not_run_together() {
     // A and B answered over the same minutes: with filled cells their rows
     // read as one tall block. No cell of the panel is filled in a phase's
     // colour, and every mark leaves the upper half of its cell empty.
-    let mut tracker = crate::sessions::Tracker::default();
+    let mut tracker = crate::conversations::Tracker::default();
     let a = tracker.join(60_000, ago(400));
     let b = tracker.join(9_000, ago(400));
     let mut history = History::default();
     history.observe(&doing(&[]), 60);
-    history.mark_sessions(
+    history.mark_conversations(
         |_| None,
         &tracker,
         vec![
@@ -583,7 +583,7 @@ fn timelines_never_fill_their_cells_so_two_rows_do_not_run_together() {
 /// continues another; the newest ended a minute ago, the others earlier by
 /// a minute each. Then a side call.
 fn five_sessions() -> History {
-    let mut tracker = crate::sessions::Tracker::default();
+    let mut tracker = crate::conversations::Tracker::default();
     let mut stretches = Vec::new();
     for (index, prompt) in [50_000, 40_000, 30_000, 20_000, 10_000]
         .into_iter()
@@ -603,7 +603,7 @@ fn five_sessions() -> History {
     stretches.push(stretch(side, "t1", 30, (0.0, 0.5, 1.0), false));
     let mut history = History::default();
     history.observe(&doing(&[]), 60);
-    history.mark_sessions(|_| None, &tracker, stretches, ago(0));
+    history.mark_conversations(|_| None, &tracker, stretches, ago(0));
     history
 }
 
@@ -629,10 +629,14 @@ fn idle_sessions_are_listed_by_last_activity_and_dim_after_two_minutes() {
     // whole row steps back: letter, context and state in the dim colour,
     // its marks dimmed.
     let colour = |y: usize, x: u16| buffer[(x, y as u16)].fg;
-    assert_eq!(colour(listed[0], 1), crate::sessions::color("E"), "{text}");
+    assert_eq!(
+        colour(listed[0], 1),
+        crate::conversations::color("E"),
+        "{text}"
+    );
     assert_eq!(colour(listed[0], 11), MUTED, "{text}");
     for (y, letter) in [(listed[1], "D"), (listed[4], "A")] {
-        assert_ne!(colour(y, 1), crate::sessions::color(letter), "{text}");
+        assert_ne!(colour(y, 1), crate::conversations::color(letter), "{text}");
         assert_eq!(colour(y, 1), DIM, "{text}");
         assert_eq!(colour(y, 4), DIM, "{text}");
         assert_eq!(colour(y, 11), DIM, "{text}");
@@ -675,7 +679,7 @@ fn short_of_rows_the_one_off_calls_go_first_then_the_sessions_idle_longest() {
 /// Session A's request has sat in its prompt phase for `waited` seconds
 /// with nothing read; B is answering.
 fn one_waiting(waited: f64) -> History {
-    let mut tracker = crate::sessions::Tracker::default();
+    let mut tracker = crate::conversations::Tracker::default();
     let a = tracker.join(60_000, ago(400));
     let b = tracker.join(9_000, ago(300));
     assert_eq!(tracker.join(63_900, ago(waited as u64)), a);
@@ -688,11 +692,11 @@ fn one_waiting(waited: f64) -> History {
         ]),
         60,
     );
-    let waiting = crate::sessions::Stretch {
+    let waiting = crate::conversations::Stretch {
         waiting_now: true,
         ..stretch(a, "a2", 0, (waited, 0.0, 0.0), true)
     };
-    history.mark_sessions(
+    history.mark_conversations(
         |id| Some(if id == "a2" { a } else { b }),
         &tracker,
         vec![
@@ -774,12 +778,12 @@ fn a_prompt_being_read_says_how_far_it_is() {
         ]),
         60,
     );
-    let tracker = history.sessions.clone();
+    let tracker = history.conversations.clone();
     let (a, b) = (
-        history.stretches[0].session.unwrap(),
-        history.stretches[1].session.unwrap(),
+        history.stretches[0].conversation.unwrap(),
+        history.stretches[1].conversation.unwrap(),
     );
-    history.mark_sessions(
+    history.mark_conversations(
         |id| Some(if id == "a2" { a } else { b }),
         &tracker,
         vec![
@@ -833,7 +837,7 @@ fn the_first_token_wait_needs_three_requests_that_answered() {
 /// minutes, one for twenty seconds. On the owner's server nearly all the
 /// waiting was done in that state.
 fn two_unsized() -> History {
-    let mut tracker = crate::sessions::Tracker::default();
+    let mut tracker = crate::conversations::Tracker::default();
     let a = tracker.join(60_000, ago(300));
     let b = tracker.join(9_000, ago(200));
     let mut history = History::default();
@@ -841,12 +845,12 @@ fn two_unsized() -> History {
         &doing(&[("p1", 0, QPhase::Prefill(0)), ("p2", 0, QPhase::Prefill(0))]),
         60,
     );
-    let unsized_request = |id: &str, waited: f64| crate::sessions::Stretch {
-        session: None,
+    let unsized_request = |id: &str, waited: f64| crate::conversations::Stretch {
+        conversation: None,
         waiting_now: true,
         ..stretch(0, id, 0, (waited, 0.0, 0.0), true)
     };
-    history.mark_sessions(
+    history.mark_conversations(
         |_| None,
         &tracker,
         vec![
@@ -904,7 +908,7 @@ fn what_a_session_is_doing_is_never_cut_on_a_narrow_panel() {
 /// small sessions B and C, then one test prompt at the model's whole
 /// context (261.9k), after which A went on at 54.6k and 55.1k.
 fn after_a_one_off_at_full_context() -> History {
-    let mut tracker = crate::sessions::Tracker::default();
+    let mut tracker = crate::conversations::Tracker::default();
     let a = tracker.join(49_200, ago(560));
     assert_eq!(tracker.join(50_600, ago(520)), a);
     let b = tracker.join(11_300, ago(470));
@@ -932,7 +936,7 @@ fn after_a_one_off_at_full_context() -> History {
         output: Some(815),
         tps: Some(110.0),
     }];
-    history.mark_sessions(
+    history.mark_conversations(
         |id| (id == "a7").then_some(a),
         &tracker,
         vec![

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Usual speeds kept across sessions, so a new session judges its first
+//! Usual speeds kept across runs, so a new run judges its first
 //! request against what this machine ran before, and an update that slowed
 //! a model is named.
 //!
@@ -276,8 +276,8 @@ impl Identity {
     }
 
     /// Whether speeds counted `per` say what this machine does from one
-    /// session to the next. With a draft, tokens a second are also how well
-    /// it guesses this session's text, and another session is another
+    /// run to the next. With a draft, tokens a second are also how well
+    /// it guesses this run's text, and another run is another
     /// text: only verify passes compare.
     pub(crate) fn compares(&self, per: Per) -> bool {
         per == Per::Pass || self.draft != Some(true)
@@ -521,8 +521,8 @@ fn private_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Speeds of one kind of work kept from earlier sessions, for the engine to
-/// judge the work this session has not yet done against.
+/// Speeds of one kind of work kept from earlier runs, for the engine to
+/// judge the work this run has not yet done against.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Seed {
     pub(crate) kind: Kind,
@@ -536,11 +536,11 @@ pub(crate) struct Seed {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Follow {
     Same,
-    /// Judge against these from now on, keeping what this session learned:
+    /// Judge against these from now on, keeping what this run learned:
     /// a model first seen, or one now better known.
     Seed(Vec<Seed>),
     /// Start over with these: the runtime or the model changed under the
-    /// same name, and what this session learned is of the old one.
+    /// same name, and what this run learned is of the old one.
     Restart(Vec<Seed>),
 }
 
@@ -562,9 +562,9 @@ pub(crate) struct Baselines {
     unusable: Option<String>,
     /// A save failed and was logged; the next failure is not.
     failing: bool,
-    /// Whether this session has looked for the file before saving: one
+    /// Whether this run has looked for the file before saving: one
     /// that does not exist yet is made at once, so its notice is seen
-    /// while the session runs rather than written at exit.
+    /// while mlxtop runs rather than written at exit.
     looked: bool,
     /// Said once in the Journal, the first time the file is made.
     pub(crate) notice: Option<String>,
@@ -612,7 +612,7 @@ impl Baselines {
     }
 
     /// Follow what `sample` serves: speeds to judge against when its model
-    /// is first seen or better known, and a restart, with what this session
+    /// is first seen or better known, and a restart, with what this run
     /// learned saved first, when the runtime or model changed under it.
     pub(crate) fn follow(&mut self, sample: &Sample) -> Follow {
         if !self.on {
@@ -880,7 +880,7 @@ impl Baselines {
     }
 }
 
-/// The finding against earlier sessions: how far below their usual this
+/// The finding against earlier runs: how far below their usual this
 /// work runs, and the runtime's version their usual was measured on and
 /// the one now, each where known.
 #[derive(Clone, Debug, PartialEq)]
@@ -940,7 +940,7 @@ pub(crate) fn version_change(old: &str, new: &str) -> String {
 }
 
 impl Collector {
-    /// Keep usual speeds across sessions in the file at `path`, read and
+    /// Keep usual speeds across runs in the file at `path`, read and
     /// written while `on`, and read the machine's model identifier they are
     /// kept for (recordings carry it too).
     pub(crate) fn keep_baselines(&mut self, path: Option<PathBuf>, on: bool) {
@@ -948,7 +948,7 @@ impl Collector {
         self.correlation.baselines = path.map(|path| Box::new(Baselines::new(path, on)));
     }
 
-    /// Settings turned usual speeds across sessions on or off. Off drops
+    /// Settings turned usual speeds across runs on or off. Off drops
     /// what was learned and not saved; on judges the model being watched
     /// against the file from its next sample.
     pub(crate) fn apply_baselines(&mut self, config: &Config) {
@@ -968,7 +968,7 @@ impl Collector {
         self.correlation.speed.forget_earlier();
     }
 
-    /// Forget the usual speeds kept for this machine; the session itself is
+    /// Forget the usual speeds kept for this machine; the run itself is
     /// reset by the caller.
     pub(crate) fn forget_baselines(&mut self) {
         let machine = Machine::of(&self.current);
@@ -992,7 +992,7 @@ impl Collector {
             .and_then(|baselines| baselines.notice.take())
     }
 
-    /// The notice in the Journal, where the session's other system rows
+    /// The notice in the Journal, where the run's other system rows
     /// are.
     pub(crate) fn journal_baselines(&mut self) {
         let Some(notice) = self.baselines_notice() else {
@@ -1006,7 +1006,7 @@ impl Collector {
             summary: notice,
             tone: Tone::Cyan,
             preview: true,
-            session: None,
+            conversation: None,
         });
         let limit = self.history_limit.clamp(40, 240);
         while self.view.signals.len() > limit {

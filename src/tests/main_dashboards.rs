@@ -577,7 +577,7 @@ fn dashboard_terminal_preview() {
         summary: summary.into(),
         tone,
         preview: true,
-        session: None,
+        conversation: None,
     })
     .collect();
     if preview_state == "single-idle" {
@@ -601,7 +601,7 @@ fn dashboard_terminal_preview() {
                 summary: summary.into(),
                 tone: Tone::Green,
                 preview: true,
-                session: None,
+                conversation: None,
             });
         }
     }
@@ -2765,7 +2765,7 @@ fn the_cache_panel_charts_hits_and_adds_ssd_lanes_while_the_disk_is_busy() {
 
 #[test]
 fn cache_impact_reads_activity_speed_and_shares() {
-    use crate::cache_impact::{activity, prefill_speed, session};
+    use crate::cache_impact::{activity, prefill_speed, runtime_totals};
     let mut sample = Sample::default();
     let none = VecDeque::new();
     assert_eq!(prefill_speed(&none, &sample), None);
@@ -2774,7 +2774,7 @@ fn cache_impact_reads_activity_speed_and_shares() {
     sample.llm_cache_efficiency = Some(62.0);
     sample.llm_total_prompt_tokens = Some(1000);
     sample.llm_total_cached_tokens = Some(600);
-    assert_eq!(session(&sample), Some((1000, 600)));
+    assert_eq!(runtime_totals(&sample), Some((1000, 600)));
     // The SSD tier's own counts split the hits into memory and disk.
     sample.ssd_cache = Some(domain::SsdCache {
         capacity: 1,
@@ -2808,7 +2808,7 @@ fn cache_impact_reads_activity_speed_and_shares() {
     sample.ssd_cache = None;
     sample.llm_total_cached_tokens = Some(2000);
     assert_eq!(
-        session(&sample),
+        runtime_totals(&sample),
         None,
         "more cached than sent is not believed"
     );
@@ -3236,7 +3236,7 @@ fn the_oldest_journal_event_is_reachable_with_wrapped_rows() {
             ),
             tone: Tone::Unusual,
             preview: true,
-            session: None,
+            conversation: None,
         });
     }
     render_app(&app, 80, 24);
@@ -4495,7 +4495,7 @@ fn two_sessions_answering() -> App {
 fn every_panel_names_a_request_by_its_sessions_letter() {
     let app = two_sessions_answering();
     let history = &app.collector.request_history;
-    assert!(history.sessions.several());
+    assert!(history.conversations.several());
     let newest = history.entries.back().unwrap();
     assert_eq!(history.entry_name(newest), format!("B·{}", newest.number));
     let screen = render_app(&app, 180, 42);
@@ -4539,7 +4539,7 @@ fn one_session_keeps_plain_request_numbers() {
     };
     history.observe(&[request("a1", 40_000)]);
     history.observe(&[request("a2", 41_000)]);
-    assert!(!history.sessions.several());
+    assert!(!history.conversations.several());
     let newest = history.entries.back().unwrap();
     assert_eq!(history.entry_name(newest), format!("#{}", newest.number));
 }

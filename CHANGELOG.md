@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.6.0-rc.24 — 2026-12-05
+
+- **Code: one word for each kind of session.** The screen says "session"
+  for two things: mlxtop's own run (the session summary, `u`) and the
+  client sessions it infers (the sessions panel, `session A`). The code
+  now calls the first a run (`run.rs`, was `session.rs`) and the second a
+  conversation (`conversations.rs`, was `sessions.rs`), as do its comments;
+  the usual speeds kept from earlier runs are `EarlierRuns`. The screen, the
+  Journal, the JSON snapshot and the metrics read as before. CONTRIBUTING
+  explains the words.
+
 ## 3.6.0-rc.23 — 2026-12-05
 
 - **A slowdown put on compression tags the paging panel.** Compression is a

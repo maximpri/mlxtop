@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-/// The assessment strip combines the current sample and session history.
+/// The assessment strip combines the current sample and run history.
 pub(crate) fn summary(
     frame: &mut Frame,
     area: Rect,
@@ -129,7 +129,7 @@ pub(crate) fn advice(
         }
         None if finding.next.is_empty() => return,
         None => {
-            // The session's biggest limit drops its numbers before its key.
+            // The run's biggest limit drops its numbers before its key.
             let next = crate::limits::fit_line(&finding.next, room)
                 .unwrap_or_else(|| fit_words(&finding.next, room));
             if finding.actionable {
@@ -220,10 +220,7 @@ impl App {
             .border_style(Style::default().fg(CYAN))
             .style(Style::default().bg(PANEL));
         let inner = block.inner(area);
-        let mut lines = diagnostic_lines(
-            &self.collector.current,
-            Some(&self.collector.session.decode),
-        );
+        let mut lines = diagnostic_lines(&self.collector.current, Some(&self.collector.run.decode));
         if self.paused {
             lines.insert(
                 0,

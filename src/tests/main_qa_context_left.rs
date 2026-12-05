@@ -120,7 +120,7 @@ fn cases() -> Vec<(Case, Option<&'static str>)> {
         sample.llm_model = model.into();
         sample.llm_rss = gib * GIB;
         sample.process_memory = None;
-        summary.collector.session.observe(&sample);
+        summary.collector.run.observe(&sample);
     }
     summary.summary_open = true;
     vec![

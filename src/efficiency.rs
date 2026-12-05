@@ -203,7 +203,7 @@ struct Reading {
     share: f64,
 }
 
-/// What decode reached this session for the model being served, outside
+/// What decode reached this run for the model being served, outside
 /// slowdowns: the fairest measure of what this machine can do with it,
 /// since the published peak is never reached.
 #[derive(Clone, Debug, Default)]
@@ -299,7 +299,7 @@ impl Record {
         percentile(latest, 0.5).is_some_and(|now| now >= NEAR * best)
     }
 
-    /// The session's decode by context, for its summary: for each band with
+    /// The run's decode by context, for its summary: for each band with
     /// enough readings, the usual share of the peak, speed and, with a
     /// draft, tokens per pass. Nothing without them.
     pub(crate) fn summary(&self) -> Vec<String> {

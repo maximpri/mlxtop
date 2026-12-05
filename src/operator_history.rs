@@ -25,9 +25,9 @@ pub(crate) struct InFlight {
     pub(crate) name: String,
     pub(crate) prompt: u64,
     pub(crate) phase: Phase,
-    /// The client session it belongs to, once the request history has
+    /// The conversation it belongs to, once the request history has
     /// inferred it.
-    pub(crate) session: Option<u64>,
+    pub(crate) conversation: Option<u64>,
 }
 
 /// Where a request is in the server: reading its prompt, writing its answer,
@@ -65,12 +65,12 @@ pub(super) struct History {
     /// requests stay listed while one has none, as Splash does with two
     /// running, so the queue doesn't switch views between samples.
     speeds_from: Option<String>,
-    /// The request history's sessions as of the latest sample: their lanes,
+    /// The request history's conversations as of the latest sample: their lanes,
     /// letters and context sizes.
-    pub(crate) sessions: crate::sessions::Tracker,
-    /// The requests of the last `sessions::WINDOW`, for the sessions'
+    pub(crate) conversations: crate::conversations::Tracker,
+    /// The requests of the last `conversations::WINDOW`, for the conversations'
     /// timelines, and the moment they were taken at.
-    pub(crate) stretches: Vec<crate::sessions::Stretch>,
+    pub(crate) stretches: Vec<crate::conversations::Stretch>,
     pub(crate) now: Option<SystemTime>,
     /// When the first sample came: before it the timelines know nothing.
     pub(crate) started: Option<SystemTime>,
@@ -97,22 +97,22 @@ impl History {
         }
     }
 
-    /// Ties the latest sample's requests to their sessions, and takes the
-    /// sessions as the request history has them now. Earlier samples keep
-    /// what they were given: a request's session never changes.
-    pub fn mark_sessions(
+    /// Ties the latest sample's requests to their conversations, and takes the
+    /// conversations as the request history has them now. Earlier samples keep
+    /// what they were given: a request's conversation never changes.
+    pub fn mark_conversations(
         &mut self,
-        session: impl Fn(&str) -> Option<u64>,
-        sessions: &crate::sessions::Tracker,
-        stretches: Vec<crate::sessions::Stretch>,
+        conversation: impl Fn(&str) -> Option<u64>,
+        conversations: &crate::conversations::Tracker,
+        stretches: Vec<crate::conversations::Stretch>,
         now: SystemTime,
     ) {
         if let Some(point) = self.points.back_mut() {
             for request in &mut point.requests {
-                request.session = session(&request.id);
+                request.conversation = conversation(&request.id);
             }
         }
-        self.sessions = sessions.clone();
+        self.conversations = conversations.clone();
         self.stretches = stretches;
         self.now = Some(now);
         self.started.get_or_insert(now);
@@ -139,7 +139,7 @@ impl History {
                     name: "#?".into(),
                     prompt: request.prompt,
                     phase: phase(request),
-                    session: None,
+                    conversation: None,
                 })
                 .collect(),
         });

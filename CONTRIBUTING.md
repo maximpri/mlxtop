@@ -208,6 +208,8 @@ modules render terminal views. `terminal` owns restoration and the event loop.
 provider telemetry; `sampler` runs it off the UI thread. `history`, `request_history`
 and `operator_history` own storage separately from rendering. `analysis` and
 `diagnosis` interpret measured conditions; they do not render widgets.
+`run` keeps what a run amounted to; `conversations` infers the client
+conversations from how their prompts grow.
 
 `host`, `platform`, `processes`, `gpu`, and `process_memory` own system inputs.
 `omlx`, `providers`, `provider_native`, and `transport` own API collection.
@@ -218,6 +220,29 @@ information. `report` supplies the shared doctor/panel text and the static repor
 Use explicit imports and crate-local interfaces. Keep core collection independent
 of terminal widgets, provider errors free of response bodies/credentials, and all
 test-only fixtures under `src/tests/` so coverage includes all production code.
+
+### Run, conversation and session
+
+The screen says "session" for two things, so the code gives each its own
+word:
+
+- **Run**: one mlxtop process, from its start (or a reset, `r`) to its
+  exit: `run::Run`, `collector.run`. The screen calls it the session: the
+  session summary (`u`), `Biggest limit this session`. Earlier runs are
+  those whose usual speeds `baseline_store` keeps (`EarlierRuns`); the
+  screen, the JSON and the metrics say earlier sessions.
+- **Conversation**: a client's chain of requests, inferred from how its
+  prompt grows: `conversations::Tracker`. One with a lane of its own is
+  lettered `A`, `B`, …; a single request under 2,000 tokens is a side call,
+  drawn among the one-off calls. The screen, the Journal and the JSON call
+  a conversation a session (`session A`, the sessions panel, `sessions[]`).
+- **A runtime's own session** (mlx-serve's `/metrics.json` `sessions`,
+  oMLX's `scope=session` totals, an HTTP login) keeps the runtime's word
+  and is neither.
+
+Identifiers and comments use run and conversation. On-screen text, JSON
+keys and metric names keep "session": changing them changes what users
+read and the snapshot's schema.
 
 ## Design boundaries
 

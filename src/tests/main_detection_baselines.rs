@@ -109,12 +109,12 @@ fn a_model_that_now_runs_below_earlier_sessions_says_so_from_its_first_judged_sa
     assert_eq!(first.usual_speed.map(|(usual, _)| usual), Some(58.0));
     assert_eq!(first.usual_for, "1 request · 30.0k context");
     assert_eq!(first.notes, vec![SENTENCE]);
-    assert_eq!(first.unusual, vec![CorrelationCause::EarlierSessions]);
+    assert_eq!(first.unusual, vec![CorrelationCause::EarlierRuns]);
     assert!(first.slow && !first.is_material_drop());
     // Held for three samples, it is a slowdown like any other.
     let slowed = &samples[3].correlation;
     assert!(slowed.is_material_drop(), "{}", slowed.summary);
-    assert_eq!(slowed.cause, CorrelationCause::EarlierSessions);
+    assert_eq!(slowed.cause, CorrelationCause::EarlierRuns);
     assert_eq!(
         slowed.summary,
         "gen ↓31.0% (58.0→40.0 tok/s) · below earlier sessions"
@@ -299,7 +299,7 @@ fn below_earlier_sessions_is_told_once_a_session_even_when_speed_comes_back() {
         .is_some_and(|end| !end.settled && !end.finished));
     assert!(samples[10..].iter().all(|sample| {
         let insight = &sample.correlation;
-        insight.notes.is_empty() && insight.cause != CorrelationCause::EarlierSessions
+        insight.notes.is_empty() && insight.cause != CorrelationCause::EarlierRuns
     }));
     assert_eq!(journal_rows(&samples, &["SLOWDOWN"]).len(), 1, "told once");
 }
@@ -538,11 +538,11 @@ fn kept_speeds_over_a_corpus() {
     let file = std::fs::File::open(path).unwrap();
     let (samples, _) = crate::recording::read_counted(std::io::BufReader::new(file)).unwrap();
     let span = |sample: &Sample| sample.ts.map(|ms| ms / (hours * 3_600_000));
-    let mut sessions: Vec<Vec<Sample>> = Vec::new();
+    let mut runs: Vec<Vec<Sample>> = Vec::new();
     for sample in samples {
-        match sessions.last_mut() {
+        match runs.last_mut() {
             Some(last) if span(&last[0]) == span(&sample) => last.push(sample),
-            _ => sessions.push(vec![sample]),
+            _ => runs.push(vec![sample]),
         }
     }
     let dir = TempDir::new("corpus-kept");
@@ -550,11 +550,11 @@ fn kept_speeds_over_a_corpus() {
     let mut totals: std::collections::BTreeMap<String, [usize; 4]> = Default::default();
     let mut generating = 0;
     let mut hours_generating = 0.0;
-    println!("{} sessions of {hours} h", sessions.len());
-    for session in sessions {
-        let mut fresh = session.clone();
+    println!("{} sessions of {hours} h", runs.len());
+    for run in runs {
+        let mut fresh = run.clone();
         let fresh = crate::recording::replay(&mut fresh, defaults());
-        let mut kept = session;
+        let mut kept = run;
         let mut engine = CorrelationEngine::with_baselines(Baselines::new(kept_in.clone(), true));
         let kept_tally = crate::recording::replay_with(&mut kept, defaults(), &mut engine);
         engine.baselines.as_deref_mut().unwrap().flush();

@@ -475,7 +475,7 @@ impl Geometry {
 }
 
 /// Whether mlxtop has asked the terminal for a pointer shape this run, so a
-/// session that ends abruptly still puts the default back.
+/// run that ends abruptly still puts the default back.
 pub(crate) static POINTER_CHANGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

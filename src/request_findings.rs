@@ -11,7 +11,7 @@
 //!   of a second or more that the runtime reported for the request.
 //! - **Overlap.** Running two requests at once gained no throughput on this
 //!   machine and raised the wait for the first token N-fold. It is judged
-//!   once a session holds a minute of two requests writing at once, from
+//!   once a run holds a minute of two requests writing at once, from
 //!   three pairs or more, each request's speed then counted against its own
 //!   speed alone, and ten first tokens each of requests that started alone
 //!   and that started while another wrote. Two at once must have delivered
@@ -23,7 +23,7 @@
 //!
 //! None of them colours anything or changes the headline: colour means a
 //! change in generation speed. Each is a Journal row (the overlap at most
-//! once a session), the session summary adds the time they cost, and
+//! once a run), the session summary adds the time they cost, and
 //! Diagnostics gives the evidence. The thresholds were set on a month of
 //! the owner's oMLX and Splash logs, where each fires rarely and on cases
 //! that cost real time.
@@ -68,7 +68,7 @@ const MAX_GAP_SECONDS: f64 = 10.0;
 /// oMLX adds a request's prompt and cached tokens to its totals as it ends;
 /// a request's own count is looked for this many samples after it ended.
 const SETTLE_SAMPLES: u32 = 3;
-/// Requests, pairs, first tokens and prefill speeds kept: a long session
+/// Requests, pairs, first tokens and prefill speeds kept: a long run
 /// is judged on its recent past.
 const REQUESTS_KEPT: usize = 1_024;
 const PAIRS_KEPT: usize = 512;
@@ -110,7 +110,7 @@ enum Start {
     Other,
 }
 
-/// A request this session has seen.
+/// A request this run has seen.
 #[derive(Clone, Debug)]
 struct Seen {
     key: Key,
@@ -132,7 +132,7 @@ struct Seen {
     /// Judged for a prompt read in full, and its model load told.
     judged: bool,
     load_told: bool,
-    /// Running, or reported after this session began: news, not history.
+    /// Running, or reported after this run began: news, not history.
     fresh: bool,
 }
 
@@ -169,7 +169,7 @@ pub(crate) struct FullRead {
     pub(crate) previous_percent: u64,
 }
 
-/// Two requests at once against one at a time, over the session.
+/// Two requests at once against one at a time, over the run.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Overlap {
     /// The work two did at once, in units of one at a time: each writer's
@@ -207,8 +207,8 @@ pub(crate) struct Limit {
     pub(crate) observed: u64,
 }
 
-/// What the session's requests cost and the evidence for each, for
-/// Diagnostics. Every count is of this session.
+/// What the run's requests cost and the evidence for each, for
+/// Diagnostics. Every count is of this run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Evidence {
     /// Long prompts read in full after cached ones, the time it took to
@@ -229,10 +229,10 @@ pub(crate) struct Evidence {
     pub(crate) last_recomputed: Option<String>,
 }
 
-/// The session's requests as these findings see them.
+/// The run's requests as these findings see them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Findings {
-    /// When the session's first sample was taken.
+    /// When the run's first sample was taken.
     started: Option<SystemTime>,
     requests: VecDeque<Seen>,
     pairs: VecDeque<Pair>,
@@ -252,7 +252,7 @@ pub(crate) struct Findings {
     evidence: Evidence,
 }
 
-/// When the runtime was observed, as the session counts intervals.
+/// When the runtime was observed, as the run counts intervals.
 fn sample_time(sample: &Sample) -> Option<SystemTime> {
     sample.llm_observed_at.or_else(|| wall_time(sample))
 }
@@ -378,7 +378,7 @@ impl Findings {
         rows
     }
 
-    /// What Diagnostics shows of the session's requests.
+    /// What Diagnostics shows of the run's requests.
     pub(crate) fn evidence(&self) -> Evidence {
         self.evidence.clone()
     }
@@ -414,7 +414,7 @@ impl Findings {
                         Start::Other
                     };
                     // A finished request a runtime reported before this
-                    // session began is history, not news.
+                    // run began is history, not news.
                     let fresh = !request.completed
                         || request
                             .observed_at
@@ -670,8 +670,8 @@ impl Findings {
             if let Some(seconds) = seconds {
                 summary.push_str(&format!(" · ≈{} of prompt reading", seconds_label(seconds)));
             }
-            // With sessions running together, who took the room: the largest
-            // prompt another session sent since this one's previous request.
+            // With conversations running together, who took the room: the largest
+            // prompt another conversation sent since this one's previous request.
             if let Some(taken) = history.room_taken_before(&seen.key.2) {
                 summary.push_str(&format!(" · after {taken}"));
             }
@@ -683,7 +683,7 @@ impl Findings {
         rows
     }
 
-    /// Loads runtimes reported for this session's requests, once each.
+    /// Loads runtimes reported for this run's requests, once each.
     fn loads(&mut self, sample: &Sample, history: &History) -> Vec<(&'static str, String)> {
         let mut rows = Vec::new();
         for timing in &sample.llm_request_timings {
@@ -759,7 +759,7 @@ impl Findings {
         ))
     }
 
-    /// The session's two-at-once evidence, once there is enough of it.
+    /// The run's two-at-once evidence, once there is enough of it.
     fn overlap(&self) -> Option<Overlap> {
         if self.alone.len() < FIRST_TOKENS || self.beside.len() < FIRST_TOKENS {
             return None;
@@ -797,7 +797,7 @@ impl Findings {
         })
     }
 
-    /// The overlap's row, once a session, when two at once bought nothing.
+    /// The overlap's row, once a run, when two at once bought nothing.
     fn overlap_row(&mut self, overlap: Option<Overlap>) -> Option<(&'static str, String)> {
         if self.overlap_told {
             return None;
@@ -818,7 +818,7 @@ impl Findings {
         Some((OVERLAP, summary))
     }
 
-    /// The overlap has been told this session: from then on its time counts.
+    /// The overlap has been told this run: from then on its time counts.
     pub(crate) fn overlap_told(&self) -> bool {
         self.overlap_told
     }

@@ -54,7 +54,7 @@ fn listed(id: &str, prompt: u64, tps: Option<f64>, second: u64) -> RequestUsage 
 /// against 2 s alone; a 45k-token prompt read in full after a 44k one 98%
 /// cached; a model load; three requests recomputed. oMLX is set to run one
 /// request at a time.
-fn session() -> Collector {
+fn watched_run() -> Collector {
     let mut collector = Collector::with_host(
         600,
         offline_config(),
@@ -194,7 +194,7 @@ fn session() -> Collector {
 /// requests' own rows around them), what Diagnostics shows and what the
 /// summary adds.
 fn with_findings(view: char) -> App {
-    let collector = session();
+    let collector = watched_run();
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     app.collector.signals = collector
@@ -207,7 +207,7 @@ fn with_findings(view: char) -> App {
         })
         .cloned()
         .collect();
-    app.collector.session.request_findings = collector.session.request_findings.clone();
+    app.collector.run.request_findings = collector.run.request_findings.clone();
     app.collector.current.request_findings = collector.current.request_findings.clone();
     open(app, view)
 }
@@ -285,7 +285,7 @@ fn widest(view: char) -> App {
             summary,
             tone: Tone::Cyan,
             preview: true,
-            session: None,
+            conversation: None,
         });
     }
     app.collector.current.request_findings = Evidence {
@@ -309,7 +309,7 @@ fn widest(view: char) -> App {
         last_recomputed: Some("23:59:59".into()),
         ..findings.evidence()
     };
-    app.collector.session.request_findings = findings;
+    app.collector.run.request_findings = findings;
     open(app, view)
 }
 
@@ -447,7 +447,7 @@ fn a_session_with_nothing_lost_shows_nothing_of_it() {
 
 #[test]
 fn findings_reach_the_journal_diagnostics_and_summary_through_the_collector() {
-    let collector = session();
+    let collector = watched_run();
     let told: Vec<(&str, &str)> = collector
         .signals
         .iter()
@@ -484,8 +484,8 @@ fn findings_reach_the_journal_diagnostics_and_summary_through_the_collector() {
         );
     }
     // The summary counts what first tokens lost.
-    let summary = crate::session::lines(
-        &collector.session,
+    let summary = crate::run::lines(
+        &collector.run,
         &collector.request_history,
         &collector.current,
         None,
@@ -505,5 +505,5 @@ fn findings_reach_the_journal_diagnostics_and_summary_through_the_collector() {
     // A reset starts the session over.
     let mut collector = collector;
     collector.reset();
-    assert_eq!(collector.session.request_findings.lost()[0].1, 0.0);
+    assert_eq!(collector.run.request_findings.lost()[0].1, 0.0);
 }

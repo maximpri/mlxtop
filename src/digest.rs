@@ -8,8 +8,8 @@
 //! are rows, each cut at a whole field to the width:
 //!
 //! 1. the verdict, and its advice where rows allow;
-//! 2. the speeds now, each session's own where the runtime gives them;
-//! 3. a line per session: its letter, context, what it is doing, and its
+//! 2. the speeds now, each conversation's own where the runtime gives them;
+//! 3. a line per conversation: its letter, context, what it is doing, and its
 //!    speed or how long it has waited;
 //! 4. what memory models still have, and the pressure level;
 //! 5. the GPU, the KV cache and whether paging can slow the model;
@@ -53,7 +53,7 @@ const CHARTS_ABREAST: u16 = 60;
 const CHART_GUTTER: u16 = 6;
 /// One field of a digest line. Fields are joined in order; when the line
 /// is too long for the width the fields with the highest `rank` go first,
-/// whole and together (every session's speed or none), never cut mid-word.
+/// whole and together (every conversation's speed or none), never cut mid-word.
 /// Rank 0 always stays.
 struct Field {
     /// What separates it from the field before it.
@@ -128,7 +128,7 @@ fn white(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::default().fg(Color::White))
 }
 
-/// What a session's state reads as, and its colour. A state this view does
+/// What a conversation's state reads as, and its colour. A state this view does
 /// not know (one a later version adds) is shown in its own words, yellow if
 /// it is a kind of waiting.
 fn state_words(state: &str) -> (String, Color) {
@@ -256,7 +256,7 @@ impl App {
                 ));
                 continue;
             }
-            // A session's own speed, its letter in its colour; an age or
+            // A conversation's own speed, its letter in its colour; an age or
             // another qualifier otherwise.
             let spans = match part.split_once(' ') {
                 Some((letter, speed))
@@ -266,7 +266,7 @@ impl App {
                         Span::styled(
                             letter.to_owned(),
                             Style::default()
-                                .fg(crate::sessions::color(letter))
+                                .fg(crate::conversations::color(letter))
                                 .add_modifier(Modifier::BOLD),
                         ),
                         white(format!(" {speed}")),
@@ -288,30 +288,28 @@ impl App {
         fields
     }
 
-    /// A line per client session, in letter order: `A 93.7k answering 48
+    /// A line per conversation, in letter order: `A 93.7k answering 48
     /// tok/s`, `C 43.9k reading prompt 95% · 54s`, `E 34.2k idle 4s`. The
     /// state is the export's, so a state added there shows here in
     /// its own words; the time beside a request that is not answering yet is
     /// how long it has been in the server before its first token.
-    fn digest_sessions(&self) -> Vec<Vec<Field>> {
+    fn digest_conversations(&self) -> Vec<Vec<Field>> {
         let sample = &self.collector.current;
         let history = &self.collector.request_history;
         let now = sample
             .llm_observed_at
             .unwrap_or_else(std::time::SystemTime::now);
-        crate::export::ClientSession::all(sample, history)
+        crate::export::ClientConversation::all(sample, history)
             .into_iter()
-            .map(|session| {
+            .map(|conversation| {
                 // Owned, so this reads the same whatever the export keeps
                 // the state as.
-                let state = session.state.to_string();
+                let state = conversation.state.to_string();
                 let state = state.as_str();
                 let (words, color) = state_words(state);
-                let tracked = history
-                    .sessions
-                    .sessions
-                    .iter()
-                    .find(|tracked| tracked.letter.as_deref() == Some(session.letter.as_str()));
+                let tracked = history.conversations.conversations.iter().find(|tracked| {
+                    tracked.letter.as_deref() == Some(conversation.letter.as_str())
+                });
                 // Its requests in the server now, with their history entries.
                 let running: Vec<_> = sample
                     .llm_requests
@@ -319,8 +317,9 @@ impl App {
                     .filter(|request| !request.completed)
                     .filter_map(|request| {
                         let entry = history.entry_for(request)?;
-                        (entry.session.is_some() && entry.session == tracked.map(|t| t.id))
-                            .then_some((request, entry))
+                        (entry.conversation.is_some()
+                            && entry.conversation == tracked.map(|t| t.id))
+                        .then_some((request, entry))
                     })
                     .collect();
                 let mut fields = vec![
@@ -328,13 +327,13 @@ impl App {
                         " ",
                         0,
                         vec![Span::styled(
-                            session.letter.clone(),
+                            conversation.letter.clone(),
                             Style::default()
-                                .fg(crate::sessions::color(&session.letter))
+                                .fg(crate::conversations::color(&conversation.letter))
                                 .add_modifier(Modifier::BOLD),
                         )],
                     ),
-                    Field::text(" ", 3, compact_tokens(session.context_tokens), MUTED),
+                    Field::text(" ", 3, compact_tokens(conversation.context_tokens), MUTED),
                     Field::new(
                         " ",
                         0,
@@ -406,23 +405,24 @@ impl App {
             .collect()
     }
 
-    /// The sessions in one line, where there is a row for no more:
+    /// The conversations in one line, where there is a row for no more:
     /// `5 sessions · 2 answering · 1 reading prompt`.
-    fn digest_session_counts(&self) -> Vec<Field> {
+    fn digest_conversation_counts(&self) -> Vec<Field> {
         let sample = &self.collector.current;
-        let sessions = crate::export::ClientSession::all(sample, &self.collector.request_history);
+        let conversations =
+            crate::export::ClientConversation::all(sample, &self.collector.request_history);
         let mut fields = vec![Field::new(
             " · ",
             0,
             vec![white(format!(
                 "{} session{}",
-                sessions.len(),
-                if sessions.len() == 1 { "" } else { "s" }
+                conversations.len(),
+                if conversations.len() == 1 { "" } else { "s" }
             ))],
         )];
         let mut seen: Vec<(String, Color, usize)> = Vec::new();
-        for session in &sessions {
-            let state = session.state.to_string();
+        for conversation in &conversations {
+            let state = conversation.state.to_string();
             if state == "client_turn" {
                 continue;
             }
@@ -457,7 +457,7 @@ impl App {
         fields
     }
 
-    /// With no session to name: the runtime's own counts, while it has
+    /// With no conversation to name: the runtime's own counts, while it has
     /// requests in it.
     fn digest_requests(&self) -> Option<Vec<Field>> {
         let sample = &self.collector.current;
@@ -785,33 +785,37 @@ impl App {
         // The lines that are always there: speeds, memory, GPU and cache.
         let fixed = 3u16;
         let mut left = body.saturating_sub(1 + fixed);
-        // Sessions: each its line; short of rows, the most there is room
+        // Conversations: each its line; short of rows, the most there is room
         // for and how many more; with one row, their counts.
-        let sessions = self.digest_sessions();
-        let mut session_lines: Vec<Line<'static>> = Vec::new();
-        if sessions.is_empty() {
+        let conversations = self.digest_conversations();
+        let mut conversation_lines: Vec<Line<'static>> = Vec::new();
+        if conversations.is_empty() {
             if let Some(requests) = self.digest_requests().filter(|_| left > 0) {
-                session_lines.push(fitted(requests, width));
+                conversation_lines.push(fitted(requests, width));
             }
-        } else if sessions.len() <= usize::from(left) {
-            session_lines.extend(sessions.into_iter().map(|fields| fitted(fields, width)));
+        } else if conversations.len() <= usize::from(left) {
+            conversation_lines.extend(
+                conversations
+                    .into_iter()
+                    .map(|fields| fitted(fields, width)),
+            );
         } else if left >= 2 {
             let shown = usize::from(left) - 1;
-            let hidden = sessions.len() - shown;
-            session_lines.extend(
-                sessions
+            let hidden = conversations.len() - shown;
+            conversation_lines.extend(
+                conversations
                     .into_iter()
                     .take(shown)
                     .map(|fields| fitted(fields, width)),
             );
-            session_lines.push(Line::from(Span::styled(
+            conversation_lines.push(Line::from(Span::styled(
                 format!("+{hidden} more"),
                 Style::default().fg(MUTED),
             )));
         } else if left == 1 {
-            session_lines.push(fitted(self.digest_session_counts(), width));
+            conversation_lines.push(fitted(self.digest_conversation_counts(), width));
         }
-        left -= session_lines.len() as u16;
+        left -= conversation_lines.len() as u16;
 
         // The verdict's advice, where a row is left for it.
         let recovery = self
@@ -825,7 +829,7 @@ impl App {
         left -= verdict_rows - 1;
 
         lines.push(fitted(self.digest_speeds(), width));
-        lines.extend(session_lines);
+        lines.extend(conversation_lines);
         lines.push(fitted(self.digest_memory(width), width));
         lines.push(fitted(self.digest_host(), width));
 

@@ -25,7 +25,7 @@ pub(crate) fn stop_requested() -> bool {
         .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::SeqCst))
 }
 
-/// End the session on SIGTERM, SIGINT, SIGHUP and SIGQUIT the way `q` does.
+/// End the run on SIGTERM, SIGINT, SIGHUP and SIGQUIT the way `q` does.
 pub(crate) fn stop_on_signals() {
     #[cfg(unix)]
     for signal in [
@@ -63,7 +63,7 @@ impl Drop for TerminalGuard {
         if self.active {
             let _ = disable_raw_mode();
             let mut out = stdout();
-            // A session that ends abruptly still gives the pointer back.
+            // A run that ends abruptly still gives the pointer back.
             if crate::overview_layout::POINTER_CHANGED.load(std::sync::atomic::Ordering::Relaxed) {
                 let _ = out
                     .write_all(crate::overview_layout::pointer_shape_request("default").as_bytes());

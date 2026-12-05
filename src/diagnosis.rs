@@ -141,9 +141,9 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
         CorrelationCause::DraftAcceptance => {
             "The draft model is guessing worse on this text: the machine is not the limit; a better-matched draft, or none, may be faster.".into()
         }
-        // The finding is the sentence itself: below earlier sessions, and
+        // The finding is the sentence itself: below earlier runs, and
         // the update between them where there was one.
-        CorrelationCause::EarlierSessions => match &sample.correlation.earlier {
+        CorrelationCause::EarlierRuns => match &sample.correlation.earlier {
             Some(below) => format!("{}.", below.sentence()),
             None => {
                 "This model now generates below its usual from earlier sessions at this depth."
@@ -226,9 +226,9 @@ pub(crate) fn assess(sample: &Sample) -> Finding {
     finding
 }
 
-/// The verdict as the dashboard shows it, having watched the session:
-/// `assess`, and what the session's decode record adds to a healthy one.
-pub(crate) fn assess_session(sample: &Sample, decode: &crate::efficiency::Record) -> Finding {
+/// The verdict as the dashboard shows it, having watched the run:
+/// `assess`, and what the run's decode record adds to a healthy one.
+pub(crate) fn assess_run(sample: &Sample, decode: &crate::efficiency::Record) -> Finding {
     let mut finding = assess(sample);
     if let Some(note) = decode_note(sample, decode, &finding) {
         finding.next = note;
@@ -263,14 +263,17 @@ pub(crate) fn assess_session(sample: &Sample, decode: &crate::efficiency::Record
 }
 
 /// Lead with the request phase when the host has no actionable finding.
-/// Whose answer and whose prompt share the model now, by session letter:
+/// Whose answer and whose prompt share the model now, by conversation letter:
 /// `A's answer beside B's prompt`, or `A's answer beside its own next
-/// prompt`. `None` unless both are in named sessions.
-fn sharing_sessions(sample: &Sample, history: &crate::request_history::History) -> Option<String> {
+/// prompt`. `None` unless both are in named conversations.
+fn sharing_conversations(
+    sample: &Sample,
+    history: &crate::request_history::History,
+) -> Option<String> {
     let letter = |request: &crate::domain::RequestUsage| {
         history
             .entry_for(request)
-            .and_then(|entry| history.sessions.named(entry.session))
+            .and_then(|entry| history.conversations.named(entry.conversation))
     };
     let running = || {
         sample
@@ -294,7 +297,7 @@ fn sharing_sessions(sample: &Sample, history: &crate::request_history::History) 
 /// One request before its first token that has waited long for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Waiting {
-    /// Its session's letter where sessions are named, else its number.
+    /// Its conversation's letter where conversations are named, else its number.
     pub(crate) name: String,
     /// Seconds since polls first saw it, all of them before a first token.
     pub(crate) seconds: f64,
@@ -325,8 +328,8 @@ pub(crate) fn first_token_waits(
             continue;
         }
         let name = history
-            .sessions
-            .named(entry.session)
+            .conversations
+            .named(entry.conversation)
             .map_or_else(|| history.entry_name(entry), str::to_owned);
         let seconds = entry.timing.first_token();
         match waits.iter_mut().find(|wait| wait.name == name) {
@@ -444,8 +447,8 @@ pub(crate) fn first_token_wait(
         _ => String::new(),
     };
     // Fewer at once is the step the measurements support: first tokens came
-    // sooner with fewer sessions sharing the model.
-    let several = running().count() > 1 || history.sessions.several();
+    // sooner with fewer conversations sharing the model.
+    let several = running().count() > 1 || history.conversations.several();
     finding.next = format!(
         "{seen}{}",
         if several {
@@ -467,7 +470,7 @@ pub(crate) const WEIGHTS_FROM_DISK_SPEED: f64 = 0.85;
 /// its weights from disk in at least half of the answering seconds, and
 /// answers at least 15% slower in those seconds than in the others. mlxtop
 /// measures both speeds, so the line gives them. It takes a calm line only:
-/// a warning, a fault, a wait for a first token or sessions sharing the
+/// a warning, a fault, a wait for a first token or conversations sharing the
 /// model are the more urgent things to read. Returns whether it took the
 /// line.
 pub(crate) fn weights_from_disk(
@@ -500,9 +503,9 @@ pub(crate) fn weights_from_disk(
 }
 
 /// The Overview's verdict: what is happening now, and under a calm one
-/// what limited the session most, with the key that lists the rest. A
+/// what limited the run most, with the key that lists the rest. A
 /// warning, a fault, a wait or a prompt being read keeps its own line: the
-/// session's findings wait for a calm moment.
+/// run's findings wait for a calm moment.
 /// The step under a memory verdict, from what is measured: what models
 /// have left, and the prompt being read when one is (the usual cause of a
 /// sudden shortage on a machine that serves one model), instead of a
@@ -544,14 +547,14 @@ pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding
     finding
 }
 
-/// The verdict for the sample `view` holds, as the session has watched it.
+/// The verdict for the sample `view` holds, as the run has watched it.
 fn assess_now(view: &crate::collector::CollectorView) -> Finding {
     let sample = &view.current;
-    let mut finding = assess_session(sample, &view.session.decode);
-    // Sharing the model, with the sessions named where they are known:
+    let mut finding = assess_run(sample, &view.run.decode);
+    // Sharing the model, with the conversations named where they are known:
     // `A's answer beside B's prompt`.
     if sample.correlation.is_sharing() {
-        if let Some(who) = sharing_sessions(sample, &view.request_history) {
+        if let Some(who) = sharing_conversations(sample, &view.request_history) {
             finding.evidence = finding.evidence.replacen(SHARING, &who, 1);
         }
     }
@@ -699,7 +702,7 @@ fn live_rate(sample: &Sample) -> bool {
         }
 }
 
-/// What sharing the model is, before the Overview can name the sessions.
+/// What sharing the model is, before the Overview can name the conversations.
 const SHARING: &str = "an answer beside a new prompt";
 
 /// A measured slowdown or stall, written into `finding`. It leads the
@@ -734,14 +737,14 @@ fn measured_slowdown(sample: &Sample, finding: &mut Finding) -> bool {
             finding.evidence = format!("{} for {:.0}s", finding.evidence, episode.seconds);
         }
         // The reason is whatever else is unusual at the same time; against
-        // earlier sessions, it is what the speed is compared with.
+        // earlier runs, it is what the speed is compared with.
         finding.context = if sample.correlation.stall_seconds.is_some() {
             sample
                 .correlation
                 .lead
                 .split_once(" · ")
                 .map_or_else(String::new, |(_, context)| context.into())
-        } else if sample.correlation.cause == CorrelationCause::EarlierSessions {
+        } else if sample.correlation.cause == CorrelationCause::EarlierRuns {
             "Usual from earlier sessions".into()
         } else if sample.correlation.lead.is_empty() {
             "Nothing else unusual".into()
@@ -753,7 +756,7 @@ fn measured_slowdown(sample: &Sample, finding: &mut Finding) -> bool {
         finding.tone = sample.correlation.tone();
         // A prompt read beside an answer shares the model: expected, so it
         // is said as what is happening, in a neutral colour, not as a fault.
-        // The Overview names the sessions when it knows them.
+        // The Overview names the conversations when it knows them.
         if sample.correlation.is_sharing() {
             finding.title = "Sharing the model".into();
             finding.evidence = format!("{SHARING} · {}", finding.evidence);

@@ -123,7 +123,9 @@ pub(crate) struct CollectorView {
     pub(crate) signals: VecDeque<SignalEvent>,
     pub(crate) request_history: request_history::History,
     pub(crate) operator_history: operator_history::History,
-    pub(crate) session: crate::session::Session,
+    /// What this run amounted to: work, energy, speed lost, findings,
+    /// limits and model loads ([`crate::run`]).
+    pub(crate) run: crate::run::Run,
     pub(crate) stall_recovery: Option<StallRecovery>,
 }
 
@@ -460,7 +462,7 @@ impl Collector {
         self.thresholds = Thresholds::from_config(config);
         self.journal = config.journal.clone().unwrap_or_default();
         self.compressed.apply(config);
-        // A new endpoint or key starts the client over: the old session
+        // A new endpoint or key starts the client over: the old login session
         // and a remembered refusal belong to what was configured before.
         if config.omx != self.omx || config.api_key != self.api_key {
             self.omx = config.omx.clone();
@@ -497,7 +499,7 @@ impl Collector {
             ),
         }
         // On macOS total memory and page size are read once; if that first
-        // read failed, try again rather than run a session without them.
+        // read failed, try again rather than go on without them.
         if self.platform == Platform::MacOs && self.total_memory == 0 {
             if let Some(total) = host.command_u64("/usr/sbin/sysctl", &["-n", "hw.memsize"]) {
                 self.total_memory = total;
@@ -861,7 +863,7 @@ impl Collector {
     }
 
     /// What becomes of a sample once it is read: it is judged against
-    /// earlier ones, drawn, told in the Journal, counted in the session,
+    /// earlier ones, drawn, told in the Journal, counted in the run,
     /// recorded and logged, and becomes the current sample. Nothing here
     /// reads the machine, so a sample taken elsewhere goes the same way.
     pub(crate) fn conclude(&mut self, mut sample: Sample, sample_started: Instant) -> Sample {
@@ -1144,10 +1146,10 @@ impl Collector {
 
         self.mark_unusual(&sample);
         self.record_journal_events(previous.as_ref(), &sample);
-        sample.request_findings = self.view.session.request_findings.evidence();
-        self.view.session.observe(&sample);
+        sample.request_findings = self.view.run.request_findings.evidence();
+        self.view.run.observe(&sample);
         self.view
-            .session
+            .run
             .limits
             .observe(&sample, &self.view.request_history);
         crate::recording::write(&sample);
@@ -1264,7 +1266,7 @@ impl Collector {
     /// A runtime that restores most of a prompt from its cache finishes the
     /// rest within a poll or two, too soon to publish a live rate (oMLX's
     /// stays at its zero sentinel until two chunks are done), so without
-    /// this the prefill chart of a well-cached session stays empty.
+    /// this the prefill chart of a well-cached run stays empty.
     pub(crate) fn chart_finished_prefills(&mut self, previous: Option<&Sample>, sample: &Sample) {
         for request in &sample.llm_requests {
             if let Some(done) = request.prefilled {
@@ -1335,8 +1337,8 @@ impl Collector {
         // Finished requests that do not stand out: the full Journal keeps
         // their rows, the Overview's recent Journal leaves them out.
         let mut ordinary: Vec<String> = Vec::new();
-        // The session each finished request's row is about, by its summary.
-        let mut done_sessions: Vec<(String, String)> = Vec::new();
+        // The conversation each finished request's row is about, by its summary.
+        let mut done_conversations: Vec<(String, String)> = Vec::new();
         let mut add = |state: &str, summary: String, tone: Tone| {
             events.push((state.to_string(), summary, tone));
         };
@@ -1350,7 +1352,7 @@ impl Collector {
         self.view
             .operator_history
             .name_requests(|id| names.name_of_id(id));
-        // The sessions' timelines run to this sample's moment.
+        // The conversations' timelines run to this sample's moment.
         let now = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
         let in_server = |usage: &crate::domain::RequestUsage| {
             sample.llm_fresh()
@@ -1359,9 +1361,9 @@ impl Collector {
                 })
         };
         let stretches = names.stretches(now, in_server);
-        self.view.operator_history.mark_sessions(
-            |id| names.session_of_id(id),
-            &names.sessions,
+        self.view.operator_history.mark_conversations(
+            |id| names.conversation_of_id(id),
+            &names.conversations,
             stretches,
             now,
         );
@@ -1370,14 +1372,14 @@ impl Collector {
         // the requests' own rows; none of it colours anything.
         let view = &mut self.view;
         let found = view
-            .session
+            .run
             .request_findings
             .observe(previous, sample, &view.request_history);
         // What the runtime's totals settled for a request whose prefill no
         // poll saw: prompt load's bar for it is cached and computed again.
         for entry in view.request_history.entries.iter_mut().rev().take(8) {
             if entry.usage.cached.is_none() {
-                entry.usage.cached = view.session.request_findings.cached(&entry.usage);
+                entry.usage.cached = view.run.request_findings.cached(&entry.usage);
             }
         }
         // A request the runtime lists gets one row, when it finishes (DONE,
@@ -1560,14 +1562,14 @@ impl Collector {
                 if !stands_out(
                     done,
                     timing,
-                    &history.session_totals(&sample.llm_requests, done),
-                    &history.session_waits(&sample.llm_requests, done),
+                    &history.conversation_totals(&sample.llm_requests, done),
+                    &history.conversation_waits(&sample.llm_requests, done),
                     sample.correlation.is_material_drop(),
                 ) {
                     ordinary.push(summary.clone());
                 }
-                if let Some(letter) = history.session_letter(done) {
-                    done_sessions.push((summary.clone(), letter));
+                if let Some(letter) = history.conversation_letter(done) {
+                    done_conversations.push((summary.clone(), letter));
                 }
                 add("DONE", summary, Tone::Cyan);
             }
@@ -1589,7 +1591,7 @@ impl Collector {
 
             // Requests waiting ten seconds or more for a first token: one
             // row when it starts, one when it has been over for half a
-            // minute. Sessions sharing a model wait request after request;
+            // minute. Conversations sharing a model wait request after request;
             // that is one story, not a row each.
             let waits = crate::diagnosis::first_token_waits(sample, &self.view.request_history);
             let at = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
@@ -1893,7 +1895,7 @@ impl Collector {
                 Tone::Cyan,
             );
             // A config that did not parse is ignored; say so once, where
-            // the session starts.
+            // the run starts.
             if let Some(reason) = self.config_ignored.clone() {
                 add(
                     "SYSTEM",
@@ -1915,7 +1917,7 @@ impl Collector {
                     Tone::Cyan,
                 );
             }
-            // A session that starts while memory is already short says so
+            // A run that starts while memory is already short says so
             // after it has said it started.
             if let Some(row) = memory_row.take() {
                 add("MEMORY", row.summary, row.tone);
@@ -1940,9 +1942,9 @@ impl Collector {
             }
             let kind = EventKind::from_state(&state);
             let mut preview = !(state == "DONE" && ordinary.contains(&summary));
-            let session = (state == "DONE")
+            let conversation = (state == "DONE")
                 .then(|| {
-                    done_sessions
+                    done_conversations
                         .iter()
                         .find(|(row, _)| *row == summary)
                         .map(|(_, letter)| letter.clone())
@@ -1983,7 +1985,7 @@ impl Collector {
                 summary,
                 tone,
                 preview,
-                session,
+                conversation,
             });
         }
         // A state that flip-flopping ended in and that has held since is
@@ -2026,7 +2028,7 @@ impl Collector {
         }
     }
 
-    /// Start the session over: everything drawn and learned goes; the
+    /// Start the run over: everything drawn and learned goes; the
     /// machine, the runtime client and the settings stay.
     pub(crate) fn reset(&mut self) {
         self.view = CollectorView {
@@ -2099,7 +2101,7 @@ pub(crate) fn steady_gpu_reading(sample: &mut Sample, previous: Option<&Sample>)
     }
 }
 
-/// Return a live request rate for a chart. Aggregate session rates and
+/// Return a live request rate for a chart. Rates from the runtime's totals and
 /// completion-log values are deliberately excluded because they are not
 /// measurements of the current sample.
 /// The runtime and model a sample's rate belongs to, when it has a rate. From
@@ -2191,7 +2193,7 @@ pub(crate) struct WaitEpisode {
 }
 
 /// How long no request must have waited long for the waits to be over:
-/// with sessions taking turns the next one is seconds away.
+/// with conversations taking turns the next one is seconds away.
 pub(crate) const WAITS_OVER: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How soon a status or GPU load must change again to count as flip-flopping.
@@ -2266,17 +2268,17 @@ pub(crate) fn stands_out(
 ) -> bool {
     let no_answer = done.output.filter(|out| *out > 0).is_none();
     // Waited: ten seconds or more for the model, and at least twice what
-    // the requests before it waited. Where sessions share a model most
+    // the requests before it waited. Where conversations share a model most
     // requests wait; one row each would fill the preview again.
     let waited = timing.is_some_and(|timing| {
-        let usual = crate::sessions::median(earlier_waits).unwrap_or(0.0);
+        let usual = crate::conversations::median(earlier_waits).unwrap_or(0.0);
         timing.waited() >= crate::request_history::LONG_WAIT && timing.waited() >= 2.0 * usual
     });
     let long = timing.is_some_and(|timing| {
         if earlier_totals.len() < 5 {
             return false;
         }
-        crate::sessions::median(earlier_totals)
+        crate::conversations::median(earlier_totals)
             .is_some_and(|median| median > 0.0 && timing.total() >= 2.0 * median)
     });
     no_answer || waited || long || slowdown

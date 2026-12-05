@@ -39,7 +39,7 @@ fn pending_size(usage: &domain::RequestUsage) -> bool {
     !usage.completed && usage.prefilled.is_some() && usage.prompt == 0
 }
 
-/// The change from the request before in its session (`letter`), when there
+/// The change from the request before in its conversation (`letter`), when there
 /// is one to compare with.
 fn compact_comparison(
     current: &domain::RequestUsage,
@@ -87,8 +87,8 @@ fn history_window(history: &History, index: usize, width: u16, zoom: u16) -> (us
         .max()
         .unwrap_or(1)
         .max(4)
-        // With several sessions each size leads with its session's letter.
-        + if history.sessions.several() { 2 } else { 0 };
+        // With several conversations each size leads with its conversation's letter.
+        + if history.conversations.several() { 2 } else { 0 };
     // Newest requests stay at the right edge, just like the time series.
     // A short history must not stretch its slots across the plot: one request
     // would float in the middle and move when another request arrived.
@@ -805,20 +805,23 @@ pub(super) fn draw(
         return;
     };
     let entry = &history.entries[index];
-    // The request before it in its own session: interleaved sessions would
+    // The request before it in its own conversation: interleaved conversations would
     // otherwise compare one conversation's context with another's.
-    let previous = match entry.session {
-        Some(session) => history
+    let previous = match entry.conversation {
+        Some(conversation) => history
             .entries
             .iter()
             .take(index)
             .rev()
-            .find(|earlier| earlier.session == Some(session)),
+            .find(|earlier| earlier.conversation == Some(conversation)),
         None => index.checked_sub(1).and_then(|i| history.entries.get(i)),
     };
-    // Named only once there are several sessions, as the headline names the
+    // Named only once there are several conversations, as the headline names the
     // request: with one conversation `vs previous in A` says nothing.
-    let session_letter = history.sessions.named(entry.session).map(str::to_owned);
+    let conversation_letter = history
+        .conversations
+        .named(entry.conversation)
+        .map(str::to_owned);
     let color = if live { CYAN } else { BLUE };
     let state = if live && entry.usage.queued {
         "queued"
@@ -871,16 +874,19 @@ pub(super) fn draw(
     };
     let cache_span = Span::styled(cache_label, Style::default().fg(cache_color));
     // Its number, as the queue, the generation lanes and Journal name it.
-    // With several sessions its name leads with its session's letter, in the
-    // session's colour: `A·16`.
-    let letter = history.sessions.named(entry.session).map(|letter| {
-        Span::styled(
-            format!("{letter}·"),
-            Style::default()
-                .fg(crate::sessions::color(letter))
-                .add_modifier(Modifier::BOLD),
-        )
-    });
+    // With several conversations its name leads with its conversation's letter, in the
+    // conversation's colour: `A·16`.
+    let letter = history
+        .conversations
+        .named(entry.conversation)
+        .map(|letter| {
+            Span::styled(
+                format!("{letter}·"),
+                Style::default()
+                    .fg(crate::conversations::color(letter))
+                    .add_modifier(Modifier::BOLD),
+            )
+        });
     let mut headline = Line::from(vec![
         letter.unwrap_or_else(|| {
             Span::styled("#", Style::default().fg(color).add_modifier(Modifier::BOLD))
@@ -960,7 +966,7 @@ pub(super) fn draw(
     } else {
         inner.width
     };
-    let comparison = compact_comparison(&entry.usage, previous, session_letter.as_deref());
+    let comparison = compact_comparison(&entry.usage, previous, conversation_letter.as_deref());
     let mut details = if other_runtime {
         let cache_width = if cache_in_header {
             0
@@ -1216,13 +1222,13 @@ pub(super) fn draw(
         } else {
             Style::default().fg(MUTED)
         };
-        // Its session's letter, in the session's colour, before its size.
-        let label = match history.sessions.named(old.session) {
+        // Its conversation's letter, in the conversation's colour, before its size.
+        let label = match history.conversations.named(old.conversation) {
             Some(letter) => Line::from(vec![
                 Span::styled(
                     format!("{letter} "),
                     Style::default()
-                        .fg(crate::sessions::color(letter))
+                        .fg(crate::conversations::color(letter))
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(size, size_style),

@@ -524,7 +524,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The panels as the user last arranged them.
     app.load_layout();
     // A terminal that goes away without SIGHUP (no controlling terminal)
-    // leaves crossterm's reader spinning; end the session instead.
+    // leaves crossterm's reader spinning; end the run instead.
     let mut events = |timeout: Duration| {
         if !io::stdin().is_terminal() {
             crate::terminal::stop_flag().store(true, std::sync::atomic::Ordering::SeqCst);
@@ -547,8 +547,8 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     terminal_guard.disarm();
     crate::logging::set_tui_active(false);
     crate::logging::report_deferred_panic();
-    // What the session amounted to stays in the terminal after it closes.
-    if app.collector.session.generating + app.collector.session.prefilling > 0.0 {
+    // What the run amounted to stays in the terminal after it closes.
+    if app.collector.run.generating + app.collector.run.prefilling > 0.0 {
         let mut out = PlainText(stdout().lock());
         let _ = writeln!(out, "mlxtop session summary");
         for line in app.summary_lines() {

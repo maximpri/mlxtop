@@ -37,9 +37,9 @@ pub(crate) fn hanging(lead: &str, body: &str, width: usize) -> Vec<String> {
 }
 
 impl App {
-    /// Whether the selected panel is the client sessions: the queue's panel,
+    /// Whether the selected panel is the sessions panel: the queue's panel,
     /// while the runtime lists its requests.
-    pub(crate) fn shows_sessions(&self) -> bool {
+    pub(crate) fn shows_conversations(&self) -> bool {
         self.charts.focused == crate::chart_navigation::Chart::Queue
             && crate::operator_charts::lists_requests(&self.collector.operator_history)
     }
@@ -83,8 +83,8 @@ impl App {
         let mut line = Line::from(Span::styled(
             if self.diagnostics_open {
                 " Diagnostics ".into()
-            } else if self.tab == 0 && self.shows_sessions() {
-                // The queue's panel is the client sessions while the
+            } else if self.tab == 0 && self.shows_conversations() {
+                // The queue's panel is the sessions panel while the
                 // runtime lists its requests, on its own ten-minute axis:
                 // the charts' zoom does not apply to it.
                 " sessions · 10m ".into()
@@ -206,7 +206,7 @@ impl App {
             ),
         );
     }
-    /// The session's lines: what it amounted to, the change worth making first.
+    /// The run's lines: what it amounted to, the change worth making first.
     pub(crate) fn summary_lines(&self) -> Vec<String> {
         let sample = &self.collector.current;
         let saved = sample.llm_watched_cached_tokens.and_then(|cached| {
@@ -215,13 +215,13 @@ impl App {
                 cache_impact::prefill_speed(&self.collector.prefill_history, sample),
             )
         });
-        let mut lines = crate::session::lines(
-            &self.collector.session,
+        let mut lines = crate::run::lines(
+            &self.collector.run,
             &self.collector.request_history,
             sample,
             saved,
         );
-        // What limited the session, ranked, right under how long it was
+        // What limited the run, ranked, right under how long it was
         // watched: the change worth making is the one at the top.
         let limits = crate::limits::of(&self.collector);
         if !limits.is_empty() {

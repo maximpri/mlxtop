@@ -358,17 +358,17 @@ fn a_slowdown_is_found_at_every_supported_interval() {
 
 #[test]
 fn the_session_counts_work_at_a_sixty_second_interval() {
-    let mut session = crate::session::Session::default();
+    let mut watched = crate::run::Run::default();
     for i in 0..20u64 {
-        session.observe(&polled(i * 60, 50.0, 100, 0));
+        watched.observe(&polled(i * 60, 50.0, 100, 0));
     }
-    assert!(session.generating >= 60.0 * 18.0, "{}", session.generating);
+    assert!(watched.generating >= 60.0 * 18.0, "{}", watched.generating);
     // A pause at a one-second interval is still not counted as work.
-    let mut session = crate::session::Session::default();
+    let mut watched = crate::run::Run::default();
     for at in [0u64, 1, 2, 3, 120, 121] {
-        session.observe(&polled(at, 50.0, 100, 0));
+        watched.observe(&polled(at, 50.0, 100, 0));
     }
-    assert!(session.generating <= 4.0, "{}", session.generating);
+    assert!(watched.generating <= 4.0, "{}", watched.generating);
 }
 
 #[test]
@@ -563,7 +563,7 @@ fn the_tally_counts_the_rows_the_live_journal_writes() {
     assert_eq!(given(Paging).episodes, 2);
     assert!(given(Paging).samples > given(Compression).samples);
     // Episodes are counted per hour of generation, stalls included.
-    assert_eq!(result.generating_seconds, live.session.generating);
+    assert_eq!(result.generating_seconds, live.run.generating);
     assert!(result.generating_seconds > 100.0);
 
     // A recording made before samples carried their time replays the same.
@@ -810,7 +810,7 @@ fn replay_counts_what_first_tokens_lost_as_the_live_journal_tells_it() {
         ]
     );
     let summary: Vec<f64> = live
-        .session
+        .run
         .request_findings
         .lost()
         .iter()
@@ -995,7 +995,7 @@ fn replay_recording_waits() {
                 _ => {}
             }
         }
-        journal.session.observe(sample);
+        journal.run.observe(sample);
         previous = Some(sample.clone());
     }
     let timings: Vec<crate::request_history::Timing> = journal

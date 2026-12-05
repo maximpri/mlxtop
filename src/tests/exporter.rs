@@ -36,7 +36,7 @@ fn text(sample: &Sample, platform: Platform) -> String {
 /// decode reach its best, a quarter of a second after the sample.
 fn served(sample: &Sample) -> String {
     let taken = Taken {
-        snapshot: crate::export::session_snapshot(&watching(watched()), sample, 1),
+        snapshot: crate::export::run_snapshot(&watching(watched()), sample, 1),
         at: Instant::now(),
     };
     metrics(Some(&taken), taken.at + Duration::from_millis(250))

@@ -22,24 +22,27 @@ use std::collections::VecDeque;
 
 impl App {
     /// The reading in a panel's title: what its newest sample says.
-    /// The latest sample's answer speed of each session writing, `A 92 · B
-    /// 85`, while two sessions or more write and the runtime gives every
+    /// The latest sample's answer speed of each conversation writing, `A 92 · B
+    /// 85`, while two conversations or more write and the runtime gives every
     /// answer's own speed; otherwise nothing rather than a guess.
-    pub(crate) fn session_speeds(&self) -> Option<String> {
+    pub(crate) fn conversation_speeds(&self) -> Option<String> {
         let speeds = self.generation_lane_speeds();
         let latest = speeds.back()?;
-        let mut sessions: Vec<(&str, u64)> = latest
+        let mut conversations: Vec<(&str, u64)> = latest
             .iter()
             .filter_map(|(key, speed)| {
-                Some((key.strip_prefix(crate::lane_chart::SESSION_KEY)?, *speed))
+                Some((
+                    key.strip_prefix(crate::lane_chart::CONVERSATION_KEY)?,
+                    *speed,
+                ))
             })
             .collect();
-        sessions.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
-        if sessions.len() < 2 || sessions.len() != latest.len() {
+        conversations.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
+        if conversations.len() < 2 || conversations.len() != latest.len() {
             return None;
         }
         Some(
-            sessions
+            conversations
                 .iter()
                 .map(|(letter, speed)| format!("{letter} {:.0}", *speed as f64 / 10.0))
                 .collect::<Vec<_>>()
@@ -70,16 +73,16 @@ impl App {
                         };
                         if live {
                             let total = format!("live {rate}");
-                            // Each session's own speed beside the total, when
+                            // Each conversation's own speed beside the total, when
                             // the runtime gives every answer's speed.
-                            let sessions = (metric == ChartMetric::Generation)
-                                .then(|| self.session_speeds())
+                            let conversations = (metric == ChartMetric::Generation)
+                                .then(|| self.conversation_speeds())
                                 .flatten()
                                 .map(|each| format!("{total} · {each}"))
                                 .filter(|text| {
                                     text.chars().count() + 16 <= usize::from(area.width)
                                 });
-                            sessions.unwrap_or(total)
+                            conversations.unwrap_or(total)
                         } else {
                             format!("last {rate}")
                         }
@@ -437,7 +440,7 @@ impl App {
             // What the SSD tier is doing, in words; the chart shows how much.
             ChartMetric::Disk => cache_impact::activity(sample).map(|(state, _)| state.to_owned()),
             // The title has the latest interval's hit rate; these are the
-            // session-wide figures it is measured against.
+            // runtime's own totals it is measured against.
             // With an SSD tier: where the hits came from and what the SSD
             // is doing, its lanes appearing in the panel while it is busy.
             ChartMetric::Cache if sample.ssd_cache.is_some() => {

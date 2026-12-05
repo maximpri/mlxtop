@@ -154,7 +154,7 @@ fn overview_journal_retains_three_recent_events_at_screenshot_size() {
             summary: format!("Event {index:02} · request observed"),
             tone: Tone::Cyan,
             preview: true,
-            session: None,
+            conversation: None,
         });
     }
     let screen = render_app(&app, 170, 42);
@@ -190,7 +190,7 @@ fn recent_journal_wraps_messages_without_overwriting_the_next_event() {
             summary,
             tone: Tone::Green,
             preview: true,
-            session: None,
+            conversation: None,
         });
     }
     let screen = render_view(80, 6, |frame| app.draw_signal_log(frame, frame.area()));
@@ -222,7 +222,7 @@ fn recent_journal_keeps_two_event_rows_after_header_compaction() {
             summary: "request started".into(),
             tone: Tone::Cyan,
             preview: true,
-            session: None,
+            conversation: None,
         },
         SignalEvent {
             time: "12:00:01".into(),
@@ -232,7 +232,7 @@ fn recent_journal_keeps_two_event_rows_after_header_compaction() {
             summary: "compute burst started".into(),
             tone: Tone::Yellow,
             preview: true,
-            session: None,
+            conversation: None,
         },
     ]);
     let rendered = render_app(&app, 180, 50);
@@ -397,12 +397,12 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
         ],
         "{rows:#?}"
     );
-    let sessions: Vec<Option<String>> = collector
+    let conversations: Vec<Option<String>> = collector
         .signals
         .iter()
-        .map(|e| e.session.clone())
+        .map(|e| e.conversation.clone())
         .collect();
-    assert_eq!(sessions, [Some("A".into()), Some("A".into())]);
+    assert_eq!(conversations, [Some("A".into()), Some("A".into())]);
     // The Overview's recent Journal shows only the one that ended without
     // an answer; the full Journal keeps both.
     let preview: Vec<bool> = collector.signals.iter().map(|e| e.preview).collect();
@@ -611,7 +611,7 @@ fn the_recent_journal_keeps_a_finished_requests_time_in_its_column() {
             summary: summary.into(),
             tone: Tone::Cyan,
             preview: true,
-            session: None,
+            conversation: None,
         });
     }
     let screen = render_view(120, 6, |frame| app.draw_signal_log(frame, frame.area()));
@@ -709,7 +709,7 @@ fn the_recent_journal_leaves_ordinary_requests_to_the_full_journal() {
             summary: summary.into(),
             tone: Tone::Cyan,
             preview,
-            session: None,
+            conversation: None,
         });
     }
     let recent = render_view(120, 8, |frame| app.draw_signal_log(frame, frame.area()));
@@ -761,7 +761,10 @@ fn a_finished_request_is_named_with_its_session() {
     assert_eq!(history.name(&request(0)), "A·1");
     assert_eq!(history.name(&request(1)), "B·2");
     assert_eq!(history.name(&request(4)), "A·5");
-    assert_eq!(history.session_letter(&request(5)).as_deref(), Some("B"));
+    assert_eq!(
+        history.conversation_letter(&request(5)).as_deref(),
+        Some("B")
+    );
     // A side call has no letter and keeps its number alone.
     let mut with_side = history.clone();
     with_side.observe(&[RequestUsage {
@@ -817,7 +820,7 @@ fn a_request_is_long_against_its_own_session_once_it_has_five() {
         last = Some(add(&mut history, 10_000 + step * 1_000, 4.0));
     }
     let b = last.unwrap();
-    let own = history.session_totals(&[], &b);
+    let own = history.conversation_totals(&[], &b);
     assert!(own.iter().all(|total| *total == 4.0), "{own:?}");
     // Mixed in with A's, B's 9 s turn would not be long; against its own
     // 4 s turns it is.
@@ -846,7 +849,7 @@ fn a_request_is_long_against_its_own_session_once_it_has_five() {
 #[test]
 fn the_full_journal_filters_by_session_after_the_kinds() {
     let mut app = test_app(0);
-    for (state, summary, session) in [
+    for (state, summary, conversation) in [
         ("DONE", "A·1   9.1k prompt · 100 out", Some("A")),
         ("DONE", "B·2   63.9k prompt · 100 out", Some("B")),
         ("PRESSURE", "pressure normal → warning", None),
@@ -860,10 +863,10 @@ fn the_full_journal_filters_by_session_after_the_kinds() {
             summary: summary.into(),
             tone: Tone::Cyan,
             preview: true,
-            session: session.map(str::to_owned),
+            conversation: conversation.map(str::to_owned),
         });
     }
-    assert_eq!(app.journal_sessions(), ["A", "B"]);
+    assert_eq!(app.journal_conversations(), ["A", "B"]);
     // f walks the kinds, then each session, then back to all.
     let mut seen = Vec::new();
     for _ in 0..10 {
@@ -875,7 +878,7 @@ fn the_full_journal_filters_by_session_after_the_kinds() {
         ["SYSTEM", "session A", "session B", "ALL", "LLM"],
         "{seen:?}"
     );
-    app.journal_filter = JournalFilter::Session(0);
+    app.journal_filter = JournalFilter::Conversation(0);
     let rows: Vec<&str> = app
         .filtered_journal_events()
         .iter()
@@ -891,7 +894,10 @@ fn the_full_journal_filters_by_session_after_the_kinds() {
     // [ goes back the same way.
     assert_eq!(app.next_journal_filter(false), JournalFilter::System);
     app.journal_filter = JournalFilter::All;
-    assert_eq!(app.next_journal_filter(false), JournalFilter::Session(1));
+    assert_eq!(
+        app.next_journal_filter(false),
+        JournalFilter::Conversation(1)
+    );
 }
 
 #[test]
@@ -1176,7 +1182,7 @@ fn no_journal_tag_is_cut_with_an_ellipsis() {
             summary: summary.into(),
             tone: Tone::Yellow,
             preview: true,
-            session: None,
+            conversation: None,
         });
     };
     push(&mut app, "COMPRESSION ACTIVE", "what is compressing");
@@ -1543,8 +1549,8 @@ fn requests_taking_turns_wait_as_one_story_not_a_row_each() {
         } else {
             ("b", "a")
         };
-        let prompt = |session: &str, turn: u64| {
-            if session == "a" {
+        let prompt = |conversation: &str, turn: u64| {
+            if conversation == "a" {
                 60_000 + turn * 100
             } else {
                 9_000 + turn * 100

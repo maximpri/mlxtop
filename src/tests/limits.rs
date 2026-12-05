@@ -2,7 +2,7 @@
 use super::*;
 use crate::domain::{CorrelationCause, RequestUsage, Sample, ThermalLevel, ThermalState};
 use crate::request_history::{Entry, Timing};
-use crate::session::Session;
+use crate::run::Run;
 use std::time::{Duration, SystemTime};
 
 const GIB: u64 = 1 << 30;
@@ -32,18 +32,18 @@ fn answering(second: u64, speed: f64, weights: u64) -> Sample {
     sample
 }
 
-fn observe(session: &mut Session, samples: impl IntoIterator<Item = Sample>) {
+fn observe(run: &mut Run, samples: impl IntoIterator<Item = Sample>) {
     let history = History::default();
     for sample in samples {
-        session.limits.observe(&sample, &history);
+        run.limits.observe(&sample, &history);
     }
 }
 
-fn limits_of(session: &Session, sample: &Sample, requests: &History) -> Vec<Limit> {
+fn limits_of(run: &Run, sample: &Sample, requests: &History) -> Vec<Limit> {
     let none = VecDeque::new();
     list(&Inputs {
         sample,
-        session,
+        run,
         requests,
         alone: &none,
         together: &none,
@@ -60,29 +60,29 @@ fn find<'a>(limits: &'a [Limit], id: &str) -> &'a Limit {
 
 /// The owner's server: 213 answering seconds, 159 of them reading weights
 /// from disk at 118 tok/s against 172 without.
-fn owners_answers() -> Session {
-    let mut session = Session::default();
+fn owners_answers() -> Run {
+    let mut run = Run::default();
     // The first sample only starts the clock.
-    observe(&mut session, [quiet(0)]);
+    observe(&mut run, [quiet(0)]);
     observe(
-        &mut session,
+        &mut run,
         (1..=159).map(|second| answering(second, 118.0, 36 * MIB)),
     );
     observe(
-        &mut session,
+        &mut run,
         (160..=213).map(|second| answering(second, 172.0, 0)),
     );
-    session
+    run
 }
 
 #[test]
 fn weights_read_from_disk_are_costed_by_both_speeds() {
-    let session = owners_answers();
+    let run = owners_answers();
     let mut sample = quiet(214);
     sample.total_memory = 36 * GIB;
     sample.llm_model_size = Some(423 * GIB / 10);
     sample.llm_model_memory = Some(27 * GIB);
-    let limits = limits_of(&session, &sample, &History::default());
+    let limits = limits_of(&run, &sample, &History::default());
     let limit = find(&limits, "weights_from_disk");
     assert_eq!(
         limit.headline,
@@ -116,26 +116,26 @@ fn weights_read_from_disk_are_costed_by_both_speeds() {
 fn weights_that_cost_no_speed_or_are_rare_or_barely_watched_are_no_limit() {
     let sample = quiet(500);
     // As fast with the reads as without.
-    let mut even = Session::default();
+    let mut even = Run::default();
     observe(&mut even, [quiet(0)]);
     observe(&mut even, (1..=60).map(|s| answering(s, 168.0, 36 * MIB)));
     observe(&mut even, (61..=120).map(|s| answering(s, 172.0, 0)));
     assert!(limits_of(&even, &sample, &History::default()).is_empty());
     // In fewer than a tenth of the answering seconds.
-    let mut rare = Session::default();
+    let mut rare = Run::default();
     observe(&mut rare, [quiet(0)]);
     observe(&mut rare, (1..=10).map(|s| answering(s, 118.0, 36 * MIB)));
     observe(&mut rare, (11..=200).map(|s| answering(s, 172.0, 0)));
     assert!(limits_of(&rare, &sample, &History::default()).is_empty());
     // Under thirty answering seconds watched.
-    let mut brief = Session::default();
+    let mut brief = Run::default();
     observe(&mut brief, [quiet(0)]);
     observe(&mut brief, (1..=12).map(|s| answering(s, 118.0, 36 * MIB)));
     observe(&mut brief, (13..=24).map(|s| answering(s, 172.0, 0)));
     assert!(limits_of(&brief, &sample, &History::default()).is_empty());
     // A speed that is not live (the runtime's last reading, while idle) is
     // not an answering second.
-    let mut stale = Session::default();
+    let mut stale = Run::default();
     observe(&mut stale, [quiet(0)]);
     observe(
         &mut stale,
@@ -150,13 +150,10 @@ fn weights_that_cost_no_speed_or_are_rare_or_barely_watched_are_no_limit() {
 
 #[test]
 fn weights_read_in_every_answering_second_are_told_without_a_cost() {
-    let mut session = Session::default();
-    observe(&mut session, [quiet(0)]);
-    observe(
-        &mut session,
-        (1..=60).map(|s| answering(s, 118.0, 36 * MIB)),
-    );
-    let limits = limits_of(&session, &quiet(61), &History::default());
+    let mut run = Run::default();
+    observe(&mut run, [quiet(0)]);
+    observe(&mut run, (1..=60).map(|s| answering(s, 118.0, 36 * MIB)));
+    let limits = limits_of(&run, &quiet(61), &History::default());
     let limit = find(&limits, "weights_from_disk");
     assert_eq!(limit.lost_s, None);
     assert!(limit.cost.is_empty());
@@ -174,7 +171,7 @@ fn a_model_larger_than_memory_is_said_before_anything_is_measured() {
     let mut sample = quiet(0);
     sample.total_memory = 36 * GIB;
     sample.llm_model_size = Some(423 * GIB / 10);
-    let limits = limits_of(&Session::default(), &sample, &History::default());
+    let limits = limits_of(&Run::default(), &sample, &History::default());
     let limit = find(&limits, "weights_from_disk");
     assert_eq!(limit.title, "The model does not fit in memory");
     assert_eq!(
@@ -188,7 +185,7 @@ fn a_model_larger_than_memory_is_said_before_anything_is_measured() {
     );
     // A model that fits says nothing.
     sample.llm_model_size = Some(20 * GIB);
-    assert!(limits_of(&Session::default(), &sample, &History::default()).is_empty());
+    assert!(limits_of(&Run::default(), &sample, &History::default()).is_empty());
 }
 
 /// A finished request that ended at `end`: it waited, read its prompt and
@@ -214,7 +211,7 @@ fn finished(number: u64, end: u64, waited: f64, prefill: f64, decode: f64) -> En
         },
         from_arrival: false,
         finished_at: Some(at(end)),
-        session: None,
+        conversation: None,
         still: 0.0,
     }
 }
@@ -252,7 +249,7 @@ fn waiting_for_a_first_token_is_costed_and_set_against_the_crowd() {
     assert_eq!(waits.len(), 16);
     assert_eq!(waits.iter().filter(|wait| wait.beside == 5).count(), 10);
     assert_eq!(waits.iter().filter(|wait| wait.beside == 2).count(), 6);
-    let limits = limits_of(&Session::default(), &quiet(900), &history);
+    let limits = limits_of(&Run::default(), &quiet(900), &history);
     let limit = find(&limits, "first_token_wait");
     // 402.4 s waited of 577.6 s.
     assert_eq!(
@@ -287,17 +284,17 @@ fn what_the_machine_did_while_requests_waited_is_said_as_seen() {
     };
     let mut watching = history.clone();
     watching.observe(std::slice::from_ref(&queued));
-    let mut session = Session::default();
+    let mut run = Run::default();
     for second in 0..=40 {
         let mut sample = quiet(1_000 + second);
         sample.llm_requests = vec![queued.clone()];
         sample.gpu_util = Some(0);
         sample.disk.read = Some(36 * MIB);
-        session.limits.observe(&sample, &watching);
+        run.limits.observe(&sample, &watching);
     }
-    assert_eq!(session.limits.waiting, 40.0);
-    assert_eq!(session.limits.waiting_idle, 40.0);
-    let limits = limits_of(&session, &quiet(1_100), &history);
+    assert_eq!(run.limits.waiting, 40.0);
+    assert_eq!(run.limits.waiting_idle, 40.0);
+    let limits = limits_of(&run, &quiet(1_100), &history);
     let limit = find(&limits, "first_token_wait");
     assert!(
         limit.what.ends_with(
@@ -311,7 +308,7 @@ fn what_the_machine_did_while_requests_waited_is_said_as_seen() {
         "Fewer sessions at once shortens the wait. The runtime reads from disk while they wait: a faster disk for its cache shortens it too."
     );
     // An answer being written meanwhile is not idle waiting.
-    let mut busy = Session::default();
+    let mut busy = Run::default();
     for second in 0..=40 {
         let mut sample = answering(1_000 + second, 100.0, 0);
         sample.llm_requests = vec![queued.clone()];
@@ -330,14 +327,14 @@ fn short_or_few_waits_are_no_limit() {
             .entries
             .push_back(finished(number, number * 20, 0.2, 1.0, 10.0));
     }
-    assert!(limits_of(&Session::default(), &quiet(900), &history).is_empty());
+    assert!(limits_of(&Run::default(), &quiet(900), &history).is_empty());
     // Four requests, however long they waited.
     let mut few = History::default();
     for number in 1..=4 {
         few.entries
             .push_back(finished(number, number * 100, 40.0, 4.0, 8.0));
     }
-    assert!(limits_of(&Session::default(), &quiet(900), &few).is_empty());
+    assert!(limits_of(&Run::default(), &quiet(900), &few).is_empty());
     // A request still in the server is not counted yet.
     let mut running = owners_requests();
     let listed: Vec<RequestUsage> = running
@@ -369,23 +366,23 @@ fn reading(second: u64, pressure: &str, gpu: u64, compress: u64) -> Sample {
 
 #[test]
 fn a_memory_episode_says_how_long_what_moved_what_grew_and_what_was_read() {
-    let mut session = Session::default();
+    let mut run = Run::default();
     // Four minutes of the prompt being read, GPU memory at 26.6 GiB.
     observe(
-        &mut session,
+        &mut run,
         (0..=240).map(|s| reading(s, "GREEN", 266 * GIB / 10, 0)),
     );
     // Pressure warning for 1m 45s: 1.6 GiB compressed in its first ten
     // seconds, GPU memory at 27.8 GiB.
     observe(
-        &mut session,
+        &mut run,
         (241..=345).map(|s| {
             let compress = if s <= 250 { 16 * GIB / 100 } else { 0 };
             reading(s, "YELLOW", 278 * GIB / 10, compress)
         }),
     );
     // Still open: told already.
-    let limits = limits_of(&session, &quiet(346), &History::default());
+    let limits = limits_of(&run, &quiet(346), &History::default());
     let limit = find(&limits, "memory_pressure");
     assert_eq!(
         limit.what,
@@ -399,17 +396,16 @@ fn a_memory_episode_says_how_long_what_moved_what_grew_and_what_was_read() {
     );
     // Half a minute of normal pressure closes it; a second one is counted
     // beside it, and the seconds a slowdown put on memory are its cost.
-    observe(&mut session, (346..=400).map(quiet));
-    assert_eq!(session.limits.episodes.len(), 1);
+    observe(&mut run, (346..=400).map(quiet));
+    assert_eq!(run.limits.episodes.len(), 1);
     observe(
-        &mut session,
+        &mut run,
         (401..=420).map(|s| reading(s, "RED", 278 * GIB / 10, 0)),
     );
-    session
-        .lost
+    run.lost
         .insert(CorrelationCause::MemoryPressure.label(), 12.0);
-    session.lost.insert(CorrelationCause::Paging.label(), 8.0);
-    let limits = limits_of(&session, &quiet(421), &History::default());
+    run.lost.insert(CorrelationCause::Paging.label(), 8.0);
+    let limits = limits_of(&run, &quiet(421), &History::default());
     let limit = find(&limits, "memory_pressure");
     assert!(
         limit.what.starts_with(
@@ -421,7 +417,7 @@ fn a_memory_episode_says_how_long_what_moved_what_grew_and_what_was_read() {
     assert_eq!(limit.cost, "≈20s of work lost");
     assert_eq!(limit.lost_s, Some(20.0));
     // Under ten seconds of pressure is no limit.
-    let mut blip = Session::default();
+    let mut blip = Run::default();
     observe(
         &mut blip,
         (0..=6).map(|s| reading(s, "YELLOW", 27 * GIB, 0)),
@@ -431,11 +427,11 @@ fn a_memory_episode_says_how_long_what_moved_what_grew_and_what_was_read() {
 
 #[test]
 fn prompts_that_lost_their_cache_cost_their_reading_time() {
-    let mut session = Session::default();
-    session.request_findings = crate::request_findings::tests::every_finding();
-    let evidence = session.request_findings.evidence();
+    let mut run = Run::default();
+    run.request_findings = crate::request_findings::tests::every_finding();
+    let evidence = run.request_findings.evidence();
     assert!(evidence.full_read_seconds >= CACHE_LOST);
-    let limits = limits_of(&session, &quiet(0), &History::default());
+    let limits = limits_of(&run, &quiet(0), &History::default());
     let limit = find(&limits, "lost_cache");
     assert_eq!(limit.lost_s, Some(evidence.full_read_seconds));
     assert!(
@@ -448,15 +444,15 @@ fn prompts_that_lost_their_cache_cost_their_reading_time() {
         .step
         .starts_with("Their cached context was pushed out"));
     // Nothing lost, nothing said.
-    assert!(limits_of(&Session::default(), &quiet(0), &History::default()).is_empty());
+    assert!(limits_of(&Run::default(), &quiet(0), &History::default()).is_empty());
 }
 
 #[test]
 fn heat_and_a_held_clock_are_told_with_how_long() {
-    let mut session = Session::default();
-    observe(&mut session, [quiet(0)]);
+    let mut run = Run::default();
+    observe(&mut run, [quiet(0)]);
     observe(
-        &mut session,
+        &mut run,
         (1..=130).map(|s| {
             let mut sample = quiet(s);
             sample.thermal_state = ThermalState {
@@ -476,8 +472,8 @@ fn heat_and_a_held_clock_are_told_with_how_long() {
             sample
         }),
     );
-    session.lost.insert(CorrelationCause::Thermal.label(), 31.0);
-    let limits = limits_of(&session, &quiet(131), &History::default());
+    run.lost.insert(CorrelationCause::Thermal.label(), 31.0);
+    let limits = limits_of(&run, &quiet(131), &History::default());
     let limit = find(&limits, "heat");
     assert_eq!(
         limit.what,
@@ -486,7 +482,7 @@ fn heat_and_a_held_clock_are_told_with_how_long() {
     assert_eq!(limit.cost, "≈31s of work lost");
     assert_eq!(limit.step, "Improve the airflow around the machine.");
     // A moderate level, which macOS calls slightly elevated, is not heat.
-    let mut warm = Session::default();
+    let mut warm = Run::default();
     observe(
         &mut warm,
         (0..=60).map(|s| {
@@ -502,12 +498,12 @@ fn heat_and_a_held_clock_are_told_with_how_long() {
 fn sharing_is_a_trade_told_last_and_never_the_biggest_limit() {
     let alone: VecDeque<f64> = std::iter::repeat_n(121.0, 20).collect();
     let together: VecDeque<f64> = std::iter::repeat_n(177.0, 20).collect();
-    let session = owners_answers();
+    let run = owners_answers();
     let sample = quiet(300);
     let history = owners_requests();
     let limits = list(&Inputs {
         sample: &sample,
-        session: &session,
+        run: &run,
         requests: &history,
         alone: &alone,
         together: &together,
@@ -526,7 +522,7 @@ fn sharing_is_a_trade_told_last_and_never_the_biggest_limit() {
     // Alone, the trade is listed and nothing is called the biggest limit.
     let only = list(&Inputs {
         sample: &sample,
-        session: &Session::default(),
+        run: &Run::default(),
         requests: &History::default(),
         alone: &alone,
         together: &together,
@@ -538,7 +534,7 @@ fn sharing_is_a_trade_told_last_and_never_the_biggest_limit() {
     let short: VecDeque<f64> = std::iter::repeat_n(177.0, 19).collect();
     assert!(list(&Inputs {
         sample: &sample,
-        session: &Session::default(),
+        run: &Run::default(),
         requests: &History::default(),
         alone: &alone,
         together: &short,
@@ -550,20 +546,20 @@ fn sharing_is_a_trade_told_last_and_never_the_biggest_limit() {
 #[test]
 fn findings_without_a_measured_cost_follow_those_with_one() {
     // Memory pressure with no slowdown put on it, and weights costing 50 s.
-    let mut session = owners_answers();
+    let mut run = owners_answers();
     observe(
-        &mut session,
+        &mut run,
         (214..=260).map(|s| reading(s, "YELLOW", 27 * GIB, 0)),
     );
-    let limits = limits_of(&session, &quiet(261), &History::default());
+    let limits = limits_of(&run, &quiet(261), &History::default());
     let ids: Vec<&str> = limits.iter().map(|limit| limit.id).collect();
     assert_eq!(ids, ["weights_from_disk", "memory_pressure"]);
 }
 
 #[test]
 fn the_list_as_text_gives_each_finding_its_cost_what_and_step() {
-    let session = owners_answers();
-    let limits = limits_of(&session, &quiet(300), &History::default());
+    let run = owners_answers();
+    let limits = limits_of(&run, &quiet(300), &History::default());
     let lines = text_lines(&limits);
     assert_eq!(
         lines,
@@ -595,12 +591,12 @@ fn the_overviews_line_drops_its_numbers_before_its_key() {
 
 #[test]
 fn a_gap_in_the_samples_is_not_counted() {
-    let mut session = Session::default();
-    observe(&mut session, [quiet(0), answering(1, 118.0, MIB)]);
+    let mut run = Run::default();
+    observe(&mut run, [quiet(0), answering(1, 118.0, MIB)]);
     // A minute unwatched (a pause), then one more second.
-    observe(&mut session, [answering(61, 118.0, MIB)]);
-    observe(&mut session, [answering(62, 118.0, MIB)]);
-    assert_eq!(session.limits.from_disk.seconds, 2.0);
+    observe(&mut run, [answering(61, 118.0, MIB)]);
+    observe(&mut run, [answering(62, 118.0, MIB)]);
+    assert_eq!(run.limits.from_disk.seconds, 2.0);
 }
 
 /// The owner's server as it was measured by hand on 2026-12-04, in one
@@ -610,7 +606,7 @@ fn a_gap_in_the_samples_is_not_counted() {
 /// two thirds of that waiting; one 261.9k-token prompt that took memory
 /// pressure to warning for 1m 45s; and what answers side by side wrote.
 struct Owner {
-    session: Session,
+    run: Run,
     requests: History,
     sample: Sample,
     alone: VecDeque<f64>,
@@ -618,7 +614,7 @@ struct Owner {
 }
 
 fn owners_server() -> Owner {
-    let mut session = owners_answers();
+    let mut run = owners_answers();
     // Requests: four rounds of five at once and three of two.
     let mut requests = History::default();
     let mut number = 0;
@@ -672,29 +668,29 @@ fn owners_server() -> Owner {
         } else {
             vec![queued.clone(), read.clone()]
         };
-        session.limits.observe(&sample, &watching);
+        run.limits.observe(&sample, &watching);
     }
     // The 261.9k-token prompt: four minutes of it with GPU memory at
     // 26.6 GiB, then pressure warning for 1m 45s at 27.8 GiB, 1.6 GiB
     // compressed in its first ten seconds, then normal again.
     observe(
-        &mut session,
+        &mut run,
         (401..=640).map(|s| reading(s, "GREEN", 266 * GIB / 10, 0)),
     );
     observe(
-        &mut session,
+        &mut run,
         (641..=745).map(|s| {
             let compress = if s <= 650 { 16 * GIB / 100 } else { 0 };
             reading(s, "YELLOW", 278 * GIB / 10, compress)
         }),
     );
-    observe(&mut session, (746..=800).map(quiet));
+    observe(&mut run, (746..=800).map(quiet));
     let mut sample = quiet(801);
     sample.total_memory = 36 * GIB;
     sample.llm_model_size = Some(423 * GIB / 10);
     sample.llm_model_memory = Some(27 * GIB);
     Owner {
-        session,
+        run,
         requests,
         sample,
         alone: std::iter::repeat_n(121.0, 60).collect(),
@@ -707,7 +703,7 @@ fn the_owners_server_reads_as_it_was_measured() {
     let owner = owners_server();
     let limits = list(&Inputs {
         sample: &owner.sample,
-        session: &owner.session,
+        run: &owner.run,
         requests: &owner.requests,
         alone: &owner.alone,
         together: &owner.together,
@@ -766,7 +762,7 @@ mod on_screen {
         sample.pressure = "GREEN".into();
         sample.pressure_meaning = "normal".into();
         app.collector.request_history = Default::default();
-        app.collector.session = owners_answers();
+        app.collector.run = owners_answers();
         app
     }
 
@@ -793,7 +789,7 @@ mod on_screen {
         assert!(!finding.next.contains("Biggest limit"), "{}", finding.next);
         // With nothing measured, the line is what it was.
         let mut fresh = idle_app();
-        fresh.collector.session = Default::default();
+        fresh.collector.run = Default::default();
         assert!(!assess_overview(&fresh.collector)
             .next
             .contains("Biggest limit"));
@@ -804,7 +800,7 @@ mod on_screen {
     fn the_overlay_lists_the_owners_server_in_full() {
         let owner = owners_server();
         let mut app = idle_app();
-        app.collector.session = owner.session;
+        app.collector.run = owner.run;
         app.collector.request_history = owner.requests;
         app.collector.operator_history.alone = owner.alone;
         app.collector.operator_history.together = owner.together;
@@ -864,7 +860,7 @@ mod on_screen {
         assert!(!app.limits_open && !app.quit);
         // With nothing measured it says so.
         let mut fresh = idle_app();
-        fresh.collector.session = Default::default();
+        fresh.collector.run = Default::default();
         fresh.limits_open = true;
         let screen = render_app(&fresh, 166, 42);
         assert!(
@@ -905,11 +901,11 @@ mod on_screen {
         let sample = app.collector.current.clone();
         // A collector whose session measured what the app's has.
         let mut collector = crate::export::tests::watching(Default::default());
-        collector.session = owners_answers();
+        collector.run = owners_answers();
         collector.request_history = owners_requests();
         collector.current = sample.clone();
         let streamed =
-            serde_json::to_value(crate::export::session_snapshot(&collector, &sample, 1)).unwrap();
+            serde_json::to_value(crate::export::run_snapshot(&collector, &sample, 1)).unwrap();
         let limits = streamed["limits"].as_array().unwrap();
         assert_eq!(limits.len(), 2);
         assert_eq!(limits[0]["id"], "first_token_wait");

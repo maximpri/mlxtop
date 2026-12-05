@@ -879,16 +879,16 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
     gauge(
         "mlxtop_sessions_active",
         "Estimate: client sessions with a request in the last ten minutes, inferred from how each conversation's context grows",
-        |s| s.sessions.as_ref().map(|sessions| sessions.len() as f64),
+        |s| s.sessions.as_ref().map(|conversations| conversations.len() as f64),
     ),
     gauge(
         "mlxtop_sessions_running",
         "Estimate: client sessions with a request in the runtime now",
         |s| {
-            s.sessions.as_ref().map(|sessions| {
-                sessions
+            s.sessions.as_ref().map(|conversations| {
+                conversations
                     .iter()
-                    .filter(|session| session.state != "client_turn")
+                    .filter(|conversation| conversation.state != "client_turn")
                     .count() as f64
             })
         },
@@ -1320,7 +1320,7 @@ fn readings(text: &mut Text, snapshot: &Snapshot) {
             &[(labels, 1.0)],
         );
     }
-    // The update the finding below earlier sessions names, where it names one.
+    // The update the finding below earlier runs names, where it names one.
     if let Some((from, to)) = snapshot.earlier_sessions.as_ref().and_then(|earlier| {
         earlier
             .runtime_from

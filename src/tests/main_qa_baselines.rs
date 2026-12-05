@@ -30,7 +30,7 @@ fn slowed(
 ) -> App {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
-    let reasons = if cause == CorrelationCause::EarlierSessions {
+    let reasons = if cause == CorrelationCause::EarlierRuns {
         Vec::new()
     } else {
         vec![cause]
@@ -65,7 +65,7 @@ fn slowed(
 
 fn below_earlier() -> App {
     slowed(
-        CorrelationCause::EarlierSessions,
+        CorrelationCause::EarlierRuns,
         "below earlier sessions",
         Some(below_31()),
     )
@@ -79,7 +79,7 @@ fn first_below() -> App {
         direction: ThroughputDirection::Flat,
         slow: true,
         delta_percent: Some(-31.0),
-        unusual: vec![CorrelationCause::EarlierSessions],
+        unusual: vec![CorrelationCause::EarlierRuns],
         notes: vec![SENTENCE.into()],
         usual_speed: Some((58.0, 46.4)),
         usual_for: "1 request · 33.9k context".into(),
@@ -120,7 +120,7 @@ fn noticed(tab: usize) -> App {
         summary: NOTICE.into(),
         tone: Tone::Cyan,
         preview: true,
-        session: None,
+        conversation: None,
     });
     app
 }

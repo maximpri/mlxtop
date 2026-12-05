@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Client sessions, inferred: runtimes report requests, never the
-//! conversation they belong to. A request continues the session whose last
-//! prompt is the largest one not above it, among sessions active in the
+//! Client conversations, inferred: runtimes report requests, never the
+//! conversation they belong to. A request continues the conversation whose last
+//! prompt is the largest one not above it, among conversations active in the
 //! last 10 minutes, provided its prompt is at most twice that prompt plus
-//! 16,000 tokens; otherwise it starts a session of its own. A side call (a
-//! session of one request under 2,000 tokens) is continued only by another
+//! 16,000 tokens; otherwise it starts a conversation of its own. A side call (a
+//! conversation of one request under 2,000 tokens) is continued only by another
 //! small request.
 //!
 //! An agent's conversation resends its whole context each turn, so its
@@ -12,22 +12,26 @@
 //! fivefold; two conversations interleaved on one server stay two chains.
 //! The bound keeps a one-off request (a test prompt at the model's full
 //! context, a new conversation that opens large) from taking over a
-//! session, whose own next request could then not join it. Checked on two
+//! conversation, whose own next request could then not join it. Checked on two
 //! days of the owner's oMLX log (1,249 requests): the bound changes four
 //! requests, all of that kind (815 → 39.8k, 1.1k → 20.2k, 1.4k → 44.9k and
 //! 53.2k → 261.9k tokens), and breaks no chain.
 //!
-//! A context the client compacts, one that overtakes another session's, or
+//! A context the client compacts, one that overtakes another conversation's, or
 //! one that grows past the bound in a single turn can still start a new
-//! session or join the wrong one: the rows are a reading, not the
+//! conversation or join the wrong one: the rows are a reading, not the
 //! runtime's record.
+//!
+//! The screen, the Journal and the JSON snapshot call a conversation a
+//! session (`session A`, the sessions panel, `sessions[]`); the code calls
+//! it a conversation so it is never taken for the run ([`crate::run`]).
 use ratatui::style::Color;
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
 
-/// Each session's colour, by letter order, wherever it is named: none of
+/// Each conversation's colour, by letter order, wherever it is named: none of
 /// them a grade (green, orange, red), the anomaly colour, or the prompt and
-/// answer colours of the sessions' timelines.
+/// answer colours of the conversations' timelines.
 pub(crate) const COLORS: [Color; 4] = [
     Color::Rgb(190, 155, 255),
     Color::Rgb(250, 145, 205),
@@ -35,7 +39,7 @@ pub(crate) const COLORS: [Color; 4] = [
     Color::Rgb(215, 225, 240),
 ];
 
-/// The colour of the session lettered `letter`: `A` the first of `COLORS`,
+/// The colour of the conversation lettered `letter`: `A` the first of `COLORS`,
 /// and so on round them.
 pub(crate) fn color(letter: &str) -> Color {
     let index = letter
@@ -46,12 +50,12 @@ pub(crate) fn color(letter: &str) -> Color {
     COLORS[index % COLORS.len()]
 }
 
-/// A session with no request for this long is over.
+/// A conversation with no request for this long is over.
 pub(crate) const IDLE: Duration = Duration::from_secs(10 * 60);
 
-/// A one-request session with a smaller prompt is a side call (a title, a
-/// summary) and shares the one-off calls' row until a second request makes
-/// it a conversation.
+/// A one-request conversation with a smaller prompt is a side call (a title, a
+/// summary) and shares the one-off calls' row until a second request gives
+/// it a lane of its own.
 pub(crate) const SMALL_PROMPT: u64 = 2_000;
 
 /// A conversation's next prompt is at most this many times its last one,
@@ -67,11 +71,11 @@ pub(crate) fn continues(last: u64, prompt: u64) -> bool {
     last <= prompt && prompt <= last.saturating_mul(GROWTH).saturating_add(GROWTH_ALLOWANCE)
 }
 
-/// The most sessions kept; the oldest go first.
+/// The most conversations kept; the oldest go first.
 const KEPT: usize = 256;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Session {
+pub(crate) struct Conversation {
     /// Stable for the run, in creation order.
     pub(crate) id: u64,
     /// `A`, `B`, … once it has a lane of its own; `None` while among the one-off calls.
@@ -82,12 +86,12 @@ pub(crate) struct Session {
     pub(crate) last_active: SystemTime,
 }
 
-/// The row a session is drawn in: its own, or the one-off calls' (`Other`).
+/// The row a conversation is drawn in: its own, or the one-off calls' (`Other`).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lane {
     Own(String),
     /// Requests in the server whose prompt size the runtime has not
-    /// reported yet: a session is inferred from the size, so until then
+    /// reported yet: a conversation is inferred from the size, so until then
     /// they belong to none, and the sessions panel lists them together.
     Unsized,
     Other,
@@ -95,12 +99,12 @@ pub(crate) enum Lane {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Tracker {
-    pub(crate) sessions: VecDeque<Session>,
+    pub(crate) conversations: VecDeque<Conversation>,
     next_id: u64,
     letters: usize,
 }
 
-/// `A`…`Z`, then `AA`, `AB`…: the letter for the `n`th session to get a lane.
+/// `A`…`Z`, then `AA`, `AB`…: the letter for the `n`th conversation to get a lane.
 pub(crate) fn letter(mut n: usize) -> String {
     let mut text = Vec::new();
     loop {
@@ -115,71 +119,71 @@ pub(crate) fn letter(mut n: usize) -> String {
 }
 
 impl Tracker {
-    /// The session a new request with `prompt` tokens joins at `at`, by the
-    /// module's rule; a new session when none qualifies.
+    /// The conversation a new request with `prompt` tokens joins at `at`, by the
+    /// module's rule; a new conversation when none qualifies.
     pub(crate) fn join(&mut self, prompt: u64, at: SystemTime) -> u64 {
         let continued = self
-            .sessions
+            .conversations
             .iter()
             .enumerate()
-            .filter(|(_, session)| {
-                continues(session.last_prompt, prompt)
+            .filter(|(_, conversation)| {
+                continues(conversation.last_prompt, prompt)
                     // A side call is no conversation for a large request to
                     // continue: only another small one joins it.
-                    && (session.letter.is_some() || prompt < SMALL_PROMPT)
+                    && (conversation.letter.is_some() || prompt < SMALL_PROMPT)
                     && at
-                        .duration_since(session.last_active)
+                        .duration_since(conversation.last_active)
                         .map_or(true, |idle| idle < IDLE)
             })
-            .max_by_key(|(_, session)| (session.last_prompt, session.id))
+            .max_by_key(|(_, conversation)| (conversation.last_prompt, conversation.id))
             .map(|(index, _)| index);
         let index = match continued {
             Some(index) => {
-                let session = &mut self.sessions[index];
-                session.last_prompt = prompt;
-                session.requests = session.requests.saturating_add(1);
-                session.last_active = session.last_active.max(at);
+                let conversation = &mut self.conversations[index];
+                conversation.last_prompt = prompt;
+                conversation.requests = conversation.requests.saturating_add(1);
+                conversation.last_active = conversation.last_active.max(at);
                 index
             }
             None => {
                 self.next_id += 1;
-                self.sessions.push_back(Session {
+                self.conversations.push_back(Conversation {
                     id: self.next_id,
                     letter: None,
                     last_prompt: prompt,
                     requests: 1,
                     last_active: at,
                 });
-                if self.sessions.len() > KEPT {
-                    self.sessions.pop_front();
+                if self.conversations.len() > KEPT {
+                    self.conversations.pop_front();
                 }
-                self.sessions.len() - 1
+                self.conversations.len() - 1
             }
         };
-        let session = &mut self.sessions[index];
-        if session.letter.is_none() && (session.requests > 1 || prompt >= SMALL_PROMPT) {
-            session.letter = Some(letter(self.letters));
+        let conversation = &mut self.conversations[index];
+        if conversation.letter.is_none() && (conversation.requests > 1 || prompt >= SMALL_PROMPT) {
+            conversation.letter = Some(letter(self.letters));
             self.letters += 1;
         }
-        session.id
+        conversation.id
     }
 
-    /// A request of session `id` was still in the server at `at`.
+    /// A request of conversation `id` was still in the server at `at`.
     pub(crate) fn touch(&mut self, id: u64, at: SystemTime) {
-        if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
-            session.last_active = session.last_active.max(at);
+        if let Some(conversation) = self.conversations.iter_mut().find(|s| s.id == id) {
+            conversation.last_active = conversation.last_active.max(at);
         }
     }
 
-    /// Whether more than one session has had a lane of its own this run:
-    /// only then do requests carry their session's letter (`A·16`), which
+    /// Whether more than one conversation has had a lane of its own this run:
+    /// only then do requests carry their conversation's letter (`A·16`), which
     /// with one conversation would say nothing.
     pub(crate) fn several(&self) -> bool {
         self.letters > 1
     }
 
-    /// The letter session `id` is named by on every panel, once there are
-    /// several; `None` for a one-off call or while there is one session.
+    /// The letter conversation `id` is named by on every panel, once there are
+    /// several; `None` for a one-off call or while there is one conversation.
     pub(crate) fn named(&self, id: Option<u64>) -> Option<&str> {
         if !self.several() {
             return None;
@@ -187,22 +191,24 @@ impl Tracker {
         self.get(id?)?.letter.as_deref()
     }
 
-    pub(crate) fn get(&self, id: u64) -> Option<&Session> {
-        self.sessions.iter().find(|session| session.id == id)
+    pub(crate) fn get(&self, id: u64) -> Option<&Conversation> {
+        self.conversations
+            .iter()
+            .find(|conversation| conversation.id == id)
     }
 
-    /// The lane session `id` is drawn in; an unknown session is a one-off call.
+    /// The lane conversation `id` is drawn in; an unknown conversation is a one-off call.
     pub(crate) fn lane(&self, id: Option<u64>) -> Lane {
         id.and_then(|id| self.get(id))
-            .and_then(|session| session.letter.clone())
+            .and_then(|conversation| conversation.letter.clone())
             .map_or(Lane::Other, Lane::Own)
     }
 }
 
-/// How far back the sessions panel looks: as long as a session lasts idle.
+/// How far back the sessions panel looks: as long as a conversation lasts idle.
 pub(crate) const WINDOW: Duration = IDLE;
 
-/// One request on a session's timeline: when it began and how long it spent
+/// One request on a conversation's timeline: when it began and how long it spent
 /// waiting, reading its prompt and writing its answer, in that order.
 /// Waiting is the runtime's queue and the prompt phase while no token was
 /// read; it is laid first, as it nearly always comes (a prompt that stalls
@@ -210,8 +216,8 @@ pub(crate) const WINDOW: Duration = IDLE;
 /// is the usual one).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Stretch {
-    /// Its session; `None` until its size was known.
-    pub(crate) session: Option<u64>,
+    /// Its conversation; `None` until its size was known.
+    pub(crate) conversation: Option<u64>,
     pub(crate) id: String,
     pub(crate) start: SystemTime,
     pub(crate) waiting: f64,
@@ -228,7 +234,7 @@ impl Stretch {
     /// A request that ended at `end` (now, for one still running), its parts
     /// laid back from there: `start = end − total`.
     pub(crate) fn ending(
-        session: Option<u64>,
+        conversation: Option<u64>,
         id: &str,
         end: SystemTime,
         timing: crate::request_history::Timing,
@@ -236,7 +242,7 @@ impl Stretch {
     ) -> Self {
         let total = timing.total().max(0.0);
         Self {
-            session,
+            conversation,
             id: id.to_owned(),
             start: end
                 .checked_sub(Duration::from_secs_f64(total))
@@ -283,7 +289,7 @@ impl Stretch {
     }
 }
 
-/// What a session was doing in one column of its timeline.
+/// What a conversation was doing in one column of its timeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Doing {
     Waiting,
@@ -355,5 +361,5 @@ pub(crate) fn median(values: &[f64]) -> Option<f64> {
 }
 
 #[cfg(test)]
-#[path = "tests/sessions.rs"]
+#[path = "tests/conversations.rs"]
 mod tests;

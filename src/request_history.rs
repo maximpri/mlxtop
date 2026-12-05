@@ -17,9 +17,9 @@ pub(crate) struct Entry {
     pub(crate) timing: Timing,
     pub(crate) from_arrival: bool,
     pub(crate) finished_at: Option<SystemTime>,
-    /// The client session it belongs to, as `sessions` infers it once its
+    /// The conversation it belongs to, as `conversations` infers it once its
     /// prompt size is known.
-    pub(crate) session: Option<u64>,
+    pub(crate) conversation: Option<u64>,
     /// Seconds its prompt phase has now gone without a token read; zero
     /// while it reads, answers or waits in the runtime's queue.
     pub(crate) still: f64,
@@ -124,8 +124,8 @@ pub(crate) fn observed_output_speed(
 pub(super) struct History {
     pub(crate) entries: VecDeque<Entry>,
     pub(crate) next_number: u64,
-    /// The client sessions the requests were inferred to belong to.
-    pub(crate) sessions: crate::sessions::Tracker,
+    /// The conversations the requests were inferred to belong to.
+    pub(crate) conversations: crate::conversations::Tracker,
     /// The sample being observed has one request in the prompt phase and a
     /// live prefill speed: that prompt is being read, whatever its counter
     /// says (some runtimes move it a chunk at a time).
@@ -175,18 +175,18 @@ impl History {
         self.totals_where(listed, except, |_| true)
     }
 
-    /// `finished_totals` of `except`'s own session, when that session has
+    /// `finished_totals` of `except`'s own conversation, when that conversation has
     /// finished five requests or more: two conversations differ in how long
     /// their turns take, so a request is long against its own. Otherwise
-    /// every session's, as before.
-    pub(crate) fn session_totals(
+    /// every conversation's, as before.
+    pub(crate) fn conversation_totals(
         &self,
         listed: &[domain::RequestUsage],
         except: &domain::RequestUsage,
     ) -> Vec<f64> {
-        let session = self.entry_for(except).and_then(|entry| entry.session);
+        let conversation = self.entry_for(except).and_then(|entry| entry.conversation);
         let own = self.totals_where(listed, except, |entry| {
-            session.is_some() && entry.session == session
+            conversation.is_some() && entry.conversation == conversation
         });
         if own.len() >= 5 {
             own
@@ -234,17 +234,17 @@ impl History {
     }
 
     /// How long the requests before `except` waited for the model (queue,
-    /// and prompt phase with nothing read): its own session's, once that
-    /// session has finished five, else every session's. Where most requests
+    /// and prompt phase with nothing read): its own conversation's, once that
+    /// conversation has finished five, else every conversation's. Where most requests
     /// wait, a long wait is the usual one; a request stands out against it.
-    pub(crate) fn session_waits(
+    pub(crate) fn conversation_waits(
         &self,
         listed: &[domain::RequestUsage],
         except: &domain::RequestUsage,
     ) -> Vec<f64> {
-        let session = self.entry_for(except).and_then(|entry| entry.session);
+        let conversation = self.entry_for(except).and_then(|entry| entry.conversation);
         let own = self.finished_where(listed, except, |entry| {
-            session.is_some() && entry.session == session
+            conversation.is_some() && entry.conversation == conversation
         });
         let timings = if own.len() >= 5 {
             own
@@ -255,29 +255,37 @@ impl History {
     }
 
     /// Who took the room a cache miss lost: the largest prompt another
-    /// lettered session sent between the request with runtime id `id` and
-    /// the one before it in its own session, as `B's 45.7k prompt`. `None`
-    /// without that evidence (no session, no earlier request of it, nothing
-    /// from another session between them).
+    /// lettered conversation sent between the request with runtime id `id` and
+    /// the one before it in its own conversation, as `B's 45.7k prompt`. `None`
+    /// without that evidence (no conversation, no earlier request of it, nothing
+    /// from another conversation between them).
     pub(crate) fn room_taken_before(&self, id: &str) -> Option<String> {
         let index = self
             .entries
             .iter()
             .rposition(|entry| entry.usage.id == id)?;
-        let session = self.entries[index].session?;
+        let conversation = self.entries[index].conversation?;
         let previous = self
             .entries
             .iter()
             .take(index)
-            .rposition(|entry| entry.session == Some(session))?;
+            .rposition(|entry| entry.conversation == Some(conversation))?;
         let (letter, prompt) = self
             .entries
             .iter()
             .take(index)
             .skip(previous + 1)
-            .filter(|entry| entry.session.is_some_and(|other| other != session))
+            .filter(|entry| {
+                entry
+                    .conversation
+                    .is_some_and(|other| other != conversation)
+            })
             .filter_map(|entry| {
-                let letter = self.sessions.get(entry.session?)?.letter.clone()?;
+                let letter = self
+                    .conversations
+                    .get(entry.conversation?)?
+                    .letter
+                    .clone()?;
                 Some((letter, entry.usage.prompt))
             })
             .max_by_key(|(_, prompt)| *prompt)?;
@@ -290,7 +298,7 @@ impl History {
     /// What a person reads a request by: its place in arrival order since
     /// mlxtop started, `#14`, the same on every panel. A runtime's own id is
     /// a hash nobody can relate to; it stays in exports.
-    /// With several sessions, a request also carries its session's letter,
+    /// With several conversations, a request also carries its conversation's letter,
     /// `A·14`, so the panels say which conversation it belongs to.
     pub(crate) fn name(&self, request: &domain::RequestUsage) -> String {
         self.entry_for(request)
@@ -299,35 +307,36 @@ impl History {
 
     /// `name` for an entry of this history.
     pub(crate) fn entry_name(&self, entry: &Entry) -> String {
-        match self.sessions.named(entry.session) {
+        match self.conversations.named(entry.conversation) {
             Some(letter) => format!("{letter}·{}", entry.number),
             None => format!("#{}", entry.number),
         }
     }
 
-    /// The letter of the client session `request` was inferred to belong
-    /// to, once that session has a lane of its own (`A`); `None` for a side
+    /// The letter of the conversation `request` was inferred to belong
+    /// to, once that conversation has a lane of its own (`A`); `None` for a side
     /// call or a request whose size is not known yet.
-    pub(crate) fn session_letter(&self, request: &domain::RequestUsage) -> Option<String> {
+    pub(crate) fn conversation_letter(&self, request: &domain::RequestUsage) -> Option<String> {
         self.entry_for(request)
-            .and_then(|entry| entry.session)
-            .and_then(|session| self.sessions.get(session))
-            .and_then(|session| session.letter.clone())
+            .and_then(|entry| entry.conversation)
+            .and_then(|conversation| self.conversations.get(conversation))
+            .and_then(|conversation| conversation.letter.clone())
     }
 
     /// Whether `request` opens its conversation: the first request of its
-    /// inferred session (a side call is a session of its own). Its prompt is
+    /// inferred conversation (a side call is a conversation of its own). Its prompt is
     /// new to the cache, so a low reuse is expected there, not a loss. A
-    /// request with no session inferred yet is not assumed to open one.
+    /// request with no conversation inferred yet is not assumed to open one.
     pub(crate) fn opens_conversation(&self, request: &domain::RequestUsage) -> bool {
-        let Some(session) = self.entry_for(request).and_then(|entry| entry.session) else {
+        let Some(conversation) = self.entry_for(request).and_then(|entry| entry.conversation)
+        else {
             return false;
         };
         let number = self.entry_for(request).map_or(0, |entry| entry.number);
         !self
             .entries
             .iter()
-            .any(|other| other.session == Some(session) && other.number < number)
+            .any(|other| other.conversation == Some(conversation) && other.number < number)
     }
 
     /// `name` for a request known only by its runtime id.
@@ -340,14 +349,14 @@ impl History {
     }
 
     /// Every request on the sessions panel's timeline as of `now`: those
-    /// that ended in the last `sessions::WINDOW`, and those still `running`,
+    /// that ended in the last `conversations::WINDOW`, and those still `running`,
     /// which end at `now`.
     pub(crate) fn stretches(
         &self,
         now: SystemTime,
         running: impl Fn(&domain::RequestUsage) -> bool,
-    ) -> Vec<crate::sessions::Stretch> {
-        let from = now.checked_sub(crate::sessions::WINDOW).unwrap_or(now);
+    ) -> Vec<crate::conversations::Stretch> {
+        let from = now.checked_sub(crate::conversations::WINDOW).unwrap_or(now);
         self.entries
             .iter()
             .filter_map(|entry| {
@@ -357,10 +366,10 @@ impl History {
                 } else {
                     entry.finished_at.unwrap_or(entry.last_seen)
                 };
-                (end >= from).then(|| crate::sessions::Stretch {
+                (end >= from).then(|| crate::conversations::Stretch {
                     waiting_now: running && entry.waiting(),
-                    ..crate::sessions::Stretch::ending(
-                        entry.session,
+                    ..crate::conversations::Stretch::ending(
+                        entry.conversation,
                         &entry.usage.id,
                         end.min(now),
                         entry.timing,
@@ -371,13 +380,13 @@ impl History {
             .collect()
     }
 
-    /// The session of the request known by the runtime id `id`.
-    pub(crate) fn session_of_id(&self, id: &str) -> Option<u64> {
+    /// The conversation of the request known by the runtime id `id`.
+    pub(crate) fn conversation_of_id(&self, id: &str) -> Option<u64> {
         self.entries
             .iter()
             .rev()
             .find(|entry| entry.usage.id == id)
-            .and_then(|entry| entry.session)
+            .and_then(|entry| entry.conversation)
     }
 
     pub(crate) fn entry_for(&self, request: &domain::RequestUsage) -> Option<&Entry> {
@@ -557,12 +566,12 @@ impl History {
             if entry.usage.ttft_ms.is_none() {
                 entry.usage.ttft_ms = ttft;
             }
-            // A request joins its session once its size is known, and keeps
-            // the session active while it is in the server.
-            match entry.session {
-                Some(session) => self.sessions.touch(session, seen),
+            // A request joins its conversation once its size is known, and keeps
+            // the conversation active while it is in the server.
+            match entry.conversation {
+                Some(conversation) => self.conversations.touch(conversation, seen),
                 None if entry.usage.prompt > 0 => {
-                    entry.session = Some(self.sessions.join(entry.usage.prompt, seen));
+                    entry.conversation = Some(self.conversations.join(entry.usage.prompt, seen));
                 }
                 None => {}
             }
@@ -577,7 +586,8 @@ impl History {
                 timing: Timing::default(),
                 from_arrival: false,
                 finished_at: usage.completed.then_some(last_seen),
-                session: (usage.prompt > 0).then(|| self.sessions.join(usage.prompt, last_seen)),
+                conversation: (usage.prompt > 0)
+                    .then(|| self.conversations.join(usage.prompt, last_seen)),
                 still: 0.0,
             });
             while self.entries.len() > HISTORY_LIMIT {

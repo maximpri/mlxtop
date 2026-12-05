@@ -181,7 +181,7 @@ pub(crate) fn replay(samples: &mut [Sample], thresholds: Thresholds) -> Replay {
 }
 
 /// Run `samples` through `engine` and the Journal: a fresh engine, or one
-/// that judges against usual speeds kept across sessions.
+/// that judges against usual speeds kept across runs.
 pub(crate) fn replay_with(
     samples: &mut [Sample],
     thresholds: Thresholds,
@@ -252,12 +252,12 @@ pub(crate) fn replay_with(
                 ));
             }
         }
-        journal.session.observe(sample);
+        journal.run.observe(sample);
         previous = Some(sample.clone());
     }
-    replay.generating_seconds = journal.session.generating;
+    replay.generating_seconds = journal.run.generating;
     for told in &mut replay.before_first_token {
-        told.lost = journal.session.request_findings.lost_to(told.state);
+        told.lost = journal.run.request_findings.lost_to(told.state);
     }
     replay
 }
@@ -383,7 +383,7 @@ pub(crate) fn write_report(out: &mut dyn Write, replay: &Replay) -> io::Result<(
 
 /// `mlxtop replay FILE [--baselines KEPT]`: with a baseline file, work the
 /// recording has not yet done is judged against the usual speeds kept in
-/// it, as a live session would be; the file is read, never written.
+/// it, as a live run would be; the file is read, never written.
 pub(crate) fn run(
     path: &Path,
     thresholds: Thresholds,

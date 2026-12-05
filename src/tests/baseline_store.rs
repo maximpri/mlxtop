@@ -836,7 +836,7 @@ fn the_collector_keeps_forgets_and_tells_of_the_file() {
             summary: format!("request {index}"),
             tone: Tone::Cyan,
             preview: true,
-            session: None,
+            conversation: None,
         });
     }
     collector.journal_baselines();

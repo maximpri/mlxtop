@@ -597,7 +597,7 @@ impl Tracker {
         }
     }
 
-    /// Forget what a session followed and told; the readings stay.
+    /// Forget what a run followed and told; the readings stay.
     pub(crate) fn reset(&mut self) {
         self.spike = None;
         self.told = None;

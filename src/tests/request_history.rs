@@ -239,6 +239,6 @@ fn waits_before_a_request_are_its_own_sessions_once_it_has_five() {
         last = Some(add(&mut history, step * 2 + 1, 10_000 + step * 1_000, 0.0));
     }
     let b = last.unwrap();
-    let waits = history.session_waits(&[], &b);
+    let waits = history.conversation_waits(&[], &b);
     assert_eq!(waits, vec![0.0; 5]);
 }

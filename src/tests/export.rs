@@ -444,8 +444,8 @@ pub(crate) fn watching(decode: crate::efficiency::Record) -> crate::collector::C
         Platform::MacOs,
         None,
     );
-    collector.session.decode = decode;
-    collector.session.request_findings = crate::request_findings::tests::every_finding();
+    collector.run.decode = decode;
+    collector.run.request_findings = crate::request_findings::tests::every_finding();
     collector
 }
 
@@ -463,12 +463,12 @@ pub(crate) fn below_earlier_sessions() -> Sample {
     sample.correlation = CorrelationInsight {
         phase: Phase::Generation,
         direction: ThroughputDirection::Down,
-        cause: CorrelationCause::EarlierSessions,
+        cause: CorrelationCause::EarlierRuns,
         summary: "gen ↓31.0% (58.0→40.0 tok/s) · below earlier sessions".into(),
         lead: "below earlier sessions".into(),
         event_key: Some(CorrelationKey {
             direction: ThroughputDirection::Down,
-            cause: CorrelationCause::EarlierSessions,
+            cause: CorrelationCause::EarlierRuns,
         }),
         delta_percent: Some(-31.03),
         episode: Some(DropEpisode {
@@ -640,7 +640,7 @@ fn the_snapshot_matches_the_golden_schema_field_by_field() {
     // own counts, and a session that knows the best decode reached here.
     golden_json(
         "export_v1.json",
-        &super::session_snapshot(&watching(watched()), &splash_slowdown(), 1),
+        &super::run_snapshot(&watching(watched()), &splash_slowdown(), 1),
     );
 }
 
@@ -669,7 +669,7 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     let mut full = Vec::new();
     write_line(
         &mut full,
-        &super::session_snapshot(&watching(watched()), &splash_slowdown(), 1),
+        &super::run_snapshot(&watching(watched()), &splash_slowdown(), 1),
     )
     .unwrap();
     assert!(
@@ -1219,7 +1219,7 @@ const CAUSES: [CorrelationCause; 16] = [
     CorrelationCause::GpuIdle,
     CorrelationCause::DraftAcceptance,
     CorrelationCause::KvPreemption,
-    CorrelationCause::EarlierSessions,
+    CorrelationCause::EarlierRuns,
 ];
 
 const VERDICTS: [crate::diagnosis::Verdict; 20] = {
@@ -1449,7 +1449,7 @@ fn the_context_left_names_the_limit_that_gives_it() {
 #[test]
 fn only_a_session_that_watched_similar_work_knows_the_best_decode() {
     let best = |decode: crate::efficiency::Record| {
-        let snapshot = super::session_snapshot(&watching(decode), &splash_slowdown(), 1);
+        let snapshot = super::run_snapshot(&watching(decode), &splash_slowdown(), 1);
         serde_json::to_value(snapshot).unwrap()["efficiency"]["best_bandwidth_share_ratio"].clone()
     };
     let seen = |sample: &Sample, times: usize| {
@@ -1479,8 +1479,8 @@ fn with_a_session_the_verdict_is_the_one_the_dashboard_shows() {
     // what would make it faster; `--once` has no session to know that.
     let sample = splash_decoding();
     let streamed =
-        serde_json::to_value(super::session_snapshot(&watching(watched()), &sample, 1)).unwrap();
-    let finding = crate::diagnosis::assess_session(&sample, &watched());
+        serde_json::to_value(super::run_snapshot(&watching(watched()), &sample, 1)).unwrap();
+    let finding = crate::diagnosis::assess_run(&sample, &watched());
     assert_eq!(streamed["verdict"]["state"], "healthy");
     assert_eq!(streamed["verdict"]["next"], finding.next.as_str());
     assert_eq!(
@@ -1502,7 +1502,7 @@ fn without_the_runtimes_own_counts_the_estimates_are_null() {
     // oMLX keeps Splash's status private: with a draft but no tokens per
     // pass there is no decode estimate, and with no KV room no context
     // left, session or not.
-    let snapshot = super::session_snapshot(&watching(watched()), &mac_studio_slowdown(), 1);
+    let snapshot = super::run_snapshot(&watching(watched()), &mac_studio_slowdown(), 1);
     let value = serde_json::to_value(snapshot).unwrap();
     for pointer in [
         "/efficiency",
@@ -1532,7 +1532,7 @@ fn without_the_runtimes_own_counts_the_estimates_are_null() {
 #[test]
 fn only_a_session_with_a_runtime_says_what_first_tokens_lost() {
     // A session whose requests lost time every way the summary counts it.
-    let streamed = serde_json::to_value(super::session_snapshot(
+    let streamed = serde_json::to_value(super::run_snapshot(
         &watching(watched()),
         &splash_slowdown(),
         1,
@@ -1551,9 +1551,9 @@ fn only_a_session_with_a_runtime_says_what_first_tokens_lost() {
     // A session that lost nothing says so: none of it is unknown. An
     // overlap not told costs nothing yet.
     let mut quiet = watching(watched());
-    quiet.session.request_findings = Default::default();
-    let lost = &serde_json::to_value(super::session_snapshot(&quiet, &splash_slowdown(), 1))
-        .unwrap()["lost_before_first_tokens"];
+    quiet.run.request_findings = Default::default();
+    let lost = &serde_json::to_value(super::run_snapshot(&quiet, &splash_slowdown(), 1)).unwrap()
+        ["lost_before_first_tokens"];
     for field in ["cache_misses_s", "model_loads_s", "overlap_s"] {
         assert_eq!(lost[field], 0.0, "{field}");
     }
@@ -1564,7 +1564,7 @@ fn only_a_session_with_a_runtime_says_what_first_tokens_lost() {
         json(&splash_slowdown(), Platform::MacOs)["lost_before_first_tokens"],
         Value::Null
     );
-    let none = serde_json::to_value(super::session_snapshot(
+    let none = serde_json::to_value(super::run_snapshot(
         &watching(watched()),
         &mac_no_runtime(),
         1,
@@ -1609,7 +1609,7 @@ fn the_finding_below_earlier_sessions_gives_its_share_and_the_update() {
         direction: ThroughputDirection::Flat,
         slow: true,
         delta_percent: Some(-31.03),
-        unusual: vec![CorrelationCause::EarlierSessions],
+        unusual: vec![CorrelationCause::EarlierRuns],
         notes: vec![below.as_ref().unwrap().sentence()],
         usual_speed: Some((58.0, 46.4)),
         usual_for: "1 request · 41.0k context".into(),
@@ -1676,7 +1676,7 @@ fn the_user_guide_lists_every_field() {
         field_paths("", &json(&sample, platform), &mut paths);
     }
     // What only a session knows.
-    let streamed = super::session_snapshot(&watching(watched()), &splash_slowdown(), 1);
+    let streamed = super::run_snapshot(&watching(watched()), &splash_slowdown(), 1);
     field_paths("", &serde_json::to_value(streamed).unwrap(), &mut paths);
     let guide = include_str!("../../docs/USER_GUIDE.md");
     // And every name a verdict or a reason can take.
@@ -1856,7 +1856,7 @@ fn the_snapshot_lists_each_client_session() {
     let mut sample = splash_slowdown();
     sample.llm_observed_at = Some(at(45));
     sample.llm_requests = vec![running];
-    let snapshot = super::session_snapshot(&collector, &sample, 1);
+    let snapshot = super::run_snapshot(&collector, &sample, 1);
     let json = serde_json::to_value(&snapshot).unwrap();
     let sessions = json["sessions"].as_array().unwrap();
     let field = |n: usize, name: &str| sessions[n][name].clone();
@@ -1880,7 +1880,7 @@ fn the_snapshot_lists_each_client_session() {
     // Ten minutes after its last request a session is over.
     sample.llm_observed_at = Some(at(45 + 11 * 60));
     sample.llm_requests.clear();
-    let later = serde_json::to_value(super::session_snapshot(&collector, &sample, 1)).unwrap();
+    let later = serde_json::to_value(super::run_snapshot(&collector, &sample, 1)).unwrap();
     assert_eq!(later["sessions"], serde_json::json!([]));
     // A single report watches no session.
     let once = serde_json::to_value(super::snapshot(&sample, Platform::MacOs, 1)).unwrap();
@@ -1927,7 +1927,7 @@ fn a_session_waiting_for_its_first_token_is_exported_as_waiting() {
     sample.impact = "LLM READY".into();
     sample.llm_observed_at = Some(at(98));
     sample.llm_requests = vec![answering, waiting];
-    let json = serde_json::to_value(super::session_snapshot(&collector, &sample, 1)).unwrap();
+    let json = serde_json::to_value(super::run_snapshot(&collector, &sample, 1)).unwrap();
     let sessions = json["sessions"].as_array().unwrap();
     assert_eq!(sessions[0]["state"], "answering", "{sessions:#?}");
     assert_eq!(sessions[1]["state"], "waiting", "{sessions:#?}");

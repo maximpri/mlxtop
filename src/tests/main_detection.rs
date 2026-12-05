@@ -1693,7 +1693,7 @@ fn session_lanes(samples: &[&[(&str, u64)]], height: u16) -> Vec<String> {
                 .iter()
                 .map(|(letter, speed)| {
                     (
-                        format!("{}{letter}", crate::lane_chart::SESSION_KEY),
+                        format!("{}{letter}", crate::lane_chart::CONVERSATION_KEY),
                         *speed,
                     )
                 })
@@ -1709,7 +1709,7 @@ fn session_lanes(samples: &[&[(&str, u64)]], height: u16) -> Vec<String> {
             samples.len(),
             &|key| {
                 (
-                    key.strip_prefix(crate::lane_chart::SESSION_KEY)
+                    key.strip_prefix(crate::lane_chart::CONVERSATION_KEY)
                         .unwrap_or(key)
                         .to_owned(),
                     Color::White,
@@ -1814,7 +1814,7 @@ fn lanes_short_of_a_row_each_keep_the_sessions_that_wrote_most_recently() {
         .map(|sample| {
             sample
                 .iter()
-                .map(|(letter, speed)| (format!("session:{letter}"), *speed))
+                .map(|(letter, speed)| (format!("conversation:{letter}"), *speed))
                 .collect()
         })
         .collect();

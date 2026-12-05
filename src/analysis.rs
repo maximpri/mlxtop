@@ -7,8 +7,8 @@
 //! that of similar work, compared like with like: per verify pass when a
 //! draft's tokens per pass are counted, and at the same depth when the
 //! model's facts say what a pass reads. Where usual speeds are kept across
-//! sessions (`crate::baseline_store`), work this session has not yet done
-//! is judged against earlier sessions' from its first sample, until it has
+//! runs (`crate::baseline_store`), work this run has not yet done
+//! is judged against earlier runs' from its first sample, until it has
 //! a usual speed of its own.
 use crate::anomaly::{median, Usual, LEARN_SAMPLES, WINDOW};
 use crate::baseline_store::{Band, Baselines, BelowEarlier, Follow, Kind, Per, Seed};
@@ -665,7 +665,7 @@ impl Work {
         }
     }
 
-    /// The kind of work its speeds are kept across sessions as.
+    /// The kind of work its speeds are kept across runs as.
     fn kind(self) -> Kind {
         Kind {
             band: Band::of(self.context),
@@ -694,7 +694,7 @@ impl Work {
         }
     }
 
-    /// `speed`, measured on this work, as it is kept across sessions: per
+    /// `speed`, measured on this work, as it is kept across runs: per
     /// verify pass where the passes are counted, at its band's depth.
     fn kept(self, speed: f64) -> f64 {
         speed / self.tokens_per_pass.unwrap_or(1.0)
@@ -749,7 +749,7 @@ impl Work {
     }
 }
 
-/// Whether speeds kept across sessions are of `work`'s kind: as many
+/// Whether speeds kept across runs are of `work`'s kind: as many
 /// requests writing, and a context in the same band.
 fn kept_for(seed: &Seed, work: Work) -> bool {
     seed.kind.requests == work.requests && seed.kind.band == Band::of(work.context)
@@ -773,8 +773,8 @@ fn kept_at(seed: &Seed, work: Work) -> Option<f64> {
 pub(crate) struct Speeds {
     /// Each speed with its work and the requests that wrote it.
     samples: VecDeque<(f64, Work, Option<u64>)>,
-    /// Usual speeds kept from earlier sessions, a window per kind of work:
-    /// what the work this session has not yet done is judged against.
+    /// Usual speeds kept from earlier runs, a window per kind of work:
+    /// what the work this run has not yet done is judged against.
     earlier: Vec<Seed>,
 }
 
@@ -802,7 +802,7 @@ impl Speeds {
     /// draft: on one server a single answer ran at 55, then 115, then 55
     /// tok/s at the same depth on a busy GPU. Its fast stretch is not what
     /// the work usually runs at, so it judges nothing until a second
-    /// request, or earlier sessions, say what is usual. Speed judged per
+    /// request, or earlier runs, say what is usual. Speed judged per
     /// verify pass has the draft's share taken out already.
     fn one_request(&self, work: Work) -> bool {
         if work.tokens_per_pass.is_some()
@@ -827,10 +827,10 @@ impl Speeds {
     }
 
     /// The usual speed for `work`, as `usual` gives it; and the earlier
-    /// sessions' speeds it was taken with, if any. Until this session has a
-    /// usual speed of its own for the work, earlier sessions' speeds of its
+    /// runs' speeds it was taken with, if any. Until this run has a
+    /// usual speed of its own for the work, earlier runs' speeds of its
     /// kind stand in for it, after the few of its own; from then on it is
-    /// judged against itself alone, as a session that keeps none is.
+    /// judged against itself alone, as a run that keeps none is.
     fn judged(&self, work: Work) -> (Usual, Option<&Seed>) {
         let mut speeds: Vec<f64> = self
             .samples
@@ -863,7 +863,7 @@ impl Speeds {
 
     /// A slower speed for this work has held with nothing else unusual: it
     /// is how this work now runs. Earlier samples of the same work go, and
-    /// so do earlier sessions'.
+    /// so do earlier runs'.
     fn settle(&mut self, quiet: &[(f64, Work, Option<u64>)]) {
         self.samples
             .retain(|(_, earlier, _)| !quiet.iter().any(|(_, work, _)| earlier.like(*work)));
@@ -874,7 +874,7 @@ impl Speeds {
         }
     }
 
-    /// Judge against this session's speeds alone from now on.
+    /// Judge against this run's speeds alone from now on.
     pub(crate) fn forget_earlier(&mut self) {
         self.earlier.clear();
     }
@@ -911,7 +911,7 @@ pub(crate) struct CorrelationEngine {
     prefill: Option<Box<CorrelationEngine>>,
     /// The reason last journaled, and when it was last seen.
     told: Option<(CorrelationCause, Option<SystemTime>)>,
-    /// Usual speeds kept across sessions, when they are: what the engine
+    /// Usual speeds kept across runs, when they are: what the engine
     /// judges against before it has learned its own, and where what it
     /// learns is saved. A reset keeps it.
     pub(crate) baselines: Option<Box<Baselines>>,
@@ -946,10 +946,10 @@ struct Episode {
     /// The latest reason found in it, in words: once that reason passes
     /// while speed is still down, the slowdown is still its doing.
     reason: Option<(CorrelationCause, String)>,
-    /// Told as below earlier sessions' usual. Once it ends, earlier
-    /// sessions are not judged against again until the next one: the
-    /// finding is told once a session, and a session that ended slow runs
-    /// otherwise.
+    /// Told as below earlier runs' usual. Once it ends, earlier
+    /// runs are not judged against again until the next one: the
+    /// finding is told once a run, and a run that ended slow differs
+    /// from them.
     earlier: bool,
 }
 
@@ -1094,8 +1094,8 @@ impl CorrelationEngine {
         if gap >= SETTLE_SECONDS.max(3.0 * self.cadence) {
             self.keep_pending(thresholds);
             if let Some(open) = self.episode.take() {
-                // Ended below earlier sessions' usual: this session runs
-                // otherwise, and is judged against itself from now on.
+                // Ended below earlier runs' usual: this run differs from
+                // them, and is judged against itself from now on.
                 if open.earlier {
                     self.speed.forget_earlier();
                 }
@@ -1127,18 +1127,18 @@ impl CorrelationEngine {
         // or another request writing beside it is expected to be slower.
         let work = Work::of(&current);
         self.work = work;
-        let (expected, sessions) = self.speed.judged(work);
-        // Work this session has no usual speed for yet is judged against
-        // earlier sessions': the runtime version they were measured on.
-        let sessions = sessions.map(|seed| seed.runtime.clone());
+        let (expected, earlier_runs) = self.speed.judged(work);
+        // Work this run has no usual speed for yet is judged against
+        // earlier runs': the runtime version they were measured on.
+        let earlier_runs = earlier_runs.map(|seed| seed.runtime.clone());
         let usual_for = work.label();
         let usual = slow_range(&expected);
         let low = expected
             .below(speed, SLOW_SHARE, SLOW_MIN_TPS)
             .filter(|_| !quiet && (self.prompts || !self.speed.one_request(work)));
-        // A sample clearly below earlier sessions' usual says so from the
+        // A sample clearly below earlier runs' usual says so from the
         // first: a slowdown it becomes only as any other does.
-        let against = sessions
+        let against = earlier_runs
             .as_ref()
             .zip(low.filter(|level| *level > 0.0))
             .map(|(then, level)| self.below_earlier((level - speed) / level * 100.0, then));
@@ -1150,7 +1150,7 @@ impl CorrelationEngine {
                     watched.iter().map(|found| found.signal.cause()).collect();
                 let mut notes: Vec<String> = watched.into_iter().map(|found| found.text).collect();
                 if let Some(below) = &against {
-                    unusual.insert(0, CorrelationCause::EarlierSessions);
+                    unusual.insert(0, CorrelationCause::EarlierRuns);
                     notes.insert(0, below.sentence());
                 }
                 CorrelationInsight {
@@ -1240,7 +1240,7 @@ impl CorrelationEngine {
 
         // Back at its usual speed for three samples: it recovered.
         if open.back.len() >= SLOW_SAMPLES {
-            // Told below earlier sessions once: the session judges itself.
+            // Told below earlier runs once: the run judges itself.
             if open.earlier {
                 self.speed.forget_earlier();
             }
@@ -1276,8 +1276,8 @@ impl CorrelationEngine {
                 })
                 .collect();
             self.speed.settle(&quiet);
-            // Settled below earlier sessions' usual: this session runs
-            // otherwise, and is judged against itself from now on.
+            // Settled below earlier runs' usual: this run differs from
+            // them, and is judged against itself from now on.
             if open.earlier {
                 self.speed.forget_earlier();
             }
@@ -1321,11 +1321,11 @@ impl CorrelationEngine {
         if let Some((was, _)) = &earlier {
             cause = *was;
         }
-        // Judged against earlier sessions alone, with nothing else unusual:
+        // Judged against earlier runs alone, with nothing else unusual:
         // that this work now runs below them is the finding.
-        let below = match &sessions {
+        let below = match &earlier_runs {
             Some(then) if cause == CorrelationCause::None => {
-                cause = CorrelationCause::EarlierSessions;
+                cause = CorrelationCause::EarlierRuns;
                 open.earlier = true;
                 Some(self.below_earlier(-percent, then))
             }
@@ -1357,7 +1357,7 @@ impl CorrelationEngine {
             cause,
             summary: if let Some((_, text)) = &earlier {
                 format!("{rate_label} · {text}")
-            } else if cause == CorrelationCause::EarlierSessions {
+            } else if cause == CorrelationCause::EarlierRuns {
                 format!("{rate_label} · {}", cause.label())
             } else if texts.is_empty() {
                 format!("{rate_label} · nothing else unusual")
@@ -1408,7 +1408,7 @@ impl CorrelationEngine {
         insight
     }
 
-    /// The finding against earlier sessions' usual, `percent` below it,
+    /// The finding against earlier runs' usual, `percent` below it,
     /// with the runtime's version `then`, when they were measured, and now.
     fn below_earlier(&self, percent: f64, then: &Option<String>) -> BelowEarlier {
         BelowEarlier {
@@ -1460,7 +1460,7 @@ impl CorrelationEngine {
         }
         // A request in the prompt phase beside the answers shares the model
         // with them whether or not that is unusual here. With several
-        // sessions one is there most of the time, so its count is the usual
+        // conversations one is there most of the time, so its count is the usual
         // one and the rule above never names it: the slowdown read "nothing
         // on the machine explains it". With no other reason, it is the
         // reason.
@@ -1481,7 +1481,7 @@ impl CorrelationEngine {
         if let Some(speed) = observation.generation_tps {
             let work = Work::of(observation);
             self.speed.learn(speed, work, observation.requests());
-            // What is learned outside a slowdown is what later sessions
+            // What is learned outside a slowdown is what later runs
             // judge against; what the settle rule adopts never is.
             if let Some(baselines) = self.baselines.as_deref_mut() {
                 baselines.learned(work.kind(), work.kept(speed), observation.at);
@@ -1660,7 +1660,7 @@ impl CorrelationEngine {
     }
 
     /// Start over: everything learned goes, saved first where usual speeds
-    /// are kept across sessions, which stay kept.
+    /// are kept across runs, which stay kept.
     pub(crate) fn reset(&mut self) {
         let mut baselines = self.baselines.take();
         if let Some(baselines) = baselines.as_deref_mut() {
@@ -1672,8 +1672,8 @@ impl CorrelationEngine {
         self.prompts = prompts;
     }
 
-    /// An engine that judges what this session has not yet learned against
-    /// usual speeds kept across sessions in `baselines`.
+    /// An engine that judges what this run has not yet learned against
+    /// usual speeds kept across runs in `baselines`.
     pub(crate) fn with_baselines(baselines: Baselines) -> Self {
         Self {
             baselines: Some(Box::new(baselines)),
@@ -1682,7 +1682,7 @@ impl CorrelationEngine {
     }
 
     /// Follow the model being served in the kept speeds: judge against
-    /// earlier sessions' when it is first seen or better known, start over
+    /// earlier runs' when it is first seen or better known, start over
     /// when the runtime or model changed under the same name, and save what
     /// was learned when it is due.
     fn follow_baselines(&mut self, sample: &Sample, at: Option<SystemTime>) {
