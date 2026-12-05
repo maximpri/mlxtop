@@ -183,9 +183,31 @@ fn a_double_click_on_a_border_resets_it_and_l_resets_all() {
     );
     assert!(app.charts.arrangement.get().columns.is_some());
     assert!(saved(&dir)["layout"].get("rows").is_none());
+    // While the panels are arranged by hand, the footer names the key that
+    // puts them back.
+    mouse(&mut app, MouseEventKind::Moved, 40, 2);
+    let footer = |app: &App| -> String {
+        render_app(app, 180, 50)
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(footer(&app).contains("L reset layout"), "{}", footer(&app));
     // L: everything back, and the key leaves the file.
     app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
     assert_eq!(app.charts.arrangement.get(), Arrangement::default());
+    assert!(saved(&dir).get("layout").is_none());
+    // With the built-in arrangement the footer has no use for it.
+    assert!(!footer(&app).contains("reset layout"), "{}", footer(&app));
+    // Lowercase works too, without Shift.
+    let edge = rows(&app)[0].bottom() - 1;
+    drag(&mut app, (40, edge), (40, edge + 2));
+    render_app(&app, 180, 50);
+    assert_ne!(rows(&app), default_rows);
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+    render_app(&app, 180, 50);
+    assert_eq!(rows(&app), default_rows);
     assert!(saved(&dir).get("layout").is_none());
 }
 

@@ -86,8 +86,13 @@ impl App {
                 (false, true) => ("drag ◀▶", "to resize columns · double-click resets"),
                 _ => ("drag ↕", "to resize rows · double-click resets"),
             };
+            // While the panels are arranged by hand, the key that puts them
+            // back is on the footer; with the built-in arrangement it has
+            // nothing to do and stays in the help.
+            let arranged = !self.charts.arrangement.get().is_default();
             match self.tab {
                 // Over a border, what it does there.
+                0 if on_border && arranged => vec![resize_hint, ("L", "resets all")],
                 0 if on_border => vec![resize_hint],
                 0 => vec![
                     (
@@ -98,6 +103,12 @@ impl App {
                             "expand"
                         },
                     ),
+                    // Empty unless the panels are arranged by hand.
+                    if arranged {
+                        ("L", "reset layout")
+                    } else {
+                        ("", "")
+                    },
                     ("↑↓←→", "chart"),
                     ("+/−", "zoom"),
                     ("Tab", "view"),
@@ -130,7 +141,7 @@ impl App {
                 ],
             }
         };
-        for (key, label) in hints {
+        for (key, label) in hints.into_iter().filter(|(key, _)| !key.is_empty()) {
             let key = Span::styled(
                 format!(" {key}"),
                 Style::default()
@@ -231,7 +242,7 @@ impl App {
                 Line::from("Mouse click     select chart; double / right-click enlarge"),
                 Line::from("Drag a border   resize panels; double-click it resets"),
                 Line::from("Ctrl/Alt-arrows widen, narrow, heighten, shorten the chart"),
-                Line::from("L               reset the panels' arrangement"),
+                Line::from("L               reset the panels' layout to the default"),
                 Line::from("Shift-↑↓        newer / older prompt"),
                 Line::from("Home / End      newest / oldest prompt"),
                 Line::from("PgUp / PgDn     move by ten requests"),

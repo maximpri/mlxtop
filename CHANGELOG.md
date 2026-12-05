@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.6.0-rc.20 — 2026-12-04
+
+- **A quick way back to the default layout.** `L` (or `l`, without Shift) on
+  the Overview puts every panel back and removes the saved layout. While the
+  panels are arranged by hand the footer shows it, `L reset layout`, and over
+  a border, `L resets all` beside the double-click that resets that border.
+
 ## 3.6.0-rc.19 — 2026-12-04
 
 ### What caused a memory spike

@@ -680,7 +680,8 @@ impl App {
                 {
                     self.nudge_focused(direction);
                 }
-                KeyCode::Char('L') => {
+                // Either case: the arrangement back to the built-in one.
+                KeyCode::Char('L') | KeyCode::Char('l') => {
                     self.set_arrangement(Default::default());
                 }
                 direction @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {

@@ -1133,7 +1133,7 @@ space. The complete Journal remains accessible with `3`.
 | Drag a border | Resize the panels on either side of it; a corner, where a row border meets a column border, moves both |
 | Double-click a border | Reset that border to its default |
 | `Ctrl` or `Alt` + arrow | Widen (→), narrow (←), heighten (↓) or shorten (↑) the selected chart by one cell |
-| `L` | Reset the whole arrangement |
+| `L` or `l` | Reset the whole layout to the default; shown on the footer (`L reset layout`) while the panels are arranged by hand |
 
 #### Arrange the Overview
 

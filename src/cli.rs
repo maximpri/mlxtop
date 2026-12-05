@@ -111,7 +111,7 @@ pub(crate) fn help_text(platform: Platform) -> String {
          Config file: {}\n\
          Diagnostics: {} (override with MLXTOP_LOG_PATH)\n\
          Usual speeds: {} (numbers only; \"baselines\": false keeps none)\n\n\
-         Interactive keys: q quit · 1 overview · 2 processes · 3 journal · 4 settings · tab views · arrows charts · +/- zoom · enter expand · {{/}} interval · space/p pause or resume · r reset · a acknowledge alarm · d diagnostics · u session summary · ? help",
+         Interactive keys: q quit · 1 overview · 2 processes · 3 journal · 4 settings · tab views · arrows charts · +/- zoom · enter expand · drag borders to resize · L reset layout · {{/}} interval · space/p pause or resume · r reset · a acknowledge alarm · d diagnostics · u session summary · ? help",
         crate::export::SCHEMA_VERSION,
         if platform == Platform::Windows {
             r"%USERPROFILE%\.config\mlxtop\config.json"
