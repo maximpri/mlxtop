@@ -195,7 +195,6 @@ impl App {
     ) -> Option<String> {
         let sample = &self.collector.current;
         let insight = &sample.correlation;
-        let current = history.back().and_then(|point| point.value);
         // Whether the panel has anything plotted in its window: the count
         // the chart itself draws (its axis labels take six columns).
         let plot_width = usize::from(area.width.saturating_sub(2)).saturating_sub(6);
@@ -299,14 +298,12 @@ impl App {
                 (sampled || usual.is_some() || unit != "tok/s").then(|| usual.unwrap_or(unit))
             }
             ChartMetric::Memory => None,
-            // At 0% the title has said it; a label only for a load. Then
-            // what the cards draw against their caps, and a lone card's
-            // memory activity, while the edge has room (fields drop whole).
+            // No load word: the line's colour grades the load, and a word
+            // that changes with it only distracts. What the cards draw
+            // against their caps, and a lone card's memory activity, while
+            // the edge has room (fields drop whole).
             ChartMetric::Gpu => {
                 let mut fields = Vec::new();
-                if current != Some(0) {
-                    fields.push(gpu_load_label(sample.gpu_util, self.thresholds).to_owned());
-                }
                 // What the cards draw has its own chart under this one
                 // while there is room for it.
                 if let Some(power) = crate::gpu::board_power_mw(&sample.gpus)

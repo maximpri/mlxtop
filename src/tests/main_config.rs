@@ -276,12 +276,12 @@ fn every_threshold_field_changes_an_observable_result() {
         Probe {
             field: "gpu_warn_load",
             config: r#"{"gpu_warn_load":70}"#,
-            observe: |thresholds| gpu_load_label(Some(72), thresholds).to_owned(),
+            observe: |thresholds| tone_name(ChartMetric::Gpu.tone(72, thresholds)),
         },
         Probe {
             field: "gpu_critical_load",
             config: r#"{"gpu_warn_load":70,"gpu_critical_load":85}"#,
-            observe: |thresholds| gpu_load_label(Some(88), thresholds).to_owned(),
+            observe: |thresholds| tone_name(ChartMetric::Gpu.tone(88, thresholds)),
         },
         Probe {
             field: "gpu_warn_exit",

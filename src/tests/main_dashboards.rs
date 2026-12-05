@@ -734,10 +734,6 @@ fn user_facing_load_labels_describe_conditions_not_colors() {
         ..Sample::default()
     };
     assert_eq!(pressure_state_label(&sample), "critical");
-    assert_eq!(gpu_load_label(Some(40), defaults()), "within target");
-    assert_eq!(gpu_load_label(Some(80), defaults()), "busy");
-    assert_eq!(gpu_load_label(Some(95), defaults()), "saturated");
-    assert_eq!(gpu_load_label(None, defaults()), "unavailable");
 }
 
 #[test]
@@ -2112,7 +2108,7 @@ fn bars_keep_a_gap_between_samples_when_there_is_room_and_show_raw_heights() {
 }
 
 #[test]
-fn a_saturated_gpu_is_red_in_its_line_reading_and_word_while_the_model_generates() {
+fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
     let mut app = test_app(0);
     app.collector.current.llm_status = "generating".into();
     app.collector.current.gpu_util = Some(99);
@@ -2141,7 +2137,8 @@ fn a_saturated_gpu_is_red_in_its_line_reading_and_word_while_the_model_generates
         buffer[(x as u16, y as u16)].fg
     };
     assert_eq!(colour_of("99%"), crate::theme::RED);
-    assert_eq!(colour_of("saturated"), crate::theme::RED);
+    // No load word on the edge: the line's colour says it.
+    assert!(!buffer_rows(buffer).iter().any(|row| row.contains("saturated")));
     let edge = (1..11)
         .find(|y| buffer[(57, *y)].symbol() == "━")
         .expect("GPU edge");

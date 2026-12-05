@@ -610,16 +610,16 @@ fn gpu_device_layouts_pass_the_qa_judge() {
 fn the_gpu_panel_edge_adds_power_and_memory_activity_while_it_has_room() {
     let app = linux_cards(1);
     let narrow = text(&draw_devices(&app, 80, 24)).join("\n");
-    assert!(narrow.contains("saturated · 448/450 W"), "{narrow}");
+    assert!(narrow.contains("└ 448/450 W"), "{narrow}");
     assert!(!narrow.contains("mem busy"), "{narrow}");
     let wide = text(&draw_devices(&app, 200, 60)).join("\n");
     assert!(
-        wide.contains("saturated · 448/450 W · mem busy 93%"),
+        wide.contains("└ 448/450 W · mem busy 93%"),
         "{wide}"
     );
     // Two cards: what they draw together; no single card's memory.
     let two = text(&draw_devices(&linux_cards(2), 200, 60)).join("\n");
-    assert!(two.contains("saturated · 750/900 W ─"), "{two}");
+    assert!(two.contains("└ 750/900 W ─"), "{two}");
 }
 
 // Model facts in Diagnostics, judged as every screen is.

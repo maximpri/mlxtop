@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Human-readable measurements shared by terminal and text reports.
 use crate::analysis::llm_context_tokens;
-use crate::config::Thresholds;
 use crate::domain::{RequestUsage, Sample, TelemetrySource};
 use std::time::SystemTime;
 pub(crate) fn llm_model_label(sample: &Sample, max_chars: usize) -> String {
@@ -150,14 +149,6 @@ pub(crate) fn pressure_state_label(sample: &Sample) -> &'static str {
     }
 }
 
-pub(crate) fn gpu_load_label(value: Option<u8>, thresholds: Thresholds) -> &'static str {
-    match value.map(u64::from) {
-        Some(value) if value >= thresholds.gpu_critical_load => "saturated",
-        Some(value) if value >= thresholds.gpu_warn_load => "busy",
-        Some(_) => "within target",
-        None => "unavailable",
-    }
-}
 
 /// Where the runtime reading came from, with its age once it is no longer
 /// fresh: a live reading a second old needs no "0s old".

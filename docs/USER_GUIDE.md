@@ -2131,7 +2131,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | compression | bars from zero, axis at least the warning rate | stored / compressed bytes and ratio, compressing / decompressing rates, share of RAM |
 | swap | a read lane above a write lane, each at least the warning rate | swap-in / swap-out rate, swap capacity bar |
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
-| GPU | line on 0–100% in the load's grade | utilization and load state |
+| GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; the SSD tier's activity |

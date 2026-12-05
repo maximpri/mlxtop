@@ -876,15 +876,15 @@ fn config_omlx_defaults_when_missing() {
 }
 
 #[test]
-fn configured_gpu_thresholds_change_the_reported_load_label() {
+fn configured_gpu_thresholds_change_the_load_colour() {
     let config: Config = serde_json::from_str(r#"{"gpu_warn_load":85,"gpu_critical_load":95}"#)
         .expect("valid json should parse");
     let thresholds = Thresholds::from_config(&config);
 
-    assert_eq!(gpu_load_label(Some(80), defaults()), "busy");
-    assert_eq!(gpu_load_label(Some(80), thresholds), "within target");
-    assert_eq!(gpu_load_label(Some(90), thresholds), "busy");
-    assert_eq!(gpu_load_label(Some(96), thresholds), "saturated");
+    assert_eq!(ChartMetric::Gpu.tone(80, defaults()), Tone::Yellow);
+    assert_eq!(ChartMetric::Gpu.tone(80, thresholds), Tone::Green);
+    assert_eq!(ChartMetric::Gpu.tone(90, thresholds), Tone::Yellow);
+    assert_eq!(ChartMetric::Gpu.tone(96, thresholds), Tone::Red);
 }
 
 #[test]
