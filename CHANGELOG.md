@@ -1,5 +1,47 @@
 # Changelog
 
+## 3.6.0-rc.17 — 2026-12-04
+
+### Waiting for a first token
+
+- **Waiting is told apart from reading.** A request in the prompt phase whose
+  count of tokens read has not moved for 5 s is waiting, not reading. On the
+  owner's server with five sessions, requests spent 82% of their time that
+  way (first token: median 44 s, worst 112 s) while mlxtop said `healthy`.
+- **Verdict:** `▲ Waiting for first token · C 1m 8s · E 1m 6s`, with what the
+  sample shows (`2 prompts waiting while 1 answer is written`, or `The GPU is
+  idle while the runtime reads 36.3 MiB/s from disk`) and `Fewer sessions at
+  once shortens the wait`. `verdict.state` gains `first_token_wait`.
+- **Sessions panel:** `waiting 1m 8s` (yellow from 10 s) and yellow dots on
+  the timeline for those seconds; `reading prompt 42%` only while tokens are
+  read. Requests whose size the runtime has not reported yet share a `?`
+  line. Every session is listed: one line each when two do not fit. The
+  bottom edge leads with `first token: median 10s · worst 37s`.
+- **Journal:** the time column reads `waited 39s → prompt 2s → answer 3s`;
+  one `FIRST TOKEN` row when waits begin and one when they are over.
+- **Sharing:** a slowdown with no other reason and a prompt-phase request
+  beside the answers is sharing the model, said calmly.
+
+### Small terminals
+
+- **A digest instead of a refusal.** Below the charts' minimum (now 72×22,
+  was 72×24) mlxtop shows the verdict, the speeds, a line per session, the
+  memory headline and GPU, KV cache and paging in words; from 14 rows, small
+  histories of generation and GPU and the newest Journal rows. It works down
+  to 30×6.
+
+### Overview
+
+- The header names no session: the sessions panel does, and the machine's
+  facts keep their place.
+- From 40 rows the host row keeps 11 rows by default.
+- The Journal preview leaves out a state that returns within 30 s (paging,
+  compression, status, GPU load); no tag is cut.
+- Generation lanes are equal in height and ordered by letter.
+- Prompt load names the rows under its bars (`prompt`, `tok/s`, `out`) and
+  counts requests awaiting their size as one (`+3 awaiting size`).
+- The footer calls the paging panel `paging`.
+
 ## 3.6.0-rc.16 — 2026-12-04
 
 - **"Memory is tight" follows the OS.** A Mac serving a model that fills most
