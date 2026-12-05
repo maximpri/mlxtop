@@ -237,5 +237,15 @@
     "overlap_s": 40.0,
     "overlap_told": true
   },
-  "sessions": []
+  "sessions": [],
+  "limits": [
+    {
+      "source": "estimate",
+      "id": "lost_cache",
+      "lost_s": 124.0,
+      "informational": false,
+      "what": "1 long prompt was read in full right after cached ones.",
+      "step": "Their cached context was pushed out: more memory for the KV cache, or fewer sessions sharing it."
+    }
+  ]
 }

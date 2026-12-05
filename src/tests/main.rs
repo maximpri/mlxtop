@@ -111,6 +111,8 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         gpu_selected: 0,
         help: false,
         summary_open: false,
+        limits_open: false,
+        limits_scroll: 0,
         diagnostics_open: false,
         diagnostics_scroll: 0,
         diagnostics_max_scroll: Default::default(),

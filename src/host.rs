@@ -207,6 +207,11 @@ pub(crate) trait Host: Send {
     fn modified(&self, _path: &Path) -> Option<SystemTime> {
         None
     }
+    /// A file's size in bytes, following a link to what it names; `None`
+    /// when it cannot be read, as on a host with no files.
+    fn file_size(&self, _path: &Path) -> Option<u64> {
+        None
+    }
     /// Entries of a directory; empty when it cannot be listed.
     fn read_dir(&self, path: &Path) -> Vec<PathBuf>;
     /// Memory and processes from the Windows APIs; `None` on other systems,
@@ -280,6 +285,10 @@ impl Host for System {
         fs::metadata(path).ok()?.modified().ok()
     }
 
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        fs::metadata(path).ok().map(|file| file.len())
+    }
+
     fn read_dir(&self, path: &Path) -> Vec<PathBuf> {
         fs::read_dir(path)
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
@@ -322,6 +331,10 @@ mod windows {
 
         fn modified(&self, path: &Path) -> Option<SystemTime> {
             System.modified(path)
+        }
+
+        fn file_size(&self, path: &Path) -> Option<u64> {
+            System.file_size(path)
         }
 
         fn read_dir(&self, path: &Path) -> Vec<PathBuf> {

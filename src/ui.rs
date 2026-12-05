@@ -345,6 +345,9 @@ impl App {
         if self.summary_open {
             self.draw_summary(frame, outer[1]);
         }
+        if self.limits_open {
+            self.draw_limits(frame, outer[1]);
+        }
         if self.help {
             self.draw_help(frame, area);
         }

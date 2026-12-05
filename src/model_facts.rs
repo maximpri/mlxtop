@@ -918,6 +918,33 @@ fn add_tensors(
     }
 }
 
+/// The model's weight files in `dir`, in bytes: its safetensors shards,
+/// else its GGUF files, in `dir` or in its `split` folder (a split GGUF
+/// is linked there). A vision projector (`mmproj*`) is not the model's
+/// weights. `None` when there are none, or when one's size cannot be read:
+/// part of a model is not its size.
+pub(crate) fn weight_file_bytes(host: &dyn Host, dir: &Path) -> Option<u64> {
+    let mut files = weight_shards(host, dir);
+    if files.is_empty() {
+        files = [dir.to_owned(), dir.join("split")]
+            .iter()
+            .flat_map(|folder| host.read_dir(folder))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".gguf") && !name.starts_with("mmproj"))
+            })
+            .collect();
+    }
+    if files.is_empty() {
+        return None;
+    }
+    files
+        .iter()
+        .try_fold(0_u64, |sum, file| sum.checked_add(host.file_size(file)?))
+        .filter(|bytes| *bytes > 0)
+}
+
 /// When each of a model's files last changed: what says it must be read
 /// again.
 type Stamp = Vec<(PathBuf, Option<SystemTime>)>;
@@ -938,12 +965,38 @@ fn stamp(host: &dyn Host, dir: &Path, shards: &[PathBuf]) -> Stamp {
 #[derive(Debug, Default)]
 pub(crate) struct ModelFiles {
     read: Vec<(PathBuf, Stamp, Option<MlxModel>)>,
+    /// Each model's weight files' size, sized once and again on a recheck.
+    sized: Vec<(PathBuf, Option<u64>)>,
 }
 
 /// Models remembered at once: the one serving, its draft, and a switch.
 const REMEMBERED: usize = 4;
 
 impl ModelFiles {
+    /// The size of the weight files of the model in `dir`
+    /// ([`weight_file_bytes`]), sized the first time it is asked for and
+    /// again only on a `recheck`.
+    pub(crate) fn weight_bytes(
+        &mut self,
+        host: &dyn Host,
+        dir: &Path,
+        recheck: bool,
+    ) -> Option<u64> {
+        let known = self.sized.iter().position(|(sized, _)| sized == dir);
+        if let Some(at) = known {
+            if !recheck {
+                return self.sized[at].1;
+            }
+            self.sized.remove(at);
+        }
+        let bytes = weight_file_bytes(host, dir);
+        if self.sized.len() >= REMEMBERED {
+            self.sized.remove(0);
+        }
+        self.sized.push((dir.to_owned(), bytes));
+        bytes
+    }
+
     /// The model in `dir`. Its files are read the first time it is asked
     /// for, and again only when `recheck` finds one of them changed; a
     /// directory that cannot be read stays unknown until then.

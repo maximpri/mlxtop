@@ -661,10 +661,11 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
         (2_500..=3_600).contains(&idle) && busy <= 4_200 && quiet < idle && idle < busy,
         "busy {busy}, idle {idle}, quiet {quiet} bytes"
     );
-    // The fullest line has its own bound, about 4.6 KB: on top of the busy
+    // The fullest line has its own bound, about 5 KB: on top of the busy
     // one, the runtime counts its own KV room and draft, so decode
     // efficiency, the context left and the session's best are known too,
-    // and the session says what first tokens lost.
+    // and the session says what first tokens lost and what limited it (a
+    // finding is about 0.4 KB: its sentence and its step).
     let mut full = Vec::new();
     write_line(
         &mut full,
@@ -672,7 +673,7 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     )
     .unwrap();
     assert!(
-        busy < full.len() && full.len() <= 4_700,
+        busy < full.len() && full.len() <= 5_100,
         "busy {busy}, full {} bytes",
         full.len()
     );

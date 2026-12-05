@@ -546,6 +546,92 @@ update, the old version's speeds judge the new one until it has its own,
 which are kept as they are learned. `r` asks before it resets the session;
 `f` at its prompt also forgets the usual speeds kept for this machine.
 
+## What limits this server
+
+The verdict says what is happening now. `b` answers the other question:
+over this session, what held the server back most, and what would change
+it. It lists the session's own measurements, each as one finding:
+
+- what was measured, with its numbers and how much of the session it
+  covers;
+- what it cost, in seconds;
+- the one step the measurement supports;
+- how it was measured.
+
+Nothing is guessed. A finding appears only once it has enough samples, and
+it names no cause mlxtop did not see.
+
+| Finding | Its rule | Its cost | The step |
+| --- | --- | --- | --- |
+| Weights are read from disk while it answers | The runtime read the model's weights from disk in at least a tenth of the seconds it answered (thirty or more watched, ten of them with reads), and answered at least 10% slower in them | The answering seconds lost: the seconds with reads, times how much slower they were | A model or quantisation that fits in memory, with the size that fits here: what the model holds now plus what is [left for models](#what-it-shows) |
+| Requests wait for the model | Five or more finished requests spent at least a tenth of their time, and 30 s in all, in the runtime's queue or in the prompt phase with [no token read](#operator-charts) | The seconds they waited | Fewer sessions at once, said when a first token took at least twice as long with more requests in the server; a faster disk for the runtime's cache when the runtime read from disk while they waited and nothing was read or written |
+| Memory ran short | The OS reported memory pressure above normal for 10 s or more. It says how long, in how many episodes, what was compressed and swapped, the largest prompt in the server, and how much GPU memory grew in the five minutes before | The seconds a [slowdown](#slowdowns) was put on memory (paging, compression, pressure), where there was one | A smaller context or a smaller model, with what is left for models now |
+| Prompts lost their cache | Long prompts were read in full right after cached ones for 5 s or more, or the runtime recomputed requests because its KV cache was full (see [time lost before the first token](#time-lost-before-the-first-token)) | The reading time repeated | More memory for the KV cache, or fewer sessions sharing it |
+| Heat held the machine back | The OS held the machine back for heat, or the GPU's clock was held below its top speed while busy, for 10 s or more | The seconds a slowdown was put on heat | Airflow |
+| Answers share the model | With 20 s of each: what the server writes with two or more answers at once, against one | None: it is a trade, not a fault, and is listed last | Nothing to fix |
+
+Findings with a measured cost come first, the most seconds first; those
+whose cost was not measured follow in the table's order. On a server where
+five agent sessions shared a model too large for its memory, the list read:
+
+```text
+1. Requests wait for the model · 16m 40s waited
+   Requests waited for the model for 82% of their time: a first token took a
+   median 44s (worst 1m 52s) over 25 requests. With 5 requests in the server
+   it took a median 44s; with 2, 1.6s. In 67% of the waiting nothing was read
+   or written: the GPU was idle and the runtime read a median 36.1 MiB/s
+   from disk.
+   → Fewer sessions at once shortens the wait. The runtime reads from disk
+     while they wait: a faster disk for its cache shortens it too.
+   measured from 25 finished requests: their time in the runtime's queue and
+            in the prompt phase with no token read
+
+2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s
+   While it answers, the runtime reads the model's weights from disk in 75%
+   of the seconds, at a median 118 tok/s against 172 without (31% slower).
+   The model's files are 42.3 GiB on 36.0 GiB of memory.
+   → A model or quantisation that fits in memory answers at the faster
+     speed: about 29.6 GiB or less here (27.0 GiB held now + 2.6 GiB left
+     for models).
+   measured from 213 answering seconds, by whether the runtime read weights
+            from disk in each
+
+3. Memory ran short
+   Memory pressure was above normal for 1m 45s: 1.6 GiB was compressed. A
+   261.9k-token prompt was in the server. GPU memory grew 1.2 GiB to
+   27.8 GiB before it.
+   → 2.6 GiB is left for models now: a smaller context or a smaller model
+     keeps the OS from compressing and swapping.
+   measured from the OS's memory pressure level and its compression and swap
+            counters
+```
+
+A model too large for memory needs nothing measured: where the size of the
+model's weight files is known (Ollama reports it; for a local oMLX, mlxtop
+sizes the weight files in the model's folder), `The model's files are
+42.3 GiB on 36.0 GiB of memory` is said from the first sample, and the speeds
+join it once thirty answering seconds have been watched.
+
+Where it shows:
+
+- **Overview.** Under a calm verdict (`✓ Healthy`) the second line names
+  the first finding that is something to change, and the key: `Biggest
+  limit this session: weights read from disk while answering, 31% slower in
+  75% of the time · b for all`. A warning, a fault, a wait for a first
+  token or a prompt being read keeps its own line. The
+  [digest](#small-terminals) shows the same line where it has a row for it.
+- **`b`.** The whole list, each finding with its cost, what was measured,
+  the step and how it was measured.
+- **The session summary (`u`)** carries the list under its first line.
+- **`mlxtop --once`** prints, under `WHAT LIMITS THIS SERVER`, what one pass
+  can know of it: a model whose files are larger than the machine's memory.
+- **`stream` and `serve`** carry it as [`limits`](#fields).
+
+`r` resets the findings with the session. What mlxtop does not see is
+which disk a runtime keeps its cache on and how that disk is connected: a
+finding says the runtime read from disk while requests waited, and at what
+rate, not which disk it was.
+
 ## Time lost before the first token
 
 Some costs never show as slower generation: they make the first token late.
@@ -1043,6 +1129,7 @@ none; neither do several cards.
 | `r` | Reset rates, charts, the Journal and session totals, after asking: `y` or `Enter` resets, `f` also forgets the [usual speeds kept across sessions](#usual-speeds-across-sessions) for this machine, any other key keeps everything |
 | `{` / `}` | Change refresh interval (1–60 seconds) |
 | `a` | Acknowledge the current critical system alarm |
+| `b` | [What limits this server](#what-limits-this-server): the session's findings ranked by what they cost, each with the step that would change it. The arrows scroll; any other key closes |
 | `?` / `h` | Help |
 | `q` / `Ctrl-C` | Quit |
 | `Esc` | Close help, diagnostics, a filter or an enlarged chart; with nothing open, ask before quitting (`y`, `q` or `Enter` quits, any other key stays) |
@@ -1388,7 +1475,8 @@ that a corresponding process exists on the machine running mlxtop.
 ### Session summary
 
 `u` opens what the session amounted to: how long the model was watched and
-worked, the speed each cause cost, the time first tokens lost, decode by
+worked, [what limited it](#what-limits-this-server) ranked by cost, the
+speed each cause cost, the time first tokens lost, decode by
 context, where requests' time went (queue, prompt, answer) with the slowest
 answers, the time the prompt cache saved, the energy per token, and the peak
 memory of each model load. The same summary
@@ -1699,16 +1787,17 @@ on Ctrl-C, SIGTERM or SIGHUP. A line is about 2.8–4.3 KB: about 3.3 KB for
 a machine serving a model whose facts are known, about 3.9 KB while a slowdown
 and its request are named, and about 4.3 KB when the runtime also counts its
 KV room and draft, so decode efficiency and the context left are known too,
-and a session says what first tokens lost.
+and a session says what first tokens lost. Each finding in `limits` adds
+about 0.4 KB.
 Standard output carries only JSON; a config file that was ignored is
 said on standard error.
 
 `mlxtop stream` and [`mlxtop serve`](#prometheus-endpoint) watch the session
 as the dashboard does, so their snapshots carry what only a session knows:
 the best decode reached here (`efficiency.best_bandwidth_share_ratio`), the
-note a healthy verdict gains near it (`verdict.next`), and what first tokens
-lost (`lost_before_first_tokens`). `--once --json` watches no session, so it
-has none of them.
+note a healthy verdict gains near it (`verdict.next`), what first tokens
+lost (`lost_before_first_tokens`), and what limited the server (`limits`).
+`--once --json` watches no session, so it has none of them.
 
 The layout carries a `schema_version`, now 1, and is **experimental through
 3.4**: until then a field may still change without a new number. After that,
@@ -1841,7 +1930,7 @@ Every field follows the same rules:
 | `runtime.details` | Its own facts in words, as the static report's PROVIDER line |
 | `runtime.model_memory_bytes` | Memory its models take |
 | `runtime.model_memory_ceiling_bytes` | The most memory it lets them take |
-| `runtime.model_size_bytes` | The loaded model's size (Ollama) |
+| `runtime.model_size_bytes` | The loaded model's size: what Ollama says it allocated, or the size of a local oMLX model's weight files (its safetensors shards, or its GGUF files) |
 | `runtime.model_offloaded_bytes` | The part of the model it placed outside GPU memory (Ollama) |
 | `runtime.context_allowed_tokens` | The context it allows for the model |
 | `runtime.kv_free_tokens` | KV-cache room it reports left, in tokens: a pool its requests share (vLLM, SGLang, Splash), or for llama.cpp the room of the running slot nearest its limit |
@@ -1958,6 +2047,13 @@ Every field follows the same rules:
 | `sessions[].context_tokens` | Its latest prompt: the context the conversation has now |
 | `sessions[].state` | `waiting` (in the runtime's queue, or in the prompt phase with no token read for five seconds), `reading_prompt`, `answering`, or `client_turn` while none of its requests is in the server |
 | `sessions[].waited_s` | Seconds its requests spent waiting: in the runtime's queue, and in the prompt phase while no token was read |
+| `limits` | What limited this server this session, ranked by what it cost, as [`b` lists it](#what-limits-this-server); `[]` while nothing has. Only from `stream` and `serve`; `null` from `--once --json` |
+| `limits[].source` | `estimate` |
+| `limits[].id` | `weights_from_disk`, `first_token_wait`, `memory_pressure`, `lost_cache`, `heat` or `sharing` |
+| `limits[].lost_s` | The seconds it cost this session: answering time lost, time requests waited, prompt reading repeated, work lost to a slowdown; `null` where no cost was measured |
+| `limits[].informational` | `true` for a trade or a fact rather than something to change (`sharing`) |
+| `limits[].what` | What was measured, in a sentence or two with its numbers. It names the runtime's own work only: no process names |
+| `limits[].step` | The step the measurement supports |
 
 ## Prometheus endpoint
 
@@ -2099,7 +2195,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_llm_context_tokens` | gauge | Tokens the requests writing an answer hold, prompt and output together |
 | `mlxtop_llm_model_memory_bytes` | gauge | Memory the runtime's models take |
 | `mlxtop_llm_model_memory_ceiling_bytes` | gauge | The most memory the runtime lets its models take |
-| `mlxtop_llm_model_size_bytes` | gauge | The loaded model's size (Ollama) |
+| `mlxtop_llm_model_size_bytes` | gauge | The loaded model's size: what Ollama allocated, or a local oMLX model's weight files |
 | `mlxtop_llm_model_offloaded_bytes` | gauge | The part of the model placed outside GPU memory (Ollama) |
 | `mlxtop_llm_context_allowed_tokens` | gauge | The context the runtime allows for the model |
 | `mlxtop_llm_kv_free_tokens` | gauge | KV-cache room the runtime reports left, in tokens: a pool its requests share, or llama.cpp's running slot nearest its limit |

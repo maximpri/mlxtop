@@ -499,7 +499,22 @@ pub(crate) fn weights_from_disk(
     true
 }
 
+/// The Overview's verdict: what is happening now, and under a calm one
+/// what limited the session most, with the key that lists the rest. A
+/// warning, a fault, a wait or a prompt being read keeps its own line: the
+/// session's findings wait for a calm moment.
 pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
+    let mut finding = assess_now(view);
+    if finding.verdict == Verdict::Healthy && finding.tone == Tone::Green {
+        if let Some(line) = crate::limits::overview_line(&crate::limits::of(view)) {
+            finding.next = line;
+        }
+    }
+    finding
+}
+
+/// The verdict for the sample `view` holds, as the session has watched it.
+fn assess_now(view: &crate::collector::CollectorView) -> Finding {
     let sample = &view.current;
     let mut finding = assess_session(sample, &view.session.decode);
     // Sharing the model, with the sessions named where they are known:

@@ -97,13 +97,17 @@ pub(crate) struct Snapshot {
     /// them (an estimate: runtimes report no session); `null` without a
     /// session watching (`--once --json`).
     pub(crate) sessions: Option<Vec<ClientSession>>,
+    /// What limited this server this session, ranked by what it cost (see
+    /// [`crate::limits`]); empty while nothing has, `null` without a
+    /// session watching (`--once --json`).
+    pub(crate) limits: Option<Vec<Limit>>,
 }
 
 /// The snapshot of `sample`, taken `interval_s` seconds after the one
 /// before it on a `platform` machine, with no session behind it: what
 /// `--once --json` prints.
 pub(crate) fn snapshot(sample: &Sample, platform: Platform, interval_s: u64) -> Snapshot {
-    build(sample, platform, interval_s, None, None)
+    build(sample, platform, interval_s, None, None, None)
 }
 
 /// The snapshot of `sample`, the sample `collector` just took, as its
@@ -122,6 +126,7 @@ pub(crate) fn session_snapshot(
         interval_s,
         Some(&collector.session),
         Some(&collector.request_history),
+        Some(crate::limits::of(collector)),
     )
 }
 
@@ -131,6 +136,7 @@ fn build(
     interval_s: u64,
     session: Option<&Session>,
     requests: Option<&crate::request_history::History>,
+    limits: Option<Vec<crate::limits::Limit>>,
 ) -> Snapshot {
     let insight = &sample.correlation;
     let decode = session.map(|session| &session.decode);
@@ -159,6 +165,41 @@ fn build(
         lost_before_first_tokens: session
             .and_then(|session| LostBeforeFirstTokens::of(sample, &session.request_findings)),
         sessions: requests.map(|history| ClientSession::all(sample, history)),
+        limits: limits.map(|limits| limits.iter().map(Limit::of).collect()),
+    }
+}
+
+/// One thing that limited this server this session, as the dashboard's
+/// `b` lists it, in the fewest fields that say it: a line of the stream
+/// carries every finding every second. The texts name the runtime's own
+/// work only: no process names.
+#[derive(Serialize)]
+pub(crate) struct Limit {
+    pub(crate) source: Source,
+    /// `weights_from_disk`, `first_token_wait`, `memory_pressure`,
+    /// `lost_cache`, `heat` or `sharing`.
+    pub(crate) id: &'static str,
+    /// The seconds it cost this session, where that was measured: answering
+    /// time lost, time requests waited, prompt reading repeated.
+    pub(crate) lost_s: Option<f64>,
+    /// A trade or a fact rather than something to change.
+    pub(crate) informational: bool,
+    /// What was measured, in a sentence or two with its numbers.
+    pub(crate) what: String,
+    /// The step the measurement supports.
+    pub(crate) step: String,
+}
+
+impl Limit {
+    fn of(limit: &crate::limits::Limit) -> Self {
+        Self {
+            source: Source::Estimate,
+            id: limit.id,
+            lost_s: limit.lost_s.map(|lost| round(lost, 1)),
+            informational: limit.informational,
+            what: limit.what.clone(),
+            step: limit.step.clone(),
+        }
     }
 }
 

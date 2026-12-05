@@ -1146,6 +1146,10 @@ impl Collector {
         self.record_journal_events(previous.as_ref(), &sample);
         sample.request_findings = self.view.session.request_findings.evidence();
         self.view.session.observe(&sample);
+        self.view
+            .session
+            .limits
+            .observe(&sample, &self.view.request_history);
         crate::recording::write(&sample);
         diagnostics_log(
             "INFO",

@@ -42,6 +42,10 @@ pub(crate) struct Session {
     /// What requests lost before their first tokens: prompts read in full
     /// after cached ones, model loads, overlap that bought nothing.
     pub(crate) request_findings: crate::request_findings::Findings,
+    /// What limits this server, sample by sample: answering speeds with
+    /// and without weights read from disk, what the machine did while
+    /// requests waited, memory pressure episodes, heat.
+    pub(crate) limits: crate::limits::Tally,
 }
 
 impl Session {

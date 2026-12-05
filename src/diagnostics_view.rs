@@ -129,7 +129,9 @@ pub(crate) fn advice(
         }
         None if finding.next.is_empty() => return,
         None => {
-            let next = fit_words(&finding.next, room);
+            // The session's biggest limit drops its numbers before its key.
+            let next = crate::limits::fit_line(&finding.next, room)
+                .unwrap_or_else(|| fit_words(&finding.next, room));
             if finding.actionable {
                 Line::from(Span::styled(
                     format!(" → {next}"),

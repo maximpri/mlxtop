@@ -920,7 +920,7 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
     ),
     gauge(
         "mlxtop_llm_model_size_bytes",
-        "The loaded model's size (Ollama)",
+        "The loaded model's size: what Ollama allocated, or a local oMLX model's weight files",
         |s| whole(s.runtime.model_size_bytes),
     ),
     gauge(

@@ -39,6 +39,7 @@ mod ioreport;
 mod journal_turns;
 mod json;
 mod lane_chart;
+mod limits;
 mod logging;
 mod memory_composition;
 mod memory_episode;

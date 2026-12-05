@@ -192,6 +192,9 @@ pub(crate) struct App {
     pub(crate) help: bool,
     /// The session summary overlay.
     pub(crate) summary_open: bool,
+    /// What limits this server (`b`): the session's findings, ranked.
+    pub(crate) limits_open: bool,
+    pub(crate) limits_scroll: u16,
     pub(crate) diagnostics_open: bool,
     pub(crate) diagnostics_scroll: u16,
     pub(crate) diagnostics_max_scroll: std::cell::Cell<u16>,
@@ -264,6 +267,8 @@ impl App {
             gpu_selected: 0,
             help: false,
             summary_open: false,
+            limits_open: false,
+            limits_scroll: 0,
             diagnostics_open: false,
             diagnostics_scroll: 0,
             diagnostics_max_scroll: Default::default(),
@@ -301,6 +306,7 @@ impl App {
         };
         let busy = self.help
             || self.summary_open
+            || self.limits_open
             || self.quit_prompt
             || self.reset_prompt
             || self.diagnostics_open
@@ -473,6 +479,7 @@ impl App {
             // key acts on the digest, not on something left open under it.
             self.diagnostics_open = false;
             self.summary_open = false;
+            self.limits_open = false;
             let quit_key = ctrl_c || matches!(key.code, KeyCode::Char('q' | 'Q'));
             if self.help {
                 if quit_key {
@@ -569,6 +576,23 @@ impl App {
                 }
                 KeyCode::Char('q') => self.quit = true,
                 _ => self.summary_open = false,
+            }
+            return;
+        }
+        // What limits this server: the arrows scroll a long list, any
+        // other key closes it.
+        if self.limits_open {
+            match key.code {
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.quit = true
+                }
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Up => self.limits_scroll = self.limits_scroll.saturating_sub(1),
+                KeyCode::Down => self.limits_scroll = self.limits_scroll.saturating_add(1),
+                KeyCode::PageUp => self.limits_scroll = self.limits_scroll.saturating_sub(10),
+                KeyCode::PageDown => self.limits_scroll = self.limits_scroll.saturating_add(10),
+                KeyCode::Home => self.limits_scroll = 0,
+                _ => self.limits_open = false,
             }
             return;
         }
@@ -779,7 +803,12 @@ impl App {
             return;
         }
         // The charts under an overlay are not what the pointer is on.
-        if self.help || self.summary_open || self.quit_prompt || self.reset_prompt || self.tab != 0
+        if self.help
+            || self.summary_open
+            || self.limits_open
+            || self.quit_prompt
+            || self.reset_prompt
+            || self.tab != 0
         {
             self.charts
                 .hover
@@ -935,6 +964,7 @@ impl App {
     fn overlay_open(&self) -> bool {
         self.help
             || self.summary_open
+            || self.limits_open
             || self.quit_prompt
             || self.reset_prompt
             || self.diagnostics_open
@@ -1080,6 +1110,10 @@ impl App {
                 self.diagnostics_scroll = 0;
             }
             KeyCode::Char('u') => self.summary_open = true,
+            KeyCode::Char('b') => {
+                self.limits_open = true;
+                self.limits_scroll = 0;
+            }
             KeyCode::Char('q') => self.quit = true,
             // Esc backs out of whatever is open; with nothing open it asks first.
             KeyCode::Esc => self.quit_prompt = true,

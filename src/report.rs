@@ -253,6 +253,19 @@ pub(crate) fn write_static(
 }
 
 /// The work a usual speed is for, as ` for 1 request · 40k context`.
+/// What limits this server, after the report: the same list the dashboard
+/// opens with `b`, as text. Nothing is written for an empty list.
+pub(crate) fn write_limits(out: &mut dyn Write, limits: &[crate::limits::Limit]) -> io::Result<()> {
+    if limits.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "\nWHAT LIMITS THIS SERVER")?;
+    for line in crate::limits::text_lines(limits) {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
 fn usual_for(insight: &crate::domain::CorrelationInsight) -> String {
     if insight.usual_for.is_empty() {
         String::new()

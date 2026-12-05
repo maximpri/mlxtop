@@ -143,6 +143,8 @@ struct FakeState {
     soc: VecDeque<crate::ioreport::Snapshot>,
     /// Footprints the OS gives exactly, by pid.
     footprints: HashMap<u32, u64>,
+    /// File sizes, by path.
+    sizes: HashMap<PathBuf, u64>,
 }
 
 fn next(queue: &mut VecDeque<String>) -> Option<String> {
@@ -180,6 +182,16 @@ impl FakeHost {
             .entry(PathBuf::from(path))
             .or_default()
             .push_back(text.into());
+        self
+    }
+
+    /// A file's size, as `file_size` gives it.
+    pub(crate) fn size(self, path: &str, bytes: u64) -> Self {
+        self.state
+            .lock()
+            .unwrap()
+            .sizes
+            .insert(PathBuf::from(path), bytes);
         self
     }
 
@@ -280,6 +292,10 @@ impl Host for FakeHost {
     fn read_dir(&self, path: &Path) -> Vec<PathBuf> {
         let state = self.state.lock().unwrap();
         state.dirs.get(path).cloned().unwrap_or_default()
+    }
+
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        self.state.lock().unwrap().sizes.get(path).copied()
     }
 
     fn windows(&self) -> Option<crate::host::WindowsReading> {

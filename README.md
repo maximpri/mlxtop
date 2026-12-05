@@ -43,6 +43,8 @@ when the model slowed.
 - **A plain verdict:** a single line reads `✓ Healthy`, or names the problem,
   such as heavy paging, requests waiting for their first token, a model
   partly on the CPU, a full card or heat throttling.
+- **What limits this server:** `b` lists what held the session back, ranked
+  by the seconds it cost, each with the one step that would change it.
 - **Built for several sessions:** each client session is told apart, with
   its own state, speed and timeline, and a slowdown that is only sessions
   sharing the model is said calmly.
@@ -153,6 +155,7 @@ dashboard: it lists what your engine reports and how to turn on the rest.
 | `Space` / `p` | Pause or resume sampling |
 | `[` `]` | Select a GPU card |
 | `d` | Diagnostics and setup help for the current engine |
+| `b` | What limits this server: the session's findings by cost, and what to change |
 | `?` / `q` | Help / quit (`Esc` asks first) |
 
 The [user guide](docs/USER_GUIDE.md) explains every chart, its thresholds and
