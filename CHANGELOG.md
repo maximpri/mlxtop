@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.6.0-rc.14 — 2026-12-04
+
+### Overview
+
+- **Sessions say what they are doing.** Each session takes two lines: its
+  letter, context, what it is doing now (`answering`, `reading prompt 42%`,
+  `waiting` or `client's turn 38s`), its speed and how many requests it sent;
+  then its last ten minutes on the panel's own time axis, with a minute scale
+  under them: waiting as yellow dots, the prompt in blue, the answer in cyan,
+  blank while the client works. A session stays listed for ten minutes after
+  its last request, so one between requests no longer disappears. The bottom
+  edge gives the server's measured speed with requests together and alone
+  (`together 177 · alone 121 tok/s`) once both have been seen.
+- **GPU power marks a slowdown put on the GPU:** its samples take the
+  slowdown's colour, so a drop in power lines up with the slow generation.
+
 ## 3.6.0-rc.13 — 2026-12-04
 
 ### Overview
