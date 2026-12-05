@@ -41,14 +41,36 @@ when the model slowed.
 - **Memory first:** what RAM holds (wired, app, compressed, cache), OS
   pressure, compression and paging, each judged against its warning rate.
 - **A plain verdict:** a single line reads `✓ Healthy`, or names the problem,
-  such as heavy paging, a model partly on the CPU, a full card or heat
-  throttling.
+  such as heavy paging, requests waiting for their first token, a model
+  partly on the CPU, a full card or heat throttling.
+- **Built for several sessions:** each client session is told apart, with
+  its own state, speed and timeline, and a slowdown that is only sessions
+  sharing the model is said calmly.
 - **Local and read-only:** no account, no usage tracking. It never sends
   prompts or touches your models or engine settings.
 
-**New in 3.5.0:** Basalt and Magnitude support, and every engine adapter
-checked against its engine's current release.
-[Release notes →](CHANGELOG.md)
+### New in 3.6
+
+- **Several sessions at once.** mlxtop tells your concurrent agent sessions
+  apart and gives each a line: what it is doing now (answering, waiting,
+  the client's turn), its context size, and its last ten minutes on a
+  timeline.
+- **Waiting for a first token is named.** A request that sits in the prompt
+  phase without being read is waiting, not working. The verdict says who is
+  waiting and for how long, and what the machine is doing meanwhile, such as
+  `The GPU is idle while the runtime reads 36 MiB/s from disk`.
+- **Memory in the model's terms:** `3.8 GiB for models before swapping`, not
+  a count of free bytes.
+- **What caused a memory spike** (macOS): a compression or decompression
+  spike is put on the processes behind it (`Safari, Notes squeezed · splash
+  grew 2.1 GiB`).
+- **Apple GPU power and clock, without sudo:** the GPU's own watts on a chart
+  beside its load, and a warning when its clock is held below its top speed.
+- **Arrange the Overview:** drag the borders between panels; the layout is
+  saved and scales to any window. `L` resets it. A small window gets a digest
+  instead of a refusal.
+
+[All changes →](CHANGELOG.md)
 
 ## Install
 
