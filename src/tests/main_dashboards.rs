@@ -3819,23 +3819,3 @@ fn a_closed_paging_panel_keeps_its_words_while_traffic_comes_and_goes() {
         .collect();
     assert!(row(&app, &quiet).contains("no file paging"));
 }
-
-#[test]
-fn the_gpu_chart_edge_gives_the_apple_gpu_s_power_and_clock_against_its_highest() {
-    use crate::ioreport::{Activity, SocReading};
-    let mut app = test_app(0);
-    app.collector.current.soc = Some(SocReading {
-        gpu_mw: Some(8_500),
-        gpu: Some(Activity {
-            busy: 60,
-            mhz: Some(1_204),
-            max_mhz: Some(1_578),
-        }),
-        ..SocReading::default()
-    });
-    let rendered = render_app(&app, 180, 50);
-    assert!(rendered.contains("8.5 W · 1204/1578 MHz"), "{rendered}");
-    // The machine line at the top gives it too, while it has room.
-    let top: String = rendered.lines().take(3).collect();
-    assert!(top.contains("GPU 8.5 W 1204 MHz"), "{top}");
-}

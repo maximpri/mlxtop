@@ -276,8 +276,7 @@ fn metric_names_follow_prometheus_conventions() {
                 {
                     let key = label.split('=').next().unwrap();
                     assert!(
-                        ["provider", "model", "from", "to", "limiter", "gpu", "cluster"]
-                            .contains(&key),
+                        ["provider", "model", "from", "to", "limiter", "gpu"].contains(&key),
                         "label {key} in {line}"
                     );
                 }
@@ -489,7 +488,6 @@ fn the_user_guide_lists_every_metric() {
         .iter()
         .map(|metric| metric.name)
         .chain(GPU_READINGS.iter().map(|metric| metric.name))
-        .chain(CPU_CLUSTER_READINGS.iter().map(|metric| metric.name))
         .chain([
             "mlxtop_up",
             "mlxtop_sample_age_seconds",

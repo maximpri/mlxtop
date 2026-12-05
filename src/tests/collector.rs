@@ -122,7 +122,7 @@ fn a_sample_carries_when_it_was_taken_and_its_recording_format() {
         "{before} <= {ts} <= {after}"
     );
     assert_eq!(sample.schema, SAMPLE_SCHEMA);
-    assert!(sample_log_details(&sample, 3).contains(&format!(" ts={ts} ")));
+    assert!(sample_log_details(&sample, 3).ends_with(&format!(" ts={ts}")));
     let before_epoch = SystemTime::UNIX_EPOCH
         .checked_sub(Duration::from_secs(1))
         .unwrap();
@@ -184,24 +184,19 @@ fn the_sample_log_line_keeps_its_fields_and_adds_new_ones_at_the_end() {
             "power_mw",
             "draft",
             "ts",
-            "gpu_mw",
-            "gpu_mhz",
-            "gpu_active",
         ]
     );
     assert!(line.starts_with("duration_ms=12 status=offline "), "{line}");
     assert!(
         line.ends_with(
-            " pressure=YELLOW thermal=limited_60% power_mw=61250 draft=0.780 ts=1794719479668 gpu_mw=na gpu_mhz=na gpu_active=na"
+            " pressure=YELLOW thermal=limited_60% power_mw=61250 draft=0.780 ts=1794719479668"
         ),
         "{line}"
     );
     // What was not read is na, never zero or a made-up word.
     let unread = sample_log_details(&Sample::default(), 0);
     assert!(
-        unread.ends_with(
-            " pressure=na thermal=na power_mw=na draft=na ts=na gpu_mw=na gpu_mhz=na gpu_active=na"
-        ),
+        unread.ends_with(" pressure=na thermal=na power_mw=na draft=na ts=na"),
         "{unread}"
     );
 }
@@ -2315,40 +2310,5 @@ fn each_generating_request_keeps_its_own_speed_beside_the_sum() {
     assert_eq!(
         collector.view.generation_requests.len(),
         collector.view.generation_history.len()
-    );
-}
-
-#[test]
-fn the_apple_gpu_s_power_and_clock_come_from_two_polls_of_its_counters() {
-    use crate::ioreport::{ClockTables, Snapshot, States};
-    let start = std::time::Instant::now();
-    let gpu = |busy: u64| States {
-        states: vec![("OFF".into(), 0), ("P1".into(), 0), ("P2".into(), busy)],
-    };
-    let snapshot = |seconds: u64, energy: u64, busy: u64| Snapshot {
-        at: start + Duration::from_secs(seconds),
-        gpu_energy_nj: Some(energy),
-        gpu: Some(gpu(busy)),
-        efficiency: Vec::new(),
-        performance: Vec::new(),
-        tables: ClockTables {
-            gpu: vec![338, 1578],
-            ..ClockTables::default()
-        },
-    };
-    let host = macos_host()
-        .soc(snapshot(0, 0, 0))
-        .soc(snapshot(2, 17_000_000_000, 48_000_000));
-    let mut collector = collector(host, Platform::MacOs, None);
-    // The first poll has nothing to compare with.
-    assert_eq!(collector.sample().soc, None);
-    let sample = collector.sample();
-    let soc = sample.soc.expect("the second poll compares");
-    assert_eq!(soc.gpu_mw, Some(8_500));
-    assert_eq!(soc.gpu_clock(), Some((1578, Some(1578))));
-    let line = sample_log_details(&sample, 0);
-    assert!(
-        line.ends_with(" gpu_mw=8500 gpu_mhz=1578 gpu_active=100"),
-        "{line}"
     );
 }

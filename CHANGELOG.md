@@ -1,32 +1,5 @@
 # Changelog
 
-## 3.6.0-rc.10 — 2026-12-04
-
-### Apple silicon
-
-- **The Apple GPU's own power and clock, without sudo.** The header gives
-  `GPU 8.5 W 1577 MHz` beside the machine's power, and the GPU chart's bottom
-  edge gives the clock against its highest (`saturated · 8.5 W · 1204/1578
-  MHz`), so a GPU held below its top clock while the model slows shows where
-  the slowdown does. The clock shows once the GPU works a fifth of the time.
-  mlxtop reads the kernel's IOReport channels through public IOKit calls,
-  not Apple's private IOReport library: the GPU driver's energy counter, and
-  the time the GPU and each CPU cluster spend at each clock step, priced at
-  the clocks the device tree lists.
-- **CPU clusters:** how busy the efficiency and performance cores were and at
-  what clock, in `--json`, `stream` and `serve`.
-- **Export:** `host.gpus[].power_w`, `clock_mhz` and `clock_max_mhz` (an
-  NVIDIA or AMD card's board power and graphics clock too), `host.cpu_clusters`,
-  and the Prometheus metrics `mlxtop_gpu_power_watts`,
-  `mlxtop_gpu_clock_hertz`, `mlxtop_gpu_clock_max_hertz` and
-  `mlxtop_cpu_cluster_*` labelled `cluster="efficiency"|"performance"`.
-- **The diagnostics log** ends each `event=sample` line with `gpu_mw=`,
-  `gpu_mhz=` and `gpu_active=`, for judging a later held-clock rule against
-  real sessions.
-
-The power manager's CPU, Neural Engine and memory energy counters do not
-update for a process without root, so mlxtop shows no power for them.
-
 ## 3.6.0-rc.9 — 2026-12-03
 
 ### Overview

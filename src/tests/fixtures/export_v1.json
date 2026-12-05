@@ -69,9 +69,6 @@
         "memory_used_bytes": null,
         "memory_total_bytes": null,
         "temperature_celsius": null,
-        "power_w": 21.4,
-        "clock_mhz": 1578,
-        "clock_max_mhz": 1578,
         "throttle": null
       }
     ],
@@ -82,20 +79,6 @@
       "hottest_celsius": null
     },
     "system_power_w": 35.712,
-    "cpu_clusters": [
-      {
-        "kind": "efficiency",
-        "busy_ratio": 0.12,
-        "clock_mhz": 1020,
-        "clock_max_mhz": 2892
-      },
-      {
-        "kind": "performance",
-        "busy_ratio": 0.31,
-        "clock_mhz": 3912,
-        "clock_max_mhz": 4512
-      }
-    ],
     "runtime_process": {
       "count": 1,
       "memory_bytes": 20401094656,

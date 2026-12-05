@@ -139,8 +139,6 @@ struct FakeState {
     calls: Vec<String>,
     panic_on: Option<String>,
     windows: VecDeque<crate::host::WindowsReading>,
-    /// Apple chip counters, one a poll; the last repeats.
-    soc: VecDeque<crate::ioreport::Snapshot>,
 }
 
 fn next(queue: &mut VecDeque<String>) -> Option<String> {
@@ -214,12 +212,6 @@ impl FakeHost {
         self
     }
 
-    /// Queue the Apple chip's counters for a poll.
-    pub(crate) fn soc(self, snapshot: crate::ioreport::Snapshot) -> Self {
-        self.state.lock().unwrap().soc.push_back(snapshot);
-        self
-    }
-
     /// Panic when this command runs, to exercise the sampler's isolation.
     pub(crate) fn panic_on(self, key: &str) -> Self {
         self.state.lock().unwrap().panic_on = Some(key.into());
@@ -278,16 +270,6 @@ impl Host for FakeHost {
         let mut state = self.state.lock().unwrap();
         state.calls.push("windows".into());
         let queue = &mut state.windows;
-        if queue.len() > 1 {
-            queue.pop_front()
-        } else {
-            queue.front().cloned()
-        }
-    }
-
-    fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
-        let mut state = self.state.lock().unwrap();
-        let queue = &mut state.soc;
         if queue.len() > 1 {
             queue.pop_front()
         } else {

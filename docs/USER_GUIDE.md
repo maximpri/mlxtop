@@ -26,8 +26,7 @@ a dot in the state's colour, the spinner while work is under way, and where
 the reading comes from. Only an unreachable runtime gets a filled badge,
 since that one needs attention. The machine sits at the right edge: device,
 GPU cores, the chip's peak memory bandwidth, and thermal state with the power
-drawn. On Apple silicon the GPU's own power follows, and its clock while it
-works (`thermal ok · 61 W · GPU 21 W 1578 MHz`). Runtime prompt counters follow the state only when they differ from
+drawn. Runtime prompt counters follow the state only when they differ from
 the request shown in prompt load, and they outrank the machine for room.
 
 The bandwidth, for example `410 GB/s`, is the peak the chip's maker
@@ -714,19 +713,6 @@ limit on Apple Silicon; on Intel Macs mlxtop reads its `CPU_Speed_Limit` too
 (`limited 70%`). A level that could not be read shows as `thermal —`, never as
 nominal. macOS can keep the level at nominal while the GPU slows for heat, so a
 nominal level does not rule heat out.
-
-The Apple GPU's own power and clock, and how busy the efficiency and
-performance cores were and at what clock, come from the kernel's IOReport
-channels, also without sudo: the GPU driver's energy counter, and the time
-the GPU and each CPU cluster spent at each clock step, priced at the clocks
-the device tree lists for those steps. mlxtop reads them through public IOKit
-calls, not Apple's private IOReport library. The power is the GPU's alone, an
-average since the last sample. The clock is the average while the GPU worked,
-shown once it worked a fifth of the time, so `1204/1578 MHz` on the GPU chart's
-bottom edge while it is busy means it ran below its highest clock. A chip
-whose clock steps do not match its table shows the power without a clock. The
-power manager's CPU, Neural Engine and memory energy counters do not update
-for a process without root, so mlxtop shows no power for them.
 
 On macOS, Processes and the static report show OS process memory. Values come
 directly from `proc_pid_rusage` for the detected LLM process with the largest
@@ -1436,20 +1422,12 @@ Every field follows the same rules:
 | `host.gpus[].memory_used_bytes` | A card's own memory in use |
 | `host.gpus[].memory_total_bytes` | A card's own memory |
 | `host.gpus[].temperature_celsius` | A card's temperature |
-| `host.gpus[].power_w` | What it draws: the Apple GPU's own power since the last sample, or a card's board power |
-| `host.gpus[].clock_mhz` | Its clock: the Apple GPU's average while it worked (shown once it worked a fifth of the time), or a card's graphics clock now |
-| `host.gpus[].clock_max_mhz` | Its highest clock |
 | `host.gpus[].throttle` | Why the driver holds a card's clocks down: `thermal`, `power_brake`, `hardware_slowdown`, `power_cap` or `none` |
 | `host.thermal.level` | macOS's thermal pressure level: `nominal`, `moderate`, `heavy`, `trapping` or `sleeping` |
 | `host.thermal.limited` | macOS is holding the machine back for heat: pressure from `heavy` up, or a CPU speed limit |
 | `host.thermal.cpu_speed_limit_ratio` | The share of full CPU speed macOS allows (Intel Macs) |
 | `host.thermal.hottest_celsius` | The hottest temperature measured: thermal zones and GPUs on Linux, GPUs on Windows |
 | `host.system_power_w` | What the whole machine draws, where macOS reports it |
-| `host.cpu_clusters` | An Apple chip's CPU cores, one entry for each kind (empty elsewhere) |
-| `host.cpu_clusters[].kind` | `efficiency` or `performance` |
-| `host.cpu_clusters[].busy_ratio` | How busy the cores of that kind were since the last sample |
-| `host.cpu_clusters[].clock_mhz` | Their average clock while busy |
-| `host.cpu_clusters[].clock_max_mhz` | Their highest clock |
 | `host.runtime_process.count` | The runtime's processes |
 | `host.runtime_process.memory_bytes` | What the runtime holds: its largest process's footprint (GPU memory included) or the resident size of all its processes, whichever is more |
 | `host.runtime_process.peak_bytes` | Its largest process's lifetime peak footprint (macOS) |
@@ -1774,19 +1752,7 @@ with its index, `gpu`:
 | `mlxtop_gpu_vram_used_bytes` | gauge | A card's own memory in use |
 | `mlxtop_gpu_vram_total_bytes` | gauge | A card's own memory |
 | `mlxtop_gpu_temperature_celsius` | gauge | A card's temperature |
-| `mlxtop_gpu_power_watts` | gauge | What a GPU draws |
-| `mlxtop_gpu_clock_hertz` | gauge | A GPU's clock: the Apple GPU's average while busy, a card's now |
-| `mlxtop_gpu_clock_max_hertz` | gauge | A GPU's highest clock |
 | `mlxtop_gpu_throttled` | gauge | 1 while the driver holds a card's clocks down: heat, power brake, hardware slowdown or power cap |
-
-On an Apple chip, each kind of CPU core is labelled `cluster`, `efficiency`
-or `performance`:
-
-| Metric | Type | Meaning |
-| --- | --- | --- |
-| `mlxtop_cpu_cluster_busy_ratio` | gauge | How busy an Apple chip's efficiency or performance cores were |
-| `mlxtop_cpu_cluster_clock_hertz` | gauge | Their average clock while busy |
-| `mlxtop_cpu_cluster_clock_max_hertz` | gauge | Their highest clock |
 
 ## Configuration
 

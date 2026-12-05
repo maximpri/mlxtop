@@ -278,24 +278,3 @@ mlxtop_gpu_renderer_busy_ratio{gpu="0"} 0.96
 # HELP mlxtop_gpu_tiler_busy_ratio How busy the Apple GPU's tiler is
 # TYPE mlxtop_gpu_tiler_busy_ratio gauge
 mlxtop_gpu_tiler_busy_ratio{gpu="0"} 0.41
-# HELP mlxtop_gpu_power_watts What a GPU draws
-# TYPE mlxtop_gpu_power_watts gauge
-mlxtop_gpu_power_watts{gpu="0"} 21.4
-# HELP mlxtop_gpu_clock_hertz A GPU's clock: the Apple GPU's average while busy, a card's now
-# TYPE mlxtop_gpu_clock_hertz gauge
-mlxtop_gpu_clock_hertz{gpu="0"} 1578000000
-# HELP mlxtop_gpu_clock_max_hertz A GPU's highest clock
-# TYPE mlxtop_gpu_clock_max_hertz gauge
-mlxtop_gpu_clock_max_hertz{gpu="0"} 1578000000
-# HELP mlxtop_cpu_cluster_busy_ratio How busy an Apple chip's efficiency or performance cores were
-# TYPE mlxtop_cpu_cluster_busy_ratio gauge
-mlxtop_cpu_cluster_busy_ratio{cluster="efficiency"} 0.12
-mlxtop_cpu_cluster_busy_ratio{cluster="performance"} 0.31
-# HELP mlxtop_cpu_cluster_clock_hertz Their average clock while busy
-# TYPE mlxtop_cpu_cluster_clock_hertz gauge
-mlxtop_cpu_cluster_clock_hertz{cluster="efficiency"} 1020000000
-mlxtop_cpu_cluster_clock_hertz{cluster="performance"} 3912000000
-# HELP mlxtop_cpu_cluster_clock_max_hertz Their highest clock
-# TYPE mlxtop_cpu_cluster_clock_max_hertz gauge
-mlxtop_cpu_cluster_clock_max_hertz{cluster="efficiency"} 2892000000
-mlxtop_cpu_cluster_clock_max_hertz{cluster="performance"} 4512000000
