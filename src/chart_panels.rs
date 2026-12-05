@@ -140,12 +140,16 @@ impl App {
             ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression => {
                 current.map(rate).unwrap_or_else(|| "—".into())
             }
-            // What the cache is worth, not how fast the disk moved.
-            ChartMetric::Disk => cache_impact::headline(
-                sample,
-                cache_impact::prefill_speed(&self.collector.prefill_history, sample),
-                area.width,
-            ),
+            // How fast the runtime reads now; the KV cache panel above says
+            // what the cache is worth.
+            ChartMetric::Disk => match sample.disk.read {
+                Some(read) if area.width >= 30 => format!("read {}", rate(read)),
+                Some(read) => rate(read),
+                None => "—".into(),
+            },
+            ChartMetric::GpuPower => current
+                .map(crate::ioreport::watts_label)
+                .unwrap_or_else(|| "—".into()),
         }
     }
 
@@ -270,7 +274,11 @@ impl App {
                 if current != Some(0) {
                     fields.push(gpu_load_label(sample.gpu_util, self.thresholds).to_owned());
                 }
-                if let Some(power) = crate::gpu::board_power_mw(&sample.gpus) {
+                // What the cards draw has its own chart under this one
+                // while there is room for it.
+                if let Some(power) = crate::gpu::board_power_mw(&sample.gpus)
+                    .filter(|_| !self.charts.gpu_power_split.get())
+                {
                     fields.push(crate::gpu::power_label(
                         Some(power),
                         crate::gpu::power_cap_mw(&sample.gpus),
@@ -285,6 +293,9 @@ impl App {
                 }
                 (!fields.is_empty()).then(|| fields.join(" · "))
             }
+            // The cards' power cap, the line their draw is judged against.
+            ChartMetric::GpuPower => crate::gpu::power_cap_mw(&sample.gpus)
+                .map(|cap| format!("cap {}", crate::ioreport::watts_label(cap))),
             // A short panel's title already has the rate; the split would
             // only repeat it.
             ChartMetric::Compression if area.height < 7 => None,
@@ -539,13 +550,10 @@ impl App {
             }
         }
         if metric == ChartMetric::Disk {
-            // The share of prompt tokens the cache served, over the session and
-            // for the last prompt, each with the prefill time that saved. Each
-            // bar needs a row of chart and the SSD row left beneath it.
-            let reserved = if sample.ssd_cache.is_some() { 2 } else { 1 };
             // Weights read while decoding come first: they cost every token.
+            // What the cache served and saved is the KV cache panel's edge.
             if let Some(weights) = cache_impact::weights(&self.collector.decode_reads) {
-                if inner.height > reserved {
+                if inner.height > 1 {
                     cache_impact::draw_weights(
                         frame,
                         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -554,43 +562,6 @@ impl App {
                     inner.y += 1;
                     inner.height -= 1;
                 }
-            }
-            // Where the session's prompt tokens came from: memory, the SSD
-            // or computed. Without the tier's own counts, its reused share.
-            let tiers = cache_impact::tiers(sample);
-            if let Some(tiers) = tiers {
-                if inner.height > reserved {
-                    cache_impact::draw_tiers(
-                        frame,
-                        Rect::new(inner.x, inner.y, inner.width, 1),
-                        tiers,
-                    );
-                    inner.y += 1;
-                    inner.height -= 1;
-                }
-            }
-            // The last prompt's reuse is prompt load's CACHED reading; here
-            // only the session's, where the tiers do not already give it.
-            // The runtime's lifetime share has no saved time beside it: the
-            // title counts only what mlxtop watched.
-            let session = cache_impact::session(sample).filter(|_| tiers.is_none());
-            if let Some(reuse) = session.filter(|_| inner.height > reserved) {
-                cache_impact::draw_reuse(
-                    frame,
-                    Rect::new(inner.x, inner.y, inner.width, 1),
-                    "session",
-                    reuse,
-                );
-                inner.y += 1;
-                inner.height -= 1;
-            }
-            if sample.ssd_cache.is_some() {
-                swap_usage::draw_ssd_cache(
-                    frame,
-                    Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
-                    sample,
-                );
-                inner.height = inner.height.saturating_sub(1);
             }
             if inner.is_empty() {
                 return true;
@@ -642,7 +613,9 @@ impl App {
             return true;
         }
         // Weights read while decoding come first: they cost every token.
-        if metric == ChartMetric::Cache && inner.height >= 4 {
+        // With the runtime disk panel under it, they are said there.
+        let split = self.charts.disk_split.get();
+        if metric == ChartMetric::Cache && !split && inner.height >= 4 {
             if let Some(weights) = cache_impact::weights(&self.collector.decode_reads) {
                 cache_impact::draw_weights(
                     frame,
@@ -655,7 +628,7 @@ impl App {
         }
         // The engine's disk traffic, read and written, in lanes under the
         // hit rate while there is any in the window.
-        if metric == ChartMetric::Cache && inner.height >= 7 {
+        if metric == ChartMetric::Cache && !split && inner.height >= 7 {
             let disk = &self.collector.disk_history;
             let visible = self
                 .charts

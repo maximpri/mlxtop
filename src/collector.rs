@@ -1012,11 +1012,13 @@ impl Collector {
             self.history_limit,
             self.thresholds,
         );
-        // The Apple GPU's power, red where its clock was held back.
+        // What the GPU draws: the Apple GPU's own power, or the cards'
+        // board power summed; red where the Apple GPU's clock was held back.
         let soc = sample.soc;
         push_history_with_tone(
             &mut self.view.gpu_power_history,
-            soc.and_then(|soc| soc.gpu_mw),
+            soc.and_then(|soc| soc.gpu_mw)
+                .or_else(|| crate::gpu::board_power_mw(&sample.gpus)),
             if soc.and_then(|soc| soc.held_clock()).is_some() {
                 Tone::Red
             } else {
@@ -1072,7 +1074,9 @@ impl Collector {
             let history = match chart {
                 Chart::Generation => &mut self.view.generation_history,
                 Chart::Prefill => &mut self.view.prefill_history,
-                Chart::Cache => &mut self.view.disk_history,
+                Chart::Cache => &mut self.view.cache_history,
+                Chart::RuntimeDisk => &mut self.view.disk_history,
+                Chart::GpuPower => &mut self.view.gpu_power_history,
                 Chart::Memory => &mut self.view.load_history,
                 Chart::Paging => &mut self.view.swap_history,
                 Chart::FileIo => &mut self.view.file_history,

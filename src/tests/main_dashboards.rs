@@ -392,7 +392,7 @@ fn native_last_prefill_labels_itself_last_instead_of_live() {
 }
 
 #[test]
-fn consolidated_dashboard_keeps_metrics_once_and_gpu_in_one_colour() {
+fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
@@ -436,8 +436,14 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_in_one_colour() {
         assert!(!screen.contains("GPU / COMPUTE"));
         assert!(!screen.contains("0–100 log"));
     }
-    for value in [74, 75, 89, 90, 100] {
-        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), Tone::Blue);
+    for (value, tone) in [
+        (74, Tone::Green),
+        (75, Tone::Yellow),
+        (89, Tone::Yellow),
+        (90, Tone::Red),
+        (100, Tone::Red),
+    ] {
+        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), tone);
     }
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(90, 12)).unwrap();
     terminal
@@ -451,18 +457,16 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_in_one_colour() {
             )
         })
         .unwrap();
-    // A busy GPU is drawn in the chart's own colour, never as an alarm.
-    let line = |color| {
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .any(|cell| cell.fg == color && matches!(cell.symbol(), "━" | "┃"))
-    };
-    assert!(line(Tone::Blue.color()), "the GPU line in its own colour");
     for color in [GREEN, YELLOW, RED] {
-        assert!(!line(color), "no load band {color:?}");
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|cell| cell.fg == color && matches!(cell.symbol(), "━" | "┃")),
+            "missing GPU load band {color:?}"
+        );
     }
 }
 
@@ -1054,9 +1058,9 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
     let mut app = test_app(0);
     for (width, height, rates_rows, request_rows) in [
         (80, 24, 4, 6),
-        (100, 40, 7, 7),
-        (170, 42, 7, 7),
-        (180, 50, 9, 9),
+        (100, 40, 10, 7),
+        (170, 42, 10, 7),
+        (180, 50, 12, 9),
     ] {
         app.collector.request_history = request_history::History::default();
         render_app(&app, width, height);
@@ -1069,10 +1073,6 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
             region(Chart::Generation).height,
             rates_rows,
             "throughput scales with the terminal at {width}x{height}"
-        );
-        assert!(
-            region(Chart::Memory).height > region(Chart::Generation).height,
-            "host resources outrank throughput at {width}x{height}"
         );
         assert_eq!(region(Chart::Generation).y, region(Chart::Prefill).y);
         assert_eq!(
@@ -1118,6 +1118,8 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
                 <= 1
         );
         if height >= 40 {
+            // Until requests arrive the host row keeps the rows prompt load
+            // does not need yet.
             assert!(region(Chart::Memory).height >= 12);
             // The rates row never drops below its compact floor.
             assert!(region(Chart::Prefill).height >= 4);
@@ -1131,6 +1133,14 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         assert!(live_region(Chart::Prompt).height >= 7);
         for chart in [Chart::Generation, Chart::Prefill, Chart::Gpu] {
             assert_eq!(live_region(chart), region(chart), "{width}x{height}");
+        }
+        // Throughput moves with every request, so on a full-size terminal it
+        // has at least the host row's height once requests arrive.
+        if height >= 40 {
+            assert!(
+                live_region(Chart::Generation).height + 1 >= live_region(Chart::Memory).height,
+                "throughput keeps pace with the host row at {width}x{height}"
+            );
         }
         assert_eq!(
             live.iter()
@@ -1992,9 +2002,14 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
         previous = Some(sample);
         previous_tone = Some(tone);
     }
-    // GPU utilization is not graded: a busy GPU is the server working.
-    for load in [0, 74, 75, 89, 90, 100] {
-        assert_eq!(ChartMetric::Gpu.tone(load, t), Tone::Blue);
+    // GPU utilization uses its configured bands.
+    for (load, tone) in [
+        (74, Tone::Green),
+        (75, Tone::Yellow),
+        (89, Tone::Yellow),
+        (90, Tone::Red),
+    ] {
+        assert_eq!(ChartMetric::Gpu.tone(load, t), tone);
     }
 }
 
@@ -2686,30 +2701,16 @@ fn the_cache_panel_charts_hits_and_adds_ssd_lanes_while_the_disk_is_busy() {
 
 #[test]
 fn cache_impact_reads_activity_speed_and_shares() {
-    use crate::cache_impact::{activity, headline, prefill_speed, session};
+    use crate::cache_impact::{activity, prefill_speed, session};
     let mut sample = Sample::default();
     let none = VecDeque::new();
     assert_eq!(prefill_speed(&none, &sample), None);
     sample.llm_prefill_tps = Some(150.0);
     assert_eq!(prefill_speed(&none, &sample), Some(150.0));
-    assert_eq!(headline(&sample, None, 60), "—");
     sample.llm_cache_efficiency = Some(62.0);
-    assert_eq!(headline(&sample, None, 60), "KV hit 62%");
     sample.llm_total_prompt_tokens = Some(1000);
     sample.llm_total_cached_tokens = Some(600);
     assert_eq!(session(&sample), Some((1000, 600)));
-    assert_eq!(headline(&sample, None, 60), "KV hit 60%");
-    assert_eq!(headline(&sample, Some(10.0), 30), "KV hit 60%");
-    assert_eq!(
-        headline(&sample, Some(10.0), 60),
-        "KV hit 60%",
-        "nothing watched yet"
-    );
-    sample.llm_watched_cached_tokens = Some(600);
-    assert_eq!(
-        headline(&sample, Some(10.0), 60),
-        "KV hit 60% · ≈1m 0s saved"
-    );
     // The SSD tier's own counts split the hits into memory and disk.
     sample.ssd_cache = Some(domain::SsdCache {
         capacity: 1,
@@ -2736,15 +2737,10 @@ fn cache_impact_reads_activity_speed_and_shares() {
     });
     let split = crate::cache_impact::tiers(&overcounted).unwrap();
     assert_eq!(split.memory + split.disk, 600, "60% of 1000, as the title");
-
-    let bar = render_view(60, 1, |frame| {
-        crate::cache_impact::draw_tiers(
-            frame,
-            frame.area(),
-            crate::cache_impact::tiers(&sample).unwrap(),
-        )
-    });
-    assert!(bar.contains("RAM 60% · SSD <1%"), "{bar}");
+    assert_eq!(
+        crate::cache_impact::tiers_label(crate::cache_impact::tiers(&sample).unwrap()),
+        "RAM 60% · SSD <1%"
+    );
     sample.ssd_cache = None;
     sample.llm_total_cached_tokens = Some(2000);
     assert_eq!(
@@ -2816,47 +2812,6 @@ fn cache_impact_reads_activity_speed_and_shares() {
         sample.disk = disk;
         assert_eq!(activity(&sample).map(|(s, _)| s), Some(state));
     }
-}
-
-#[test]
-fn the_ssd_row_shows_fill_or_says_the_cache_is_off() {
-    let mut sample = Sample::default();
-    let row = |sample: &Sample| {
-        render_view(40, 1, |frame| {
-            crate::swap_usage::draw_ssd_cache(frame, frame.area(), sample)
-        })
-    };
-    assert!(row(&sample).contains("SSD cache off"));
-    sample.ssd_cache = Some(domain::SsdCache {
-        used: 30 * 1024 * MIB,
-        capacity: 120 * 1024 * MIB,
-        ..Default::default()
-    });
-    // An external KV cache is meant to fill: its size and what it did, no fill bar.
-    sample.ssd_cache = Some(domain::SsdCache {
-        used: 30 * 1024 * MIB,
-        capacity: 120 * 1024 * MIB,
-        loads: 1520,
-        saves: 1314,
-        evictions: 327,
-        ..Default::default()
-    });
-    assert!(
-        row(&sample).contains("SSD 120.0 GiB · 1.5k loaded · 1.3k saved")
-            && !row(&sample).contains('↑'),
-        "{}",
-        row(&sample)
-    );
-    let wide = render_view(80, 1, |frame| {
-        crate::swap_usage::draw_ssd_cache(frame, frame.area(), &sample)
-    });
-    assert!(
-        wide.contains("1.5k blocks loaded · 1.3k saved · 327 evicted"),
-        "{wide}"
-    );
-    render_view(0, 0, |frame| {
-        crate::swap_usage::draw_ssd_cache(frame, Rect::new(0, 0, 0, 0), &sample)
-    });
 }
 
 #[test]
@@ -3291,11 +3246,7 @@ fn what_the_acceptance_run_found_stays_fixed() {
         memory,
         disk,
     };
-    let row = |tiers| {
-        render_view(60, 1, |frame| {
-            crate::cache_impact::draw_tiers(frame, frame.area(), tiers)
-        })
-    };
+    let row = crate::cache_impact::tiers_label;
     assert!(
         row(tiers(8_860, 150)).contains("RAM 88% · SSD 2%"),
         "{}",
@@ -3879,29 +3830,49 @@ fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         .collect()
 }
 
+/// The GPU column drawn alone on a `width` × `height` terminal.
+fn gpu_column(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| app.draw_gpu_chart(frame, frame.area()))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
 #[test]
-fn the_apple_gpu_chart_draws_its_power_as_a_second_line() {
+fn the_gpu_column_stacks_its_load_over_what_it_draws() {
     let app = apple_gpu_app(100, 44_000, Some(1_577));
     let buffer = gpu_chart(&app, 60);
     let text = buffer_text(&buffer);
-    // One chart: the busy axis, the watts beside the busy share in the
-    // title, and the key to both lines on the bottom edge.
+    // Two standard charts: the load on 0–100%, and the power on its own
+    // watts axis (0–50 W for 44 W), its reading in the title.
+    assert!(text.contains("┌ GPU "), "{text}");
+    assert!(text.contains("┌ GPU power"), "{text}");
     assert!(text.contains("100%"), "{text}");
-    assert!(text.contains("100% · 44 W"), "{text}");
-    assert!(text.contains("━ busy · • power 0–50 W"), "{text}");
+    assert!(text.contains("44 W"), "{text}");
+    assert!(text.contains("50 W"), "{text}");
+    // No dots, no key, no clock: the power is a chart of its own.
+    assert!(!text.contains('•') && !text.contains("busy ·"), "{text}");
     assert!(!text.contains("clock"), "{text}");
-    // The power line: white dots, none red, at 44 of 50 W.
-    let dots: Vec<_> = buffer
-        .content
-        .iter()
-        .filter(|cell| cell.symbol() == "•" && cell.fg == ratatui::style::Color::White)
-        .collect();
-    assert!(dots.len() >= 8, "{text}");
-    assert!(!buffer.content.iter().any(|cell| cell.fg == RED), "{text}");
-    // The changing text is gone from the header.
+    assert!(
+        !buffer
+            .content
+            .iter()
+            .any(|cell| cell.fg == RED && cell.symbol() != " "),
+        "{text}"
+    );
+    // The load keeps its grade: a saturated GPU is red on its own chart.
+    assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Red);
+    // The header gives no watts.
     let rendered = render_app(&app, 180, 50);
     let top: String = rendered.lines().take(3).collect();
     assert!(!top.contains("44 W"), "{top}");
+    // A column too short for two charts keeps the load chart alone.
+    let short = buffer_text(&gpu_column(&app, 60, 7));
+    assert!(
+        short.contains("┌ GPU ") && !short.contains("GPU power"),
+        "{short}"
+    );
 }
 
 #[test]
@@ -3910,36 +3881,42 @@ fn a_busy_gpu_below_its_top_clock_is_held_back_in_red() {
     let buffer = gpu_chart(&app, 70);
     let text = buffer_text(&buffer);
     assert!(text.contains("clock held 1204/1578 MHz"), "{text}");
-    let red = |symbol: &str| {
+    assert!(
         buffer
             .content
             .iter()
-            .any(|cell| cell.symbol() == symbol && cell.fg == RED)
-    };
-    assert!(red("c"), "the held clock in red\n{text}");
-    assert!(red("•"), "the power line red where it was held\n{text}");
+            .any(|cell| cell.symbol() == "c" && cell.fg == RED),
+        "the held clock in red\n{text}"
+    );
+    assert!(
+        buffer
+            .content
+            .iter()
+            .any(|cell| cell.bg == RED || (cell.fg == RED && "▁▂▃▄▅▆▇█".contains(cell.symbol()))),
+        "the power bars red where it was held\n{text}"
+    );
     // A light load at a low clock is the GPU saving power, not held back.
     let light = apple_gpu_app(40, 3_000, Some(700));
     let text = buffer_text(&gpu_chart(&light, 70));
     assert!(!text.contains("clock held"), "{text}");
-    assert!(text.contains("power 0–5 W"), "{text}");
+    assert!(text.contains("5 W"), "{text}");
     // At its top clock a busy GPU is not held.
     let top = apple_gpu_app(97, 30_000, Some(1_577));
     assert!(!buffer_text(&gpu_chart(&top, 70)).contains("clock held"));
 }
 
 #[test]
-fn without_the_apple_reading_the_gpu_chart_is_unchanged() {
+fn without_a_power_reading_the_gpu_column_is_one_chart() {
     let app = test_app(0);
     let rendered = render_app(&app, 180, 50);
     assert!(rendered.contains("┌ GPU"), "{rendered}");
-    assert!(!rendered.contains("• power"), "{rendered}");
+    assert!(!rendered.contains("GPU power"), "{rendered}");
     assert!(!rendered.contains("clock held"), "{rendered}");
 }
 
 #[test]
 fn power_scales_round_up_to_a_plain_number_of_watts() {
-    use crate::ui::power_ceiling_mw;
+    use crate::chart_scale::power_ceiling_mw;
     assert_eq!(power_ceiling_mw(80), 5_000);
     assert_eq!(power_ceiling_mw(5_000), 5_000);
     assert_eq!(power_ceiling_mw(8_500), 10_000);
@@ -3991,4 +3968,83 @@ fn a_finished_requests_time_counts_the_poll_it_ended_in() {
     // It is not counted again while it stays gone.
     history.observe_sample(Some(&polls[3]), &poll(false, 104));
     assert_eq!(history.timing(&request).unwrap().decode, 3.0);
+}
+
+#[test]
+fn the_kv_cache_and_the_runtimes_disk_are_charts_of_their_own() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    // Without the runtime's disk traffic the hit chart keeps the column.
+    app.collector.disk_history.clear();
+    render_app(&app, 170, 42);
+    assert!(!app
+        .charts
+        .regions
+        .borrow()
+        .iter()
+        .any(|(chart, _)| *chart == Chart::RuntimeDisk));
+    // With it, a runtime disk chart sits under the hit chart, five rows or
+    // more each at 42 rows, and the hit chart keeps no disk lanes.
+    app.collector.disk_history = (0..30)
+        .map(|second| {
+            let mut point =
+                ChartPoint::new(Some(if second % 3 == 0 { 40 * MIB } else { 0 }), Tone::Cyan);
+            point.split = Some(crate::domain::Split {
+                lower: point.value.unwrap_or(0),
+                lower_tone: Tone::Cyan,
+                upper_tone: Tone::Cyan,
+            });
+            point
+        })
+        .collect();
+    app.collector.current.disk.read = Some(40 * MIB);
+    app.collector.current.disk.write = Some(0);
+    let screen = render_app(&app, 170, 42);
+    let regions = app.charts.regions.borrow().clone();
+    let region = |chart| regions.iter().find(|(id, _)| *id == chart).unwrap().1;
+    let (cache, disk) = (region(Chart::Cache), region(Chart::RuntimeDisk));
+    assert_eq!(cache.x, disk.x, "{screen}");
+    assert_eq!(cache.bottom(), disk.y, "{screen}");
+    assert!(cache.height >= 5 && disk.height >= 5, "{screen}");
+    assert_eq!(disk.bottom(), region(Chart::Memory).bottom(), "{screen}");
+    assert!(screen.contains("┌ runtime disk"), "{screen}");
+    assert!(screen.contains("read 40.0 MiB/s"), "{screen}");
+    let cache_rows: Vec<String> = screen
+        .lines()
+        .skip(usize::from(cache.y))
+        .take(usize::from(cache.height))
+        .map(|line| {
+            line.chars()
+                .skip(usize::from(cache.x))
+                .take(usize::from(cache.width))
+                .collect()
+        })
+        .collect();
+    assert!(
+        !cache_rows
+            .iter()
+            .any(|row| row.contains("read") || row.contains("write")),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_gpu_power_chart_has_four_rows_or_more_under_the_load_at_42_rows() {
+    let mut app = apple_gpu_app(100, 44_000, Some(1_577));
+    populate_dashboard_fixture(&mut app);
+    app.collector.current.soc = apple_gpu_app(100, 44_000, Some(1_577))
+        .collector
+        .current
+        .soc;
+    let screen = render_app(&app, 170, 42);
+    let regions = app.charts.regions.borrow().clone();
+    let region = |chart| regions.iter().find(|(id, _)| *id == chart).unwrap().1;
+    let (load, power) = (region(Chart::Gpu), region(Chart::GpuPower));
+    assert_eq!(load.bottom(), power.y, "{screen}");
+    assert!(load.height >= 4 && power.height >= 4, "{screen}");
+    assert_eq!(
+        power.bottom(),
+        region(Chart::Generation).bottom(),
+        "{screen}"
+    );
 }

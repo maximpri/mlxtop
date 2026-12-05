@@ -21,17 +21,21 @@ use ratatui::widgets::{Block, Borders, Clear, Gauge, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
 
-/// Throughput is the outcome, shown compactly; host resources get the space.
-/// Every row scales with the terminal between a floor and a ceiling, so no
-/// single window dwarfs the rest at any size.
-const RATES_MAX_HEIGHT: u16 = 12;
+// Throughput is the outcome and moves with every request: it takes the
+// height the other rows leave. Every other row scales with the terminal
+// between a floor and a ceiling.
 /// Short terminals keep each rate in its title; Enter expands the history.
 const RATES_COMPACT_HEIGHT: u16 = 4;
 /// Prompt bars and Journal stop growing once more rows add no information.
 const REQUEST_MAX_HEIGHT: u16 = 16;
 const JOURNAL_MAX_HEIGHT: u16 = 14;
-/// The host row takes all remaining height, never less than this.
+/// The host row: never less than this, on short terminals the floor it
+/// borrows throughput's rows for.
 const HOST_MIN_HEIGHT: u16 = 6;
+/// The host row stops growing here: memory, the KV cache and paging say
+/// most of what they have in a few rows, and on a model server they are
+/// usually quiet.
+const HOST_MAX_HEIGHT: u16 = 16;
 /// SYSINFO strip, then the borderless two-row assessment beneath it.
 /// The runtime strip: one row, no box.
 const OVERVIEW_INFO_HEIGHT: u16 = 1;
@@ -117,28 +121,6 @@ fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
         _ => {}
     }
     glyphs
-}
-
-/// The Apple GPU's power line over its busy chart: a white dot, a colour
-/// no grade uses, so it reads as its own series where it crosses the area.
-const POWER: Color = Color::White;
-const POWER_GLYPH: &str = "•";
-
-/// A round top for a power scale in mW: the first of 5, 10, 20, 30, 50,
-/// 100, 150, 200, 300, 500 W… at or above `peak`.
-pub(crate) fn power_ceiling_mw(peak: u64) -> u64 {
-    const STEPS: [u64; 10] = [5, 10, 20, 30, 50, 100, 150, 200, 300, 500];
-    let mut decade = 1;
-    loop {
-        if let Some(step) = STEPS
-            .iter()
-            .map(|watts| watts * decade * 1_000)
-            .find(|top| *top >= peak)
-        {
-            return step;
-        }
-        decade *= 10;
-    }
 }
 
 /// `history` as bars across `area`, the newest at the right, `ceiling`
@@ -605,11 +587,30 @@ impl App {
                         &self.collector.prefill_history,
                         ChartMetric::Prefill,
                     ),
-                    Chart::Cache => self.cache_panel(),
-                    Chart::Gpu => {
-                        self.draw_gpu_chart(frame, area);
-                        return;
+                    Chart::Cache => {
+                        // Enlarged, the hit chart alone; the disk lanes are
+                        // the runtime disk chart's while it has any.
+                        self.charts.disk_split.set(self.shows_runtime_disk());
+                        self.cache_panel()
                     }
+                    Chart::RuntimeDisk => (
+                        "runtime disk",
+                        &self.collector.disk_history,
+                        ChartMetric::Disk,
+                    ),
+                    Chart::Gpu => {
+                        self.charts.gpu_power_split.set(self.shows_gpu_power());
+                        (
+                            self.gpu_chart_title(),
+                            &self.collector.gpu_history,
+                            ChartMetric::Gpu,
+                        )
+                    }
+                    Chart::GpuPower => (
+                        "GPU power",
+                        &self.collector.gpu_power_history,
+                        ChartMetric::GpuPower,
+                    ),
                     Chart::Memory => ("memory", &self.collector.load_history, ChartMetric::Memory),
                     Chart::Paging => {
                         self.draw_paging_charts(frame, area);
@@ -655,10 +656,11 @@ impl App {
         } else {
             0
         };
-        // Host-critical resources come first and take the space: memory, the
-        // runtime's cache and paging decide whether a model keeps its speed.
-        // Prompt size drives KV-cache memory, so it follows. Throughput is the
-        // outcome and stays a compact, fixed-height row. Geometry is stable
+        // Host resources come first in a compact row: memory, the runtime's
+        // cache and paging decide whether a model keeps its speed, but on a
+        // model server they are usually quiet. Prompt size drives KV-cache
+        // memory, so it follows. Throughput is the outcome and what moves
+        // with every request, so it takes the height left. Geometry is stable
         // across idle and live states.
         let summary_height = self.summary_height();
         // Rows left for charts and Journal once the context strips are placed.
@@ -666,14 +668,14 @@ impl App {
             .height
             .saturating_sub(info_height + summary_height + device_height);
         // Supporting rows grow with the terminal and stop where more height
-        // adds nothing: prompt bars, a short throughput trace and a few
-        // Journal events. The host row takes every remaining row, so the
-        // shares below keep it near two fifths of the charts' height instead
-        // of letting it swallow the screen on tall terminals.
+        // adds nothing: the host row (about three tenths, enough for a KV
+        // cache and a runtime disk chart of five rows each at 42 rows),
+        // prompt bars and a few Journal events, now only changes and the
+        // requests that stand out. Throughput takes every remaining row.
         let journal_height = if compact {
             0
         } else {
-            (available * 22 / 100).clamp(5, JOURNAL_MAX_HEIGHT)
+            (available * 18 / 100).clamp(4, JOURNAL_MAX_HEIGHT)
         };
         // With no requests yet, prompt load is one line: the row hugs what
         // compression and queue need but still scales with the terminal, like the
@@ -685,10 +687,17 @@ impl App {
             _ if self.collector.request_history.len() == 0 => (available * 20 / 100).clamp(5, 12),
             _ => (available * 28 / 100).clamp(9, REQUEST_MAX_HEIGHT),
         };
+        // Throughput is sized as if requests had arrived, so their arrival
+        // moves only the prompt row's lower edge and the host row's; until
+        // then the host row keeps the rows prompt load does not need.
         let mut rates_height = if compact {
             RATES_COMPACT_HEIGHT
         } else {
-            (available * 20 / 100).clamp(RATES_COMPACT_HEIGHT, RATES_MAX_HEIGHT)
+            let live_request = (available * 28 / 100).clamp(9, REQUEST_MAX_HEIGHT);
+            let host = (available * 30 / 100).clamp(HOST_MIN_HEIGHT, HOST_MAX_HEIGHT);
+            available
+                .saturating_sub(journal_height + live_request + host)
+                .max(RATES_COMPACT_HEIGHT)
         };
         let mut host_height =
             available.saturating_sub(journal_height + request_height + rates_height);
@@ -796,9 +805,53 @@ impl App {
             &self.collector.load_history,
             ChartMetric::Memory,
         );
-        let (name, history, metric) = self.cache_panel();
-        self.render_indicator_chart(frame, columns[1], name, history, metric);
+        self.draw_cache_column(frame, columns[1]);
         self.draw_paging_charts(frame, columns[2]);
+    }
+
+    /// Whether the runtime reports its own disk traffic, or weights read
+    /// while decoding, anywhere in the history: then the KV cache column
+    /// has a runtime disk chart under its hit chart.
+    pub(crate) fn shows_runtime_disk(&self) -> bool {
+        self.collector
+            .disk_history
+            .iter()
+            .any(|point| point.value.is_some())
+            || crate::cache_impact::weights(&self.collector.decode_reads).is_some()
+    }
+
+    /// Whether the GPU has a power reading anywhere in the history: the
+    /// Apple GPU's own, or the cards' board power.
+    pub(crate) fn shows_gpu_power(&self) -> bool {
+        self.collector
+            .gpu_power_history
+            .iter()
+            .any(|point| point.value.is_some())
+    }
+
+    /// The KV cache column: its hit rate, and under it the runtime's own
+    /// disk traffic while the runtime reports any and each chart keeps five
+    /// rows. Otherwise the hit chart takes the column and draws the disk
+    /// lanes inside it, as it did before the split.
+    pub(crate) fn draw_cache_column(&self, frame: &mut Frame, area: Rect) {
+        let split = self.shows_runtime_disk() && area.height >= 10;
+        self.charts.disk_split.set(split);
+        let (name, history, metric) = self.cache_panel();
+        if !split {
+            self.render_indicator_chart(frame, area, name, history, metric);
+            self.mark_if_linked(frame, area, Chart::RuntimeDisk);
+            return;
+        }
+        let [cache, disk] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
+        self.render_indicator_chart(frame, cache, name, history, metric);
+        self.render_indicator_chart(
+            frame,
+            disk,
+            "runtime disk",
+            &self.collector.disk_history,
+            ChartMetric::Disk,
+        );
     }
 
     /// Swap and, on macOS, compression in one panel, a lane each on the
@@ -1007,105 +1060,54 @@ impl App {
         self.draw_gpu_chart(frame, columns[2]);
     }
 
-    /// The GPU panel: its busy share, and on Apple silicon the GPU's own
-    /// power as a second line over it (`render_indicator_chart` draws both).
+    /// The GPU column: its load, and under it what it draws while there is
+    /// a power reading and four rows for each chart. Otherwise the load
+    /// chart takes the column.
     pub(crate) fn draw_gpu_chart(&self, frame: &mut Frame, area: Rect) {
+        let split = self.shows_gpu_power() && area.height >= 8;
+        self.charts.gpu_power_split.set(split);
+        let (load, power) = if split {
+            let [load, power] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
+            (load, Some(power))
+        } else {
+            (area, None)
+        };
         self.render_indicator_chart(
             frame,
-            area,
+            load,
             self.gpu_chart_title(),
             &self.collector.gpu_history,
             ChartMetric::Gpu,
         );
-    }
-
-    /// The top of the Apple GPU's power scale in mW, while the visible
-    /// window of `visible` samples has a power reading: a round number of
-    /// watts at or above the window's peak, never below 5 W, so an idle GPU
-    /// stays near the bottom. `None` for cards and Macs without the reading.
-    pub(crate) fn gpu_power_ceiling(&self, visible: usize) -> Option<u64> {
-        if self.collector.current.has_discrete_gpus() {
-            return None;
+        if let Some(power) = power {
+            self.draw_gpu_power_chart(frame, power);
         }
-        let peak = self
-            .collector
-            .gpu_power_history
-            .iter()
-            .rev()
-            .take(visible)
-            .filter_map(|point| point.value)
-            .max()?;
-        Some(power_ceiling_mw(peak))
     }
 
-    /// The Apple GPU's power as a dotted line over the busy chart's plot,
-    /// a dot per column on its own scale (`ceiling` mW at the top), aligned
-    /// with the busy samples column for column; red where its clock was
-    /// held back.
-    fn draw_gpu_power(&self, frame: &mut Frame, plot: Rect, visible: usize, ceiling: u64) {
-        let height = usize::from(plot.height);
-        let columns = stretch_chart_columns(
-            &chart_columns(&self.collector.gpu_power_history, visible),
-            usize::from(plot.width),
+    /// What the GPU draws, in watts on its own scale.
+    pub(crate) fn draw_gpu_power_chart(&self, frame: &mut Frame, area: Rect) {
+        self.render_indicator_chart(
+            frame,
+            area,
+            "GPU power",
+            &self.collector.gpu_power_history,
+            ChartMetric::GpuPower,
         );
-        for (column, point) in columns.iter().enumerate() {
-            let Some(value) = point.value else {
-                continue;
-            };
-            let display = (u128::from(value) * 100 / u128::from(ceiling.max(1))).min(100) as u64;
-            let Some((row, _)) = trace_point(display, height) else {
-                continue;
-            };
-            frame.buffer_mut()[(plot.x + column as u16, plot.y + row as u16)]
-                .set_symbol(POWER_GLYPH)
-                .set_fg(if point.tone == Tone::Red { RED } else { POWER });
-        }
     }
 
-    /// The Apple GPU chart's bottom edge: `━ busy · • power 0–50 W`, each
-    /// mark in its line's colour, led in red by `clock held 1204/1578 MHz`
-    /// while the GPU is busy but held below its top clock. Short of room
-    /// the busy key goes first, then the power scale; the held clock stays.
-    fn gpu_key(&self, ceiling: u64, width: u16) -> Line<'static> {
-        let busy = ChartMetric::Gpu.tone(100, self.thresholds).color();
-        let held = self
+    /// `clock held 1204/1578 MHz` in red, while the GPU is at least 90%
+    /// busy below 90% of its highest clock (`SocReading::held_clock`).
+    fn held_clock_edge(&self) -> Option<Line<'static>> {
+        let (mhz, max) = self
             .collector
             .current
             .soc
-            .and_then(|soc| soc.held_clock())
-            .map(|(mhz, max)| {
-                Span::styled(
-                    format!(" clock held {mhz}/{max} MHz "),
-                    Style::default().fg(RED).add_modifier(Modifier::BOLD),
-                )
-            });
-        let scale = format!(" power 0–{} W ", ceiling / 1_000);
-        let candidates = [
-            vec![
-                Span::styled(" ━", Style::default().fg(busy)),
-                Span::styled(" busy ·", Style::default().fg(MUTED)),
-                Span::styled(format!(" {POWER_GLYPH}"), Style::default().fg(POWER)),
-                Span::styled(scale.clone(), Style::default().fg(MUTED)),
-            ],
-            vec![
-                Span::styled(format!(" {POWER_GLYPH}"), Style::default().fg(POWER)),
-                Span::styled(scale, Style::default().fg(MUTED)),
-            ],
-            Vec::new(),
-        ];
-        let room = usize::from(width.saturating_sub(4));
-        candidates
-            .into_iter()
-            .map(|key| {
-                let mut spans: Vec<Span<'static>> = held.iter().cloned().collect();
-                if held.is_some() && !key.is_empty() {
-                    spans.push(Span::styled("·", Style::default().fg(MUTED)));
-                }
-                spans.extend(key);
-                Line::from(spans)
-            })
-            .find(|line| line.width() <= room)
-            .unwrap_or_default()
+            .and_then(|soc| soc.held_clock())?;
+        Some(Line::from(Span::styled(
+            format!(" clock held {mhz}/{max} MHz "),
+            Style::default().fg(RED).add_modifier(Modifier::BOLD),
+        )))
     }
 
     /// Recent history as bars across `area`, for panels too short for axes:
@@ -1228,10 +1230,6 @@ impl App {
         .min(area.width.saturating_sub(2) as usize);
         let plot_width = (area.width.saturating_sub(2) as usize).saturating_sub(label_width);
         let visible_count = self.charts.visible_samples(Chart::from(metric), plot_width);
-        // On Apple silicon the GPU chart carries the GPU's power too.
-        let gpu_power = (metric == ChartMetric::Gpu)
-            .then(|| self.gpu_power_ceiling(visible_count))
-            .flatten();
         let visible_missing = history
             .iter()
             .rev()
@@ -1311,24 +1309,12 @@ impl App {
         {
             title.spans.extend(legend);
         }
-        let reading_style = Style::default()
-            .fg(current_tone.color())
-            .add_modifier(Modifier::BOLD);
-        // The GPU's busy share, then what it draws, in the power line's colour.
-        let watts = gpu_power
-            .and_then(|_| self.collector.gpu_power_history.back())
-            .and_then(|point| point.value)
-            .map(crate::ioreport::watts_label);
-        let reading = match watts {
-            Some(watts) => Line::from(vec![
-                Span::styled(format!(" {current_label}"), reading_style),
-                Span::styled(
-                    format!(" · {watts} "),
-                    Style::default().fg(POWER).add_modifier(Modifier::BOLD),
-                ),
-            ]),
-            None => Line::from(Span::styled(format!(" {current_label} "), reading_style)),
-        }
+        let reading = Line::from(Span::styled(
+            format!(" {current_label} "),
+            Style::default()
+                .fg(current_tone.color())
+                .add_modifier(Modifier::BOLD),
+        ))
         .alignment(Alignment::Right);
         // Whole metadata fields fit or disappear. Never clip a token rate,
         // unit, time window or PID to squeeze in lower-priority statistics.
@@ -1382,10 +1368,12 @@ impl App {
             ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression
         ) && area.height <= 3;
         let summary = if closed { None } else { summary };
-        // The Apple GPU's edge is the key to its two lines, led by a held
-        // clock while there is one.
-        let gpu_key = gpu_power.map(|ceiling| self.gpu_key(ceiling, area.width));
-        let summary = if gpu_key.is_some() {
+        // The GPU power chart's edge says a held clock, in red, while there
+        // is one; nothing else is said there.
+        let held = (metric == ChartMetric::GpuPower)
+            .then(|| self.held_clock_edge())
+            .flatten();
+        let summary = if held.is_some() {
             Some(String::new())
         } else {
             summary
@@ -1446,7 +1434,7 @@ impl App {
                         .fg(Tone::Unusual.color())
                         .add_modifier(Modifier::BOLD),
                 )),
-                None if summary.is_empty() => gpu_key.clone().unwrap_or_default(),
+                None if summary.is_empty() => held.clone().unwrap_or_default(),
                 None => Line::from(Span::styled(
                     format!(" {summary} "),
                     // The GPU's edge leads with its load word ("saturated"):
@@ -1919,11 +1907,6 @@ impl App {
             lines.push(Line::from(spans));
         }
         frame.render_widget(Paragraph::new(Text::from(lines)), inner);
-        if let Some(ceiling) = gpu_power {
-            let x = inner.x + label_width as u16;
-            let plot = Rect::new(x, inner.y, inner.right().saturating_sub(x), inner.height);
-            self.draw_gpu_power(frame, plot, visible_count, ceiling);
-        }
         // An idle disk panel keeps its baseline: the rows above it say what
         // the cache holds, and a sentence would cover them.
         // An idle paging panel keeps its baseline too: "no paging" is

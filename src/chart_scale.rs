@@ -38,3 +38,20 @@ pub(crate) fn ceiling_bytes(peak: u64, minimum: u64) -> u64 {
 #[cfg(test)]
 #[path = "tests/chart_scale.rs"]
 mod tests;
+
+/// A round top for a power scale in mW: the first of 5, 10, 20, 30, 50,
+/// 100, 150, 200, 300, 500 W… at or above `peak`.
+pub(crate) fn power_ceiling_mw(peak: u64) -> u64 {
+    const STEPS: [u64; 10] = [5, 10, 20, 30, 50, 100, 150, 200, 300, 500];
+    let mut decade = 1;
+    loop {
+        if let Some(step) = STEPS
+            .iter()
+            .map(|watts| watts * decade * 1_000)
+            .find(|top| *top >= peak)
+        {
+            return step;
+        }
+        decade *= 10;
+    }
+}

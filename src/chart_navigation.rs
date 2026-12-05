@@ -21,6 +21,10 @@ pub(super) enum Chart {
     Queue,
     Latency,
     Compression,
+    /// What the GPU draws, under its load chart.
+    GpuPower,
+    /// The runtime's own disk traffic, under the KV cache chart.
+    RuntimeDisk,
 }
 
 impl From<ChartMetric> for Chart {
@@ -28,7 +32,9 @@ impl From<ChartMetric> for Chart {
         match metric {
             ChartMetric::Generation => Self::Generation,
             ChartMetric::Prefill => Self::Prefill,
-            ChartMetric::Cache | ChartMetric::Disk => Self::Cache,
+            ChartMetric::Cache => Self::Cache,
+            ChartMetric::Disk => Self::RuntimeDisk,
+            ChartMetric::GpuPower => Self::GpuPower,
             ChartMetric::Gpu => Self::Gpu,
             ChartMetric::Memory => Self::Memory,
             ChartMetric::Swap => Self::Paging,
@@ -52,6 +58,8 @@ impl Chart {
             Self::Queue => "queue",
             Self::Latency => "first token",
             Self::Compression => "compression",
+            Self::GpuPower => "GPU power",
+            Self::RuntimeDisk => "runtime disk",
         }
     }
 }
@@ -59,9 +67,15 @@ impl Chart {
 pub(super) struct Navigation {
     pub focused: Chart,
     pub expanded: bool,
-    zoom: [u16; 11],
+    zoom: [u16; 13],
     pub overview_samples: Cell<Option<usize>>,
     pub regions: RefCell<Vec<(Chart, Rect)>>,
+    /// Whether the runtime disk panel is drawn under the KV cache chart, so
+    /// the cache chart leaves the weights row and disk lanes to it.
+    pub disk_split: Cell<bool>,
+    /// Whether the GPU power chart is drawn under the GPU load chart, so
+    /// the load chart's edge leaves the cards' power to it.
+    pub gpu_power_split: Cell<bool>,
 }
 
 impl Default for Navigation {
@@ -69,9 +83,11 @@ impl Default for Navigation {
         Self {
             focused: Chart::Prompt,
             expanded: false,
-            zoom: [1; 11],
+            zoom: [1; 13],
             overview_samples: Cell::new(None),
             regions: RefCell::new(Vec::new()),
+            disk_split: Cell::new(false),
+            gpu_power_split: Cell::new(false),
         }
     }
 }

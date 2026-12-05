@@ -80,6 +80,9 @@ pub(crate) enum ChartMetric {
     Gpu,
     /// The runtime's own storage reads and writes: its prompt cache on disk.
     Disk,
+    /// What the GPU draws, in mW: the Apple GPU's own power, or the cards'
+    /// summed board power.
+    GpuPower,
 }
 
 impl ChartMetric {
@@ -95,7 +98,7 @@ impl ChartMetric {
         match self {
             Self::Generation | Self::Prefill | Self::Cache => Tone::Cyan,
             Self::Memory | Self::Swap | Self::FileIo | Self::Compression | Self::Disk => Tone::Cyan,
-            Self::Gpu => Tone::Blue,
+            Self::Gpu | Self::GpuPower => Tone::Blue,
         }
     }
 
@@ -114,10 +117,13 @@ impl ChartMetric {
                 thresholds.memory_warn_load,
                 thresholds.memory_critical_load,
             ),
-            // A model server's GPU is meant to be busy: every load is the
-            // chart's own colour. The words (busy, saturated) still follow
-            // the thresholds; red comes only from a slowdown blamed on it.
-            Self::Gpu => Tone::Blue,
+            // Saturation is graded red on the chart; it never rings the
+            // alarm or becomes a finding without a measured slowdown.
+            Self::Gpu => load_tone(
+                value,
+                thresholds.gpu_warn_load,
+                thresholds.gpu_critical_load,
+            ),
             // File paging counts against the system only while memory is
             // tight; then it is graded as swap is, in the collector.
             Self::Swap | Self::FileIo => load_tone(
@@ -130,6 +136,9 @@ impl ChartMetric {
             Self::Compression => Tone::Green,
             // Disk work is graded by what it coincides with, in the collector.
             Self::Disk => Tone::Cyan,
+            // Power has no grade: one colour, red only where the clock was
+            // held back (set in the collector).
+            Self::GpuPower => Tone::Blue,
         }
     }
 }

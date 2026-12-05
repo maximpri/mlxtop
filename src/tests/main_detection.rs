@@ -21,18 +21,18 @@ fn parses_memory_pressure_stall_average() {
 }
 
 #[test]
-fn gpu_journal_uses_load_words_in_one_neutral_colour() {
+fn gpu_journal_uses_load_words_and_measured_recovery_colors() {
     let transition = |previous: u8, current: u8, thresholds: Thresholds| {
         let mut band = None;
         gpu_journal_transition(&mut band, Some(previous), thresholds);
         gpu_journal_transition(&mut band, Some(current), thresholds)
     };
     for (previous, current, label, tone) in [
-        (20, 95, "GPU load saturated · 95% busy", Tone::Blue),
-        (98, 78, "GPU load eased · 78% busy", Tone::Blue),
-        (98, 0, "GPU idle · 0% busy", Tone::Blue),
-        (20, 85, "busy burst started · 85% busy", Tone::Blue),
-        (85, 40, "GPU load eased · 40% busy", Tone::Blue),
+        (20, 95, "GPU load saturated · 95% busy", Tone::Red),
+        (98, 78, "GPU load eased · 78% busy", Tone::Yellow),
+        (98, 0, "GPU idle · 0% busy", Tone::Green),
+        (20, 85, "busy burst started · 85% busy", Tone::Yellow),
+        (85, 40, "GPU load eased · 40% busy", Tone::Green),
     ] {
         let (summary, actual) = transition(previous, current, defaults()).unwrap();
         assert_eq!(summary, label);
@@ -388,7 +388,7 @@ fn a_stall_does_not_blame_disk_writes_that_ran_as_fast_as_ever() {
     }
     let stall = stall.expect("the pause is a stall");
     assert_eq!(stall.unusual, vec![CorrelationCause::DiskIo]);
-    assert_eq!(crate::drop_marks::linked(&stall), Some(Chart::Cache));
+    assert_eq!(crate::drop_marks::linked(&stall), Some(Chart::RuntimeDisk));
 }
 
 #[test]
@@ -694,7 +694,7 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         (CorrelationCause::GpuIdle, "x", Some(Chart::Gpu)),
         // The runtime's CPU is a figure in the header, not a chart.
         (CorrelationCause::Cpu, "x", None),
-        (CorrelationCause::DiskIo, "x", Some(Chart::Cache)),
+        (CorrelationCause::DiskIo, "x", Some(Chart::RuntimeDisk)),
         (
             CorrelationCause::ConcurrentPrefill,
             "x",
@@ -704,12 +704,12 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         (
             CorrelationCause::Stall,
             "no new token for 2s · disk read 1 GiB/s",
-            Some(Chart::Cache),
+            Some(Chart::RuntimeDisk),
         ),
         (
             CorrelationCause::Stall,
             "no new token for 2s · 3 SSD cache blocks loaded",
-            Some(Chart::Cache),
+            Some(Chart::RuntimeDisk),
         ),
         (
             CorrelationCause::Stall,

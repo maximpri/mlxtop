@@ -4,8 +4,8 @@
 //! tier is doing. Drawn as bars, not as raw rates.
 use crate::analysis::DISK_ACTIVE_RATE;
 use crate::domain::{ChartPoint, DecodeRead, Sample, Tone};
-use crate::formatting::{compact_tokens, duration_label};
-use crate::theme::{BLUE, CYAN, EDGE, GREEN, MUTED, PANEL};
+use crate::formatting::duration_label;
+use crate::theme::{BLUE, EDGE, MUTED, PANEL};
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -65,32 +65,6 @@ pub(crate) fn tiers(sample: &Sample) -> Option<Tiers> {
     })
 }
 
-/// The title's reading: the KV cache hit rate, the share of this session's
-/// prompt tokens served from cache instead of computed.
-pub(crate) fn headline(sample: &Sample, speed: Option<f64>, width: u16) -> String {
-    let hit = session(sample)
-        .map(|(prompt, cached)| cached as f64 / prompt as f64 * 100.0)
-        .or(sample.llm_cache_efficiency);
-    let Some(hit) = hit else {
-        return if sample.disk.weights > 0 {
-            "streaming weights".into()
-        } else {
-            "—".into()
-        };
-    };
-    // Saved since mlxtop started watching: the runtime's lifetime total
-    // would credit days of work nobody here saw.
-    let saved = sample
-        .llm_watched_cached_tokens
-        .filter(|cached| *cached > 0)
-        .and_then(|cached| saved_seconds(cached, speed))
-        .map(|seconds| format!(" · ≈{} saved", duration_label(seconds)));
-    match saved {
-        Some(saved) if width >= 44 => format!("KV hit {hit:.0}%{saved}"),
-        _ => format!("KV hit {hit:.0}%"),
-    }
-}
-
 /// The prefill time the cache saved since mlxtop started watching:
 /// `≈2m 4s saved`. The runtime's lifetime total would credit days of work
 /// nobody here saw.
@@ -124,37 +98,6 @@ pub(crate) fn activity(sample: &Sample) -> Option<(&'static str, Tone)> {
             _ => ("light disk traffic", Tone::Muted),
         }
     })
-}
-
-/// One reuse bar: the cached share green, the computed rest dim, and what it
-/// amounts to on the right.
-pub(crate) fn draw_reuse(frame: &mut Frame, row: Rect, label: &str, (prompt, cached): (u64, u64)) {
-    if row.is_empty() {
-        return;
-    }
-    let share = cached as f64 / prompt as f64;
-    let percent = format!("{:.0}%", share * 100.0);
-    let width = usize::from(row.width);
-    let prefix = format!("{label:<8}");
-    // The longest note that still leaves a bar of eight cells.
-    let note = [
-        format!("{percent} of {}", compact_tokens(prompt)),
-        percent.clone(),
-    ]
-    .into_iter()
-    .find(|note| prefix.len() + Line::from(note.as_str()).width() + 10 <= width)
-    .unwrap_or_default();
-    let bar = width
-        .saturating_sub(prefix.len() + Line::from(note.as_str()).width() + 1)
-        .max(1);
-    let filled = ((share * bar as f64).round() as usize).min(bar);
-    let line = Line::from(vec![
-        Span::styled(prefix, Style::default().fg(MUTED)),
-        Span::styled("█".repeat(filled), Style::default().fg(GREEN)),
-        Span::styled("█".repeat(bar - filled), Style::default().fg(EDGE)),
-        Span::styled(format!(" {note}"), Style::default().fg(GREEN)),
-    ]);
-    frame.render_widget(Paragraph::new(line).style(Style::default().bg(PANEL)), row);
 }
 
 /// How decoding depended on the disk: the share of decoding samples that read
@@ -244,54 +187,4 @@ pub(crate) fn tiers_label(tiers: Tiers) -> String {
         format!("{disk_whole:.0}%")
     };
     format!("RAM {memory_whole:.0}% · SSD {disk_label}")
-}
-
-/// The session's prompt tokens as one bar: green from memory, cyan loaded
-/// from the SSD (never thinner than a cell when it served any), dim computed.
-pub(crate) fn draw_tiers(frame: &mut Frame, row: Rect, tiers: Tiers) {
-    if row.is_empty() {
-        return;
-    }
-    let share = |tokens: u64| tokens as f64 / tiers.prompt as f64 * 100.0;
-    let (memory, disk) = (share(tiers.memory), share(tiers.disk));
-    // Whole percentages as the title prints them. The RAM share is what is
-    // left of the title's rate after the SSD share, so the two never add up
-    // to a point more or less than it (89% and 2% under "KV hit 90%").
-    let whole = |percent: f64| format!("{percent:.0}").parse::<f64>().unwrap_or(percent);
-    let small_disk = tiers.disk > 0 && disk < 1.0;
-    let disk_whole = if small_disk { 0.0 } else { whole(disk) };
-    let memory_whole = (whole(share(tiers.memory + tiers.disk)) - disk_whole).max(0.0);
-    let disk_label = if small_disk {
-        "<1%".to_owned()
-    } else {
-        format!("{disk_whole:.0}%")
-    };
-    let width = usize::from(row.width);
-    let prefix = format!("{:<8}", "reused");
-    let note = [
-        format!("RAM {memory_whole:.0}% · SSD {disk_label}"),
-        format!("{memory_whole:.0}% · {disk_label}"),
-    ]
-    .into_iter()
-    .find(|note| prefix.len() + Line::from(note.as_str()).width() + 10 <= width)
-    .unwrap_or_default();
-    let bar = width
-        .saturating_sub(prefix.len() + Line::from(note.as_str()).width() + 1)
-        .max(1);
-    let cells = |percent: f64| ((percent / 100.0 * bar as f64).round() as usize).min(bar);
-    let disk_cells = if tiers.disk > 0 {
-        cells(disk).max(1)
-    } else {
-        0
-    };
-    let memory_cells = cells(memory).min(bar - disk_cells);
-    let rest = bar - disk_cells - memory_cells;
-    let line = Line::from(vec![
-        Span::styled(prefix, Style::default().fg(MUTED)),
-        Span::styled("█".repeat(memory_cells), Style::default().fg(GREEN)),
-        Span::styled("█".repeat(disk_cells), Style::default().fg(CYAN)),
-        Span::styled("█".repeat(rest), Style::default().fg(EDGE)),
-        Span::styled(format!(" {note}"), Style::default().fg(GREEN)),
-    ]);
-    frame.render_widget(Paragraph::new(line).style(Style::default().bg(PANEL)), row);
 }

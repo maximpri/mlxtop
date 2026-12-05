@@ -50,15 +50,20 @@ a healthy model decodes near the best this machine has reached with it, to say
 that only the model's side can make it faster (see
 [Decode efficiency](#decode-efficiency)).
 
-The **host row** takes the remaining height: **memory**, **KV cache / model
-I/O**, and **paging** (swap and, on macOS, compression), on macOS (memory spans two columns on Linux and
-Windows). **Prompt load** spans two columns of the next row, with
-**compression** above **queue** in the third. **Generation**, **prefill** and **GPU** share a compact
-row, and the bottom **recent Journal** shows timestamped changes, newest
-first, with the finished requests that stand out (the full Journal has them
-all). Select a chart and press Enter for its full view. Each panel keeps its
-place when requests arrive or the model becomes idle; an empty prompt load is
-one line, and the host charts get its rows.
+The **host row** is compact, about three tenths of the height: **memory**,
+the **KV cache**, and **paging** (swap and, on macOS, compression), on macOS
+(memory spans two columns on Linux and Windows). While the runtime reports
+its own disk traffic, the KV cache column holds two charts: the cache's hit
+rate above, and **runtime disk** under it, the weights read while decoding
+and the runtime's reads and writes. **Prompt load** spans two columns of the
+next row, with the **queue** in the third. **Generation**, **prefill** and
+**GPU** take the height left, since they move with every request; while the
+GPU has a power reading its column holds two charts, the load above and
+**GPU power** under it. The bottom **recent Journal** shows timestamped
+changes, newest first, with the finished requests that stand out (the full
+Journal has them all). Select a chart and press Enter for its full view. Each
+panel keeps its place when requests arrive or the model becomes idle; an
+empty prompt load is one line, and the host charts get its rows.
 
 **Memory** says what holds memory and how close it is to a limit, with the
 OS **pressure** label in the reading slot. It is laid out as the hardware is.
@@ -117,7 +122,7 @@ line, so a trickle stays a short bar.
 **Swap** has a lane in the paging panel, with a swap capacity bar (`swap
 off` when none is allocated). File paging, the file pages the OS reads in
 and writes out, has no lane: outside tight memory it is every process's
-ordinary file reading, and the KV cache panel's `weights` row shows the
+ordinary file reading, and the runtime disk chart's `weights` row shows the
 runtime's own reads from disk. It still counts in the paging panel's title,
 which says `file paging · memory is tight` when it is heavy while memory is
 tight. Swap draws a chart while anything is swapped in the window.
@@ -126,7 +131,7 @@ used`, and compression takes the rows; the queue has the slot beside prompt
 load to itself. That row describes the panel's whole window rather than the
 last poll, so traffic that comes and goes does not flip the words; a small
 history beside them shows how it came and went.
-Each, like the KV cache panel's disk traffic, draws two lanes: `read` above
+Each, like the runtime disk chart, draws two lanes: `read` above
 `write`, each a bar chart on its own baseline with its name and scale at its
 left. A lane with nothing in the window keeps one line, `write · none`, and
 the other takes the rows. Without swap,
@@ -728,18 +733,19 @@ calls, not Apple's private IOReport library. The power is the GPU's alone, an
 average since the last sample. The clock is the average while the GPU worked,
 recorded once it worked a fifth of the time.
 
-With these readings the GPU chart carries the GPU's power too:
+With these readings the GPU column holds two charts:
 
-- **busy:** the GPU's busy share, the chart's area on 0–100%, as on any Mac.
-- **power:** its watts, a line of white dots over the area on a scale of its
-  own: a round number of watts at or above the window's peak, never below
-  5 W, so an idle GPU stays near the bottom. The title gives both, `100% ·
-  44 W`, and the bottom edge keys them, `━ busy · • power 0–50 W`.
+- **GPU:** the busy share on 0–100%, in its load's colour, as on any Mac.
+- **GPU power:** its watts as bars on an axis of their own: 0 to a round
+  number of watts at or above the window's peak, never below 5 W, so an idle
+  GPU stays near the bottom. The title gives the newest reading, `45 W`.
+  A machine with NVIDIA or AMD cards gets the same chart from their board
+  power, with their cap on its bottom edge.
 - **clock held:** the clock is not drawn. While the GPU is at least 90% busy
-  and its clock is below 90% of its highest, it is held back: the bottom edge
-  leads with `clock held 1204/1578 MHz` in red, and the power line is red
-  where it was held. A lightly loaded GPU at a low clock is saving power and
-  never shows it.
+  and its clock is below 90% of its highest, it is held back: the power
+  chart's bottom edge says `clock held 1204/1578 MHz` in red, and its bars are
+  red where it was held. A lightly loaded GPU at a low clock is saving power
+  and never shows it.
 
 A chip whose clock steps do not match its table shows the power without a
 clock. The
@@ -1853,8 +1859,8 @@ you leave out keeps its built-in default.
 | `omx.port` | integer | 8000 | oMLX server port; unset, discovered as described in [oMLX telemetry](#omlx-telemetry) |
 | `memory_warn_load` | integer | 70 | Unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `memory_critical_load` | integer | 85 | Critical unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
-| `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on and is called `busy` |
-| `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated"; the Journal clears saturation 10 points lower; never an alarm, and never shown in red, by itself |
+| `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on, shown in orange |
+| `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated" and shown in red; the Journal clears saturation 10 points lower; never an alarm by itself |
 | `gpu_warn_exit` | integer | 70 | GPU load (%) below which "GPU BUSY" clears |
 | `swap_warn_rate` | integer | 1 MiB/s | Swap churn that counts as light paging |
 | `swap_critical_rate` | integer | 16 MiB/s | Swap rate that counts as thrashing (in and out); critical paging findings turn the paging chart red |
@@ -2077,8 +2083,10 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | compression | bars from zero, axis at least the warning rate | stored / compressed bytes and ratio, compressing / decompressing rates, share of RAM |
 | swap | a read lane above a write lane, each at least the warning rate | swap-in / swap-out rate, swap capacity bar |
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
-| GPU | area on 0–100% | utilization and load state |
+| GPU | line on 0–100% in the load's grade | utilization and load state |
+| GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
+| runtime disk | a `weights` row, then a read lane above a write lane | the read rate; the SSD tier's activity |
 | queue | a bar per request, its time split into waited and running, while the runtime lists them; otherwise two series on a shared count axis; `●`/`○` marks when compact | running and waiting counts; the window's most at once and longest wait |
 | prompt load, first token | one bar per request | the selected request |
 
@@ -2087,12 +2095,11 @@ window in the top bar, such as `window 46s`, is the rolling history span, not
 elapsed runtime. The span stays fixed while new samples enter on the right.
 Resize the terminal, expand a chart or change zoom to change the visible span.
 
-Paging samples retain green/orange/red value bands. GPU load keeps one
-colour at every level: a model server's GPU is meant to be busy. Its words
-follow the thresholds, `busy` from 75% and `saturated` from 90% by default,
-and the chart turns another colour only where a slowdown is blamed on the
-GPU. Configured thresholds apply consistently to numeric readings, traces
-and device meters. Percentage axes stay at 0–100;
+GPU and paging samples retain green/orange/red value bands.
+GPU defaults are green below 75%, orange from 75% and red from 90%; these are
+load bands, not proof of a bottleneck. GPU power has no bands: one colour,
+red only where the clock was held. Configured thresholds apply consistently
+to numeric readings, traces and device meters. Percentage axes stay at 0–100;
 all other axes use the real measured unit and fit the visible data.
 
 **Queue** plots active requests in cyan and waiting requests in orange on one

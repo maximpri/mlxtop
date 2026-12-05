@@ -16,14 +16,16 @@ tall card.
 | --- | --- |
 | Context | Three-row runtime card, a two-row borderless assessment (one line, plus one for an action or missing reading), then the compact NVIDIA table when present |
 | Grid | Three equal columns shared by every row, so panel edges align |
-| Host | Memory, compression, paging one column each on macOS (memory spans two columns on Linux and Windows); all remaining height, at least six rows; process footprint stays in Processes and the static report |
+| Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each on macOS (memory spans two columns on Linux and Windows); about 30% of the chart height, six to sixteen rows, plus the rows prompt load does not need until the first request; process footprint stays in Processes and the static report |
 | Requests | Prompt load spans two columns; Cache above Queue in the third; about 28% of the chart height, nine to sixteen rows (seven compact); until the first request the row scales with the terminal, five to twelve rows (six compact), when prompt load is one line |
-| Throughput | Generation, prefill and GPU one column each; four to twelve rows, scaling with the terminal height |
-| Recent events | Five rows including borders (three event lines), growing to fourteen on tall terminals; omitted on compact terminals |
+| Throughput | Generation, prefill and GPU one column each, the GPU power chart under the GPU load while there is a power reading and four rows for each; every row the others leave (at least four), sized as if requests had arrived so their arrival never moves it |
+| Recent events | About 18% of the chart height, four to fourteen rows including borders; omitted on compact terminals |
 
-Keep a stable layout across workload changes. At 170×42, the host row uses
-fourteen rows, requests ten, throughput seven and Journal seven; at 250×80 the
-host row grows to thirty-one while requests stop at sixteen. Compact
+Keep a stable layout across workload changes. At 170×42 with requests, the
+host row uses eleven rows, requests ten, throughput ten and Journal six; before
+the first request the host row has fourteen and requests seven. At 250×80 the
+host row stops at sixteen and requests at sixteen; throughput takes the rest.
+Compact
 terminals retain seven request rows and exact readings when history cannot fit.
 The compact assessment and NVIDIA device table consume the Journal preview budget; the full
 Journal remains available with `3`. Measured latency may take 30% of a wide
@@ -43,9 +45,11 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; generated tokens under the sizes when the panel keeps four bar rows |
 | memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it what is left (free plus cache, or the room under the GPU limit) and how much more context fits (muted, the first row to drop); then what is left over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom; the word "left" is the reading's alone), each column in its sample's grade; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
 | compression | macOS compress + decompress traffic bars (B/s, axis at least `compression_warn_rate`), stored/compressor bytes and ratio, compressing/decompressing rates and the compressor's share of RAM; orange from `compression_warn_rate`, never red |
-| GPU | Utilization area and load state; on the bottom edge, while it has room, the cards' power against their caps and a lone card's memory activity; hardware belongs in the runtime card. On Apple silicon with the GPU's own readings, the same chart with the GPU's power as a second line of white `•` dots on its own scale (a round number of watts at or above the window's peak, at least 5 W), column for column with the busy area; the title reads `100% · 44 W` and the bottom edge is the key, `━ busy · • power 0–50 W`. The clock is not drawn: while the GPU is at least 90% busy below 90% of its highest clock, the edge leads with `clock held 1204/1578 MHz` in red and the power dots are red where it was held |
+| GPU | Utilization line in the load's grade and the load state; on the bottom edge, while it has room, a lone card's memory activity (the cards' power against their caps when there is no GPU power chart); hardware belongs in the runtime card |
+| GPU power | Under the GPU chart while there is a power reading (the Apple GPU's own, or the cards' board power summed) and four rows for each: bars in one colour on a watts axis from 0 to a round number at or above the window's peak, at least 5 W; the newest reading (`45 W`) in the title; the cards' cap on the bottom edge. The clock is not drawn: while the Apple GPU is at least 90% busy below 90% of its highest clock, the edge says `clock held 1204/1578 MHz` in red and those bars are red |
 | paging | One panel, a lane each for swap and (macOS) compression on the shared time axis (file paging has no lane: it counts only in the title): name and reading in a 12-column gutter, history scaled to its own peak in each sample's grade; a lane quiet in the window keeps two rows (swap's baseline says what it holds), busy lanes share the rest. The title is the verdict: `swapping · memory is short` (swap graded orange or red), `file paging · memory is tight`, `heavy compression · memory is tight`, `light swapping · memory not tight` or `memory not tight`; the cause alone when narrow |
-| cache | Interval hit % bars; a `weights` row first while decoding reads weights from disk; read and write lanes under the bars while the runtime's disk moved in the window. Bottom edge: with an SSD tier, the hits' tiers, the prefill time saved, the SSD's activity and size, the most that fits; else reuse since start and prefix hit |
+| cache | Interval hit % bars. Bottom edge: with an SSD tier, the hits' tiers, the prefill time saved, the SSD's activity and size, the most that fits; else reuse since start and prefix hit |
+| runtime disk | Under the KV cache chart while the runtime reports its disk traffic (or weights read while decoding) anywhere in the history and each chart keeps five rows: a `weights` row first while decoding reads weights from disk (`23% · 124 vs 166 tok/s`), then read and write lanes with their scale; the read rate in the title (`read 40.0 MiB/s`) and the SSD tier's activity on the bottom edge. Without room for both, the KV cache chart draws the weights row and lanes itself |
 | queue | While the runtime lists its requests, a bar per request in arrival order, newest at the right, as prompt load draws them (nothing scrolls): height is its time, `░` waited (muted; yellow for a wait of 2 s or more and at least a quarter of its time) under running (cyan: prompt and answer alike, which one-second polls cannot tell apart for a short prompt), full cells filled; its number and total time under it; counts in the title, `░ waited ▌ running` and the most at once and longest wait on the bottom edge; enlarged, the requests now listed above. Otherwise independent active/waiting request history and counts; request marks when compact |
 
 Cache and Queue must remain separate, independently selectable panels; never
@@ -136,6 +140,7 @@ The current configured defaults are:
 | Paging rate (swap, plus file paging while memory is tight) | below 1 MiB/s | 1 MiB/s to below 16 MiB/s | 16 MiB/s or more, or a critical paging finding (swap thrashing, heavy paging, page-in recovery) |
 | Compression traffic | below 64 MiB/s, or below 32 MiB/s once active | 64 MiB/s or more; stays orange down to 32 MiB/s | none: no critical threshold is defined |
 | Cache reuse (interval and prompt `cached` share) | 50% or more | 20% to below 50% | below 20% |
+| GPU utilization | below 75% | 75% to below 90% (`busy`) | 90% or more (`saturated`) |
 | GPU wired-limit marker | — | wired memory over the limit, with `wired over GPU limit` in the legend | — |
 
 Generation and prefill speeds have no threshold and no grade: their samples
@@ -154,7 +159,7 @@ bottom edge gives the shared scale once (`0–400 tok/s per request`, or
 another ended takes its lane. Lanes draw no reference line: the usual speed
 is for all requests together. If the lanes would not each get a row, the
 summed chart is drawn. The GPU's load word on the bottom edge (`busy`,
-`saturated`) is in the chart's own colour, as its line and reading are. Prompt `cached` shares below 4,096 tokens stay
+`saturated`) takes the load's grade, as its line and reading do. Prompt `cached` shares below 4,096 tokens stay
 neutral cyan.
 
 Chart colors agree with the assessment where both grade the same signal:
@@ -190,15 +195,14 @@ pressure is authoritative. Linux derives pressure from unavailable memory
 of 1%/5% escalating to watch/critical. Occupancy is never a pressure threshold.
 
 Use resolved configuration thresholds, not duplicated constants in renderers.
-GPU load is not graded by colour: a model server's GPU is meant to be busy,
-so its line, reading, lanes, device meters and Journal rows keep the chart's
-own blue at every load. The bands only name it: `busy` from `gpu_warn_load`,
-`saturated` from `gpu_critical_load`. Utilization alone does not establish a
-bottleneck, so it never sounds an alarm or becomes a finding without a
-measured slowdown; then the slowdown's mark is the GPU chart's only other
-colour. GPU Journal events use load terms such as saturated, eased and idle;
-they must not call utilization critical or report recovery from missing
-readings. Thresholds stay in the original
+GPU bands mean utilization/load: `busy` is orange and `saturated` red.
+Utilization alone does not establish a bottleneck, so it never sounds an alarm
+or becomes a finding without a measured slowdown. A GPU connector takes its
+newer sample's colour, so a slowdown's mark stays whole along it. GPU Journal
+events use load terms such as saturated, eased and idle; they must not call
+utilization critical or report recovery from missing readings. Recovery colors
+follow measured load. GPU power has no grade: one colour, red only where the
+clock was held. Thresholds stay in the original
 units when an axis changes. A history sample keeps its captured color when a
 new sample arrives, the axis rescales, or the viewport changes.
 

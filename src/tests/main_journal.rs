@@ -157,10 +157,12 @@ fn overview_journal_retains_three_recent_events_at_screenshot_size() {
         });
     }
     let screen = render_app(&app, 170, 42);
-    for index in 6..12 {
+    for index in 8..12 {
         assert!(screen.contains(&format!("Event {index:02}")), "{screen}");
     }
-    assert!(!screen.contains("Event 05"), "capacity is six event rows");
+    // Four rows: the preview shows changes and the requests that stand
+    // out, so throughput gets the rest.
+    assert!(!screen.contains("Event 07"), "capacity is four event rows");
     assert!(screen.find("Event 11") < screen.find("Event 09"));
     assert!(screen.contains("3 full journal"));
     let compact = render_app(&app, 80, 24);
@@ -282,10 +284,11 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
             .1
             .height
     };
-    // Tall terminals spend extra rows on host resources, not sparse panels.
-    assert!(height(Chart::Generation) <= 10);
+    // Tall terminals spend extra rows on throughput; the host row and
+    // prompt load stop at their ceilings.
+    assert!(height(Chart::Generation) >= 12);
     assert!(height(Chart::Prompt) <= 14);
-    assert!(height(Chart::Memory) > height(Chart::Prompt));
+    assert!(height(Chart::Memory) <= 16);
 
     // An alarm replaces the assessment rows, never SYSINFO's identity and age.
     app.alert = Some(ActiveAlert {

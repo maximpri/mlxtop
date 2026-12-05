@@ -41,43 +41,6 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, sample: &Sample) {
     );
 }
 
-/// The runtime's SSD prompt cache. An external KV cache is meant to fill, so
-/// its size and what it did this session say more than a fill bar: blocks
-/// loaded back for prompts, saved, and evicted to make room.
-pub(super) fn draw_ssd_cache(frame: &mut Frame, area: Rect, sample: &Sample) {
-    if area.is_empty() {
-        return;
-    }
-    let row = Rect::new(area.x, area.y, area.width, 1);
-    frame.render_widget(Paragraph::default().style(Style::default().bg(PANEL)), row);
-    let Some(cache) = sample.ssd_cache.filter(|cache| cache.capacity > 0) else {
-        frame.render_widget(
-            Paragraph::new("SSD cache off").style(Style::default().fg(MUTED)),
-            row,
-        );
-        return;
-    };
-    let size = crate::formatting::bytes(cache.capacity);
-    let count = crate::formatting::compact_tokens;
-    let (loads, saves, evicted) = (
-        count(cache.loads),
-        count(cache.saves),
-        count(cache.evictions),
-    );
-    let width = usize::from(row.width);
-    let text = [
-        format!("SSD {size} · {loads} blocks loaded · {saves} saved · {evicted} evicted"),
-        format!("SSD {size} · {loads} loaded · {saves} saved · {evicted} evicted"),
-        format!("SSD {size} · {loads} loaded · {saves} saved"),
-        format!("SSD {size} · {loads} loaded"),
-        format!("SSD {size}"),
-    ]
-    .into_iter()
-    .find(|text| ratatui::text::Line::from(text.as_str()).width() <= width)
-    .unwrap_or_default();
-    frame.render_widget(Paragraph::new(text).style(Style::default().fg(CYAN)), row);
-}
-
 fn share(used: u64, total: u64) -> u128 {
     (u128::from(used) * 100 + u128::from(total) / 2) / u128::from(total)
 }

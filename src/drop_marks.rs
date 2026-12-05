@@ -16,7 +16,7 @@ pub(crate) fn chart_of(cause: CorrelationCause) -> Option<Chart> {
         | CorrelationCause::ModelMemory
         | CorrelationCause::MetalMemory => Chart::Memory,
         CorrelationCause::Thermal | CorrelationCause::GpuIdle => Chart::Gpu,
-        CorrelationCause::DiskIo => Chart::Cache,
+        CorrelationCause::DiskIo => Chart::RuntimeDisk,
         CorrelationCause::ConcurrentPrefill => Chart::Prefill,
         CorrelationCause::Queueing => Chart::Queue,
         // The runtime's CPU is a figure in the header, and draft acceptance
