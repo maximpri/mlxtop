@@ -119,6 +119,28 @@ fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
     glyphs
 }
 
+/// The Apple GPU's power line over its busy chart: a white dot, a colour
+/// no grade uses, so it reads as its own series where it crosses the area.
+const POWER: Color = Color::White;
+const POWER_GLYPH: &str = "•";
+
+/// A round top for a power scale in mW: the first of 5, 10, 20, 30, 50,
+/// 100, 150, 200, 300, 500 W… at or above `peak`.
+pub(crate) fn power_ceiling_mw(peak: u64) -> u64 {
+    const STEPS: [u64; 10] = [5, 10, 20, 30, 50, 100, 150, 200, 300, 500];
+    let mut decade = 1;
+    loop {
+        if let Some(step) = STEPS
+            .iter()
+            .map(|watts| watts * decade * 1_000)
+            .find(|top| *top >= peak)
+        {
+            return step;
+        }
+        decade *= 10;
+    }
+}
+
 /// `history` as bars across `area`, the newest at the right, `ceiling`
 /// filling its height: each column in its sample's grade, `scale` mapping a
 /// stored value to the one plotted (a percent metric's normalisation).
@@ -985,171 +1007,105 @@ impl App {
         self.draw_gpu_chart(frame, columns[2]);
     }
 
-    /// The GPU panel: lanes for the Apple GPU's busy share, power and clock
-    /// when it reports them, else the utilization chart.
+    /// The GPU panel: its busy share, and on Apple silicon the GPU's own
+    /// power as a second line over it (`render_indicator_chart` draws both).
     pub(crate) fn draw_gpu_chart(&self, frame: &mut Frame, area: Rect) {
-        if self.shows_gpu_lanes() {
-            self.draw_gpu_lanes(frame, area);
-        } else {
-            self.render_indicator_chart(
-                frame,
-                area,
-                self.gpu_chart_title(),
-                &self.collector.gpu_history,
-                ChartMetric::Gpu,
-            );
-        }
+        self.render_indicator_chart(
+            frame,
+            area,
+            self.gpu_chart_title(),
+            &self.collector.gpu_history,
+            ChartMetric::Gpu,
+        );
     }
 
-    /// Whether the Apple GPU reports its own power: then the GPU panel draws
-    /// lanes. Once it has, the panel keeps them, so one missed sample does
-    /// not swap the panel's form.
-    pub(crate) fn shows_gpu_lanes(&self) -> bool {
-        !self.collector.current.has_discrete_gpus()
-            && (self.collector.current.soc.is_some()
-                || self
-                    .collector
-                    .gpu_power_history
-                    .iter()
-                    .any(|point| point.value.is_some()))
+    /// The top of the Apple GPU's power scale in mW, while the visible
+    /// window of `visible` samples has a power reading: a round number of
+    /// watts at or above the window's peak, never below 5 W, so an idle GPU
+    /// stays near the bottom. `None` for cards and Macs without the reading.
+    pub(crate) fn gpu_power_ceiling(&self, visible: usize) -> Option<u64> {
+        if self.collector.current.has_discrete_gpus() {
+            return None;
+        }
+        let peak = self
+            .collector
+            .gpu_power_history
+            .iter()
+            .rev()
+            .take(visible)
+            .filter_map(|point| point.value)
+            .max()?;
+        Some(power_ceiling_mw(peak))
     }
 
-    /// The Apple GPU in three lanes on the time axis every chart shares, as
-    /// the paging panel draws its own: how busy it was, what it drew and
-    /// its clock while it worked, each with its name and reading in the
-    /// gutter. Busy is on 0–100% in the chart's own colour; power on its visible
-    /// peak but no less than 5 W, so an idle GPU stays a sliver; the clock
-    /// on the GPU's highest, so a clock held back is a dip. The clock lane is
-    /// empty while the GPU idles, where an average clock means nothing.
-    pub(crate) fn draw_gpu_lanes(&self, frame: &mut Frame, area: Rect) {
-        self.charts.register(Chart::Gpu, area);
-        let sample = &self.collector.current;
-        let busy = &self.collector.gpu_history;
-        let power = &self.collector.gpu_power_history;
-        let clock = &self.collector.gpu_clock_history;
-        let busy_now = busy.back().and_then(|point| point.value);
-        let busy_tone = busy.back().map_or(Tone::Muted, |point| point.tone);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(DIM))
-            .style(Style::default().bg(PANEL))
-            .title(Span::styled(
-                " GPU ",
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-            ))
-            .title(
-                Line::from(Span::styled(
-                    format!(
-                        " {} ",
-                        busy_now.map_or_else(|| "—".into(), |v| format!("{v}%"))
-                    ),
-                    Style::default()
-                        .fg(busy_tone.color())
-                        .add_modifier(Modifier::BOLD),
-                ))
-                .right_aligned(),
-            );
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        self.mark_if_linked(frame, area, Chart::Gpu);
-        const GUTTER: u16 = 12;
-        if inner.height == 0 || inner.width <= GUTTER {
-            return;
-        }
-        let visible = self
-            .charts
-            .visible_samples(Chart::Gpu, usize::from(inner.width - GUTTER));
-        let peak = |history: &VecDeque<ChartPoint>| {
-            history
-                .iter()
-                .rev()
-                .take(visible)
-                .filter_map(|point| point.value)
-                .max()
-        };
-        let clock_ceiling = sample
-            .soc
-            .and_then(|soc| soc.gpu)
-            .and_then(|gpu| gpu.max_mhz)
-            .map(u64::from)
-            .or_else(|| peak(clock))
-            .unwrap_or(1);
-        let latest = |history: &VecDeque<ChartPoint>| history.back().and_then(|point| point.value);
-        // Each lane: name, history, the value that fills it, reading, colour.
-        let lanes = [
-            (
-                "busy",
-                busy,
-                100,
-                busy_now.map(|v| format!("{v}%")),
-                busy_tone,
-            ),
-            (
-                "power",
-                power,
-                peak(power).unwrap_or(0).max(5_000),
-                latest(power).map(crate::ioreport::watts_label),
-                Tone::Blue,
-            ),
-            (
-                "clock",
-                clock,
-                clock_ceiling,
-                latest(clock).map(|mhz| format!("{mhz} MHz")),
-                Tone::Blue,
-            ),
-        ];
-        let rows = Layout::vertical([Constraint::Fill(1); 3]).split(inner);
-        for ((name, history, ceiling, reading, tone), lane) in lanes.into_iter().zip(rows.iter()) {
-            if lane.height == 0 {
+    /// The Apple GPU's power as a dotted line over the busy chart's plot,
+    /// a dot per column on its own scale (`ceiling` mW at the top), aligned
+    /// with the busy samples column for column; red where its clock was
+    /// held back.
+    fn draw_gpu_power(&self, frame: &mut Frame, plot: Rect, visible: usize, ceiling: u64) {
+        let height = usize::from(plot.height);
+        let columns = stretch_chart_columns(
+            &chart_columns(&self.collector.gpu_power_history, visible),
+            usize::from(plot.width),
+        );
+        for (column, point) in columns.iter().enumerate() {
+            let Some(value) = point.value else {
                 continue;
-            }
-            // A reading in its colour while there is one; an idle 0% muted.
-            let lit = if name == "busy" {
-                busy_now.is_some_and(|v| v > 0)
-            } else {
-                reading.is_some()
             };
-            let reading_style = Style::default().fg(if lit { tone.color() } else { MUTED });
-            let reading = reading.unwrap_or_else(|| "—".into());
-            if lane.height == 1 {
-                // One row: the name and its reading side by side.
-                frame.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(format!("{name} "), Style::default().fg(Color::White)),
-                        Span::styled(reading, reading_style),
-                    ])),
-                    Rect::new(lane.x, lane.y, GUTTER - 1, 1),
-                );
-            } else {
-                frame.render_widget(
-                    Paragraph::new(name).style(Style::default().fg(Color::White)),
-                    Rect::new(lane.x, lane.y, GUTTER - 1, 1),
-                );
-                frame.render_widget(
-                    Paragraph::new(reading).style(reading_style),
-                    Rect::new(lane.x, lane.y + 1, GUTTER - 1, 1),
-                );
-            }
-            let width = (lane.width - GUTTER).min(visible as u16);
-            let plot = Rect::new(lane.right() - width, lane.y, width, lane.height);
-            if peak(history).is_none() {
-                // Nothing in the window: a baseline.
-                for x in plot.x..plot.right() {
-                    frame.buffer_mut()[(x, plot.bottom() - 1)]
-                        .set_symbol("─")
-                        .set_fg(DIM);
-                }
+            let display = (u128::from(value) * 100 / u128::from(ceiling.max(1))).min(100) as u64;
+            let Some((row, _)) = trace_point(display, height) else {
                 continue;
-            }
-            if name == "busy" {
-                draw_bars(frame, plot, history, ceiling, |value| {
-                    normalize_chart_value(ChartMetric::Gpu, value)
-                });
-            } else {
-                draw_bars(frame, plot, history, ceiling, |value| value);
-            }
+            };
+            frame.buffer_mut()[(plot.x + column as u16, plot.y + row as u16)]
+                .set_symbol(POWER_GLYPH)
+                .set_fg(if point.tone == Tone::Red { RED } else { POWER });
         }
+    }
+
+    /// The Apple GPU chart's bottom edge: `━ busy · • power 0–50 W`, each
+    /// mark in its line's colour, led in red by `clock held 1204/1578 MHz`
+    /// while the GPU is busy but held below its top clock. Short of room
+    /// the busy key goes first, then the power scale; the held clock stays.
+    fn gpu_key(&self, ceiling: u64, width: u16) -> Line<'static> {
+        let busy = ChartMetric::Gpu.tone(100, self.thresholds).color();
+        let held = self
+            .collector
+            .current
+            .soc
+            .and_then(|soc| soc.held_clock())
+            .map(|(mhz, max)| {
+                Span::styled(
+                    format!(" clock held {mhz}/{max} MHz "),
+                    Style::default().fg(RED).add_modifier(Modifier::BOLD),
+                )
+            });
+        let scale = format!(" power 0–{} W ", ceiling / 1_000);
+        let candidates = [
+            vec![
+                Span::styled(" ━", Style::default().fg(busy)),
+                Span::styled(" busy ·", Style::default().fg(MUTED)),
+                Span::styled(format!(" {POWER_GLYPH}"), Style::default().fg(POWER)),
+                Span::styled(scale.clone(), Style::default().fg(MUTED)),
+            ],
+            vec![
+                Span::styled(format!(" {POWER_GLYPH}"), Style::default().fg(POWER)),
+                Span::styled(scale, Style::default().fg(MUTED)),
+            ],
+            Vec::new(),
+        ];
+        let room = usize::from(width.saturating_sub(4));
+        candidates
+            .into_iter()
+            .map(|key| {
+                let mut spans: Vec<Span<'static>> = held.iter().cloned().collect();
+                if held.is_some() && !key.is_empty() {
+                    spans.push(Span::styled("·", Style::default().fg(MUTED)));
+                }
+                spans.extend(key);
+                Line::from(spans)
+            })
+            .find(|line| line.width() <= room)
+            .unwrap_or_default()
     }
 
     /// Recent history as bars across `area`, for panels too short for axes:
@@ -1272,6 +1228,10 @@ impl App {
         .min(area.width.saturating_sub(2) as usize);
         let plot_width = (area.width.saturating_sub(2) as usize).saturating_sub(label_width);
         let visible_count = self.charts.visible_samples(Chart::from(metric), plot_width);
+        // On Apple silicon the GPU chart carries the GPU's power too.
+        let gpu_power = (metric == ChartMetric::Gpu)
+            .then(|| self.gpu_power_ceiling(visible_count))
+            .flatten();
         let visible_missing = history
             .iter()
             .rev()
@@ -1351,12 +1311,24 @@ impl App {
         {
             title.spans.extend(legend);
         }
-        let reading = Line::from(Span::styled(
-            format!(" {current_label} "),
-            Style::default()
-                .fg(current_tone.color())
-                .add_modifier(Modifier::BOLD),
-        ))
+        let reading_style = Style::default()
+            .fg(current_tone.color())
+            .add_modifier(Modifier::BOLD);
+        // The GPU's busy share, then what it draws, in the power line's colour.
+        let watts = gpu_power
+            .and_then(|_| self.collector.gpu_power_history.back())
+            .and_then(|point| point.value)
+            .map(crate::ioreport::watts_label);
+        let reading = match watts {
+            Some(watts) => Line::from(vec![
+                Span::styled(format!(" {current_label}"), reading_style),
+                Span::styled(
+                    format!(" · {watts} "),
+                    Style::default().fg(POWER).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            None => Line::from(Span::styled(format!(" {current_label} "), reading_style)),
+        }
         .alignment(Alignment::Right);
         // Whole metadata fields fit or disappear. Never clip a token rate,
         // unit, time window or PID to squeeze in lower-priority statistics.
@@ -1410,6 +1382,14 @@ impl App {
             ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression
         ) && area.height <= 3;
         let summary = if closed { None } else { summary };
+        // The Apple GPU's edge is the key to its two lines, led by a held
+        // clock while there is one.
+        let gpu_key = gpu_power.map(|ceiling| self.gpu_key(ceiling, area.width));
+        let summary = if gpu_key.is_some() {
+            Some(String::new())
+        } else {
+            summary
+        };
         if let Some(summary) = summary {
             let summary = if rate_chart {
                 if area.width < 38 {
@@ -1466,7 +1446,7 @@ impl App {
                         .fg(Tone::Unusual.color())
                         .add_modifier(Modifier::BOLD),
                 )),
-                None if summary.is_empty() => Line::default(),
+                None if summary.is_empty() => gpu_key.clone().unwrap_or_default(),
                 None => Line::from(Span::styled(
                     format!(" {summary} "),
                     // The GPU's edge leads with its load word ("saturated"):
@@ -1939,6 +1919,11 @@ impl App {
             lines.push(Line::from(spans));
         }
         frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+        if let Some(ceiling) = gpu_power {
+            let x = inner.x + label_width as u16;
+            let plot = Rect::new(x, inner.y, inner.right().saturating_sub(x), inner.height);
+            self.draw_gpu_power(frame, plot, visible_count, ceiling);
+        }
         // An idle disk panel keeps its baseline: the rows above it say what
         // the cache holds, and a sentence would cover them.
         // An idle paging panel keeps its baseline too: "no paging" is

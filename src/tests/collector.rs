@@ -2352,17 +2352,12 @@ fn the_apple_gpu_s_power_and_clock_come_from_two_polls_of_its_counters() {
         line.ends_with(" gpu_mw=8500 gpu_mhz=1578 gpu_active=100"),
         "{line}"
     );
-    // The GPU panel's power and clock lanes get a point each poll, empty
-    // before the first comparison.
-    let values = |history: &std::collections::VecDeque<ChartPoint>| {
-        history.iter().map(|point| point.value).collect::<Vec<_>>()
-    };
+    // The GPU chart's power line gets a point each poll, empty before the
+    // first comparison; at its top clock the GPU is not held back.
+    let power = &collector.view.gpu_power_history;
     assert_eq!(
-        values(&collector.view.gpu_power_history),
+        power.iter().map(|point| point.value).collect::<Vec<_>>(),
         [None, Some(8_500)]
     );
-    assert_eq!(
-        values(&collector.view.gpu_clock_history),
-        [None, Some(1_578)]
-    );
+    assert_eq!(power.back().unwrap().tone, Tone::Blue);
 }

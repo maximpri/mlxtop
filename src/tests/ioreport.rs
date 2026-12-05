@@ -215,3 +215,22 @@ fn apple_gpu_watts_keep_a_tenth_below_ten() {
     assert_eq!(watts_label(9_960), "10 W");
     assert_eq!(watts_label(21_400), "21 W");
 }
+
+#[test]
+fn a_gpu_is_held_back_only_when_busy_below_its_top_clock() {
+    let soc = |busy, mhz| SocReading {
+        gpu: Some(Activity {
+            busy,
+            mhz: Some(mhz),
+            max_mhz: Some(1_578),
+        }),
+        ..SocReading::default()
+    };
+    assert_eq!(soc(97, 1_204).held_clock(), Some((1_204, 1_578)));
+    // At 90% of its highest clock or above, it runs as fast as it may.
+    assert_eq!(soc(97, 1_421).held_clock(), None);
+    assert_eq!(soc(100, 1_577).held_clock(), None);
+    // A light load at a low clock is saving power, not held back.
+    assert_eq!(soc(89, 700).held_clock(), None);
+    assert_eq!(soc(40, 700).held_clock(), None);
+}

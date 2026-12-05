@@ -3832,13 +3832,12 @@ fn a_closed_paging_panel_keeps_its_words_while_traffic_comes_and_goes() {
     assert!(row(&app, &quiet).contains("no file paging"));
 }
 
-/// An app whose Apple GPU reports `busy`% at `mw` and `mhz` (none while idle)
-/// for a few samples.
+/// An app whose Apple GPU reports `busy`% at `mw` and `mhz` for a few
+/// samples, its power red where `SocReading::held_clock` says so.
 fn apple_gpu_app(busy: u8, mw: u64, mhz: Option<u32>) -> App {
     use crate::ioreport::{Activity, SocReading};
     let mut app = test_app(0);
-    app.collector.current.gpu_util = Some(busy);
-    app.collector.current.soc = Some(SocReading {
+    let soc = SocReading {
         gpu_mw: Some(mw),
         gpu: Some(Activity {
             busy,
@@ -3846,54 +3845,105 @@ fn apple_gpu_app(busy: u8, mw: u64, mhz: Option<u32>) -> App {
             max_mhz: Some(1_578),
         }),
         ..SocReading::default()
-    });
-    let clock = mhz.filter(|_| busy >= 20).map(u64::from);
+    };
+    app.collector.current.gpu_util = Some(busy);
+    app.collector.current.soc = Some(soc);
+    let held = soc.held_clock().is_some();
     app.collector.gpu_history = (0..8)
-        .map(|_| ChartPoint::new(Some(u64::from(busy)), Tone::Green))
+        .map(|_| ChartPoint::new(Some(u64::from(busy)), Tone::Blue))
         .collect();
     app.collector.gpu_power_history = (0..8)
-        .map(|_| ChartPoint::new(Some(mw), Tone::Blue))
+        .map(|_| ChartPoint::new(Some(mw), if held { Tone::Red } else { Tone::Blue }))
         .collect();
-    app.collector.gpu_clock_history = (0..8).map(|_| ChartPoint::new(clock, Tone::Blue)).collect();
     app
 }
 
+/// The GPU chart alone, drawn on a `width` × 12 terminal.
+fn gpu_chart(app: &App, width: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 12)).unwrap();
+    terminal
+        .draw(|frame| app.draw_gpu_chart(frame, frame.area()))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+    let width = usize::from(buffer.area.width);
+    buffer
+        .content
+        .chunks(width)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
+        .collect()
+}
+
 #[test]
-fn the_apple_gpu_panel_charts_busy_power_and_clock_in_lanes() {
-    let app = apple_gpu_app(91, 33_000, Some(1_577));
+fn the_apple_gpu_chart_draws_its_power_as_a_second_line() {
+    let app = apple_gpu_app(100, 44_000, Some(1_577));
+    let buffer = gpu_chart(&app, 60);
+    let text = buffer_text(&buffer);
+    // One chart: the busy axis, the watts beside the busy share in the
+    // title, and the key to both lines on the bottom edge.
+    assert!(text.contains("100%"), "{text}");
+    assert!(text.contains("100% · 44 W"), "{text}");
+    assert!(text.contains("━ busy · • power 0–50 W"), "{text}");
+    assert!(!text.contains("clock"), "{text}");
+    // The power line: white dots, none red, at 44 of 50 W.
+    let dots: Vec<_> = buffer
+        .content
+        .iter()
+        .filter(|cell| cell.symbol() == "•" && cell.fg == ratatui::style::Color::White)
+        .collect();
+    assert!(dots.len() >= 8, "{text}");
+    assert!(!buffer.content.iter().any(|cell| cell.fg == RED), "{text}");
+    // The changing text is gone from the header.
     let rendered = render_app(&app, 180, 50);
-    for lane in ["busy", "power", "clock", "91%", "33 W", "1577 MHz"] {
-        assert!(rendered.contains(lane), "{lane}\n{rendered}");
-    }
-    // The readings are charted, not repeated as text on the edge or in the
-    // machine line at the top.
-    assert!(!rendered.contains("1577/1578 MHz"), "{rendered}");
     let top: String = rendered.lines().take(3).collect();
-    assert!(!top.contains("GPU 33 W"), "{top}");
+    assert!(!top.contains("44 W"), "{top}");
 }
 
 #[test]
-fn an_idle_apple_gpu_has_no_clock_reading() {
-    let app = apple_gpu_app(2, 80, Some(795));
-    let rendered = render_app(&app, 180, 50);
-    assert!(rendered.contains("0.1 W"), "{rendered}");
-    assert!(!rendered.contains("795"), "{rendered}");
-    let clock_row = rendered
-        .lines()
-        .skip_while(|line| !line.contains("clock"))
-        .nth(1)
-        .unwrap_or_default();
-    assert!(clock_row.contains('—'), "{rendered}");
+fn a_busy_gpu_below_its_top_clock_is_held_back_in_red() {
+    let app = apple_gpu_app(97, 30_000, Some(1_204));
+    let buffer = gpu_chart(&app, 70);
+    let text = buffer_text(&buffer);
+    assert!(text.contains("clock held 1204/1578 MHz"), "{text}");
+    let red = |symbol: &str| {
+        buffer
+            .content
+            .iter()
+            .any(|cell| cell.symbol() == symbol && cell.fg == RED)
+    };
+    assert!(red("c"), "the held clock in red\n{text}");
+    assert!(red("•"), "the power line red where it was held\n{text}");
+    // A light load at a low clock is the GPU saving power, not held back.
+    let light = apple_gpu_app(40, 3_000, Some(700));
+    let text = buffer_text(&gpu_chart(&light, 70));
+    assert!(!text.contains("clock held"), "{text}");
+    assert!(text.contains("power 0–5 W"), "{text}");
+    // At its top clock a busy GPU is not held.
+    let top = apple_gpu_app(97, 30_000, Some(1_577));
+    assert!(!buffer_text(&gpu_chart(&top, 70)).contains("clock held"));
 }
 
 #[test]
-fn without_the_apple_reading_the_gpu_panel_keeps_its_chart() {
+fn without_the_apple_reading_the_gpu_chart_is_unchanged() {
     let app = test_app(0);
     let rendered = render_app(&app, 180, 50);
     assert!(rendered.contains("┌ GPU"), "{rendered}");
-    for lane in ["power", "clock"] {
-        assert!(!rendered.contains(lane), "{lane}\n{rendered}");
-    }
+    assert!(!rendered.contains("• power"), "{rendered}");
+    assert!(!rendered.contains("clock held"), "{rendered}");
+}
+
+#[test]
+fn power_scales_round_up_to_a_plain_number_of_watts() {
+    use crate::ui::power_ceiling_mw;
+    assert_eq!(power_ceiling_mw(80), 5_000);
+    assert_eq!(power_ceiling_mw(5_000), 5_000);
+    assert_eq!(power_ceiling_mw(8_500), 10_000);
+    assert_eq!(power_ceiling_mw(28_500), 30_000);
+    assert_eq!(power_ceiling_mw(44_000), 50_000);
+    assert_eq!(power_ceiling_mw(120_000), 150_000);
+    assert_eq!(power_ceiling_mw(600_000), 1_000_000);
 }
 
 #[test]

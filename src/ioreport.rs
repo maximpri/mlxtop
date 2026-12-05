@@ -95,7 +95,22 @@ impl SocReading {
         let gpu = self.gpu.filter(|gpu| gpu.busy >= CLOCK_MIN_BUSY)?;
         Some((gpu.mhz?, gpu.max_mhz))
     }
+
+    /// The GPU's clock and its highest while it is held back: at least
+    /// `HELD_MIN_BUSY`% busy, yet below `HELD_SHARE`% of its highest clock.
+    /// A lightly loaded GPU at a low clock is only saving power, never held.
+    pub(crate) fn held_clock(&self) -> Option<(u32, u32)> {
+        let gpu = self.gpu.filter(|gpu| gpu.busy >= HELD_MIN_BUSY)?;
+        let (mhz, max) = (gpu.mhz?, gpu.max_mhz?);
+        (u64::from(mhz) * 100 < u64::from(max) * HELD_SHARE).then_some((mhz, max))
+    }
 }
+
+/// How busy the GPU must be for a low clock to mean it is held back.
+const HELD_MIN_BUSY: u8 = 90;
+/// The share of its highest clock, in percent, below which a busy GPU is
+/// held back.
+const HELD_SHARE: u64 = 90;
 
 /// An Apple GPU's power: tenths of a watt below 10 W, where it spends
 /// most of its time (`0.3 W`, `8.5 W`), whole watts above (`21 W`).

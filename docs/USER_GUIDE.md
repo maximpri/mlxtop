@@ -728,15 +728,18 @@ calls, not Apple's private IOReport library. The power is the GPU's alone, an
 average since the last sample. The clock is the average while the GPU worked,
 recorded once it worked a fifth of the time.
 
-With these readings the GPU panel draws three lanes on the shared time axis,
-as the paging panel does, each with its name and current reading at the left:
+With these readings the GPU chart carries the GPU's power too:
 
-- **busy:** the GPU's busy share on 0–100%, in the chart's own colour.
-- **power:** its watts, scaled to the window's peak but never below 5 W, so
-  an idle GPU stays a sliver.
-- **clock:** its average clock while it worked, scaled to its highest, so a
-  clock held back shows as a dip while busy stays high. The lane is empty and
-  reads `—` while the GPU idles, where an average clock means nothing.
+- **busy:** the GPU's busy share, the chart's area on 0–100%, as on any Mac.
+- **power:** its watts, a line of white dots over the area on a scale of its
+  own: a round number of watts at or above the window's peak, never below
+  5 W, so an idle GPU stays near the bottom. The title gives both, `100% ·
+  44 W`, and the bottom edge keys them, `━ busy · • power 0–50 W`.
+- **clock held:** the clock is not drawn. While the GPU is at least 90% busy
+  and its clock is below 90% of its highest, it is held back: the bottom edge
+  leads with `clock held 1204/1578 MHz` in red, and the power line is red
+  where it was held. A lightly loaded GPU at a low clock is saving power and
+  never shows it.
 
 A chip whose clock steps do not match its table shows the power without a
 clock. The
