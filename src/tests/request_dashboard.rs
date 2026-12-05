@@ -686,9 +686,11 @@ fn selection_survives_a_jump_and_overflow_and_zero_stays_zero() {
     assert!((55..63).any(|x| buffer[(x, 5)].symbol() == "·"));
     assert!((55..63).all(|x| buffer[(x, 3)].symbol() == " "));
     let labels: String = (1..79).map(|x| buffer[(x, 6)].symbol()).collect();
+    // A prompt eight times the last one is another conversation, not its
+    // next turn: two sessions, so the bars carry their letters.
     assert_eq!(
         labels.split_whitespace().collect::<Vec<_>>(),
-        ["prompt", "0", "12.0k", "100.0k▲"]
+        ["prompt", "0", "A", "12.0k", "B", "100.0k▲"]
     );
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("100,000 tokens"));

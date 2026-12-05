@@ -74,6 +74,80 @@ fn a_shrinking_context_starts_a_new_session() {
 }
 
 #[test]
+fn a_conversation_grows_by_at_most_twice_its_prompt_and_sixteen_thousand_tokens() {
+    // A turn adds an answer and a tool result: within the bound.
+    assert!(continues(53_228, 54_564));
+    assert!(continues(53_228, 53_228));
+    // The largest step in two days of the owner's log that was a real turn.
+    assert!(continues(68_584, 112_537));
+    // A conversation that opened small takes its first tool result.
+    assert!(continues(586, 9_092));
+    assert!(continues(24, 3_927));
+    // The bound itself: twice the prompt plus 16,000.
+    assert!(continues(10_000, 36_000));
+    assert!(!continues(10_000, 36_001));
+    // Never a smaller prompt.
+    assert!(!continues(53_228, 53_227));
+    // The four requests the bound changed in those two days: each a new
+    // conversation the unbounded rule filed under an old one.
+    for (last, prompt) in [
+        (815, 39_814),
+        (1_139, 20_197),
+        (1_385, 44_853),
+        (53_228, 261_889),
+    ] {
+        assert!(!continues(last, prompt), "{last} → {prompt}");
+    }
+    assert!(!continues(u64::MAX, 1));
+    assert!(continues(u64::MAX - 1, u64::MAX));
+}
+
+#[test]
+fn a_one_off_at_full_context_does_not_take_over_the_largest_session() {
+    // The owner's server on 2026-12-05, from oMLX's own log: an agent
+    // session at 53.2k, two small sessions, then one test prompt at the
+    // model's whole context, after which the agent went on.
+    let mut tracker = Tracker::default();
+    let agent = tracker.join(51_088, at(0));
+    assert_eq!(tracker.join(52_981, at(20)), agent);
+    let small = tracker.join(11_254, at(30));
+    let other = tracker.join(11_113, at(40));
+    assert!(agent != small && small != other);
+    assert_eq!(tracker.join(53_228, at(50)), agent);
+    // Five times the agent's context is no turn of its conversation.
+    let test = tracker.join(261_889, at(60));
+    assert!(![agent, small, other].contains(&test));
+    assert_eq!(tracker.lane(Some(test)), Lane::Own("D".into()));
+    // So the agent's next requests still join it (unbounded, the test
+    // prompt became its last one, and these were filed under `small`).
+    assert_eq!(tracker.join(54_564, at(260)), agent);
+    assert_eq!(tracker.join(55_145, at(280)), agent);
+    assert_eq!(tracker.lane(Some(agent)), Lane::Own("A".into()));
+    let agent = tracker.get(agent).unwrap();
+    assert_eq!((agent.requests, agent.last_prompt), (5, 55_145));
+    let test = tracker.get(test).unwrap();
+    assert_eq!((test.requests, test.last_prompt), (1, 261_889));
+    // The small sessions kept theirs.
+    assert_eq!(tracker.get(small).unwrap().last_prompt, 11_254);
+    assert_eq!(tracker.get(other).unwrap().last_prompt, 11_113);
+}
+
+#[test]
+fn a_large_request_after_side_calls_is_a_conversation_of_its_own() {
+    // A chain of small calls (titles, probes) has a letter after its second
+    // request; a 39.8k prompt is not its third.
+    let mut tracker = Tracker::default();
+    let calls = tracker.join(768, at(0));
+    assert_eq!(tracker.join(815, at(5)), calls);
+    assert_eq!(tracker.lane(Some(calls)), Lane::Own("A".into()));
+    let conversation = tracker.join(39_814, at(10));
+    assert_ne!(conversation, calls);
+    assert_eq!(tracker.lane(Some(conversation)), Lane::Own("B".into()));
+    // Within the allowance, a small chain's next request still joins it.
+    assert_eq!(tracker.join(3_927, at(15)), calls);
+}
+
+#[test]
 fn a_small_side_call_gets_a_lane_with_its_second_request() {
     let mut tracker = Tracker::default();
     let small = tracker.join(626, at(0));

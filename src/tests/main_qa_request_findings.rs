@@ -20,11 +20,11 @@ const ROWS: [(&str, &str); 4] = [
     ),
     (
         "CACHE MISS",
-        "#34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
+        "B·34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
     ),
     (
         "MODEL LOAD",
-        "#35 · first token waited 6.5s for the model to load",
+        "A·35 · first token waited 6.5s for the model to load",
     ),
     ("KV CACHE FULL", "3 requests were recomputed"),
 ];
@@ -202,8 +202,8 @@ fn with_findings(view: char) -> App {
         .iter()
         .filter(|row| {
             ROWS.iter().any(|(state, _)| row.state == *state)
-                || row.summary.starts_with("#34 ")
-                || row.summary.starts_with("#35 ")
+                || row.summary.starts_with("B·34 ")
+                || row.summary.starts_with("A·35 ")
         })
         .cloned()
         .collect();

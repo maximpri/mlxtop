@@ -1206,11 +1206,11 @@ rows:
  ● Reading prompt + generating · ≥11s observed
    2,200 prompt tokens left · no requests waiting
  gen live 113.8 tok/s · B 56 · D 57 · prefill last 227.0 tok/s
- A 91.2k client's turn 23s
+ A 91.2k idle 23s
  B 52.0k answering 56 tok/s
  C 43.9k reading prompt 94% · 11s
  D 40.3k answering 57 tok/s
- E 34.2k client's turn 20s
+ E 34.2k idle 20s
  memory 3.8 GiB for models before swapping · pressure normal
  GPU 87% · 30 W · KV cache 64% · memory not tight
  q quit · Space pause · charts from 72×22 · ? help
@@ -2378,7 +2378,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; the SSD tier's activity |
-| sessions / queue | per inferred client session, a line in words and its last ten minutes on the panel's own time axis (`·` waiting, prompt, answer) while the runtime lists its requests; otherwise two series on a shared count axis; `●`/`○` marks when compact | sessions and how many are answering, reading or waiting; together vs alone speed; the longest wait |
+| sessions / queue | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; otherwise two series on a shared count axis; `●`/`○` marks when compact | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | prompt load, first token | one bar per request | the selected request |
 
 All time-series panels share a visible sample window and zoom in Overview. The
@@ -2405,34 +2405,39 @@ produce gaps. Queue length is a demand signal, not a latency measurement.
 
 When the runtime lists its requests (oMLX, mlx-serve, llama.cpp slots and
 others), the panel is **sessions**: each client session of the last ten
-minutes, so two agents working at once are two sessions side by side. A
-session takes two lines. The first says in words what it is doing now: its
-letter, the context it has, `answering`, `reading prompt 42%`, `waiting 68s`
-or `client's turn 38s` (since its last request ended: the client is running
-a tool, or a person is reading), its running request's own speed where the
-runtime gives one, and how many requests it has sent. Fields drop from the
-right when narrow; what it is doing never does. The second line is its last
-ten minutes on the panel's own time axis, with minutes marked along the
-bottom: `·` waiting (yellow), reading its prompt (blue) and writing its
-answer (cyan) as filled cells, blank while the client works. Every request
-shows in one column at least. Small side calls share one `other` line,
-their marks beside the words:
+minutes, so two agents working at once are two sessions, one under the
+other. A session takes one row. First what it is doing now, in a few words:
+its letter in its colour, the context it has, then `answering 110 tok/s`
+(its running request's own speed, where the runtime gives one), `reading
+prompt 86%`, `waiting 36s`, or `idle 4m` since its last request ended (the
+client is running a tool, or a person is reading). Then, on the same row,
+its last ten minutes on the panel's own time axis, with minutes marked along
+the bottom: `·` waiting (yellow), `▂` reading its prompt (a low blue bar)
+and `▄` writing its answer (a cyan bar of half the row), blank while the
+client works. No mark fills its cell, so the rows of two sessions never run
+together into one block. Every request shows in one column at least:
 
 ```text
-┌ sessions ──────────────────────────── 2 sessions · 1 answering ┐
-│A  47.9k · answering · 96 tok/s · 14 requests                   │
-│   ██████  █████████  ██████   ··█████████████████              │
-│B  45.7k · client's turn 38s · 11 requests                      │
-│       ████    ███████   ████         ████                      │
-│other · 3 small calls     █         █           █               │
-│   -10m        -8m        -6m        -4m        -2m         now │
-└ · waiting █ prompt █ answer · together 177 · alone 121 tok/s ──┘
+┌ sessions ───────────────────────────────────── 4 sessions · 1 answering ┐
+│A  55.1k   answering 110 tok/s     ▄▄ ▄▄    ▄▄ ▄▄ ▄▄               ···▄▄▄│
+│D  261.9k  idle 1m 20s                            ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▄      │
+│C  11.1k   idle 6m                          ▂▄                           │
+│B  11.3k   idle 7m                   ▂▄                                  │
+│one-off calls                                   ▄                        │
+│                                -10m    -8m    -6m    -4m    -2m     now │
+└ · waiting ▂ prompt ▄ answer · first token: median 2s · worst 3m 32s ────┘
 ```
 
+Sessions with a request in the server come first, in a steady order; then
+the others, the most recently active first. A session idle for two minutes
+steps back: its row is dimmed, and its idle time is given in whole minutes.
+Small one-off calls (a title, a summary) share one dim row, `one-off
+calls`, with their marks, shown only while the last ten minutes hold any.
+
 The ten minutes are the panel's own, whatever the other charts' zoom: a
-session lasts that long between requests, so one in its client's turn
-stays listed. Before mlxtop's first sample the axis is dimmed: the
-timelines know nothing there.
+session lasts that long between requests, so one that is idle stays
+listed. Before mlxtop's first sample the axis is dimmed: the timelines know
+nothing there. The footer calls the selected panel `sessions · 10m`.
 
 **Waiting is not reading.** A request is waiting while it is in the
 runtime's queue, and while it is in the prompt phase with no token of its
@@ -2454,24 +2459,37 @@ prompt beside a live prefill speed is always taken as being read.
 prompt size, and some runtimes report the size only when the prompt starts
 to be read (oMLX serving through Splash: on that server 97% of the waiting
 was done before the size was known). Until then the request belongs to no
-session, and such requests share one line after the sessions, `?  4
-requests · waiting 2m 1s · size not known yet`, with the longest wait among
-them; the title counts them as waiting. While one is there, a session with
-no request listed says `idle 27s` instead of `client's turn 27s`: one of
-the `?` requests may be its next. Once its size is known the request joins
-its session, and the session's timeline shows the whole wait.
+session, and such requests share one row, `?  4 requests  waiting 2m 1s`,
+with the longest wait among them, listed after the sessions that have a
+request in the server and before the idle ones; the title counts them as
+waiting. One of the `?` requests may be an idle session's next. Once its
+size is known the request joins its session, and the session's timeline
+shows the whole wait.
 
 Runtimes report requests, never the conversation they belong to, so mlxtop
 infers sessions. An agent resends its whole context each turn, so a
-conversation's prompts only grow: a request joins the session whose context
-it continues, the one active in the last 10 minutes with the largest last
-prompt no larger than this one, and otherwise starts a new session. A side
-call, a session of one request under 2,000 tokens (a title, a summary), is
-continued only by another small request and shares the `other` lane until it
-has a second request. Sessions get letters, `A` onwards, in the order they
-started, never reused while mlxtop runs. The rule is a reading, not the
-runtime's record: a client that compacts its context starts a new session,
-and one conversation overtaking another's size can be joined to it.
+conversation's prompts only grow, by an answer and a tool result at a time.
+One rule: a request continues the session whose last prompt is the largest
+one not above it, among sessions active in the last 10 minutes, provided
+its prompt is at most twice that prompt plus 16,000 tokens; otherwise it
+starts a session of its own. The bound is what keeps a one-off request from
+taking over a session: a test prompt at the model's whole context (261.9k
+tokens) sent while an agent session stood at 53.2k is its own session, and
+the agent's next request (54.6k) still joins the agent's. Without it the
+test prompt was filed under the agent's letter, and the agent's own next
+requests, now smaller than "its" last prompt, under another session's. On
+two days of one server's requests (1,249) the bound changed four, all of
+that kind, and broke no conversation.
+
+A side call, a session of one request under 2,000 tokens (a title, a
+summary), is continued only by another small request and stays among the
+one-off calls until it has a second request. Sessions get letters, `A`
+onwards, in the order they started, never reused while mlxtop runs. The
+rule is a reading, not the runtime's record: a client that compacts its
+context starts a new session; a conversation whose prompt more than doubles
+in one turn (a very large file read into it) starts a new one too, under a
+new letter; and one conversation overtaking another's size can be joined to
+it.
 
 Once a second session has had a lane of its own, every panel names a request
 by its session too, and each session keeps one colour (violet, pink, sand,
@@ -2489,12 +2507,10 @@ ice, then round again; none of them a warning colour):
 
 With one conversation the letter would say nothing, so requests stay `#16`.
 
-Sessions are listed in the order they started, `other` last. When they do
-not all fit at two lines each, every session takes one line instead, its
-words at the left (three fifths of the panel at most) and its timeline
-beside them, so each is still listed. Only when even that does not fit do
-sessions go: `other` first, then the least recently active, and a row says
-how many more there are. The title counts the sessions and how many are
+The timelines start in one column, past the widest words, and keep a
+dozen columns at least on a narrow panel. When the rows do not all fit, the
+one-off calls go first, then the sessions idle longest, and a row says how
+many more there are. The title counts the sessions and how many are
 answering, reading or waiting now. The bottom edge keys the marks, then
 says what sharing the model costs, `first token: median 10s · worst 37s`:
 how long the window's requests took to their first token (waiting, then

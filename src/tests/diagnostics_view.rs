@@ -426,9 +426,9 @@ fn the_overview_says_who_waits_for_a_first_token_on_every_panel() {
     // The sessions panel: waiting in words, with how long; B answering.
     for words in [
         "3 sessions · 1 answering · 2 waiting",
-        "│A  63.9k · waiting 1m 10s",
-        "│B  9.1k · answering",
-        "│C  5.0k · waiting 45s",
+        "│A  63.9k  waiting 1m 10s",
+        "│B  9.1k   answering",
+        "│C  5.0k   waiting 45s",
         "first token median 0s",
     ] {
         assert!(screen.contains(words), "missing {words}\n{screen}");

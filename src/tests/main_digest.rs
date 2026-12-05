@@ -286,7 +286,7 @@ fn below_the_dashboards_size_the_digest_says_what_matters() {
         session("E"),
     );
     assert!(speeds < a && a < b && b < c && c < d && d < e, "{screen}");
-    assert!(lines[a].contains("91.2k client's turn"), "{screen}");
+    assert!(lines[a].contains("91.2k idle"), "{screen}");
     assert!(lines[b].contains("52.0k answering 56 tok/s"), "{screen}");
     assert!(lines[c].contains("43.9k waiting"), "{screen}");
     assert!(lines[d].contains("40.3k answering 57 tok/s"), "{screen}");

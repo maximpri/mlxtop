@@ -10,6 +10,13 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 impl App {
+    /// Whether the selected panel is the client sessions: the queue's panel,
+    /// while the runtime lists its requests.
+    pub(crate) fn shows_sessions(&self) -> bool {
+        self.charts.focused == crate::chart_navigation::Chart::Queue
+            && crate::operator_charts::lists_requests(&self.collector.operator_history)
+    }
+
     pub(crate) fn draw_controls(&self, frame: &mut Frame, area: Rect) {
         frame.render_widget(
             Block::default().style(Style::default().bg(PANEL_RAISED)),
@@ -49,6 +56,11 @@ impl App {
         let mut line = Line::from(Span::styled(
             if self.diagnostics_open {
                 " Diagnostics ".into()
+            } else if self.tab == 0 && self.shows_sessions() {
+                // The queue's panel is the client sessions while the
+                // runtime lists its requests, on its own ten-minute axis:
+                // the charts' zoom does not apply to it.
+                " sessions · 10m ".into()
             } else if self.tab == 0 {
                 format!(
                     " {} · {}× ",

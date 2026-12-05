@@ -1,16 +1,26 @@
 // SPDX-License-Identifier: MIT
 //! Client sessions, inferred: runtimes report requests, never the
-//! conversation they belong to. A request joins the session whose context it
-//! continues: among sessions active in the last 10 minutes whose last prompt
-//! is no larger than this one, the one with the largest last prompt; with
-//! none, it starts a new session. A side call (a session of one request
-//! under 2,000 tokens) is continued only by another small request.
+//! conversation they belong to. A request continues the session whose last
+//! prompt is the largest one not above it, among sessions active in the
+//! last 10 minutes, provided its prompt is at most twice that prompt plus
+//! 16,000 tokens; otherwise it starts a session of its own. A side call (a
+//! session of one request under 2,000 tokens) is continued only by another
+//! small request.
 //!
 //! An agent's conversation resends its whole context each turn, so its
-//! prompts only grow; two conversations interleaved on one server stay two
-//! chains. A context the client compacts, or one that overtakes another
-//! session's, can start a new session or join the wrong one: the lanes are
-//! a reading, not the runtime's record.
+//! prompts only grow, by an answer and a tool result at a time, never
+//! fivefold; two conversations interleaved on one server stay two chains.
+//! The bound keeps a one-off request (a test prompt at the model's full
+//! context, a new conversation that opens large) from taking over a
+//! session, whose own next request could then not join it. Checked on two
+//! days of the owner's oMLX log (1,249 requests): the bound changes four
+//! requests, all of that kind (815 → 39.8k, 1.1k → 20.2k, 1.4k → 44.9k and
+//! 53.2k → 261.9k tokens), and breaks no chain.
+//!
+//! A context the client compacts, one that overtakes another session's, or
+//! one that grows past the bound in a single turn can still start a new
+//! session or join the wrong one: the rows are a reading, not the
+//! runtime's record.
 use ratatui::style::Color;
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
@@ -40,9 +50,22 @@ pub(crate) fn color(letter: &str) -> Color {
 pub(crate) const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// A one-request session with a smaller prompt is a side call (a title, a
-/// summary) and shares the `other` lane until a second request makes it a
-/// conversation.
+/// summary) and shares the one-off calls' row until a second request makes
+/// it a conversation.
 pub(crate) const SMALL_PROMPT: u64 = 2_000;
+
+/// A conversation's next prompt is at most this many times its last one,
+/// plus `GROWTH_ALLOWANCE`: beyond that it is another conversation.
+pub(crate) const GROWTH: u64 = 2;
+/// Tokens a prompt may grow by whatever its size, so a conversation that
+/// opened with a few hundred tokens can take its first tool result.
+pub(crate) const GROWTH_ALLOWANCE: u64 = 16_000;
+
+/// Whether a prompt of `prompt` tokens can continue a conversation whose
+/// last prompt was `last`: no smaller, and within the growth bound.
+pub(crate) fn continues(last: u64, prompt: u64) -> bool {
+    last <= prompt && prompt <= last.saturating_mul(GROWTH).saturating_add(GROWTH_ALLOWANCE)
+}
 
 /// The most sessions kept; the oldest go first.
 const KEPT: usize = 256;
@@ -51,7 +74,7 @@ const KEPT: usize = 256;
 pub(crate) struct Session {
     /// Stable for the run, in creation order.
     pub(crate) id: u64,
-    /// `A`, `B`, … once it has a lane of its own; `None` while in `other`.
+    /// `A`, `B`, … once it has a lane of its own; `None` while among the one-off calls.
     pub(crate) letter: Option<String>,
     /// The latest request's prompt: the context the conversation has now.
     pub(crate) last_prompt: u64,
@@ -59,7 +82,7 @@ pub(crate) struct Session {
     pub(crate) last_active: SystemTime,
 }
 
-/// The lane a session is drawn in.
+/// The row a session is drawn in: its own, or the one-off calls' (`Other`).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lane {
     Own(String),
@@ -100,7 +123,7 @@ impl Tracker {
             .iter()
             .enumerate()
             .filter(|(_, session)| {
-                session.last_prompt <= prompt
+                continues(session.last_prompt, prompt)
                     // A side call is no conversation for a large request to
                     // continue: only another small one joins it.
                     && (session.letter.is_some() || prompt < SMALL_PROMPT)
@@ -156,7 +179,7 @@ impl Tracker {
     }
 
     /// The letter session `id` is named by on every panel, once there are
-    /// several; `None` for one in `other` or while there is one session.
+    /// several; `None` for a one-off call or while there is one session.
     pub(crate) fn named(&self, id: Option<u64>) -> Option<&str> {
         if !self.several() {
             return None;
@@ -168,7 +191,7 @@ impl Tracker {
         self.sessions.iter().find(|session| session.id == id)
     }
 
-    /// The lane session `id` is drawn in; an unknown session is `other`.
+    /// The lane session `id` is drawn in; an unknown session is a one-off call.
     pub(crate) fn lane(&self, id: Option<u64>) -> Lane {
         id.and_then(|id| self.get(id))
             .and_then(|session| session.letter.clone())

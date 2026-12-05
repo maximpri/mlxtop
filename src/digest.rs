@@ -139,7 +139,8 @@ fn state_words(state: &str) -> (String, Color) {
     match state {
         "answering" => ("answering".into(), CYAN),
         "reading_prompt" => ("reading prompt".into(), BLUE),
-        "client_turn" => ("client's turn".into(), MUTED),
+        // As the sessions panel says it: no request of it in the server.
+        "client_turn" => ("idle".into(), MUTED),
         other => {
             let words = other.replace('_', " ");
             let color = if words.starts_with("waiting") || words.starts_with("stalled") {
@@ -292,8 +293,8 @@ impl App {
     }
 
     /// A line per client session, in letter order: `A 93.7k answering 48
-    /// tok/s`, `C 43.9k reading prompt 95% · 54s`, `E 34.2k client's turn
-    /// 4s`. The state is the export's, so a state added there shows here in
+    /// tok/s`, `C 43.9k reading prompt 95% · 54s`, `E 34.2k idle 4s`. The
+    /// state is the export's, so a state added there shows here in
     /// its own words; the time beside a request that is not answering yet is
     /// how long it has been in the server before its first token.
     fn digest_sessions(&self) -> Vec<Vec<Field>> {

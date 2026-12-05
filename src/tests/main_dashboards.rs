@@ -4221,14 +4221,16 @@ fn the_overview_queue_draws_a_lane_for_each_client_session() {
     if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
         std::fs::write(path, &screen).unwrap();
     }
+    // A row each: A, with a request in the server, then B, idle, then the
+    // one-off calls.
     let lane = |label: &str| screen.lines().position(|line| line.contains(label));
     let (a, b, other) = (
-        lane("│A  63.9k · answering"),
-        lane("│B  9.1k · client's turn"),
-        lane("│other · 1 small call"),
+        lane("│A  63.9k  answering"),
+        lane("│B  9.1k   idle 6s"),
+        lane("│one-off calls"),
     );
     assert!(a.is_some() && b.is_some() && other.is_some(), "{screen}");
-    assert!(a < b && b < other, "{screen}");
+    assert_eq!((b, other), (a.map(|a| a + 1), a.map(|a| a + 2)), "{screen}");
     assert!(screen.contains("2 sessions · 1 answering"), "{screen}");
     assert!(
         screen
@@ -4238,6 +4240,112 @@ fn the_overview_queue_draws_a_lane_for_each_client_session() {
     );
     // Prompt load compares the newest request with its own session's.
     assert!(screen.contains("vs previous in B"), "{screen}");
+    // Selected, the footer calls the panel what it shows, on its own axis.
+    app.charts.focused = Chart::Queue;
+    let screen = render_app(&app, 180, 42);
+    let footer = screen.lines().last().unwrap();
+    assert!(footer.contains(" sessions · 10m "), "{footer}");
+    assert!(!footer.contains("queue"), "{footer}");
+}
+
+/// The owner's server on 2026-12-05, through the collector: their agent
+/// session A, two small sessions B and C, a side call, then one test prompt
+/// at the model's whole context (261.9k tokens), after which A went on. In
+/// rc.20 the test prompt was filed under A, so A read `261.9k` and its own
+/// next requests were filed under B.
+#[test]
+fn a_one_off_prompt_at_full_context_does_not_take_over_a_session() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.request_history = Default::default();
+    app.collector.operator_history = Default::default();
+    let mut base = app.collector.current.clone();
+    base.llm_status = "generating".into();
+    base.llm_waiting_requests = Some(0);
+    let answering = |id: &str, prompt: u64| RequestUsage {
+        provider: base.llm_provider.clone(),
+        model: base.llm_model.clone(),
+        id: id.into(),
+        prompt,
+        output: Some(120),
+        output_tps: Some(110.0),
+        ..RequestUsage::default()
+    };
+    let reading = |id: &str, prompt: u64, read: u64| RequestUsage {
+        output: None,
+        output_tps: None,
+        prefilled: Some(read),
+        ..answering(id, prompt)
+    };
+    let mut steps: Vec<Vec<RequestUsage>> = Vec::new();
+    let turn = |steps: &mut Vec<Vec<RequestUsage>>, id: &str, prompt: u64, seconds: usize| {
+        steps.extend((0..2).map(|n| vec![reading(id, prompt, prompt / 2 * (n + 1))]));
+        steps.extend((0..seconds).map(|_| vec![answering(id, prompt)]));
+        steps.extend((0..3).map(|_| Vec::new()));
+    };
+    turn(&mut steps, "a1", 49_200, 8);
+    turn(&mut steps, "a2", 50_600, 8);
+    turn(&mut steps, "b1", 11_300, 5);
+    turn(&mut steps, "a3", 51_100, 8);
+    turn(&mut steps, "a4", 53_000, 8);
+    turn(&mut steps, "c1", 11_100, 4);
+    turn(&mut steps, "a5", 53_200, 8);
+    turn(&mut steps, "t1", 700, 1);
+    // The test prompt: a minute of reading, tokens moving all the while.
+    steps.extend((1..=60).map(|n| vec![reading("d1", 261_900, 261_900 / 60 * n)]));
+    steps.extend((0..5).map(|_| vec![answering("d1", 261_900)]));
+    steps.extend((0..3).map(|_| Vec::new()));
+    turn(&mut steps, "a6", 54_600, 6);
+    steps.extend((0..2).map(|n| vec![reading("a7", 55_100, 27_000 * (n + 1))]));
+    steps.extend((0..6).map(|_| vec![answering("a7", 55_100)]));
+    let mut collector = crate::collector::Collector::with_host(
+        600,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let start = SystemTime::now() - Duration::from_secs(steps.len() as u64);
+    let mut previous: Option<Sample> = None;
+    for (second, requests) in steps.into_iter().enumerate() {
+        let mut sample = base.clone();
+        let at = start + Duration::from_secs(second as u64);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(requests.len() as u64);
+        sample.llm_requests = requests
+            .into_iter()
+            .map(|mut request| {
+                request.observed_at = Some(at);
+                request
+            })
+            .collect();
+        collector.record_journal_events(previous.as_ref(), &sample);
+        previous = Some(sample);
+    }
+    app.collector.request_history = collector.view.request_history.clone();
+    app.collector.operator_history = collector.view.operator_history.clone();
+    app.collector.current = previous.unwrap();
+    app.charts.focused = Chart::Queue;
+    let screen = render_app(&app, 166, 42);
+    if let Some(path) = std::env::var_os("MLXTOP_SESSIONS_OVERVIEW_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    // A is still the agent session, at its own context, answering; the test
+    // prompt is a session of its own, D.
+    let row = |label: &str| screen.lines().position(|line| line.contains(label));
+    let a = row("│A  55.1k   answering 110 tok/s").expect(&screen);
+    let d = row("│D  261.9k  idle").expect(&screen);
+    assert_eq!(d, a + 1, "{screen}");
+    assert!(row("│B  11.3k   idle").is_some(), "{screen}");
+    assert!(row("│C  11.1k   idle").is_some(), "{screen}");
+    assert!(row("│one-off calls").is_some(), "{screen}");
+    assert!(screen.contains("4 sessions · 1 answering"), "{screen}");
+    assert!(!screen.contains("client's turn"), "{screen}");
+    // Prompt load names A's newest request as A's, against A's last one:
+    // 55.1k after 54.6k, not after the test prompt.
+    assert!(screen.contains("vs previous in A"), "{screen}");
+    assert!(screen.contains("Δ +500 (+0.9%)"), "{screen}");
+    assert!(screen.lines().last().unwrap().contains(" sessions · 10m "));
 }
 
 /// Two agent sessions answering at once, as the collector would see them,

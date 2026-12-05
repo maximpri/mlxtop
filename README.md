@@ -52,8 +52,8 @@ when the model slowed.
 ### New in 3.6
 
 - **Several sessions at once.** mlxtop tells your concurrent agent sessions
-  apart and gives each a line: what it is doing now (answering, waiting,
-  the client's turn), its context size, and its last ten minutes on a
+  apart and gives each a row: what it is doing now (answering, reading its
+  prompt, waiting, idle), its context size, and its last ten minutes on a
   timeline.
 - **Waiting for a first token is named.** A request that sits in the prompt
   phase without being read is waiting, not working. The verdict says who is
