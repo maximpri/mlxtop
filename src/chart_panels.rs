@@ -30,7 +30,9 @@ impl App {
         let latest = speeds.back()?;
         let mut sessions: Vec<(&str, u64)> = latest
             .iter()
-            .filter_map(|(key, speed)| Some((key.strip_prefix("session:")?, *speed)))
+            .filter_map(|(key, speed)| {
+                Some((key.strip_prefix(crate::lane_chart::SESSION_KEY)?, *speed))
+            })
             .collect();
         sessions.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
         if sessions.len() < 2 || sessions.len() != latest.len() {
@@ -255,6 +257,21 @@ impl App {
                     (None, n) if n > 1 => format!("tok/s · {n} req"),
                     (None, _) => "tok/s".into(),
                 };
+                // Lanes without a row of their own are counted here: the
+                // ones drawn are those that wrote most recently.
+                let hidden = if lanes {
+                    crate::lane_chart::requests_hidden(
+                        history,
+                        &self.generation_lane_speeds(),
+                        visible,
+                        usize::from(area.height.saturating_sub(2)),
+                    )
+                } else {
+                    0
+                };
+                if hidden > 0 {
+                    unit.push_str(&format!(" · +{hidden} more"));
+                }
                 // What speculative decoding earns: often the largest reason
                 // one answer runs faster than another on a healthy machine.
                 if let Some(share) = sample.llm_draft_acceptance {

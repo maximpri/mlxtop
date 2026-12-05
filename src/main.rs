@@ -35,6 +35,7 @@ mod gpu_findings;
 mod history;
 mod host;
 mod ioreport;
+mod journal_turns;
 mod json;
 mod lane_chart;
 mod logging;

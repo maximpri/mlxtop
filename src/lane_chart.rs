@@ -182,11 +182,47 @@ fn paint(
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
-/// The window's samples and its lanes, each the requests that took it in
-/// turn; None while no two requests generated at once.
+/// What a generation lane's key begins with when the lane is a session's:
+/// `session:A`. Any other key is a request's id.
+pub(crate) const SESSION_KEY: &str = "session:";
+
+/// One lane: the keys that took it in turn, and the last sample any of
+/// them wrote in.
+struct Lane<'a> {
+    occupants: Vec<&'a str>,
+    last: usize,
+}
+
+/// The window's samples and its lanes; None while no two requests
+/// generated at once.
+///
+/// A session keeps a lane of its own, and the sessions' lanes come first,
+/// in the order of their letters: the same session is in the same place
+/// for as long as the same sessions are in the window. Requests outside any
+/// session share lanes under them, a request that starts after another
+/// ended taking its lane, so there are as many as ran at once.
 struct Lanes<'a> {
     samples: Vec<(Tone, &'a Vec<(String, u64)>)>,
-    lanes: Vec<Vec<&'a str>>,
+    lanes: Vec<Lane<'a>>,
+}
+
+impl<'a> Lanes<'a> {
+    /// The lanes a plot `height` rows tall draws, in their order, and how
+    /// many it leaves out: each lane needs a row, and short of rows the
+    /// lanes that wrote most recently keep theirs.
+    fn fitting(&self, height: usize) -> (Vec<&Lane<'a>>, usize) {
+        if self.lanes.len() <= height {
+            return (self.lanes.iter().collect(), 0);
+        }
+        let mut recent: Vec<usize> = (0..self.lanes.len()).collect();
+        recent.sort_by_key(|lane| std::cmp::Reverse(self.lanes[*lane].last));
+        recent.truncate(height);
+        recent.sort_unstable();
+        (
+            recent.iter().map(|lane| &self.lanes[*lane]).collect(),
+            self.lanes.len() - height,
+        )
+    }
 }
 
 fn plan<'a>(
@@ -217,33 +253,57 @@ fn plan<'a>(
             }
         }
     }
-    // A lane is free once its request's last sample is behind.
-    let mut lanes: Vec<Vec<&str>> = Vec::new();
-    let mut ends: Vec<usize> = Vec::new();
-    for (id, first, last) in &spans {
-        match ends.iter().position(|end| end < first) {
+    // A session's lane is its own, by its letter (A … Z, then AA …).
+    let letter = |id: &str| id.strip_prefix(SESSION_KEY).map(str::to_owned);
+    let mut sessions: Vec<(String, &str, usize)> = spans
+        .iter()
+        .filter_map(|(id, _, last)| Some((letter(id)?, *id, *last)))
+        .collect();
+    sessions.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+    let mut lanes: Vec<Lane> = sessions
+        .into_iter()
+        .map(|(_, id, last)| Lane {
+            occupants: vec![id],
+            last,
+        })
+        .collect();
+    // Under them, a request's lane is free once its last sample is behind.
+    let shared = lanes.len();
+    for (id, first, last) in spans.iter().filter(|(id, _, _)| letter(id).is_none()) {
+        match lanes[shared..].iter_mut().find(|lane| lane.last < *first) {
             Some(lane) => {
-                lanes[lane].push(id);
-                ends[lane] = *last;
+                lane.occupants.push(id);
+                lane.last = *last;
             }
-            None => {
-                lanes.push(vec![id]);
-                ends.push(*last);
-            }
+            None => lanes.push(Lane {
+                occupants: vec![id],
+                last: *last,
+            }),
         }
     }
     Some(Lanes { samples, lanes })
 }
 
 /// Whether the generation chart draws request lanes in a plot `height`
-/// rows tall.
+/// rows tall: while requests ran at once in the window and it has a row.
 pub(crate) fn shows_requests(
     history: &VecDeque<ChartPoint>,
     speeds: &VecDeque<Vec<(String, u64)>>,
     visible: usize,
     height: usize,
 ) -> bool {
-    plan(history, speeds, visible).is_some_and(|plan| plan.lanes.len() <= height)
+    height > 0 && plan(history, speeds, visible).is_some()
+}
+
+/// How many lanes a plot `height` rows tall leaves out, for the bottom
+/// edge to say (`+2 more`); 0 while every lane has a row.
+pub(crate) fn requests_hidden(
+    history: &VecDeque<ChartPoint>,
+    speeds: &VecDeque<Vec<(String, u64)>>,
+    visible: usize,
+    height: usize,
+) -> usize {
+    plan(history, speeds, visible).map_or(0, |plan| plan.fitting(height).1)
 }
 
 /// The top of the request lanes' shared scale, in the chart's tok/s × 10,
@@ -271,13 +331,19 @@ fn lanes_top(samples: &[(Tone, &Vec<(String, u64)>)]) -> u64 {
 /// that starts after another ended takes its lane, so there are as many
 /// lanes as requests ran at once; each is named by its latest request.
 ///
-/// With several sessions the caller keys `speeds` by session, so a lane is
-/// a session's, named by its letter in its colour: `name` gives a lane's
-/// label and colour from its key.
+/// With several sessions the caller keys `speeds` by session
+/// ([`SESSION_KEY`]), so a lane is a session's, named by its letter in its
+/// colour (`name` gives a lane's label and colour from its key), and the
+/// sessions' lanes are in the order of their letters.
+///
+/// Every lane drawn is the same height, so two bars the same height are the
+/// same speed whichever lanes they are in; rows left over stay empty above
+/// them. Short of a row each, the lanes that wrote most recently are drawn
+/// and [`requests_hidden`] counts the rest.
 ///
 /// Draws nothing and returns false when one request (or none) generated at
-/// a time in the window, or the lanes would not each get a row: the summed
-/// chart is drawn then.
+/// a time in the window, or there is no row to draw in: the summed chart is
+/// drawn then.
 pub(crate) fn requests(
     frame: &mut Frame,
     area: Rect,
@@ -286,20 +352,19 @@ pub(crate) fn requests(
     visible: usize,
     name: &dyn Fn(&str) -> (String, ratatui::style::Color),
 ) -> bool {
-    let Some(Lanes { samples, lanes }) = plan(history, speeds, visible) else {
+    let Some(plan) = plan(history, speeds, visible) else {
         return false;
     };
     let height = usize::from(area.height);
     let label_width = LANE_LABEL_WIDTH.min(usize::from(area.width));
     let width = usize::from(area.width).saturating_sub(label_width);
-    if lanes.len() > height || width == 0 {
+    if height == 0 || width == 0 {
         return false;
     }
-    let top = lanes_top(&samples);
-    // Earlier lanes take the rows left over.
-    let rows: Vec<usize> = (0..lanes.len())
-        .map(|lane| height / lanes.len() + usize::from(lane < height % lanes.len()))
-        .collect();
+    let (lanes, _) = plan.fitting(height);
+    let samples = &plan.samples;
+    let top = lanes_top(samples);
+    let lane_rows = height / lanes.len();
     let mut cells: Vec<Vec<Cell>> = vec![vec![(' ', Tone::Muted, false); width]; height];
     let mut labels = vec![(String::new(), MUTED); height];
     // The window is `visible` samples wide, its newest at the right, as on
@@ -307,9 +372,8 @@ pub(crate) fn requests(
     let columns = visible.max(1);
     let padding = columns.saturating_sub(samples.len());
     let gaps = width >= 2 * columns;
-    let mut first = 0;
-    for (lane, occupants) in lanes.iter().enumerate() {
-        let lane_rows = rows[lane];
+    let mut first = height - lane_rows * lanes.len();
+    for Lane { occupants, .. } in lanes {
         let bottom = first + lane_rows - 1;
         let latest = occupants.last().copied().unwrap_or_default();
         // Only the request's name: the lanes share one scale, which the

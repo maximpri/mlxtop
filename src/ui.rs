@@ -1298,7 +1298,7 @@ impl App {
             return std::borrow::Cow::Borrowed(&self.collector.generation_requests);
         }
         let key = |id: &str| match history.sessions.named(history.session_of_id(id)) {
-            Some(letter) => format!("session:{letter}"),
+            Some(letter) => format!("{}{letter}", crate::lane_chart::SESSION_KEY),
             None => id.to_owned(),
         };
         std::borrow::Cow::Owned(
@@ -1323,7 +1323,7 @@ impl App {
     /// A generation lane's label and colour: a session's letter in its
     /// colour, or a request's name.
     pub(crate) fn generation_lane_name(&self, key: &str) -> (String, Color) {
-        match key.strip_prefix("session:") {
+        match key.strip_prefix(crate::lane_chart::SESSION_KEY) {
             Some(letter) => (letter.to_owned(), crate::sessions::color(letter)),
             None => (self.collector.request_history.name_of_id(key), MUTED),
         }

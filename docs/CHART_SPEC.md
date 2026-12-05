@@ -73,7 +73,7 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | --- | --- |
 | runtime card | Provider, engine and model; status badge (spinner while working, prefill %); source age once 3 s old; on the bottom edge device, GPU cores, the chip's peak memory bandwidth (muted, first to drop), GPU memory meter (orange from 90%, red from 97%), runtime memory and CPU; thermal only when not normal |
 | generation / prefill | Separate tok/s bar histories with independent axes; no outer throughput box |
-| prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; generated tokens under the sizes when the panel keeps four bar rows |
+| prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; each request's generation speed under the sizes when the panel keeps two bar rows, generated tokens under that when it keeps four. The rows are named at the plot's left edge (`prompt`, `tok/s`, `out`; a row with nothing in it has no name): a plot with room for five slots keeps a seven-column gutter clear for them (and each speed is the number alone), a narrower one names them only while its bars leave the room (each speed then carries its unit, `24.5/s`). Two or more requests whose prompt size is not known yet are one count at the right (`+3 awaiting size`, `▲` while the selected request is among them), not a slot each; one keeps its slot (`…`) |
 | memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it the room models have before macOS pages or swaps (free plus file cache: `3.8 GiB for models before swapping`; or the room under the GPU limit where that is less: `2.0 GiB for models · GPU limit`; `over GPU limit by 1.0 GiB` in red past it), where RAM is the cap and a limit is known a muted `GPU limit allows 6.2 GiB` (growth past free and cache costs other apps compression and swap), and how much more context that room holds (`≈95k more tokens of context`, muted, the first row to drop); then that room over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom), each column in its sample's grade; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
 | compression | macOS compress + decompress traffic bars (B/s, axis at least `compression_warn_rate`), stored/compressor bytes and ratio, compressing/decompressing rates and the compressor's share of RAM; orange from `compression_warn_rate`, never red |
 | GPU | Utilization line in the load's grade (no load word: the colour says it); on the bottom edge, while it has room, a lone card's memory activity (the cards' power against their caps when there is no GPU power chart); hardware belongs in the runtime card |
@@ -112,6 +112,23 @@ Do not add summary cards repeating these charts. Reserve space for recent Journa
 latency alongside them when width permits. There is no
 dedicated Diagnostics card. The borderless assessment shares the static report’s
 diagnosis, with full evidence in the `d` overlay; existing alarms remain visible.
+
+**Recent Journal: flip-flops.** The Journal follows four tracks (the host's
+state, paging on or off, the runtime's status, the GPU's load band;
+`src/journal_turns.rs`), each change whether or not it gets a row. A track
+that goes back to the state it left within 30 s (`collector::FLIP_FLOP`) was
+flip-flopping: the excursion's row and the return's leave the Overview's
+preview and stay in the full Journal. Any healthy host state (`LLM READY`,
+`GPU BUSY`, `IDLE`) is a return to a healthy host; another state than the one
+left is an escalation, not a return. A state the flip-flopping ends in, other
+than the one it began from, is put back once it has held longer than 30 s,
+unless the newest row showing on its track already says it. A row told in
+red is never taken out, and an excursion told in red takes its return with
+it. The tag column (13 columns in the preview, 16 in the full view) never
+cuts a tag: `view_journal::journal_tag` shows `COMPRESSION ACTIVE`,
+`MEMORY BOTTLENECK`, `SWAP THRASHING` and `PAGE-IN RECOVERY` as `COMPRESSION`,
+`MEMORY FULL`, `SWAP THRASH` and `PAGE-IN`, and a longer tag widens the
+preview's column for the rows showing.
 
 On short terminals, show percentage capacity bars and exact readings rather
 than misleading one-row traces with 0/100 axes, with a sparkline of recent
@@ -213,8 +230,14 @@ its latest request's number (`#14`), with no axis numbers in the gutter: the
 bottom edge gives the shared scale once (`0–400 tok/s per request`, or
 `0–400 tok/s` when narrow); a request that starts after
 another ended takes its lane. Lanes draw no reference line: the usual speed
-is for all requests together. If the lanes would not each get a row, the
-summed chart is drawn. The GPU chart has no load word on its bottom edge: its line and reading
+is for all requests together. Every lane drawn has the same height
+(`plot rows / lanes`, rounded down); rows left over stay empty above the
+lanes. A session's lane (`lane_chart::SESSION_KEY`) is its own and the
+sessions' lanes come first, in the order of their letters (A … Z, AA …), so
+a session's place does not depend on which wrote first in the window;
+requests outside a session share lanes under them. With fewer rows than
+lanes, the lanes that wrote most recently are drawn, in the same order, and
+the bottom edge counts the rest (`· +2 more`). The GPU chart has no load word on its bottom edge: its line and reading
 take the load's grade. Prompt `cached` shares below 4,096 tokens stay
 neutral cyan.
 

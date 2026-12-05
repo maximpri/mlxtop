@@ -1679,6 +1679,185 @@ fn requests_sharing_the_model_get_a_lane_each() {
     assert!(text.contains("tok/s · ┄ usual 50.0"), "{text}");
 }
 
+/// Session lanes as the generation chart is handed them: each sample's
+/// speeds keyed `session:A`, the plot `height` rows of a 40-column panel.
+fn session_lanes(samples: &[&[(&str, u64)]], height: u16) -> Vec<String> {
+    let history: VecDeque<ChartPoint> = samples
+        .iter()
+        .map(|_| ChartPoint::new(Some(500), Tone::Green))
+        .collect();
+    let speeds: VecDeque<Vec<(String, u64)>> = samples
+        .iter()
+        .map(|sample| {
+            sample
+                .iter()
+                .map(|(letter, speed)| {
+                    (
+                        format!("{}{letter}", crate::lane_chart::SESSION_KEY),
+                        *speed,
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let screen = render_view(40, height, |frame| {
+        assert!(crate::lane_chart::requests(
+            frame,
+            frame.area(),
+            &history,
+            &speeds,
+            samples.len(),
+            &|key| {
+                (
+                    key.strip_prefix(crate::lane_chart::SESSION_KEY)
+                        .unwrap_or(key)
+                        .to_owned(),
+                    Color::White,
+                )
+            },
+        ));
+    });
+    screen.lines().map(str::to_owned).collect()
+}
+
+/// The row each lane's letter is on.
+fn lane_rows(rows: &[String]) -> Vec<(String, usize)> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(row, text)| {
+            let label = text.chars().take(7).collect::<String>();
+            let label = label.trim();
+            (!label.is_empty()).then(|| (label.to_owned(), row))
+        })
+        .collect()
+}
+
+/// The owner's five-session screens: lanes of different heights, in an
+/// order that changed with whichever session wrote first in the window.
+#[test]
+fn session_lanes_are_equal_in_height_and_in_the_order_of_their_letters() {
+    // E wrote first, then C beside it, then A beside C: by arrival the
+    // lanes would be E, C, A.
+    let arrival: Vec<&[(&str, u64)]> = (0..18)
+        .map(|second| -> &[(&str, u64)] {
+            match second {
+                0..6 => &[("E", 400)],
+                6..12 => &[("E", 300), ("C", 200)],
+                _ => &[("C", 250), ("A", 250)],
+            }
+        })
+        .collect();
+    let rows = session_lanes(&arrival, 7);
+    // Seven rows, three lanes: two rows each, the spare row empty on top.
+    assert_eq!(
+        lane_rows(&rows),
+        [("A".into(), 2), ("C".into(), 4), ("E".into(), 6)],
+        "{rows:#?}"
+    );
+    assert!(rows[0].trim().is_empty(), "{rows:#?}");
+    // The same sessions in another order of arrival: the same places.
+    let reversed: Vec<&[(&str, u64)]> = (0..18)
+        .map(|second| -> &[(&str, u64)] {
+            match second {
+                0..6 => &[("A", 400)],
+                6..12 => &[("A", 300), ("C", 200)],
+                _ => &[("C", 250), ("E", 250)],
+            }
+        })
+        .collect();
+    assert_eq!(
+        lane_rows(&session_lanes(&reversed, 7)),
+        lane_rows(&rows),
+        "a session keeps its place while the same sessions are in the window"
+    );
+    // A session keeps one lane from one request to the next: A wrote, paused
+    // and wrote again, and no other session takes its lane in between.
+    let pausing: Vec<&[(&str, u64)]> = (0..18)
+        .map(|second| -> &[(&str, u64)] {
+            match second {
+                0..6 => &[("A", 400), ("B", 100)],
+                6..12 => &[("C", 300)],
+                _ => &[("A", 250), ("C", 250)],
+            }
+        })
+        .collect();
+    assert_eq!(
+        lane_rows(&session_lanes(&pausing, 6)),
+        [("A".into(), 1), ("B".into(), 3), ("C".into(), 5)]
+    );
+}
+
+#[test]
+fn lanes_short_of_a_row_each_keep_the_sessions_that_wrote_most_recently() {
+    // Five sessions in the window and three rows: A and B wrote first and
+    // stopped; C, D and E are the ones writing now.
+    let samples: Vec<&[(&str, u64)]> = (0..12)
+        .map(|second| -> &[(&str, u64)] {
+            match second {
+                0..4 => &[("A", 300), ("B", 300)],
+                4..8 => &[("B", 200), ("E", 200), ("C", 200)],
+                _ => &[("E", 200), ("D", 200), ("C", 200)],
+            }
+        })
+        .collect();
+    let rows = session_lanes(&samples, 3);
+    assert_eq!(
+        lane_rows(&rows),
+        [("C".into(), 0), ("D".into(), 1), ("E".into(), 2)],
+        "{rows:#?}"
+    );
+    let history: VecDeque<ChartPoint> = (0..12)
+        .map(|_| ChartPoint::new(Some(500), Tone::Green))
+        .collect();
+    let speeds: VecDeque<Vec<(String, u64)>> = samples
+        .iter()
+        .map(|sample| {
+            sample
+                .iter()
+                .map(|(letter, speed)| (format!("session:{letter}"), *speed))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        crate::lane_chart::requests_hidden(&history, &speeds, 12, 3),
+        2
+    );
+    assert_eq!(
+        crate::lane_chart::requests_hidden(&history, &speeds, 12, 5),
+        0
+    );
+
+    // The generation chart's bottom edge counts the lanes left out.
+    let mut app = test_app(0);
+    app.collector.current = paging(30, 50.0, 0);
+    let ids = ["r-a", "r-b", "r-c", "r-d", "r-e"];
+    app.collector.generation_requests = (0..12)
+        .map(|_| ids.iter().map(|id| ((*id).to_owned(), 100)).collect())
+        .collect();
+    for id in ids {
+        app.collector
+            .request_history
+            .observe(&[domain::RequestUsage {
+                provider: app.collector.current.llm_provider.clone(),
+                model: app.collector.current.llm_model.clone(),
+                id: id.into(),
+                prompt: 1_000,
+                ..Default::default()
+            }]);
+    }
+    let buffer = chart_buffer(&app, 60, 5, "generation", &history, ChartMetric::Generation);
+    let rows = buffer_rows(&buffer);
+    let text = rows.join("\n");
+    assert!(rows[4].contains("per request · +2 more"), "{text}");
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.contains(" #") && row.starts_with('│'))
+            .count(),
+        3,
+        "{text}"
+    );
+}
+
 #[test]
 fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
     let mut app = test_app(0);

@@ -120,33 +120,194 @@ fn each_bar_shows_the_speed_its_request_generated_at() {
             .position(|line| line.contains(label))
             .unwrap_or_else(|| panic!("missing {label}\n{screen}"))
     };
-    assert_eq!(row("24.5/s"), row("20.0k") + 1, "{screen}");
-    assert_eq!(row("138/s"), row("24.5/s"), "a slot keeps a gap\n{screen}");
-    assert_eq!(row("160"), row("24.5/s") + 1, "{screen}");
-    let speeds = screen.lines().nth(row("24.5/s")).unwrap_or_default();
+    // The row is named at the plot's left edge, so each bar has the number
+    // alone.
+    assert_eq!(row("24.5"), row("20.0k") + 1, "{screen}");
+    assert_eq!(row("138.0"), row("24.5"), "{screen}");
+    assert_eq!(row(" 160 "), row("24.5") + 1, "{screen}");
+    let speeds = screen.lines().nth(row("24.5")).unwrap_or_default();
     assert_eq!(
-        speeds.matches("/s").count(),
-        2,
+        speeds
+            .trim_matches('│')
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["tok/s", "24.5", "138.0"],
         "none for no output\n{screen}"
     );
-    // Wider slots name the unit in full.
-    assert!(render(13, 2).contains("24.5 tok/s"), "{}", render(13, 2));
-    // One row fewer keeps the speeds and drops the token counts; a short
+    // Two rows fewer keep the speeds and drop the token counts; a short
     // panel keeps the sizes alone.
-    let shorter = render(12, 1);
+    let shorter = render(11, 1);
     assert!(
-        shorter.contains("24.5/s") && !shorter.contains("│ 160"),
+        shorter.contains("24.5") && !shorter.contains(" 160 ") && !shorter.contains("│out  "),
         "{shorter}"
     );
     // The Overview's panel, seven rows inside its border, keeps the speeds
     // over two rows of bars.
     let overview = render(9, 1);
     assert!(
-        overview.contains("24.5/s") && overview.contains("138/s"),
+        overview.contains("24.5") && overview.contains("138.0"),
         "{overview}"
     );
     let short = render(7, 1);
-    assert!(short.contains("20.0k") && !short.contains("/s"), "{short}");
+    assert!(
+        short.contains("20.0k") && !short.contains("24.5") && !short.contains("tok/s"),
+        "{short}"
+    );
+    // A plot its bars fill has no room to name the row: each speed says
+    // its own unit, in the fullest wording its slot holds.
+    let narrow = |scroll, zoom| {
+        crate::tests::render_view(24, 13, |frame| {
+            draw(frame, frame.area(), &history, &sample, scroll, zoom)
+        })
+    };
+    let filled = narrow(0, 1);
+    assert!(
+        filled.contains("24.5/s") && filled.contains("138/s") && !filled.contains("tok/s"),
+        "{filled}"
+    );
+    assert!(
+        narrow(2, 3).contains("24.5 tok/s"),
+        "a wider slot names the unit in full\n{}",
+        narrow(2, 3)
+    );
+}
+
+#[test]
+fn the_rows_under_the_bars_are_named_at_the_plots_left_edge() {
+    // The owner's screen: three unlabelled numbers under each bar.
+    let now = SystemTime::now();
+    let mut history = History::default();
+    let mut requests = Vec::new();
+    for index in 0..30u64 {
+        let mut request = usage(&index.to_string(), 40_000 + index * 500);
+        request.output = Some(100 + index);
+        request.output_tps = Some(90.0 + index as f64);
+        request.observed_at = Some(now);
+        history.observe(std::slice::from_ref(&request));
+        requests.push(request);
+    }
+    let sample = Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "model".into(),
+        llm_source: TelemetrySource::Live,
+        llm_observed_at: Some(now),
+        ..Sample::default()
+    };
+    let render = |width| {
+        crate::tests::render_view(width, 13, |frame| {
+            draw(frame, frame.area(), &history, &sample, 0, 1)
+        })
+    };
+    // More requests than fit: the plot still keeps its left edge for the
+    // rows' names, one bar fewer, and no bar is drawn over them.
+    let screen = render(120);
+    let rows: Vec<&str> = screen.lines().collect();
+    // The last row that starts with the name: the selected request's own
+    // line above the bars starts with `out` too.
+    let named = |name: &str| {
+        rows.iter()
+            .rposition(|row| row.starts_with(&format!("│{name} ")))
+            .unwrap_or_else(|| panic!("no row named {name}\n{screen}"))
+    };
+    let (sizes, speeds, out) = (named("prompt"), named("tok/s"), named("out"));
+    assert_eq!((speeds, out), (sizes + 1, sizes + 2), "{screen}");
+    assert!(rows[sizes].contains("54.5k▲"), "{screen}");
+    // The row's name carries the unit, so each bar has the number alone.
+    assert!(
+        rows[speeds].contains(" 119.0 ") && rows[speeds].matches("/s").count() == 1,
+        "{screen}"
+    );
+    assert!(rows[out].contains(" 129 "), "{screen}");
+    // The gutter is clear above the names too: bars start right of it.
+    for row in &rows[4..sizes] {
+        assert!(
+            row.chars().skip(1).take(7).all(|cell| cell == ' '),
+            "{screen}"
+        );
+    }
+    // A narrow plot gives every column to its bars and names nothing.
+    let narrow = render(38);
+    assert!(
+        !narrow.contains("│prompt") && !narrow.contains("│tok/s") && narrow.contains("54.5k▲"),
+        "{narrow}"
+    );
+    assert!(narrow.contains("119/s"), "{narrow}");
+}
+
+#[test]
+fn requests_awaiting_their_prompt_size_are_one_count_not_a_row_of_empty_slots() {
+    let now = SystemTime::now();
+    let mut history = History::default();
+    let mut live = Vec::new();
+    for (id, prompt) in [("a", 41_800), ("b", 50_200), ("c", 46_400)] {
+        let mut request = usage(id, prompt);
+        request.observed_at = Some(now);
+        history.observe(std::slice::from_ref(&request));
+    }
+    // Three requests the runtime lists before it has tokenized them.
+    for id in ["w1", "w2", "w3"] {
+        let mut request = usage(id, 0);
+        request.prefilled = Some(0);
+        request.observed_at = Some(now);
+        history.observe(std::slice::from_ref(&request));
+        live.push(request);
+    }
+    let sample = Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "model".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: "prefilling".into(),
+        llm_observed_at: Some(now),
+        llm_requests: live.clone(),
+        ..Sample::default()
+    };
+    let screen = crate::tests::render_view(100, 12, |frame| {
+        draw(frame, frame.area(), &history, &sample, 0, 1)
+    });
+    // One count, marked as holding the selected request; no `…` slots.
+    assert!(screen.contains("+3 awaiting size▲"), "{screen}");
+    assert!(!screen.contains('…'), "{screen}");
+    assert_eq!(screen.matches("awaiting").count(), 1, "{screen}");
+    // The sized bars keep their order (each led by its session's letter)
+    // and sit left of it.
+    let sizes = screen
+        .lines()
+        .find(|line| line.contains("+3 awaiting size"))
+        .unwrap();
+    assert_eq!(
+        sizes
+            .trim_matches('│')
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["prompt", "A", "41.8k", "A", "50.2k", "B", "46.4k", "+3", "awaiting", "size▲"],
+        "{screen}"
+    );
+    // The headline still says which request is selected.
+    assert!(screen.contains("#6 · Awaiting prompt size"), "{screen}");
+    // Browsing back to a sized request moves the mark to its bar.
+    let back = crate::tests::render_view(100, 12, |frame| {
+        draw(frame, frame.area(), &history, &sample, 3, 1)
+    });
+    assert!(back.contains("46.4k▲"), "{back}");
+    assert!(!back.contains("awaiting size"), "{back}");
+
+    // One request awaiting its size keeps its own slot, as before.
+    let mut single = History::default();
+    let mut sized = usage("a", 41_800);
+    sized.observed_at = Some(now);
+    single.observe(&[sized]);
+    single.observe(std::slice::from_ref(&live[0]));
+    let one = Sample {
+        llm_requests: vec![live[0].clone()],
+        ..sample.clone()
+    };
+    let screen = crate::tests::render_view(100, 12, |frame| {
+        draw(frame, frame.area(), &single, &one, 0, 1)
+    });
+    assert!(
+        screen.contains("…▲") && !screen.contains("awaiting size▲"),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -457,16 +618,20 @@ fn every_visible_bar_has_a_size_at_supported_sizes() {
                     .any(|y| buffer[(*x, y)].fg == BLUE && buffer[(*x, y)].symbol() != " ")
             })
             .count();
-        let visible = usize::from((width - 2) / 7);
+        // Seven columns at the left are the gutter that names the row.
+        let visible = usize::from((width - 2 - 7) / 7);
         assert_eq!(visible_columns, visible * 5);
         let labels: String = (1..width - 1)
             .map(|x| buffer[(x, height - 2)].symbol())
             .collect();
-        let expected: Vec<_> = history
-            .entries
-            .iter()
-            .skip(120 - visible)
-            .map(|entry| compact_tokens(entry.usage.prompt))
+        let expected: Vec<_> = std::iter::once("prompt".to_owned())
+            .chain(
+                history
+                    .entries
+                    .iter()
+                    .skip(120 - visible)
+                    .map(|entry| compact_tokens(entry.usage.prompt)),
+            )
             .collect();
         assert_eq!(
             labels
@@ -523,7 +688,7 @@ fn selection_survives_a_jump_and_overflow_and_zero_stays_zero() {
     let labels: String = (1..79).map(|x| buffer[(x, 6)].symbol()).collect();
     assert_eq!(
         labels.split_whitespace().collect::<Vec<_>>(),
-        ["0", "12.0k", "100.0k▲"]
+        ["prompt", "0", "12.0k", "100.0k▲"]
     );
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("100,000 tokens"));
@@ -684,7 +849,8 @@ fn zoom_changes_history_range_without_changing_selected_prompt_size() {
             Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + index));
         history.observe(&[request]);
     }
-    for (zoom, first) in [(1, 109), (2, 115), (4, 118), (8, 119)] {
+    // At 1× the plot keeps seven columns for the row's name: ten bars.
+    for (zoom, first) in [(1, 110), (2, 115), (4, 118), (8, 119)] {
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 8)).unwrap();
         terminal
             .draw(|frame| draw(frame, frame.area(), &history, &Sample::default(), 0, zoom))
@@ -700,11 +866,14 @@ fn zoom_changes_history_range_without_changing_selected_prompt_size() {
         let labels: String = (1..79)
             .map(|x| terminal.backend().buffer()[(x, 6)].symbol())
             .collect();
-        let expected: Vec<_> = history
-            .entries
-            .iter()
-            .skip(first)
-            .map(|entry| compact_tokens(entry.usage.prompt))
+        let expected: Vec<_> = std::iter::once("prompt".to_owned())
+            .chain(
+                history
+                    .entries
+                    .iter()
+                    .skip(first)
+                    .map(|entry| compact_tokens(entry.usage.prompt)),
+            )
             .collect();
         assert_eq!(
             labels

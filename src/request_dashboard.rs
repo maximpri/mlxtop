@@ -140,21 +140,39 @@ const OUTPUT_ROW_MIN_PLOT: u16 = 4;
 /// so the Overview's panel shows each prompt's speed without being expanded.
 const SPEED_ROW_MIN_PLOT: u16 = 2;
 
+/// The names of the rows under the bars, at the plot's left edge: each
+/// prompt's size, the speed its answer was written at, the tokens it wrote.
+const ROW_LABELS: [&str; 3] = ["prompt", "tok/s", "out"];
+
+/// Columns those names take, with the space after the longest.
+const ROW_LABEL_GUTTER: u16 = 7;
+
+/// Bars a plot must have room for before it keeps that gutter clear of
+/// them; a narrower plot gives every column to its bars.
+const LABELLED_MIN_SLOTS: u16 = 5;
+
 /// The speed a bar's request generated at, so prompts can be compared by
 /// what they cost: the fullest wording that leaves a gap to the next bar.
-fn speed_label(entry: &Entry, width: u16) -> String {
+/// Where the row is named `tok/s` at the plot's edge (`labelled`), the
+/// number alone.
+fn speed_label(entry: &Entry, width: u16, labelled: bool) -> String {
     let Some(speed) = entry.output_speed.filter(|speed| speed.tps > 0.0) else {
         return String::new();
     };
     let room = usize::from(width.saturating_sub(1));
-    [
-        format!("{:.1} tok/s", speed.tps),
-        format!("{:.1}/s", speed.tps),
-        format!("{:.0}/s", speed.tps),
-    ]
-    .into_iter()
-    .find(|label| label.chars().count() <= room)
-    .unwrap_or_default()
+    let wordings = if labelled {
+        vec![format!("{:.1}", speed.tps), format!("{:.0}", speed.tps)]
+    } else {
+        vec![
+            format!("{:.1} tok/s", speed.tps),
+            format!("{:.1}/s", speed.tps),
+            format!("{:.0}/s", speed.tps),
+        ]
+    };
+    wordings
+        .into_iter()
+        .find(|label| label.chars().count() <= room)
+        .unwrap_or_default()
 }
 
 /// The tokens a bar's request has generated, so the size above needs no subtraction.
@@ -441,8 +459,18 @@ pub(super) fn draw(
         .len()
         .checked_sub(1)
         .map(|last| last - scroll.min(last));
-    let window =
-        selected.map(|index| history_window(history, index, area.width.saturating_sub(2), zoom));
+    let plot_width = area.width.saturating_sub(2);
+    let window = selected.map(|index| {
+        let whole = history_window(history, index, plot_width, zoom);
+        // A plot wide enough for several bars keeps a gutter at its left for
+        // the names of the rows under them; a narrow one keeps every bar,
+        // and names the rows only while its bars leave the room.
+        if plot_width >= ROW_LABEL_GUTTER + LABELLED_MIN_SLOTS * whole.2 {
+            history_window(history, index, plot_width - ROW_LABEL_GUTTER, zoom)
+        } else {
+            whole
+        }
+    });
     let ceiling = chart_scale::ceiling(
         window
             .map(|(start, visible, _)| {
@@ -780,7 +808,73 @@ pub(super) fn draw(
         inner.height - metadata_height - footer,
     );
     let first_x = plot.right() - visible as u16 * slot_width;
-    for (offset, old) in history.entries.iter().skip(start).take(visible).enumerate() {
+    let shown: Vec<(usize, &Entry)> = history
+        .entries
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(visible)
+        .collect();
+    // Requests whose prompt size the runtime has not said yet have nothing
+    // to draw: several of them are one count at the right, not a row of
+    // empty slots.
+    let awaiting: Vec<usize> = shown
+        .iter()
+        .filter(|(_, entry)| pending_size(&entry.usage))
+        .map(|(position, _)| *position)
+        .collect();
+    let collapsed = awaiting.len() >= 2;
+    let sized: Vec<(usize, &Entry)> = shown
+        .into_iter()
+        .filter(|(position, _)| !(collapsed && awaiting.contains(position)))
+        .collect();
+    // What the rows under the bars are, at the plot's left edge, where the
+    // bars leave it clear: the prompt's size, the speed its answer was
+    // written at, the tokens out. A row with nothing in it has no name.
+    let labelled = first_x >= inner.x + ROW_LABEL_GUTTER;
+    if labelled {
+        let rows = [
+            true,
+            show_speeds
+                && sized
+                    .iter()
+                    .any(|(_, entry)| !speed_label(entry, slot_width, true).is_empty()),
+            show_outputs
+                && sized
+                    .iter()
+                    .any(|(_, entry)| !output_label(&entry.usage, slot_width).is_empty()),
+        ];
+        for (row, name) in ROW_LABELS.iter().enumerate().filter(|(row, _)| rows[*row]) {
+            frame.render_widget(
+                Paragraph::new(*name).style(Style::default().fg(DIM)),
+                Rect::new(inner.x, plot.bottom() + row as u16, ROW_LABEL_GUTTER - 1, 1),
+            );
+        }
+    }
+    if collapsed {
+        let span = awaiting.len() as u16 * slot_width;
+        let chosen = awaiting.contains(&index);
+        let mark = if chosen { "▲" } else { "" };
+        let text = [
+            format!("+{} awaiting size{mark}", awaiting.len()),
+            format!("+{} awaiting{mark}", awaiting.len()),
+            format!("+{} …{mark}", awaiting.len()),
+        ]
+        .into_iter()
+        .find(|text| text.chars().count() < usize::from(span))
+        .unwrap_or_default();
+        frame.render_widget(
+            Paragraph::new(text)
+                .alignment(Alignment::Center)
+                .style(if chosen {
+                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(MUTED)
+                }),
+            Rect::new(plot.right() - span, plot.bottom(), span, 1),
+        );
+    }
+    for (offset, (position, old)) in sized.into_iter().enumerate() {
         let x = first_x + offset as u16 * slot_width;
         // A finished request whose cached share was never seen is neither
         // cached nor computed as far as anyone here knows.
@@ -805,7 +899,7 @@ pub(super) fn draw(
                 ceiling,
             );
         }
-        let selected = start + offset == index;
+        let selected = position == index;
         let size = format!(
             "{}{}",
             if pending_size(&old.usage) {
@@ -839,7 +933,7 @@ pub(super) fn draw(
         );
         if show_speeds {
             frame.render_widget(
-                Paragraph::new(speed_label(old, slot_width))
+                Paragraph::new(speed_label(old, slot_width, labelled))
                     .alignment(Alignment::Center)
                     .style(if selected {
                         Style::default().fg(color)

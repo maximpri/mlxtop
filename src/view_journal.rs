@@ -10,6 +10,23 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
 use ratatui::Frame;
 
+/// Columns the preview keeps for a row's tag: every tag fits, so none is
+/// cut with an ellipsis.
+pub(crate) const TAG_WIDTH: usize = 13;
+
+/// A row's tag as the Journal shows it. The host states with long names are
+/// told by a shorter one, in the preview and the full Journal alike, so the
+/// tag column fits every row whole; what the state is stays in the summary.
+pub(crate) fn journal_tag(state: &str) -> &str {
+    match state {
+        "COMPRESSION ACTIVE" => "COMPRESSION",
+        "MEMORY BOTTLENECK" => "MEMORY FULL",
+        "SWAP THRASHING" => "SWAP THRASH",
+        "PAGE-IN RECOVERY" => "PAGE-IN",
+        other => other,
+    }
+}
+
 impl App {
     pub(crate) fn draw_signal_log(&self, frame: &mut Frame, area: Rect) {
         let mut block = panel("recent journal", Tone::Muted).title(
@@ -51,7 +68,14 @@ impl App {
             );
             return;
         }
-        let message_x = inner.x + 24.min(inner.width);
+        // The tag column fits the longest tag showing: a tag is never cut.
+        let tag_width = shown
+            .iter()
+            .map(|event| journal_tag(&event.state).chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(TAG_WIDTH) as u16;
+        let message_x = inner.x + (11 + tag_width).min(inner.width);
         let message_width = inner.right().saturating_sub(message_x);
         let mut y = inner.y;
         for event in shown.into_iter().rev() {
@@ -102,12 +126,17 @@ impl App {
                 Rect::new(inner.x, y, 9, 1),
             );
             frame.render_widget(
-                Paragraph::new(compact_label(&event.state, 13)).style(
+                Paragraph::new(journal_tag(&event.state)).style(
                     Style::default()
                         .fg(event.tone.color())
                         .add_modifier(Modifier::BOLD),
                 ),
-                Rect::new(inner.x + 10, y, 13, 1),
+                Rect::new(
+                    inner.x + 10,
+                    y,
+                    tag_width.min(inner.width.saturating_sub(10)),
+                    1,
+                ),
             );
             frame.render_widget(
                 Paragraph::new(
@@ -160,7 +189,7 @@ impl App {
                 Line::from(vec![
                     Span::styled(format!(" {} ", event.time), Style::default().fg(MUTED)),
                     Span::styled(
-                        format!("{:<16}", compact_label(&event.state, 16)),
+                        format!("{:<16}", journal_tag(&event.state)),
                         Style::default()
                             .fg(event.tone.color())
                             .add_modifier(Modifier::BOLD),

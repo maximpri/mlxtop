@@ -275,6 +275,9 @@ pub(crate) struct Collector {
     /// told once it has held for a few samples, so flapping is one story.
     pub(crate) journal_impact: Held,
     pub(crate) journal_paging: Held,
+    /// The last change of each state the Journal follows, to tell a state
+    /// that flip-flops from one that holds.
+    pub(crate) journal_turns: crate::journal_turns::Turns,
     /// When a stall row was last written; a stall that comes back within the
     /// same-story window is the same stall.
     pub(crate) last_stall_row: Option<std::time::SystemTime>,
@@ -405,6 +408,7 @@ impl Collector {
             rate_identity: None,
             journal_impact: Held::default(),
             journal_paging: Held::default(),
+            journal_turns: crate::journal_turns::Turns::default(),
             last_stall_row: None,
             stall_row_skipped: false,
             runtime_logged: None,
@@ -1287,6 +1291,31 @@ impl Collector {
         let mut saturated_with_busy = false;
         let gpu_transition =
             gpu_journal_transition(&mut self.gpu_band, sample.gpu_util, self.thresholds);
+        // The states the Journal follows are watched for flip-flops, whether
+        // or not a change gets a row: the tracks that turned in this sample,
+        // and those whose own row stays out of the preview.
+        let turn_at = sample_time(sample).unwrap_or_else(SystemTime::now);
+        let mut turned: Vec<&'static str> = Vec::new();
+        let mut flip_flops: Vec<&'static str> = Vec::new();
+        let mut follow = |turns: &mut crate::journal_turns::Turns,
+                          signals: &mut VecDeque<SignalEvent>,
+                          track: &'static str,
+                          from: &str,
+                          to: &str| {
+            turned.push(track);
+            if follow_turn(turns, signals, track, from, to, turn_at) {
+                flip_flops.push(track);
+            }
+        };
+        if gpu_transition.is_some() {
+            follow(
+                &mut self.journal_turns,
+                &mut self.view.signals,
+                crate::journal_turns::GPU,
+                gpu_band_name(previous_gpu_band),
+                gpu_band_name(self.gpu_band),
+            );
+        }
         // A server that went away and came back is online again.
         if sample.llm_provider == "none" || sample.llm_source == TelemetrySource::None {
             self.telemetry_online = None;
@@ -1304,6 +1333,15 @@ impl Collector {
                 && sample.impact != "SAMPLING"
                 && !(serving && routine(&previous.impact) && routine(&sample.impact))
                 && self.journal_impact.tell(&sample.impact);
+            if previous.impact != sample.impact && sample.impact != "SAMPLING" {
+                follow(
+                    &mut self.journal_turns,
+                    &mut self.view.signals,
+                    crate::journal_turns::HOST,
+                    &previous.impact,
+                    &sample.impact,
+                );
+            }
             if impact_changed {
                 add(&sample.impact, signal_summary(sample), sample.impact_tone);
             }
@@ -1340,6 +1378,13 @@ impl Collector {
             if previous.llm_status != sample.llm_status
                 && !(serving && working(&previous.llm_status) && working(&sample.llm_status))
             {
+                follow(
+                    &mut self.journal_turns,
+                    &mut self.view.signals,
+                    crate::journal_turns::STATUS,
+                    &previous.llm_status,
+                    &sample.llm_status,
+                );
                 add(
                     "LLM",
                     format!(
@@ -1572,6 +1617,22 @@ impl Collector {
 
             let previous_paging = previous.paging_churn() > 0;
             let paging = sample.paging_churn() > 0;
+            if previous_paging != paging {
+                let state = |on| {
+                    if on {
+                        crate::journal_turns::PAGING_ON
+                    } else {
+                        crate::journal_turns::PAGING_OFF
+                    }
+                };
+                follow(
+                    &mut self.journal_turns,
+                    &mut self.view.signals,
+                    crate::journal_turns::PAGING,
+                    state(previous_paging),
+                    state(paging),
+                );
+            }
             if previous_paging != paging
                 && self
                     .journal_paging
@@ -1684,19 +1745,16 @@ impl Collector {
                 })
                 .flatten();
             let recorded_at = SystemTime::now();
-            // A status or GPU load that changes again within half a minute
-            // was flip-flopping: neither row is news for the preview.
-            if let Some(key) = flip_flop_key(&state, &summary) {
-                for earlier in self.view.signals.iter_mut().rev().take_while(|earlier| {
-                    recorded_at
-                        .duration_since(earlier.recorded_at)
-                        .is_ok_and(|age| age <= FLIP_FLOP)
-                }) {
-                    if flip_flop_key(&earlier.state, &earlier.summary) == Some(key) {
-                        earlier.preview = false;
-                        preview = false;
-                    }
+            // A state that went back to the one it left within half a
+            // minute was flip-flopping: its rows are not news for the
+            // preview. A row in red is, however brief.
+            if let Some(track) =
+                flip_flop_key(&state, &summary).filter(|track| turned.contains(track))
+            {
+                if flip_flops.contains(&track) && tone != Tone::Red {
+                    preview = false;
                 }
+                self.journal_turns.told(track, recorded_at);
             }
             self.view.signals.push_back(SignalEvent {
                 time: sample.updated.clone(),
@@ -1708,6 +1766,36 @@ impl Collector {
                 preview,
                 session,
             });
+        }
+        // A state that flip-flopping ended in and that has held since is
+        // told after all, unless the newest row showing already says so.
+        for stuck in self.journal_turns.held(turn_at) {
+            let on_track = |event: &SignalEvent| {
+                flip_flop_key(&event.state, &event.summary) == Some(stuck.track)
+            };
+            let tells = |event: &SignalEvent| {
+                crate::journal_turns::tells(stuck.track, &event.state, &event.summary, &stuck.state)
+            };
+            let signals = &mut self.view.signals;
+            if signals
+                .iter()
+                .rev()
+                .find(|event| event.preview && on_track(event))
+                .is_some_and(tells)
+            {
+                continue;
+            }
+            let told = signals
+                .iter()
+                .rposition(|event| on_track(event) && Some(event.recorded_at) == stuck.row)
+                .or_else(|| {
+                    signals
+                        .iter()
+                        .rposition(|event| on_track(event) && tells(event))
+                });
+            if let Some(event) = told.and_then(|index| signals.get_mut(index)) {
+                event.preview = true;
+            }
         }
         let journal_limit = self.history_limit.clamp(40, 240);
         while self.view.signals.len() > journal_limit {
@@ -1727,6 +1815,7 @@ impl Collector {
         self.rate_identity = None;
         self.journal_impact = Held::default();
         self.journal_paging = Held::default();
+        self.journal_turns = crate::journal_turns::Turns::default();
         self.last_stall_row = None;
         self.stall_row_skipped = false;
         self.previous_llm_cache = None;
@@ -1873,16 +1962,55 @@ pub(crate) fn weight_reads(sample: &Sample) -> u64 {
 /// How soon a status or GPU load must change again to count as flip-flopping.
 pub(crate) const FLIP_FLOP: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The kind of change a row reports, for rows that can flip-flop: the
-/// runtime's status (`status idle → untracked`) and the GPU's load (`GPU
-/// BUSY`, `GPU load saturated`, `eased`). Two rows of one kind within
-/// [`FLIP_FLOP`] are a reversal, kept out of the Overview's preview; a change
-/// that sticks still shows. `None` for every other row.
+/// The track a row reports a change of, for rows that can flip-flop: the
+/// host's state (`COMPRESSION ACTIVE`, `LLM READY`, `GPU BUSY` …), paging on
+/// or off, the runtime's status (`status idle → untracked`) and the GPU's
+/// load band (`GPU load saturated`, `eased`). A track that goes back to the
+/// state it left within [`FLIP_FLOP`] keeps that excursion's rows out of the
+/// Overview's preview; a change that holds still shows (see
+/// `journal_turns`). `None` for every other row.
 pub(crate) fn flip_flop_key(state: &str, summary: &str) -> Option<&'static str> {
-    match state {
-        "LLM" if summary.starts_with("status ") => Some("status"),
-        "GPU BUSY" | "GPU" => Some("gpu"),
-        _ => None,
+    crate::journal_turns::track_of(state, summary)
+}
+
+/// Follows one change of a track; true when it undid the change before it
+/// within [`FLIP_FLOP`], so its own row stays out of the preview. The row
+/// that told the change it undid leaves the preview with it, unless that
+/// row was red: an excursion told in red is news however brief, and then
+/// both rows show.
+fn follow_turn(
+    turns: &mut crate::journal_turns::Turns,
+    signals: &mut VecDeque<SignalEvent>,
+    track: &'static str,
+    from: &str,
+    to: &str,
+    at: SystemTime,
+) -> bool {
+    let turned = turns.turn(track, from, to, at);
+    if !turned.reversal {
+        return false;
+    }
+    let undone = turned.undone.and_then(|row| {
+        signals.iter_mut().rev().find(|event| {
+            event.recorded_at == row && flip_flop_key(&event.state, &event.summary) == Some(track)
+        })
+    });
+    match undone {
+        Some(event) if event.tone == Tone::Red => false,
+        Some(event) => {
+            event.preview = false;
+            true
+        }
+        None => true,
+    }
+}
+
+/// The GPU's load band as a state of its track.
+fn gpu_band_name(band: Option<GpuBand>) -> &'static str {
+    match band {
+        Some(band) if band.saturated => "saturated",
+        Some(band) if band.busy => "busy",
+        _ => "calm",
     }
 }
 

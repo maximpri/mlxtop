@@ -863,7 +863,8 @@ fn a_status_or_gpu_load_that_flips_back_within_half_a_minute_stays_out_of_the_pr
         flip_flop_key("LLM", "status idle → untracked · oMLX"),
         Some("status")
     );
-    assert_eq!(flip_flop_key("GPU BUSY", "GPU 100% busy"), Some("gpu"));
+    // GPU BUSY is a state of the host, as the row it replaces was.
+    assert_eq!(flip_flop_key("GPU BUSY", "GPU 100% busy"), Some("host"));
     assert_eq!(
         flip_flop_key("GPU", "GPU load eased · 40% busy"),
         Some("gpu")
@@ -910,4 +911,479 @@ fn a_status_or_gpu_load_that_flips_back_within_half_a_minute_stays_out_of_the_pr
     );
     later.record_journal_events(Some(&sample("idle")), &sample("error"));
     assert!(later.signals.back().unwrap().preview);
+}
+
+/// A host state at a second, as the Journal is handed it.
+fn host_at(impact: &str, second: u64) -> Sample {
+    let compressing = impact == "COMPRESSION ACTIVE";
+    Sample {
+        impact: impact.into(),
+        impact_tone: match impact {
+            "COMPRESSION ACTIVE" => Tone::Yellow,
+            "HEAVY PAGING" => Tone::Red,
+            _ => Tone::Green,
+        },
+        compress: if compressing { 60 * MIB } else { 0 },
+        decompress: if compressing { 20 * MIB } else { 0 },
+        ts: Some((1_000 + second) * 1_000),
+        ..Sample::default()
+    }
+}
+
+fn journal_collector() -> Collector {
+    Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    )
+}
+
+/// The Journal's rows as `STATE shown` or `STATE hidden` (from the
+/// Overview's preview).
+fn previews(collector: &Collector) -> Vec<String> {
+    collector
+        .signals
+        .iter()
+        .map(|event| {
+            format!(
+                "{} {}",
+                event.state,
+                if event.preview { "shown" } else { "hidden" }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_host_state_that_goes_back_within_half_a_minute_stays_out_of_the_preview() {
+    // The owner's server: a second of compression between two ready
+    // samples wrote COMPRESSION and LLM READY rows into the preview.
+    let mut collector = journal_collector();
+    let samples = [
+        host_at("LLM READY", 0),
+        host_at("COMPRESSION ACTIVE", 1),
+        host_at("LLM READY", 2),
+    ];
+    collector.record_journal_events(Some(&samples[0]), &samples[1]);
+    assert_eq!(previews(&collector), ["COMPRESSION ACTIVE shown"]);
+    collector.record_journal_events(Some(&samples[1]), &samples[2]);
+    assert_eq!(
+        previews(&collector),
+        ["COMPRESSION ACTIVE hidden", "LLM READY hidden"],
+        "the full Journal keeps both"
+    );
+}
+
+#[test]
+fn a_return_without_a_row_of_its_own_still_takes_the_excursion_out() {
+    // The Journal does not tell a state again within ten samples, so a
+    // return to ready soon after the last LLM READY row has no row of its
+    // own; the excursion it ends must leave the preview all the same.
+    let mut collector = journal_collector();
+    let mut previous = host_at("LLM READY", 0);
+    let mut feed = |collector: &mut Collector, impact: &str, second: u64| {
+        let sample = host_at(impact, second);
+        collector.record_journal_events(Some(&previous), &sample);
+        previous = sample;
+    };
+    feed(&mut collector, "COMPRESSION ACTIVE", 1);
+    feed(&mut collector, "LLM READY", 2);
+    // Minutes later, two samples on: a second at the thermal limit.
+    feed(&mut collector, "THERMAL LIMIT", 300);
+    assert_eq!(
+        previews(&collector).last().unwrap(),
+        "THERMAL LIMIT shown",
+        "a new state is news until it goes back"
+    );
+    feed(&mut collector, "LLM READY", 301);
+    assert_eq!(
+        previews(&collector),
+        [
+            "COMPRESSION ACTIVE hidden",
+            "LLM READY hidden",
+            "THERMAL LIMIT hidden"
+        ],
+        "four samples, three rows: ready was told two samples before"
+    );
+}
+
+#[test]
+fn a_state_that_flip_flops_and_then_holds_is_told_after_all() {
+    let mut collector = journal_collector();
+    let mut previous = host_at("LLM READY", 0);
+    let mut feed = |collector: &mut Collector, impact: &str, second: u64| {
+        let sample = host_at(impact, second);
+        collector.record_journal_events(Some(&previous), &sample);
+        previous = sample;
+    };
+    feed(&mut collector, "COMPRESSION ACTIVE", 1);
+    feed(&mut collector, "LLM READY", 2);
+    feed(&mut collector, "COMPRESSION ACTIVE", 3);
+    assert_eq!(
+        previews(&collector),
+        ["COMPRESSION ACTIVE hidden", "LLM READY hidden"]
+    );
+    // It stays: until half a minute is up it could still go back.
+    for second in (6..=30).step_by(3) {
+        feed(&mut collector, "COMPRESSION ACTIVE", second);
+    }
+    assert_eq!(
+        previews(&collector),
+        ["COMPRESSION ACTIVE hidden", "LLM READY hidden"]
+    );
+    // Then the compression is news after all.
+    for second in (33..=45).step_by(3) {
+        feed(&mut collector, "COMPRESSION ACTIVE", second);
+    }
+    assert_eq!(
+        previews(&collector),
+        ["COMPRESSION ACTIVE shown", "LLM READY hidden"]
+    );
+    // And when it ends after holding, that is told too.
+    feed(&mut collector, "LLM READY", 120);
+    assert_eq!(
+        previews(&collector),
+        [
+            "COMPRESSION ACTIVE shown",
+            "LLM READY hidden",
+            "LLM READY shown"
+        ]
+    );
+}
+
+#[test]
+fn a_state_that_holds_and_one_told_in_red_always_show() {
+    // Held for a minute, then over: both rows are news.
+    let mut held = journal_collector();
+    let samples = [
+        host_at("LLM READY", 0),
+        host_at("COMPRESSION ACTIVE", 1),
+        host_at("LLM READY", 61),
+    ];
+    held.record_journal_events(Some(&samples[0]), &samples[1]);
+    held.record_journal_events(Some(&samples[1]), &samples[2]);
+    assert_eq!(
+        previews(&held),
+        ["COMPRESSION ACTIVE shown", "LLM READY shown"]
+    );
+    // Two seconds of heavy paging are news however brief.
+    let mut red = journal_collector();
+    let samples = [
+        host_at("LLM READY", 0),
+        host_at("HEAVY PAGING", 1),
+        host_at("LLM READY", 3),
+    ];
+    red.record_journal_events(Some(&samples[0]), &samples[1]);
+    red.record_journal_events(Some(&samples[1]), &samples[2]);
+    assert_eq!(previews(&red), ["HEAVY PAGING shown", "LLM READY shown"]);
+}
+
+#[test]
+fn paging_that_starts_and_clears_within_half_a_minute_stays_out_of_the_preview() {
+    let paging = |swap_in: u64, second: u64| Sample {
+        swap_in,
+        ..host_at("LLM READY", second)
+    };
+    let mut collector = journal_collector();
+    let samples = [paging(0, 0), paging(4096, 1), paging(0, 2)];
+    collector.record_journal_events(Some(&samples[0]), &samples[1]);
+    assert_eq!(previews(&collector), ["PAGING shown"]);
+    collector.record_journal_events(Some(&samples[1]), &samples[2]);
+    assert_eq!(previews(&collector), ["PAGING hidden", "PAGING hidden"]);
+    // Paging that lasts and then clears shows both of its rows.
+    let mut lasting = journal_collector();
+    let samples = [paging(0, 0), paging(4096, 1), paging(0, 45)];
+    lasting.record_journal_events(Some(&samples[0]), &samples[1]);
+    lasting.record_journal_events(Some(&samples[1]), &samples[2]);
+    assert_eq!(previews(&lasting), ["PAGING shown", "PAGING shown"]);
+}
+
+#[test]
+fn no_journal_tag_is_cut_with_an_ellipsis() {
+    use crate::view_journal::{journal_tag, TAG_WIDTH};
+    // Every state the host can be in has a tag the column holds whole.
+    for state in [
+        "SWAP THRASHING",
+        "HEAVY PAGING",
+        "MEMORY BOTTLENECK",
+        "PAGE-IN RECOVERY",
+        "CPU OFFLOAD",
+        "VRAM FULL",
+        "GPU THROTTLED",
+        "MEMORY STRESS",
+        "THERMAL LIMIT",
+        "PAGING ACTIVE",
+        "COMPRESSION ACTIVE",
+        "WATCH PAGING",
+        "GPU BUSY",
+        "LLM READY",
+        "IDLE",
+        "DATA LIMITED",
+        "KV CACHE FULL",
+        "CACHE MISS",
+        "MODEL LOAD",
+        "RECOVERED",
+    ] {
+        assert!(
+            journal_tag(state).chars().count() <= TAG_WIDTH,
+            "{state} → {}",
+            journal_tag(state)
+        );
+    }
+    assert_eq!(journal_tag("COMPRESSION ACTIVE"), "COMPRESSION");
+    assert_eq!(journal_tag("DONE"), "DONE");
+
+    let mut app = test_app(0);
+    let push = |app: &mut App, state: &str, summary: &str| {
+        app.collector.signals.push_back(SignalEvent {
+            time: "12:00:00".into(),
+            recorded_at: SystemTime::now(),
+            kind: EventKind::from_state(state),
+            state: state.into(),
+            summary: summary.into(),
+            tone: Tone::Yellow,
+            preview: true,
+            session: None,
+        });
+    };
+    push(&mut app, "COMPRESSION ACTIVE", "what is compressing");
+    push(&mut app, "DONE", "#14   16.5k prompt · 292 out");
+    let preview = render_view(100, 5, |frame| app.draw_signal_log(frame, frame.area()));
+    assert!(
+        preview.contains("COMPRESSION   what is compressing"),
+        "{preview}"
+    );
+    assert!(!preview.contains('…'), "{preview}");
+    // The full Journal shows the same tag.
+    let full = render_view(100, 6, |frame| app.draw_journal_events(frame, frame.area()));
+    assert!(full.contains("COMPRESSION "), "{full}");
+    assert!(!full.contains("COMPRESSION ACTIVE"), "{full}");
+    assert!(!full.contains('…'), "{full}");
+    // A tag longer than the column, should one ever be added, widens the
+    // column for the rows showing instead of being cut.
+    push(&mut app, "A TAG OF TWENTY CHARS", "something new");
+    let preview = render_view(100, 6, |frame| app.draw_signal_log(frame, frame.area()));
+    assert!(
+        preview.contains("A TAG OF TWENTY CHARS something new"),
+        "{preview}"
+    );
+    let column = |text: &str| {
+        preview
+            .lines()
+            .find(|line| line.contains(text))
+            .and_then(|line| line.find(text))
+    };
+    assert_eq!(
+        column("something new"),
+        column("what is compressing"),
+        "{preview}"
+    );
+}
+
+/// How many rows of each tag the Journal writes over a recording, and how
+/// many of them the Overview's preview keeps: the count a change to what
+/// the preview shows is judged by. Run by hand:
+/// `MLXTOP_RECORDING=FILE cargo test -- --ignored journal_rows_over_a_recording --nocapture`
+#[test]
+#[ignore = "run by hand on a recording"]
+fn journal_rows_over_a_recording() {
+    let Some(path) = std::env::var_os("MLXTOP_RECORDING") else {
+        return;
+    };
+    let file = std::fs::File::open(path).unwrap();
+    let (mut samples, _) = crate::recording::read_counted(std::io::BufReader::new(file)).unwrap();
+    let mut collector = journal_collector();
+    let mut engine = crate::analysis::CorrelationEngine::default();
+    let thresholds = collector.thresholds;
+    let mut tally: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    // The rows of the states the Journal follows, each as it ended up.
+    let mut followed: Vec<String> = Vec::new();
+    let mut count = |event: &SignalEvent| {
+        let row = tally.entry(event.state.clone()).or_default();
+        row.0 += 1;
+        row.1 += usize::from(event.preview);
+        if crate::collector::flip_flop_key(&event.state, &event.summary).is_some() {
+            followed.push(format!(
+                "{} {:<7} {:<20} {}",
+                event.time,
+                if event.preview { "shown" } else { "hidden" },
+                event.state,
+                event.summary
+            ));
+        }
+    };
+    let mut previous: Option<Sample> = None;
+    for sample in samples.iter_mut() {
+        sample.correlation = engine.observe(sample, thresholds);
+        collector.record_journal_events(previous.as_ref(), sample);
+        // Rows a hundred back can no longer leave or rejoin the preview.
+        while collector.view.signals.len() > 100 {
+            count(&collector.view.signals.pop_front().unwrap());
+        }
+        previous = Some(sample.clone());
+    }
+    collector.view.signals.iter().for_each(&mut count);
+    println!("{} samples", samples.len());
+    println!("{:<20} {:>5} {:>8}", "TAG", "ROWS", "PREVIEW");
+    for (state, (rows, shown)) in &tally {
+        println!("{state:<20} {rows:>5} {shown:>8}");
+    }
+    let (rows, shown) = tally
+        .values()
+        .fold((0, 0), |sum, row| (sum.0 + row.0, sum.1 + row.1));
+    println!("{:<20} {rows:>5} {shown:>8}", "all");
+    for row in &followed {
+        println!("{row}");
+    }
+}
+
+/// Five agent sessions as the owner ran them, fed through the collector:
+/// answers one at a time, then two and three at once, a second of
+/// compression in between, and three requests the runtime has listed but
+/// not tokenized yet.
+fn five_sessions() -> App {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let mut base = app.collector.current.clone();
+    base.llm_status = "generating".into();
+    base.llm_waiting_requests = Some(0);
+    base.llm_generation_tps_live = true;
+    base.impact = "LLM READY".into();
+    base.impact_tone = Tone::Green;
+    let request = |id: &str, prompt: u64, tps: f64| RequestUsage {
+        provider: base.llm_provider.clone(),
+        model: base.llm_model.clone(),
+        id: id.into(),
+        prompt,
+        output: Some(120),
+        output_tps: Some(tps),
+        ..RequestUsage::default()
+    };
+    let awaiting = |id: &str| RequestUsage {
+        provider: base.llm_provider.clone(),
+        model: base.llm_model.clone(),
+        id: id.into(),
+        prefilled: Some(0),
+        ..RequestUsage::default()
+    };
+    // Each session's first prompt is smaller than the ones before it, so
+    // each is a conversation of its own; its next continues it.
+    let mut steps: Vec<Vec<RequestUsage>> = Vec::new();
+    for (id, prompt, tps) in [
+        ("a1", 90_000, 100.0),
+        ("b1", 50_000, 110.0),
+        ("c1", 44_000, 120.0),
+        ("d1", 40_000, 90.0),
+        ("e1", 34_000, 95.0),
+    ] {
+        steps.extend((0..4).map(|_| vec![request(id, prompt, tps)]));
+    }
+    steps.extend((0..10).map(|_| vec![request("a2", 91_200, 48.0), request("c2", 45_100, 78.0)]));
+    steps.extend((0..10).map(|second| {
+        let mut running = vec![
+            request("b2", 51_300, 56.0),
+            request("d2", 41_400, 57.0),
+            request("e2", 35_200, 30.0),
+        ];
+        if second >= 6 {
+            running.extend(["w1", "w2", "w3"].map(awaiting));
+        }
+        running
+    }));
+    let mut collector = journal_collector();
+    let start = SystemTime::now() - Duration::from_secs(steps.len() as u64);
+    let mut previous: Option<Sample> = None;
+    let mut speeds = VecDeque::new();
+    for (second, requests) in steps.into_iter().enumerate() {
+        let mut sample = base.clone();
+        let at = start + Duration::from_secs(second as u64);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(requests.len() as u64);
+        // A second of compression while A and C answer.
+        if second == 24 {
+            sample.impact = "COMPRESSION ACTIVE".into();
+            sample.impact_tone = Tone::Yellow;
+        }
+        speeds.push_back(
+            requests
+                .iter()
+                .filter(|request| request.prefilled.is_none())
+                .map(|r| (r.id.clone(), (r.output_tps.unwrap_or(0.0) * 10.0) as u64))
+                .collect::<Vec<_>>(),
+        );
+        sample.llm_requests = requests
+            .into_iter()
+            .map(|mut request| {
+                request.observed_at = Some(at);
+                request
+            })
+            .collect();
+        collector.record_journal_events(previous.as_ref(), &sample);
+        previous = Some(sample);
+    }
+    app.collector.request_history = collector.view.request_history.clone();
+    app.collector.operator_history = collector.view.operator_history.clone();
+    app.collector.signals = collector.view.signals.clone();
+    app.collector.generation_history = speeds
+        .iter()
+        .map(|sample: &Vec<(String, u64)>| {
+            ChartPoint::new(
+                Some(sample.iter().map(|(_, speed)| speed).sum()),
+                Tone::Green,
+            )
+        })
+        .collect();
+    app.collector.generation_requests = speeds;
+    app.collector.current = previous.unwrap();
+    app
+}
+
+/// The owner's five-session screens of rc.15, put right: the preview
+/// without the compression flip-flop, the generation lanes equal and in
+/// the order of their letters, the rows under prompt load's bars named.
+#[test]
+fn five_sessions_read_cleanly_on_the_overview() {
+    let app = five_sessions();
+    let screen = render_app(&app, 180, 43);
+    if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    // The Journal kept the second of compression and the return from it;
+    // the preview shows neither.
+    let flip_flop: Vec<&SignalEvent> = app
+        .collector
+        .signals
+        .iter()
+        .filter(|event| matches!(event.state.as_str(), "COMPRESSION ACTIVE" | "LLM READY"))
+        .collect();
+    assert_eq!(flip_flop.len(), 2, "{screen}");
+    assert!(flip_flop.iter().all(|event| !event.preview));
+    assert!(
+        !screen.contains("COMPRESSION") && !screen.contains("LLM READY"),
+        "{screen}"
+    );
+    // Generation: a lane for each session, A to E from the top, every lane
+    // the same height.
+    let lane = |letter: &str| {
+        screen
+            .lines()
+            .position(|line| line.chars().skip(1).take(7).collect::<String>().trim() == letter)
+    };
+    let rows: Vec<usize> = ["A", "B", "C", "D", "E"]
+        .iter()
+        .map(|letter| lane(letter).unwrap_or_else(|| panic!("no lane {letter}\n{screen}")))
+        .collect();
+    let gaps: Vec<usize> = rows.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(
+        gaps.iter().all(|gap| *gap == gaps[0] && *gap > 0),
+        "{rows:?}\n{screen}"
+    );
+    // Prompt load: its rows are named, and the three requests awaiting
+    // their size are one count.
+    assert!(screen.contains("│prompt "), "{screen}");
+    assert!(screen.contains("│tok/s "), "{screen}");
+    assert!(screen.contains("+3 awaiting size▲"), "{screen}");
+    assert_eq!(screen.matches('…').count(), 0, "{screen}");
 }

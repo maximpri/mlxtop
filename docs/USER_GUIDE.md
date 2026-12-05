@@ -286,6 +286,14 @@ lanes' gutter holds only their names; the bottom edge gives the scale once,
 takes its lane. The usual speed is then for all of them together, so the
 edge says it in words, with no line.
 
+Every lane is the same height, so two bars the same height are the same
+speed in whichever lanes they are; rows left over stay empty above the
+lanes. A session keeps a lane of its own, and the sessions' lanes are in the
+order of their letters, `A` at the top: a session stays in the same place
+for as long as the same sessions are in the window. Where the panel has
+fewer rows than lanes, the lanes that wrote most recently are drawn and the
+bottom edge counts the rest, `· +2 more`.
+
 Yellow means impact and nothing else. It appears only while the model is
 slowed or stalled:
 
@@ -1320,11 +1328,30 @@ median time of the requests before it (its own session's, once that
 session has finished five; else every session's, once five have finished),
 or ended during a slowdown. The others stay in the full Journal, and the
 preview's bottom edge counts them, `6 events · 14 requests in full journal`,
-so a steady stream of ordinary requests cannot push the changes out. A
-status or GPU load that changes and changes again within 30 seconds (`status
-idle → untracked`, then back; `GPU BUSY`, then `GPU load eased`) was
-flip-flopping: both rows leave the preview and stay in the full Journal. A
-change that sticks still shows.
+so a steady stream of ordinary requests cannot push the changes out.
+
+A state that goes back to the one it left within 30 seconds was
+flip-flopping, and the rows of that excursion leave the preview and stay in
+the full Journal. That holds for each state the Journal follows: the host's
+(`COMPRESSION` for a second, then `LLM READY` again), paging (`light`, then
+`cleared`), the runtime's status (`status idle → untracked`, then back) and
+the GPU's load. Any healthy host state (`LLM READY`, `GPU BUSY`, `IDLE`)
+counts as a return to a healthy host. Three things still show:
+
+- a change that holds, from the moment it happens: its row only leaves if
+  the state goes back within those 30 seconds;
+- a state that flip-flops and then holds: once it has held for more than 30
+  seconds it is told after all, and its end is told when it comes;
+- anything told in red (`HEAVY PAGING`, `MEMORY FULL`), however brief.
+
+Getting worse is not going back: `THERMAL LIMIT`, then `MEMORY STRESS`
+shows both.
+
+A row's tag is never cut. The host states with long names are told by a
+shorter tag in the Journal, in the preview and the full view alike:
+`COMPRESSION` (compression active), `MEMORY FULL` (memory bottleneck: the
+OS reports critical pressure), `SWAP THRASH` (swap thrashing) and `PAGE-IN`
+(page-in recovery).
 
 The full Journal's filter (`f`) runs through the kinds of event, then one
 filter for each session it has rows about (`session A`, `session B`), then
@@ -2102,12 +2129,25 @@ stale, an incomplete request reads `last seen`; completed request counts read
 
 On a panel that keeps at least two rows of bars, which the Overview's does
 at 167×42, a row under the size labels shows the speed each request
-generated at (`24.5/s`, or `24.5 tok/s` where the bars are wide enough), so
-prompts can be compared by what they cost; a request that has generated
-nothing yet shows none. On a panel that keeps four rows of bars besides, the
-tokens each request has generated go under that, so the count needs no
-subtraction. At 80×24 the panel is too short for either; Enter expands it. Both rows depend on the panel's height
-alone, so the bars don't shrink when a request first generates output.
+generated at, so prompts can be compared by what they cost; a request that
+has generated nothing yet shows none. On a panel that keeps four rows of
+bars besides, the tokens each request has generated go under that, so the
+count needs no subtraction. At 80×24 the panel is too short for either;
+Enter expands it. Both rows depend on the panel's height alone, so the bars
+don't shrink when a request first generates output.
+
+The rows under the bars are named at the plot's left edge: `prompt` (each
+request's size), `tok/s` (the speed its answer was written at) and `out`
+(the tokens it wrote); a row with nothing in it yet has no name. A plot with
+room for five bars or more keeps those seven columns clear, so no bar is
+drawn over the names. A narrower plot gives every column to its bars and
+names the rows only while the bars leave the room; each speed then says its
+own unit (`24.5/s`, or `24.5 tok/s` where the bar is wide enough).
+
+A request the runtime lists before it has counted its prompt has no size to
+draw. One such request keeps a slot with `…` under it; two or more are a
+single count at the right, `+3 awaiting size`, marked `▲` while the selected
+request is one of them, instead of a row of empty slots.
 
 While the selected live request is still prefilling, its output line becomes
 a progress bar:
