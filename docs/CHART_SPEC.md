@@ -162,6 +162,8 @@ The current configured defaults are:
 | Paging rate (swap, plus file paging while memory is tight) | below 1 MiB/s | 1 MiB/s to below 16 MiB/s | 16 MiB/s or more, or a critical paging finding (swap thrashing, heavy paging, page-in recovery) |
 | Compression traffic | below 64 MiB/s, or below 32 MiB/s once active | 64 MiB/s or more; stays orange down to 32 MiB/s | none: no critical threshold is defined |
 | Cache reuse (interval and prompt `cached` share) | 50% or more | 20% to below 50% | below 20% |
+
+A conversation's first prompt (the first request of an inferred session, or a side call) is new to the cache, so its reuse, and an interval in which only such prompts were read, is drawn in neutral cyan and never graded; prompt load says `cached 5% · new conversation`.
 | GPU utilization | below 75% | 75% to below 90% (`busy`) | 90% or more (`saturated`) |
 | GPU wired-limit marker | — | wired memory over the limit, with `wired over GPU limit` in the legend | — |
 

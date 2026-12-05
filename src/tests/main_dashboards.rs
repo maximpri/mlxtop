@@ -2138,7 +2138,9 @@ fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
     };
     assert_eq!(colour_of("99%"), crate::theme::RED);
     // No load word on the edge: the line's colour says it.
-    assert!(!buffer_rows(buffer).iter().any(|row| row.contains("saturated")));
+    assert!(!buffer_rows(buffer)
+        .iter()
+        .any(|row| row.contains("saturated")));
     let edge = (1..11)
         .find(|y| buffer[(57, *y)].symbol() == "━")
         .expect("GPU edge");

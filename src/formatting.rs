@@ -149,7 +149,6 @@ pub(crate) fn pressure_state_label(sample: &Sample) -> &'static str {
     }
 }
 
-
 /// Where the runtime reading came from, with its age once it is no longer
 /// fresh: a live reading a second old needs no "0s old".
 pub(crate) fn telemetry_source(sample: &Sample) -> String {

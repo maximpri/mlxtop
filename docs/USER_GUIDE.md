@@ -2103,8 +2103,11 @@ the exact selected prompt size and its observation age visible.
 
 Request cache reuse uses the cache chart's bands for prompts of at least 4,096
 tokens: green from 50%, orange from 20%, red below 20%. Smaller prompts stay
-cyan. Low reuse on a cold request is expected;
-a low percentage by itself does not establish a cache problem.
+cyan, and so does a conversation's first prompt, which is new to the cache
+(`cached 5% · new conversation`); the KV cache chart leaves an interval in
+which only such prompts were read ungraded too. A low percentage on a
+follow-up request is what the colours are for; even then, it alone does not
+establish a cache problem.
 
 The chart uses an **automatic zero-based token scale** derived from the visible
 requests. A history of roughly 800-token prompts therefore fills a useful

@@ -872,15 +872,30 @@ impl Collector {
             Tone::Green,
             self.history_limit,
         );
-        push_history(
+        // An interval whose prompts all open their conversations reads them
+        // for the first time: its low reuse is expected, so it is not graded.
+        let reuse = sample
+            .llm_cache_interval_efficiency
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| value.round() as u64);
+        let reading: Vec<&crate::domain::RequestUsage> = sample
+            .llm_requests
+            .iter()
+            .filter(|request| request.prefilled.is_some() && !request.queued)
+            .collect();
+        let opening = !reading.is_empty()
+            && reading
+                .iter()
+                .all(|request| self.view.request_history.opens_conversation(request));
+        push_history_with_tone(
             &mut self.view.cache_history,
-            sample
-                .llm_cache_interval_efficiency
-                .filter(|value| value.is_finite() && *value >= 0.0)
-                .map(|value| value.round() as u64),
-            ChartMetric::Cache,
+            reuse,
+            match reuse {
+                Some(_) if opening => Tone::Cyan,
+                Some(value) => ChartMetric::Cache.tone(value, self.thresholds),
+                None => Tone::Muted,
+            },
             self.history_limit,
-            self.thresholds,
         );
         // The engine's reads and writes (cache saves), each in its own lane;
         // a sample that read weights is blue, cache traffic cyan.

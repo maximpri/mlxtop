@@ -569,6 +569,9 @@ pub(super) fn draw(
     } else {
         "last seen"
     };
+    // A conversation's first prompt is new to the cache: its reuse is
+    // a reading, not a loss, so it is not graded.
+    let opens = history.opens_conversation(&entry.usage);
     let cache_label = cached
         .map(|n| {
             let ratio = if entry.usage.prompt == 0 {
@@ -576,7 +579,11 @@ pub(super) fn draw(
             } else {
                 n as f64 / entry.usage.prompt as f64
             };
-            format!("cached {:.0}% this request", ratio * 100.0)
+            if opens {
+                format!("cached {:.0}% · new conversation", ratio * 100.0)
+            } else {
+                format!("cached {:.0}% this request", ratio * 100.0)
+            }
         })
         // A runtime that never says what its requests reused (Splash) gets
         // no words on each request: the legend's `unknown` key and the grey
@@ -592,7 +599,7 @@ pub(super) fn draw(
     // The cache chart's bands; reuse barely matters for small prompts.
     let cache_color = match cached {
         None => MUTED,
-        Some(_) if entry.usage.prompt < CACHE_GRADED_PROMPT => CYAN,
+        Some(_) if entry.usage.prompt < CACHE_GRADED_PROMPT || opens => CYAN,
         Some(n) => ChartMetric::Cache
             .tone(
                 (u128::from(n) * 100 / u128::from(entry.usage.prompt)) as u64,
@@ -650,7 +657,11 @@ pub(super) fn draw(
     // Short of room, the reading drops its words before leaving the header.
     let mut cache_span = cache_span;
     if headline.width() + cache_span.width() + 2 > usize::from(inner.width) {
-        if let Some(short) = cache_span.content.strip_suffix(" this request") {
+        if let Some(short) = cache_span
+            .content
+            .strip_suffix(" this request")
+            .or_else(|| cache_span.content.strip_suffix(" · new conversation"))
+        {
             cache_span = Span::styled(short.to_owned(), cache_span.style);
         }
     }

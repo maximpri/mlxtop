@@ -227,6 +227,20 @@ impl History {
             .and_then(|session| session.letter.clone())
     }
 
+    /// Whether `request` opens its conversation: the first request of its
+    /// inferred session (a side call is a session of its own). Its prompt is
+    /// new to the cache, so a low reuse is expected there, not a loss. A
+    /// request with no session inferred yet is not assumed to open one.
+    pub(crate) fn opens_conversation(&self, request: &domain::RequestUsage) -> bool {
+        let Some(session) = self.entry_for(request).and_then(|entry| entry.session) else {
+            return false;
+        };
+        let number = self.entry_for(request).map_or(0, |entry| entry.number);
+        !self
+            .entries
+            .iter()
+            .any(|other| other.session == Some(session) && other.number < number)
+    }
 
     /// `name` for a request known only by its runtime id.
     pub(crate) fn name_of_id(&self, id: &str) -> String {

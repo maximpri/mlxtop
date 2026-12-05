@@ -724,6 +724,10 @@ fn cached_share_uses_the_cache_chart_bands_for_large_prompts() {
         let mut request = usage("graded", prompt);
         request.cached = Some(cached);
         let mut history = History::default();
+        // A follow-up in its conversation: a first prompt is not graded.
+        let mut first = usage("first", prompt / 2);
+        first.cached = Some(0);
+        history.observe(&[first]);
         history.observe(&[request]);
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
         terminal
@@ -740,6 +744,20 @@ fn cached_share_uses_the_cache_chart_bands_for_large_prompts() {
     assert_eq!(color_of(40_000, 2_000), RED);
     // Reuse barely matters for small prompts: neutral, never a warning.
     assert_eq!(color_of(2_000, 0), CYAN);
+    // A conversation's first prompt is new to the cache: neutral, and said.
+    let mut opening = usage("opening", 40_000);
+    opening.cached = Some(2_000);
+    let mut history = History::default();
+    history.observe(&[opening]);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+    terminal
+        .draw(|f| draw(f, f.area(), &history, &Sample::default(), 0, 1))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let row: String = (0..80).map(|x| buffer[(x, 1)].symbol()).collect();
+    assert!(row.contains("cached 5% · new conversation"), "{row}");
+    let x = (0..80).find(|&x| buffer[(x, 1)].symbol() == "c").unwrap();
+    assert_eq!(buffer[(x, 1)].fg, CYAN);
 }
 
 #[test]
