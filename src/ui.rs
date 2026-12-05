@@ -284,7 +284,11 @@ impl App {
                 self.charts.geometry.set(Default::default());
                 self.draw_selected_chart(frame, outer[1]);
             }
-            self.charts.decorate(frame);
+            // Over a border, or dragging one, only that border is marked:
+            // the selected chart's frame would read as part of it.
+            if self.resizing().is_empty() {
+                self.charts.decorate(frame);
+            }
             self.highlight_dragged_border(frame);
         }
         if self.alert.is_some() {
@@ -827,20 +831,72 @@ impl App {
         crate::overview_layout::columns(area, self.charts.arrangement.get().columns)
     }
 
-    /// The border being dragged, or the one under the pointer, drawn in
-    /// cyan along its whole length: a resize cue every terminal shows,
-    /// pointer shapes or not.
-    fn highlight_dragged_border(&self, frame: &mut Frame) {
-        let splits = match self.charts.drag.borrow().as_ref() {
+    /// The borders being dragged, or the ones under the pointer.
+    pub(crate) fn resizing(&self) -> Vec<crate::overview_layout::Split> {
+        match self.charts.drag.borrow().as_ref() {
             Some(drag) => drag.splits(),
             None => self.charts.hover.get().splits(),
-        };
+        }
+    }
+
+    /// The border being dragged, or the one under the pointer, drawn as a
+    /// heavy white line where a press grabs it, with arrows at the pointer
+    /// for the way it moves: `◀▶` across a column border, `↕` on a row
+    /// border. A plain border is thin and dim and the selected chart's frame
+    /// is cyan, so the line to drag is told from both, in every terminal,
+    /// pointer shapes or not.
+    fn highlight_dragged_border(&self, frame: &mut Frame) {
+        use crate::overview_layout::Split;
         let area = frame.area();
         let geometry = self.charts.geometry.get();
-        for split in splits {
-            for (x, y) in geometry.border_cells(split) {
-                if x < area.right() && y < area.bottom() {
-                    frame.buffer_mut()[(x, y)].set_fg(CYAN);
+        let pointer = self.charts.pointer.get();
+        let grab = Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD);
+        for split in self.resizing() {
+            let cells: Vec<(u16, u16)> = geometry
+                .border_cells(split)
+                .into_iter()
+                .filter(|(x, y)| *x < area.right() && *y < area.bottom())
+                .collect();
+            for (x, y) in &cells {
+                let cell = &mut frame.buffer_mut()[(*x, *y)];
+                let heavy = match cell.symbol() {
+                    "─" | "═" => Some("━"),
+                    "│" | "║" => Some("┃"),
+                    "┌" | "╔" => Some("┏"),
+                    "┐" | "╗" => Some("┓"),
+                    "└" | "╚" => Some("┗"),
+                    "┘" | "╝" => Some("┛"),
+                    _ => None,
+                };
+                if let Some(heavy) = heavy {
+                    cell.set_symbol(heavy);
+                }
+                cell.set_style(grab);
+            }
+            let Some((px, py)) = pointer else {
+                continue;
+            };
+            match split {
+                // The two edge columns at the pointer's row: left and right.
+                Split::Column(_) => {
+                    let mut edges: Vec<u16> = cells
+                        .iter()
+                        .filter(|(_, y)| *y == py)
+                        .map(|(x, _)| *x)
+                        .collect();
+                    edges.sort_unstable();
+                    if let [left, right] = edges.as_slice() {
+                        frame.buffer_mut()[(*left, py)].set_symbol("◀");
+                        frame.buffer_mut()[(*right, py)].set_symbol("▶");
+                    }
+                }
+                // The grab line at the pointer's column: up and down.
+                _ => {
+                    if let Some((x, y)) = cells.iter().find(|(x, _)| *x == px) {
+                        frame.buffer_mut()[(*x, *y)].set_symbol("↕");
+                    }
                 }
             }
         }

@@ -169,11 +169,14 @@ fn a_nudge_moves_the_chart_s_own_edge() {
 }
 
 #[test]
-fn a_dragged_border_is_highlighted_along_its_whole_length() {
+fn a_dragged_border_is_highlighted_where_a_press_grabs_it() {
     let geometry = geometry();
+    // A row border: the lower edge of the row above, along its whole
+    // length. The title row under it selects a chart, so it is not marked.
     let row = geometry.border_cells(Split::Row(0));
-    assert_eq!(row.len(), 360);
-    assert!(row.contains(&(0, 15)) && row.contains(&(179, 16)));
+    assert_eq!(row.len(), 180);
+    assert!(row.contains(&(0, 15)) && row.contains(&(179, 15)));
+    assert!(!row.iter().any(|(_, y)| *y == 16));
     // The first column border runs through the host and throughput rows
     // only, both edge columns.
     let column = geometry.border_cells(Split::Column(0));

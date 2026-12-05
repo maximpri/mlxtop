@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.6.0-rc.18 — 2026-12-04
+
+- **The border to drag is unmistakable.** Over a border between panels, the
+  line a press grabs is drawn heavy and white with arrows at the pointer
+  (`◀▶` across a column border, `↕` on a row border), and only that line:
+  the selected chart's cyan frame steps back until the pointer leaves, and
+  the title row under a row border, which selects a chart, is no longer
+  marked. The footer says which way it resizes (`drag ◀▶ to resize columns`,
+  `drag ↕ to resize rows`).
+
 ## 3.6.0-rc.17 — 2026-12-04
 
 ### Waiting for a first token

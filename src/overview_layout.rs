@@ -337,15 +337,16 @@ impl Geometry {
         }
     }
 
-    /// The cells of `split`'s border lines, to highlight while it is dragged.
+    /// The cells of `split`'s border where a press grabs it, to highlight
+    /// while the pointer is on it or it is dragged: the lower edge of the
+    /// part above a horizontal border (the title row under it stays a
+    /// click), both edge columns of a vertical one.
     pub(crate) fn border_cells(&self, split: Split) -> Vec<(u16, u16)> {
-        let horizontal = |a: Rect, b: Rect| {
-            let mut cells: Vec<(u16, u16)> = (a.x..a.right())
-                .filter(|_| a.height > 0)
+        let horizontal = |a: Rect, b: Rect| -> Vec<(u16, u16)> {
+            (a.x..a.right())
+                .filter(|_| a.height > 0 && b.height > 0)
                 .map(|x| (x, a.bottom() - 1))
-                .collect();
-            cells.extend((b.x..b.right()).filter(|_| b.height > 0).map(|x| (x, b.y)));
-            cells
+                .collect()
         };
         match split {
             Split::Row(index) => self

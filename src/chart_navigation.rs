@@ -86,6 +86,9 @@ pub(super) struct Navigation {
     pub border_click: Cell<Option<(std::time::Instant, crate::overview_layout::Target)>>,
     /// What the pointer is over, from the last mouse event.
     pub hover: Cell<crate::overview_layout::Target>,
+    /// Where the pointer is, while it is over the Overview: the resize
+    /// arrows are drawn on the border there.
+    pub pointer: Cell<Option<(u16, u16)>>,
     /// Whether the terminal is asked to change the pointer's shape
     /// (`pointer_shapes` in the config).
     pub pointer_shapes: Cell<bool>,
@@ -108,6 +111,7 @@ impl Default for Navigation {
             drag: RefCell::new(None),
             border_click: Cell::new(None),
             hover: Cell::new(crate::overview_layout::Target::Elsewhere),
+            pointer: Cell::new(None),
             pointer_shapes: Cell::new(true),
             pointer_shown: Cell::new("default"),
         }

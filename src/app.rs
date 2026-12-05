@@ -773,12 +773,14 @@ impl App {
             self.charts
                 .hover
                 .set(crate::overview_layout::Target::Elsewhere);
+            self.charts.pointer.set(None);
             return;
         }
         // What the pointer is over: its shape, and the border highlighted.
         self.charts
             .hover
             .set(self.target_at(mouse.column, mouse.row));
+        self.charts.pointer.set(Some((mouse.column, mouse.row)));
         // Borders between panels: a press arms a drag, moving resizes,
         // release saves; a double click on a border resets it.
         match mouse.kind {

@@ -72,11 +72,23 @@ impl App {
                 ("Space", if self.paused { "resume" } else { "pause" }),
             ]
         } else {
-            let on_border =
-                !self.charts.hover.get().splits().is_empty() || self.charts.drag.borrow().is_some();
+            let resizing = self.resizing();
+            let on_border = !resizing.is_empty();
+            // What a drag does there, with the arrows drawn on the border.
+            let columns = resizing
+                .iter()
+                .any(|split| matches!(split, crate::overview_layout::Split::Column(_)));
+            let rows = resizing
+                .iter()
+                .any(|split| !matches!(split, crate::overview_layout::Split::Column(_)));
+            let resize_hint = match (rows, columns) {
+                (true, true) => ("drag", "to resize rows and columns · double-click resets"),
+                (false, true) => ("drag ◀▶", "to resize columns · double-click resets"),
+                _ => ("drag ↕", "to resize rows · double-click resets"),
+            };
             match self.tab {
                 // Over a border, what it does there.
-                0 if on_border => vec![("drag", "to resize · double-click resets")],
+                0 if on_border => vec![resize_hint],
                 0 => vec![
                     (
                         "Enter",

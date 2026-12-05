@@ -1108,8 +1108,13 @@ two stacked charts, the KV cache over runtime disk and GPU load over GPU
 power. Grab a horizontal border by the lower panel edge above it (a panel's
 title row stays a click that selects it) and a vertical one by either edge.
 Where a row border meets a column border, dragging moves both. While the
-pointer is over a border, that border is drawn in cyan and the footer says
-`drag to resize · double-click resets`; it stays cyan while dragged. No panel
+pointer is over a border, the line to grab is drawn heavy and white (`━`,
+`┃`), with arrows at the pointer for the way it moves: `◀▶` across a column
+border, `↕` on a row border. Only that line is marked: the selected chart's
+cyan frame steps back until the pointer leaves, so the two are not confused.
+The footer says what a drag does there (`drag ◀▶ to resize columns ·
+double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
+corner). It stays marked while dragged. No panel
 goes below its minimum: six rows for the host row, five for prompt load,
 four for throughput, three for the Journal, twenty columns for a grid column
 and four rows for each stacked chart.
@@ -1121,7 +1126,7 @@ that implement OSC 22, such as kitty, Ghostty and foot, show it; others
 ignore the request. The pointer goes back to the terminal's own when it
 leaves the Overview, when an overlay opens and when mlxtop exits. If your
 terminal prints stray characters instead, turn **Pointer shapes** off in
-Settings (`pointer_shapes`); the cyan highlight works either way.
+Settings (`pointer_shapes`); the heavy white line works either way.
 
 The arrangement is saved when you release a border, as shares of the screen
 rather than cells, in `config.json`'s `layout` object, so it applies at any

@@ -241,11 +241,50 @@ fn ctrl_or_alt_arrows_resize_the_selected_chart_by_a_cell() {
 }
 
 #[test]
-fn the_dragged_border_is_drawn_in_cyan_while_it_moves() {
+fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
     let dir = TempDir::new("layout-highlight");
     let mut app = arranged_app(&dir);
     render_app(&app, 180, 50);
+    let white = app.theme.color(ratatui::style::Color::White, false);
+    let cyan = app.theme.color(crate::theme::CYAN, false);
+    let draw = |app: &App| {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(180, 50)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal.backend().buffer().clone()
+    };
+    let footer = |buffer: &ratatui::buffer::Buffer| -> String {
+        (0..180)
+            .map(|x| buffer[(x, 49)].symbol().to_owned())
+            .collect()
+    };
+    // At rest: thin borders, and the selected chart's frame in cyan.
+    let selected = region(&app, app.charts.focused);
+    let buffer = draw(&app);
+    assert_eq!(buffer[(selected.x, selected.y + 1)].fg, cyan);
     let edge = rows(&app)[0].bottom() - 1;
+    // A cell of that edge that is plain line, not a legend's text.
+    let line = (0..180u16)
+        .find(|x| *x != 40 && buffer[(*x, edge)].symbol() == "─")
+        .unwrap();
+    assert!(footer(&buffer).contains("Enter expand"));
+
+    // Over a row border: that line alone, heavy and white, an up-down arrow
+    // at the pointer, and nothing else marked (not the selected chart).
+    mouse(&mut app, MouseEventKind::Moved, 40, edge);
+    let buffer = draw(&app);
+    assert_eq!(buffer[(line, edge)].symbol(), "━");
+    assert_eq!(buffer[(line, edge)].fg, white);
+    assert_eq!(buffer[(40, edge)].symbol(), "↕");
+    // The title row under it is a click, so it stays as it was.
+    assert_ne!(buffer[(line, edge + 1)].fg, white);
+    assert_ne!(buffer[(selected.x, selected.y + 1)].fg, cyan);
+    assert!(
+        footer(&buffer).contains("drag ↕ to resize rows · double-click resets"),
+        "{}",
+        footer(&buffer)
+    );
+
+    // Dragging it: the same line, where it now is.
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 40, edge);
     mouse(
         &mut app,
@@ -253,34 +292,50 @@ fn the_dragged_border_is_drawn_in_cyan_while_it_moves() {
         40,
         edge + 1,
     );
-    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(180, 50)).unwrap();
-    terminal.draw(|frame| app.draw(frame)).unwrap();
-    let edge = rows(&app)[0].bottom() - 1;
-    let buffer = terminal.backend().buffer();
-    assert_eq!(
-        buffer[(5, edge)].fg,
-        app.theme.color(crate::theme::CYAN, false)
-    );
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 40, edge);
-    // Still over it: still highlighted, and the footer says what it does.
-    terminal.draw(|frame| app.draw(frame)).unwrap();
-    let cyan = app.theme.color(crate::theme::CYAN, false);
-    assert_eq!(terminal.backend().buffer()[(5, edge)].fg, cyan);
-    let footer: String = (0..180)
-        .map(|x| terminal.backend().buffer()[(x, 49)].symbol().to_owned())
-        .collect();
+    let buffer = draw(&app);
+    let moved = rows(&app)[0].bottom() - 1;
+    assert_eq!(moved, edge + 1);
+    assert_eq!(buffer[(line, moved)].symbol(), "━");
+    assert_eq!(buffer[(line, moved)].fg, white);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 40, moved);
+
+    // Over a column border: both edge columns heavy, arrows left and right
+    // at the pointer's row.
+    let memory = region(&app, Chart::Memory);
+    let (x, y) = (memory.right() - 1, memory.y + 3);
+    mouse(&mut app, MouseEventKind::Moved, x, y);
+    let buffer = draw(&app);
+    assert_eq!(buffer[(x, y)].symbol(), "◀");
+    assert_eq!(buffer[(x + 1, y)].symbol(), "▶");
+    assert_eq!(buffer[(x, y + 1)].symbol(), "┃");
+    assert_eq!(buffer[(x + 1, y + 1)].symbol(), "┃");
+    assert_eq!(buffer[(x, y + 1)].fg, white);
     assert!(
-        footer.contains("drag to resize · double-click resets"),
-        "{footer}"
+        footer(&buffer).contains("drag ◀▶ to resize columns · double-click resets"),
+        "{}",
+        footer(&buffer)
     );
-    // Away from it: plain again, and the usual keys.
-    mouse(&mut app, MouseEventKind::Moved, 40, edge - 4);
-    terminal.draw(|frame| app.draw(frame)).unwrap();
-    assert_ne!(terminal.backend().buffer()[(5, edge)].fg, cyan);
-    let footer: String = (0..180)
-        .map(|x| terminal.backend().buffer()[(x, 49)].symbol().to_owned())
-        .collect();
-    assert!(footer.contains("Enter expand"), "{footer}");
+
+    // A corner: both, and the footer says so.
+    mouse(&mut app, MouseEventKind::Moved, x, moved);
+    let buffer = draw(&app);
+    assert_eq!(buffer[(line, moved)].fg, white);
+    assert_eq!(buffer[(x, y + 1)].fg, white);
+    assert!(
+        footer(&buffer).contains("drag to resize rows and columns"),
+        "{}",
+        footer(&buffer)
+    );
+
+    // Away from every border: plain again, the selection back, the usual keys.
+    mouse(&mut app, MouseEventKind::Moved, 40, moved - 4);
+    let buffer = draw(&app);
+    assert_eq!(buffer[(line, moved)].symbol(), "─");
+    assert_ne!(buffer[(line, moved)].fg, white);
+    // (The press on the border selected the chart under it.)
+    let selected = region(&app, app.charts.focused);
+    assert_eq!(buffer[(selected.x, selected.y + 1)].fg, cyan);
+    assert!(footer(&buffer).contains("Enter expand"));
 }
 
 #[test]
@@ -345,7 +400,7 @@ fn pointer_shapes_off_asks_the_terminal_for_nothing() {
     assert_eq!(app.pointer_update(), None);
     // The highlight stays: it works in every terminal.
     let screen = render_app(&app, 180, 50);
-    assert!(screen.contains("drag to resize"), "{screen}");
+    assert!(screen.contains("to resize rows"), "{screen}");
 }
 
 #[test]
