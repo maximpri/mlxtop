@@ -389,11 +389,11 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
     assert_eq!(
         rows,
         // Starting and queued requests are prompt load's and the queue's:
-        // a request's one row is written when it ends, named with the
-        // session it continues (one conversation: A).
+        // a request's one row is written when it ends. One conversation
+        // needs no letter: requests carry one once a second session runs.
         [
-            "DONE A·1   67.8k prompt · 99% cached · 1.2k out",
-            "DONE A·2   67.8k prompt · 99% cached · ended while prefilling",
+            "DONE #1    67.8k prompt · 99% cached · 1.2k out",
+            "DONE #2    67.8k prompt · 99% cached · ended while prefilling",
         ],
         "{rows:#?}"
     );
@@ -727,9 +727,9 @@ fn two_sessions() -> crate::request_history::History {
 fn a_finished_request_is_named_with_its_session() {
     let history = two_sessions();
     let request = |n: usize| history.entries[n].usage.clone();
-    assert_eq!(history.display_name(&request(0)), "A·1");
-    assert_eq!(history.display_name(&request(1)), "B·2");
-    assert_eq!(history.display_name(&request(4)), "A·5");
+    assert_eq!(history.name(&request(0)), "A·1");
+    assert_eq!(history.name(&request(1)), "B·2");
+    assert_eq!(history.name(&request(4)), "A·5");
     assert_eq!(history.session_letter(&request(5)).as_deref(), Some("B"));
     // A side call has no letter and keeps its number alone.
     let mut with_side = history.clone();
@@ -742,7 +742,7 @@ fn a_finished_request_is_named_with_its_session() {
         ..RequestUsage::default()
     }]);
     let side = with_side.entries.back().unwrap().usage.clone();
-    assert_eq!(with_side.display_name(&side), "#7");
+    assert_eq!(with_side.name(&side), "#7");
 }
 
 #[test]

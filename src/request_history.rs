@@ -227,15 +227,6 @@ impl History {
             .and_then(|session| session.letter.clone())
     }
 
-    /// `name` with its session: `A·16` for request 16 of session A, `#16`
-    /// for one outside any lettered session. The Journal's rows use it, so a
-    /// finished request says whose it was.
-    pub(crate) fn display_name(&self, request: &domain::RequestUsage) -> String {
-        match (self.entry_for(request), self.session_letter(request)) {
-            (Some(entry), Some(letter)) => format!("{letter}·{}", entry.number),
-            _ => self.name(request),
-        }
-    }
 
     /// `name` for a request known only by its runtime id.
     pub(crate) fn name_of_id(&self, id: &str) -> String {

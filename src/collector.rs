@@ -1367,7 +1367,7 @@ impl Collector {
             }) {
                 let history = &self.view.request_history;
                 let timing = history.timing(done);
-                let summary = done_summary(done, &history.display_name(done), timing);
+                let summary = done_summary(done, &history.name(done), timing);
                 if !stands_out(
                     done,
                     timing,
