@@ -1201,6 +1201,9 @@ impl Collector {
 
     pub(crate) fn record_journal_events(&mut self, previous: Option<&Sample>, sample: &Sample) {
         let mut events = Vec::new();
+        // Finished requests that do not stand out: the full Journal keeps
+        // their rows, the Overview's recent Journal leaves them out.
+        let mut ordinary: Vec<String> = Vec::new();
         let mut add = |state: &str, summary: String, tone: Tone| {
             events.push((state.to_string(), summary, tone));
         };
@@ -1337,15 +1340,18 @@ impl Collector {
                         .iter()
                         .any(|now| now.id == request.id && now.provider == request.provider)
             }) {
-                add(
-                    "DONE",
-                    done_summary(
-                        done,
-                        &self.view.request_history.name(done),
-                        self.view.request_history.timing(done),
-                    ),
-                    Tone::Cyan,
-                );
+                let history = &self.view.request_history;
+                let timing = history.timing(done);
+                let summary = done_summary(done, &history.name(done), timing);
+                if !stands_out(
+                    done,
+                    timing,
+                    &history.finished_totals(&sample.llm_requests, done),
+                    sample.correlation.is_material_drop(),
+                ) {
+                    ordinary.push(summary.clone());
+                }
+                add("DONE", summary, Tone::Cyan);
             }
             for (state, summary) in found {
                 add(state, summary, Tone::Cyan);
@@ -1625,6 +1631,7 @@ impl Collector {
                 continue;
             }
             let kind = EventKind::from_state(&state);
+            let preview = !(state == "DONE" && ordinary.contains(&summary));
             self.view.signals.push_back(SignalEvent {
                 time: sample.updated.clone(),
                 recorded_at: SystemTime::now(),
@@ -1632,6 +1639,7 @@ impl Collector {
                 state,
                 summary,
                 tone,
+                preview,
             });
         }
         let journal_limit = self.history_limit.clamp(40, 240);
@@ -1787,6 +1795,37 @@ pub(crate) fn weight_reads(sample: &Sample) -> u64 {
         }
         _ => 0,
     }
+}
+
+/// Whether a finished request belongs on the Overview's recent Journal,
+/// which is for what changed: a request stands out when it ended without
+/// an answer (or while still reading its prompt), waited 2 s or more, took
+/// at least twice the median of the requests before it (once five are
+/// known), or ended during a slowdown. Ordinary requests stay in the full
+/// Journal only, so a steady stream of them cannot push the changes out.
+pub(crate) fn stands_out(
+    done: &crate::domain::RequestUsage,
+    timing: Option<crate::request_history::Timing>,
+    earlier_totals: &[f64],
+    slowdown: bool,
+) -> bool {
+    let no_answer = done.output.filter(|out| *out > 0).is_none();
+    let waited = timing.is_some_and(|timing| timing.queued >= 2.0);
+    let long = timing.is_some_and(|timing| {
+        let mut earlier = earlier_totals.to_vec();
+        if earlier.len() < 5 {
+            return false;
+        }
+        earlier.sort_by(f64::total_cmp);
+        let middle = earlier.len() / 2;
+        let median = if earlier.len().is_multiple_of(2) {
+            (earlier[middle - 1] + earlier[middle]) / 2.0
+        } else {
+            earlier[middle]
+        };
+        median > 0.0 && timing.total() >= 2.0 * median
+    });
+    no_answer || waited || long || slowdown
 }
 
 /// A finished request's row: what it was (its number, as every panel names

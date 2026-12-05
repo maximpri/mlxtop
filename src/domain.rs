@@ -203,6 +203,10 @@ pub(crate) struct SignalEvent {
     pub(crate) state: String,
     pub(crate) summary: String,
     pub(crate) tone: Tone,
+    /// Whether the Overview's recent Journal shows it: every change does;
+    /// a finished request only when it stands out
+    /// ([`crate::collector::stands_out`]). The full Journal shows all.
+    pub(crate) preview: bool,
 }
 
 #[derive(Default)]

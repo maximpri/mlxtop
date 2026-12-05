@@ -376,18 +376,25 @@ pub(super) fn queue(
 }
 
 /// One request as the queue saw it: its name and the samples it spent
-/// waiting, reading its prompt and writing its answer.
+/// waiting and running (reading its prompt or writing its answer: a poll a
+/// second apart often misses a short prompt, so the queue does not split
+/// them; the Journal row says where a request's time went).
 struct Seen<'a> {
     id: &'a str,
     name: &'a str,
     waited: usize,
-    reading: usize,
-    answering: usize,
+    running: usize,
 }
 
 impl Seen<'_> {
     fn samples(&self) -> usize {
-        self.waited + self.reading + self.answering
+        self.waited + self.running
+    }
+
+    /// A wait worth a look: 2 s or more, and at least a quarter of the
+    /// request's time.
+    fn waited_long(&self, step: f64) -> bool {
+        self.waited as f64 * step >= 2.0 && self.waited * 4 >= self.samples()
     }
 }
 
@@ -396,7 +403,7 @@ const SLOT: u16 = 7;
 
 /// The requests as bars in the order they arrived, newest at the right, as
 /// prompt load draws their prompts: a bar's height is the request's time,
-/// waited (`░`) under reading its prompt under writing its answer, its
+/// waited (`░`, yellow when the wait was long) under running (cyan), its
 /// number and total under it. Nothing scrolls: a bar moves only when a newer
 /// request arrives. Returns false, drawing nothing, where the runtime lists
 /// no requests.
@@ -418,8 +425,7 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
                         id: &request.id,
                         name: &request.name,
                         waited: 0,
-                        reading: 0,
-                        answering: 0,
+                        running: 0,
                     });
                     seen.last_mut().unwrap()
                 }
@@ -427,8 +433,7 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
             entry.name = &request.name;
             match request.phase {
                 Phase::Queued => entry.waited += 1,
-                Phase::Prefill(_) => entry.reading += 1,
-                Phase::Generate => entry.answering += 1,
+                Phase::Prefill(_) | Phase::Generate => entry.running += 1,
             }
         }
     }
@@ -452,6 +457,7 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
     let step = interval.as_secs_f64();
     let seconds = |samples: usize| crate::formatting::phase_seconds(samples as f64 * step);
     let longest_wait = seen.iter().map(|s| s.waited).max().unwrap_or(0);
+    let any_long_wait = seen.iter().any(|s| s.waited_long(step));
 
     let last = history.points.back();
     let active = last.and_then(|p| p.active);
@@ -486,12 +492,10 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
     // The bottom edge: what the parts mean, then the worst seen.
     let inner_width = usize::from(area.width.saturating_sub(4));
     let mut legend = Line::from(vec![
-        Span::styled("░", Style::default().fg(YELLOW)),
+        Span::styled("░", Style::default().fg(MUTED)),
         Span::styled(" waited ", Style::default().fg(MUTED)),
-        Span::styled("█", Style::default().fg(BLUE)),
-        Span::styled(" prompt ", Style::default().fg(MUTED)),
-        Span::styled("█", Style::default().fg(CYAN)),
-        Span::styled(" answer ", Style::default().fg(MUTED)),
+        Span::styled("▌", Style::default().fg(CYAN)),
+        Span::styled(" running ", Style::default().fg(MUTED)),
     ]);
     let mut worst = Vec::new();
     if peak > 1 {
@@ -502,7 +506,7 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
     }
     let worst = Span::styled(
         format!(" {} ", worst.join(" · ")),
-        Style::default().fg(if longest_wait > 0 { YELLOW } else { MUTED }),
+        Style::default().fg(if any_long_wait { YELLOW } else { MUTED }),
     );
     // The worst outranks the key to the parts when both don't fit.
     let worst_width = if worst.width() > 2 {
@@ -560,14 +564,18 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
     let first_x = plot.right() - shown.len() as u16 * SLOT;
     for (index, request) in shown.iter().enumerate() {
         let x = first_x + index as u16 * SLOT;
-        // Waited, then reading, then answering, stacked from the bottom.
+        // Waited, then running, stacked from the bottom.
         let tops = {
             let waited = eighths(request.waited);
-            let read = waited + eighths(request.reading);
-            [waited, read, eighths(request.samples()).max(read)]
+            [waited, eighths(request.samples()).max(waited)]
+        };
+        let wait_color = if request.waited_long(step) {
+            YELLOW
+        } else {
+            MUTED
         };
         let part = |level: u64| tops.iter().position(|top| level < *top);
-        let color = |part: usize| [YELLOW, BLUE, CYAN][part];
+        let color = |part: usize| [wait_color, CYAN][part];
         for row in 0..rows {
             let low = row * 8;
             let Some(bottom) = part(low) else { break };
@@ -577,7 +585,7 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
             for column in 1..SLOT - 2 {
                 let target = &mut frame.buffer_mut()[(x + column, cell.0)];
                 if bottom == 0 && filled == 8 {
-                    target.set_symbol("░").set_fg(YELLOW).set_bg(PANEL);
+                    target.set_symbol("░").set_fg(wait_color).set_bg(PANEL);
                 } else if filled == 8 {
                     // Full cells are filled backgrounds: terminals leave a
                     // gap between rows of block glyphs.

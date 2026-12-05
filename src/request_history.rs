@@ -106,6 +106,31 @@ impl History {
             .filter(|timing| timing.total() > 0.0)
     }
 
+    /// The total times of the requests that finished most recently, up to
+    /// twenty, oldest first: every request the history knows that `listed`
+    /// no longer has, other than `except`.
+    pub(crate) fn finished_totals(
+        &self,
+        listed: &[domain::RequestUsage],
+        except: &domain::RequestUsage,
+    ) -> Vec<f64> {
+        let mut totals: Vec<f64> = self
+            .entries
+            .iter()
+            .rev()
+            .filter(|entry| {
+                !entry.usage.queued
+                    && !same_request(&entry.usage, except)
+                    && !listed.iter().any(|now| same_request(now, &entry.usage))
+            })
+            .map(|entry| entry.timing.total())
+            .filter(|total| *total > 0.0)
+            .take(20)
+            .collect();
+        totals.reverse();
+        totals
+    }
+
     /// What a person reads a request by: its place in arrival order since
     /// mlxtop started, `#14`, the same on every panel. A runtime's own id is
     /// a hash nobody can relate to; it stays in exports.

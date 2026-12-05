@@ -16,22 +16,37 @@ impl App {
             Line::from(Span::styled(" 3 full journal ", Style::default().fg(CYAN)))
                 .alignment(Alignment::Right),
         );
+        // Changes, and only the finished requests that stand out: the rest
+        // are in the full Journal, and the bottom edge counts them.
+        let shown: Vec<_> = self
+            .collector
+            .signals
+            .iter()
+            .filter(|event| event.preview)
+            .collect();
+        let hidden = self.collector.signals.len() - shown.len();
         if !self.collector.signals.is_empty() {
-            block = block.title_bottom(Line::from(Span::styled(
-                format!(" {} events ", self.collector.signals.len()),
-                Style::default().fg(MUTED),
-            )));
+            let mut count = format!(" {} events ", shown.len());
+            let more = format!("· {hidden} requests in full journal ");
+            if hidden > 0 && count.len() + more.chars().count() + 4 <= usize::from(area.width) {
+                count.push_str(&more);
+            }
+            block = block.title_bottom(Line::from(Span::styled(count, Style::default().fg(MUTED))));
         }
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if inner.is_empty() {
             return;
         }
-        if self.collector.signals.is_empty() {
+        if shown.is_empty() {
             frame.render_widget(
-                Paragraph::new("No events yet.")
-                    .style(Style::default().fg(MUTED))
-                    .wrap(Wrap { trim: true }),
+                Paragraph::new(if hidden > 0 {
+                    "No changes yet."
+                } else {
+                    "No events yet."
+                })
+                .style(Style::default().fg(MUTED))
+                .wrap(Wrap { trim: true }),
                 inner,
             );
             return;
@@ -39,7 +54,7 @@ impl App {
         let message_x = inner.x + 24.min(inner.width);
         let message_width = inner.right().saturating_sub(message_x);
         let mut y = inner.y;
-        for event in self.collector.signals.iter().rev() {
+        for event in shown.into_iter().rev() {
             if y >= inner.bottom() || message_width == 0 {
                 break;
             }

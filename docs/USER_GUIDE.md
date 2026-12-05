@@ -55,7 +55,8 @@ I/O**, and **swap** above **file I/O**, on macOS (memory spans two columns on Li
 Windows). **Prompt load** spans two columns of the next row, with
 **compression** above **queue** in the third. **Generation**, **prefill** and **GPU** share a compact
 row, and the bottom **recent Journal** shows timestamped changes, newest
-first. Select a chart and press Enter for its full view. Each panel keeps its
+first, with the finished requests that stand out (the full Journal has them
+all). Select a chart and press Enter for its full view. Each panel keeps its
 place when requests arrive or the model becomes idle; an empty prompt load is
 one line, and the host charts get its rows.
 
@@ -1190,6 +1191,14 @@ A long prompt or answer stands out by its place. Requests are not written
 as they start: prompt load and the queue show them while they run.
 Slowdowns, memory pressure, paging and engine changes keep rows of their own.
 
+The Overview's recent Journal is for what changed. It shows every change,
+but a finished request only when it stands out: it ended without an answer
+or while reading its prompt, waited 2 s or more, took at least twice the
+median time of the requests before it (once five have finished), or ended
+during a slowdown. The others stay in the full Journal, and the preview's
+bottom edge counts them, `6 events · 14 requests in full journal`, so a
+steady stream of ordinary requests cannot push the changes out.
+
 | Key | Action |
 | --- | --- |
 | `↑` / `PgUp` / `Home` | Move toward newer events |
@@ -2065,7 +2074,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | generation, prefill | bars from zero | live tok/s, or a labeled `LAST` reading |
 | GPU | area on 0–100% | utilization and load state |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
-| queue | a bar per request, its time split into waited, prompt and answer, while the runtime lists them; otherwise two series on a shared count axis; `●`/`○` marks when compact | running and waiting counts; the window's most at once and longest wait |
+| queue | a bar per request, its time split into waited and running, while the runtime lists them; otherwise two series on a shared count axis; `●`/`○` marks when compact | running and waiting counts; the window's most at once and longest wait |
 | prompt load, first token | one bar per request | the selected request |
 
 All time-series panels share a visible sample window and zoom in Overview. The
@@ -2091,23 +2100,27 @@ When the runtime lists its requests (oMLX, mlx-serve, llama.cpp slots and
 others), the queue draws a bar for each, in the order they arrived with the
 newest at the right, as prompt load draws their prompts: prompt load says
 how many tokens each had, the queue how long each took. A bar's height is
-the request's time, stacked as it went: what it waited (`░`), reading its
-prompt (blue) and writing its answer (cyan). Under it are its number and its
-total time:
+the request's time, stacked as it went: what it waited (`░`) under what it
+ran (cyan), reading its prompt and writing its answer alike. A poll a second
+apart often misses a short or cached prompt, so the queue doesn't split
+them; the Journal row says where a request's time went. A wait of 2 s or
+more that is at least a quarter of the request's time is yellow; a shorter
+one stays muted. Under each bar are its number and its total time:
 
 ```text
 40s            ██                    ██
          ██    ██    ██        ██    ██
-         ██    ██    ██        ██    ▒▒    ██
-         ▒▒    ▒▒    ▒▒        ▒▒    ▒▒    ▒▒
+         ██    ██    ██        ██    ██    ██
+         ██    ██    ██        ██    ██    ██
   0      ░░          ░░
         #9    #10   #11       #12   #13   #14
         21s   34s   19s       22s   30s   12s
 ```
 
 Nothing scrolls: a bar moves only when a newer request arrives. The bottom
-edge keys the parts and gives the worst seen, `2 at once · longest wait 3s`;
-when both do not fit, the worst stays. With a runtime that lists no
+edge keys the parts, `░ waited ▌ running`, and gives the worst seen,
+`2 at once · longest wait 3s`, yellow when a wait was long; when both do not
+fit, the worst stays. With a runtime that lists no
 requests, the queue shows the active and waiting counts over time as above.
 
 Enlarged, the queue lists the requests in the server now above the bars,

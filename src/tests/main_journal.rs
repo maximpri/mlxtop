@@ -153,6 +153,7 @@ fn overview_journal_retains_three_recent_events_at_screenshot_size() {
             state: "PROMPT".into(),
             summary: format!("Event {index:02} · request observed"),
             tone: Tone::Cyan,
+            preview: true,
         });
     }
     let screen = render_app(&app, 170, 42);
@@ -185,6 +186,7 @@ fn recent_journal_wraps_messages_without_overwriting_the_next_event() {
             state: "LLM READY".into(),
             summary,
             tone: Tone::Green,
+            preview: true,
         });
     }
     let screen = render_view(80, 6, |frame| app.draw_signal_log(frame, frame.area()));
@@ -215,6 +217,7 @@ fn recent_journal_keeps_two_event_rows_after_header_compaction() {
             state: "LLM".into(),
             summary: "request started".into(),
             tone: Tone::Cyan,
+            preview: true,
         },
         SignalEvent {
             time: "12:00:01".into(),
@@ -223,6 +226,7 @@ fn recent_journal_keeps_two_event_rows_after_header_compaction() {
             state: "GPU".into(),
             summary: "compute burst started".into(),
             tone: Tone::Yellow,
+            preview: true,
         },
     ]);
     let rendered = render_app(&app, 180, 50);
@@ -385,6 +389,10 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
         ],
         "{rows:#?}"
     );
+    // The Overview's recent Journal shows only the one that ended without
+    // an answer; the full Journal keeps both.
+    let preview: Vec<bool> = collector.signals.iter().map(|e| e.preview).collect();
+    assert_eq!(preview, [false, true]);
     assert_eq!(EventKind::from_state("DONE"), EventKind::Llm);
 
     // Output already reported, a rate and a first-token time end the row.
@@ -587,6 +595,7 @@ fn the_recent_journal_keeps_a_finished_requests_time_in_its_column() {
             state: "DONE".into(),
             summary: summary.into(),
             tone: Tone::Cyan,
+            preview: true,
         });
     }
     let screen = render_view(120, 6, |frame| app.draw_signal_log(frame, frame.area()));
@@ -597,4 +606,80 @@ fn the_recent_journal_keeps_a_finished_requests_time_in_its_column() {
     // Padding survives: the times line up instead of following each row.
     assert!(screen.contains("241 out     "), "{screen}");
     assert_eq!(column("#13"), column("#14"), "{screen}");
+}
+
+#[test]
+fn a_finished_request_stands_out_only_when_something_about_it_does() {
+    use crate::collector::stands_out;
+    use crate::request_history::Timing;
+    let done = |output| domain::RequestUsage {
+        output,
+        prompt: 1_200,
+        ..domain::RequestUsage::default()
+    };
+    let ran = |queued, decode| {
+        Some(Timing {
+            queued,
+            prefill: 0.0,
+            decode,
+        })
+    };
+    let usual = [3.0, 2.0, 3.0, 4.0, 3.0];
+    // An ordinary request: answered, no wait, near the usual time.
+    assert!(!stands_out(&done(Some(241)), ran(0.0, 3.0), &usual, false));
+    // No answer, or ended while reading its prompt.
+    assert!(stands_out(&done(None), ran(0.0, 3.0), &usual, false));
+    assert!(stands_out(&done(Some(0)), ran(0.0, 3.0), &usual, false));
+    // Waited two seconds or more.
+    assert!(stands_out(&done(Some(241)), ran(2.0, 3.0), &usual, false));
+    assert!(!stands_out(&done(Some(241)), ran(1.0, 3.0), &usual, false));
+    // Twice the median of the requests before it, once five are known.
+    assert!(stands_out(&done(Some(241)), ran(0.0, 6.0), &usual, false));
+    assert!(!stands_out(&done(Some(241)), ran(0.0, 5.9), &usual, false));
+    assert!(!stands_out(
+        &done(Some(241)),
+        ran(0.0, 60.0),
+        &usual[..4],
+        false
+    ));
+    // Ended during a slowdown.
+    assert!(stands_out(&done(Some(241)), ran(0.0, 3.0), &usual, true));
+}
+
+#[test]
+fn the_recent_journal_leaves_ordinary_requests_to_the_full_journal() {
+    let mut app = test_app(0);
+    for (time, state, summary, preview) in [
+        ("12:00:00", "LLM READY", "detected oMLX", true),
+        ("12:00:01", "DONE", "#1    731 prompt · 152 out", false),
+        ("12:00:02", "DONE", "#2    751 prompt · no output", true),
+        ("12:00:03", "DONE", "#3    3.0k prompt · 212 out", false),
+    ] {
+        app.collector.signals.push_back(SignalEvent {
+            time: time.into(),
+            recorded_at: SystemTime::now(),
+            kind: EventKind::Llm,
+            state: state.into(),
+            summary: summary.into(),
+            tone: Tone::Cyan,
+            preview,
+        });
+    }
+    let recent = render_view(120, 8, |frame| app.draw_signal_log(frame, frame.area()));
+    assert!(recent.contains("detected oMLX"), "{recent}");
+    assert!(recent.contains("#2    751 prompt"), "{recent}");
+    assert!(
+        !recent.contains("#1 ") && !recent.contains("#3 "),
+        "{recent}"
+    );
+    assert!(
+        recent.contains("2 events · 2 requests in full journal"),
+        "{recent}"
+    );
+    let full = render_view(120, 12, |frame| {
+        app.draw_journal_events(frame, frame.area())
+    });
+    for row in ["#1", "#2", "#3", "detected oMLX"] {
+        assert!(full.contains(row), "missing {row}\n{full}");
+    }
 }

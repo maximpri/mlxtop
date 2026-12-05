@@ -835,6 +835,7 @@ fn the_collector_keeps_forgets_and_tells_of_the_file() {
             state: "PROMPT".into(),
             summary: format!("request {index}"),
             tone: Tone::Cyan,
+            preview: true,
         });
     }
     collector.journal_baselines();

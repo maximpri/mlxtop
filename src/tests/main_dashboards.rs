@@ -576,6 +576,7 @@ fn dashboard_terminal_preview() {
         state: state.into(),
         summary: summary.into(),
         tone,
+        preview: true,
     })
     .collect();
     if preview_state == "single-idle" {
@@ -598,6 +599,7 @@ fn dashboard_terminal_preview() {
                 state: state.into(),
                 summary: summary.into(),
                 tone: Tone::Green,
+                preview: true,
             });
         }
     }
@@ -3210,6 +3212,7 @@ fn the_oldest_journal_event_is_reachable_with_wrapped_rows() {
                 "event {index:02} · GEN ↓50% (50.0→25.0 tok/s) · paging 6.0 MiB/s → The model no longer fits in RAM; reduce context or load a smaller quant"
             ),
             tone: Tone::Unusual,
+            preview: true,
         });
     }
     render_app(&app, 80, 24);

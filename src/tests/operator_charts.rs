@@ -386,7 +386,7 @@ fn overview_queue_is_a_bar_for_each_request_named_by_its_number() {
                     + "\n"
             })
             .collect();
-        for label in ["░ waited █ prompt █ answer", "2 at once · longest wait 1s"] {
+        for label in ["░ waited ▌ running", "2 at once · longest wait 1s"] {
             assert!(wide.contains(label), "missing {label}\n{wide}");
         }
         // Enlarged, the requests in the server now are listed above the bars.
@@ -419,17 +419,18 @@ fn overview_queue_is_a_bar_for_each_request_named_by_its_number() {
     }
 }
 
-/// A request's time stacks from the bottom: waited, then its prompt, then
-/// its answer, each in its colour, and whole cells are filled backgrounds so
-/// a bar is one block, not stripes.
-#[test]
-fn a_request_bar_stacks_its_wait_prompt_and_answer() {
+/// A request's time stacks from the bottom: waited, then running (its
+/// prompt and its answer alike, which a poll a second apart cannot tell
+/// apart for a short prompt). Whole cells are filled backgrounds so a bar is
+/// one block, not stripes. A long wait is yellow; a short one stays muted.
+fn bar_column(waited: usize, run: usize) -> Vec<(String, Color, Color)> {
     let mut history = History::default();
     let mut sample = running("oMLX", 0, &[("a", 10, Some(30.0))]);
-    for (phase, samples) in [(0, 4), (1, 4), (2, 8)] {
-        for _ in 0..samples {
-            sample.llm_requests[0].queued = phase == 0;
-            sample.llm_requests[0].prefilled = (phase == 1).then_some(5);
+    for (queued, samples) in [(true, waited), (false, run)] {
+        for index in 0..samples {
+            sample.llm_requests[0].queued = queued;
+            // Half of the run reads the prompt: it draws as running too.
+            sample.llm_requests[0].prefilled = (!queued && index < samples / 2).then_some(5);
             history.observe(&sample, 60);
         }
     }
@@ -453,20 +454,27 @@ fn a_request_bar_stacks_its_wait_prompt_and_answer() {
         .find(|x| buffer[(*x, 9)].symbol() == "#")
         .expect("a name under the bar")
         + 1;
-    let column: Vec<(String, Color, Color)> = (1..9)
+    (1..9)
         .rev()
         .map(|y| {
             let cell = &buffer[(x, y)];
             (cell.symbol().to_owned(), cell.fg, cell.bg)
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn a_request_bar_stacks_its_wait_under_its_run() {
+    // Waited 4 s of 16: long, so yellow.
+    let column = bar_column(4, 12);
     assert_eq!(column[0], ("░".into(), YELLOW, PANEL), "{column:?}");
     assert!(
-        column.iter().any(|cell| cell == &(" ".into(), BLUE, BLUE)),
+        column.iter().any(|cell| cell == &(" ".into(), CYAN, CYAN)),
         "{column:?}"
     );
+    // One colour above the wait: no separate prompt part.
     assert!(
-        column.iter().any(|cell| cell == &(" ".into(), CYAN, CYAN)),
+        !column.iter().any(|cell| cell.1 == BLUE || cell.2 == BLUE),
         "{column:?}"
     );
     let first = |color| {
@@ -474,9 +482,22 @@ fn a_request_bar_stacks_its_wait_prompt_and_answer() {
             .iter()
             .position(|cell| cell.2 == color || cell.1 == color)
     };
+    assert!(first(YELLOW) < first(CYAN), "{column:?}");
+}
+
+#[test]
+fn a_short_wait_stays_muted() {
+    // Waited 1 s of 16: under 2 s, so not worth a colour.
+    let column = bar_column(1, 15);
     assert!(
-        first(YELLOW) < first(BLUE) && first(BLUE) < first(CYAN),
+        !column
+            .iter()
+            .any(|cell| cell.1 == YELLOW || cell.2 == YELLOW),
         "{column:?}"
+    );
+    assert!(
+        column.iter().any(|cell| cell.1 == MUTED),
+        "the wait is still drawn: {column:?}"
     );
 }
 
@@ -568,7 +589,10 @@ fn a_request_without_its_own_rate_keeps_its_row() {
     let mut vllm = History::default();
     vllm.observe(&running("vLLM", 0, &[("x", 30, None), ("y", 40, None)]), 10);
     let usual = queue_text(&vllm, 16, None);
-    assert!(!usual.contains("—│") && usual.contains('█'), "{usual}");
+    assert!(
+        !usual.contains("—│") && usual.contains("running"),
+        "{usual}"
+    );
 }
 
 #[test]

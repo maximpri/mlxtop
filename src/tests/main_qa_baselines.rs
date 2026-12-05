@@ -119,6 +119,7 @@ fn noticed(tab: usize) -> App {
         state: "SYSTEM".into(),
         summary: NOTICE.into(),
         tone: Tone::Cyan,
+        preview: true,
     });
     app
 }

@@ -1005,6 +1005,7 @@ impl Collector {
             state: "SYSTEM".into(),
             summary: notice,
             tone: Tone::Cyan,
+            preview: true,
         });
         let limit = self.history_limit.clamp(40, 240);
         while self.view.signals.len() > limit {
