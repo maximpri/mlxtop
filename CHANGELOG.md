@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.6.0-rc.16 — 2026-12-04
+
+- **"Memory is tight" follows the OS.** A Mac serving a model that fills most
+  of its RAM runs at 10–16% free with macOS pressure normal; mlxtop called
+  that tight because of its 10%-free rule, beside a memory panel saying
+  `3.7 GiB for models before swapping`. With pressure normal, memory is now
+  tight only at 5% free or less, or at 10% while file paging is heavy (16
+  MiB/s, pages evicted and read straight back). Warning and critical
+  pressure count as before.
+- **The paging title gives the file paging it means:** `file paging up to
+  8.0 MiB/s · memory is tight`, since file paging has no lane.
+
 ## 3.6.0-rc.15 — 2026-12-04
 
 ### Several sessions at once
