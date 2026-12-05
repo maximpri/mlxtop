@@ -185,7 +185,7 @@ pub(crate) struct ClientSession {
 
 impl ClientSession {
     /// The sessions with a request in the ten minutes before `sample`.
-    fn all(sample: &Sample, history: &crate::request_history::History) -> Vec<Self> {
+    pub(crate) fn all(sample: &Sample, history: &crate::request_history::History) -> Vec<Self> {
         let now = sample
             .llm_observed_at
             .unwrap_or_else(std::time::SystemTime::now);

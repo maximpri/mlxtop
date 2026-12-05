@@ -1251,10 +1251,16 @@ fn help_and_controls_describe_the_active_view() {
 }
 
 #[test]
-fn tiny_terminals_get_a_resize_message_and_narrow_alerts_are_skipped() {
+fn tiny_terminals_get_the_digest_and_narrow_alerts_are_skipped() {
+    // No refusal: the verdict and what the host has, and on the last row
+    // the keys and the size the charts need.
     let screen = render_app(&test_app(0), 60, 20);
-    assert!(screen.contains("This dashboard needs at least 72×24 terminal cells."));
-    assert!(screen.contains("Current size: 60×20"));
+    assert!(!screen.contains("needs at least"), "{screen}");
+    assert!(screen.contains("Collecting system baseline"), "{screen}");
+    assert!(
+        screen.contains("q quit · Space pause · charts from 72×22"),
+        "{screen}"
+    );
     let mut app = test_app(0);
     app.alert = Some(ActiveAlert {
         state: "MEMORY BOTTLENECK".into(),

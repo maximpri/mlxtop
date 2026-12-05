@@ -456,18 +456,37 @@ impl App {
         } else {
             key
         };
-        // Below the dashboard's size only quitting acts: a key whose effect
-        // cannot be seen (r clears the session's history) must not act.
-        if self.compact.get() && !self.quit_prompt && !self.reset_prompt {
-            let quit = matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
-                || (key.code == KeyCode::Char('c')
-                    && key.modifiers.contains(KeyModifiers::CONTROL));
-            if !quit {
-                return;
-            }
-        }
         let ctrl_c =
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        // Below the dashboard's size the digest is drawn, whatever the view,
+        // and only what it shows acts: quitting, pausing (its verdict says
+        // PAUSED), acknowledging the alarm it leads with, and its help. A
+        // key whose effect cannot be seen must not act: r clears the
+        // session's history, a digit changes a view nobody sees, and Space
+        // would toggle a setting if the Settings view were the one hidden.
+        if self.compact.get() && !self.quit_prompt && !self.reset_prompt {
+            // No diagnostics, no session summary, no text being typed: a
+            // key acts on the digest, not on something left open under it.
+            self.diagnostics_open = false;
+            self.summary_open = false;
+            let quit_key = ctrl_c || matches!(key.code, KeyCode::Char('q' | 'Q'));
+            if self.help {
+                if quit_key {
+                    self.quit = true;
+                } else if matches!(key.code, KeyCode::Char('?' | 'h') | KeyCode::Esc) {
+                    self.help = false;
+                }
+                return;
+            }
+            match key.code {
+                _ if quit_key => self.quit = true,
+                KeyCode::Esc | KeyCode::Char('p' | ' ' | 'a' | '?' | 'h') => {
+                    self.handle_global_action(key)
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.quit_prompt {
             self.quit_prompt = false;
             if ctrl_c || matches!(key.code, KeyCode::Char('y' | 'Y' | 'q') | KeyCode::Enter) {
@@ -727,6 +746,13 @@ impl App {
     }
 
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // The digest has no charts to select, zoom or resize.
+        if self.compact.get() {
+            self.charts
+                .hover
+                .set(crate::overview_layout::Target::Elsewhere);
+            return;
+        }
         if self.diagnostics_open {
             self.charts
                 .hover

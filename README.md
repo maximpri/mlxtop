@@ -107,8 +107,9 @@ mlxtop doctor     # check the engine connection and which readings are available
 
 Memory and GPU readings appear straight away, even with no model loaded. Start
 your engine, send it a prompt, and watch Overview while it answers. The
-dashboard needs a terminal of at least 72×24; smaller, it shows the verdict
-and a note.
+charts need a terminal of at least 72×22; smaller, mlxtop shows a
+[digest](docs/USER_GUIDE.md#small-terminals) instead: the verdict, the speeds,
+a line per session, memory, the GPU and the cache.
 
 Not seeing tokens per second? Run `mlxtop doctor`, or press `d` in the
 dashboard: it lists what your engine reports and how to turn on the rest.

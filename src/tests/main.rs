@@ -751,6 +751,8 @@ mod detection_baselines;
 mod detection_kv;
 #[path = "main_detection_per_pass.rs"]
 mod detection_per_pass;
+#[path = "main_digest.rs"]
+mod digest;
 #[path = "main_journal.rs"]
 mod journal;
 #[path = "main_layout.rs"]

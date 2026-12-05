@@ -33,6 +33,29 @@ Keep a stable layout across workload changes. At 170×42 with requests, the
 host row uses eleven rows, requests ten, throughput ten and Journal six; before
 the first request the host row has fourteen and requests seven. At 250×80 the
 host row stops at sixteen and requests at sixteen; throughput takes the rest.
+From 35 chart rows (a 40-row terminal) the host row holds eleven rows, so the
+KV cache and runtime disk charts keep five rows each and the memory history
+its own: 30% gives ten at 40 and 41 terminal rows, and the eleventh comes
+from prompt load (down to nine rows), then the Journal (down to four), never
+from throughput (40 rows: eleven, nine, ten, five). The verdict's two rows
+are fixed, so a second verdict line never changes these heights.
+
+**Below the dashboard's size** (72 columns; 22 rows, or 24 with the cards'
+table) no chart is drawn and nothing is refused: the **digest** is one
+column, most important first, as many lines as there are rows, each cut at
+whole fields (a session's context before its state, every session's speed in
+the speeds line together): the verdict and, where a row is left, its advice;
+`gen live 126.5 tok/s · A 48 · C 78 · prefill last 1250.2 tok/s`; a line per
+session (`A 93.7k answering 48 tok/s`, `C 43.9k reading prompt 95% · 54s`,
+`E 34.2k client's turn 4s`; `+N more` short of rows, `5 sessions · 1 reading
+· 2 answering` with one row); `memory 3.8 GiB for models before swapping ·
+pressure normal`; `GPU 87% · 36 W · KV cache 96% · memory not tight`; from 14
+rows three-row histories of generation and GPU load (side by side from 60
+columns), then the newest Journal rows; on the last row the keys that act
+(`q quit · Space pause · charts from 72×22 · ? help`) and, where it fits,
+what runs. Under 30×6 the verdict alone. 22 rows is where each compact row
+still has its floor (host six, prompt load seven, throughput four), so an
+80×24 terminal under a tmux status line keeps its charts.
 Compact
 terminals retain seven request rows and exact readings when history cannot fit.
 The compact assessment and NVIDIA device table consume the Journal preview budget; the full
@@ -70,10 +93,11 @@ load writes the letter before each bar's size (`A 63.9k`, slots two columns
 wider); generation lanes are keyed by session, a lane per session named by
 its letter in its colour, its requests at once added up; the generation
 title adds each session's own speed (`live 177.3 tok/s · A 92 · B 85`) when
-every answer's speed is reported, else nothing per session; the header's
-work fields become one status per session in the server (`A answering 63.9k
-· B reading 45.7k`) when two or more are in. With one session, `#16` and the
-previous header.
+every answer's speed is reported, else nothing per session. The header names
+no session: with more than one request in the server its work fields (one
+request's prompt, output and context) are left out, so the machine facts at
+its right are never pushed off; the sessions panel is where sessions are
+named. With one session, `#16`.
 
 **Sharing is not a fault.** A slowdown whose reason is a new prompt read
 beside an answer (`CorrelationInsight::is_sharing`) is titled `Sharing the

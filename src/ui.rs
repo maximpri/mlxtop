@@ -36,9 +36,83 @@ const HOST_MIN_HEIGHT: u16 = 6;
 /// most of what they have in a few rows, and on a model server they are
 /// usually quiet.
 const HOST_MAX_HEIGHT: u16 = 16;
+/// From this many chart rows (a 40-row terminal) the host row holds
+/// `HOST_HELD_HEIGHT`: the KV cache and runtime disk charts, stacked, each
+/// keep five rows and the memory history its own, instead of ten rows at 40
+/// and 41 terminal rows, one short of that.
+const HOST_HELD_FROM: u16 = 35;
+const HOST_HELD_HEIGHT: u16 = 11;
+/// The floors the prompt row and the Journal give rows down to.
+const REQUEST_MIN_HEIGHT: u16 = 9;
+const JOURNAL_MIN_HEIGHT: u16 = 4;
 /// SYSINFO strip, then the borderless two-row assessment beneath it.
 /// The runtime strip: one row, no box.
 const OVERVIEW_INFO_HEIGHT: u16 = 1;
+
+/// The Overview's four rows by default, in cells: host (memory, KV cache,
+/// paging), requests (prompt load, sessions), throughput (generation,
+/// prefill, GPU) and the recent Journal, out of `available` rows.
+///
+/// Supporting rows grow with the terminal and stop where more height adds
+/// nothing: the host row (about three tenths), prompt bars and a few
+/// Journal events. Throughput takes every remaining row, sized as if
+/// requests had arrived, so their arrival moves only the prompt row's lower
+/// edge and the host row's; until then (`requests` false) the host row keeps
+/// the rows prompt load does not need. From `HOST_HELD_FROM` rows the host
+/// row holds `HOST_HELD_HEIGHT`, taking from the prompt row first, then the
+/// Journal, never from throughput.
+pub(crate) fn default_rows(
+    available: u16,
+    compact: bool,
+    devices: bool,
+    requests: bool,
+) -> [u16; 4] {
+    let mut journal = if compact {
+        0
+    } else {
+        (available * 18 / 100).clamp(JOURNAL_MIN_HEIGHT, JOURNAL_MAX_HEIGHT)
+    };
+    // The prompt row once requests have arrived.
+    let mut live_request = match (compact, devices) {
+        (true, true) => 6,
+        (true, false) => 7,
+        _ => (available * 28 / 100).clamp(REQUEST_MIN_HEIGHT, REQUEST_MAX_HEIGHT),
+    };
+    // Short terminals: the host row keeps about two fifths and throughput
+    // the rest, rather than the host row taking every spare row while the
+    // speeds keep two.
+    let share = if compact { 40 } else { 30 };
+    let mut host = (available * share / 100).clamp(HOST_MIN_HEIGHT, HOST_MAX_HEIGHT);
+    if !compact && available >= HOST_HELD_FROM && host < HOST_HELD_HEIGHT {
+        let mut need = HOST_HELD_HEIGHT - host;
+        let from_request = need.min(live_request.saturating_sub(REQUEST_MIN_HEIGHT));
+        live_request -= from_request;
+        need -= from_request;
+        let from_journal = need.min(journal.saturating_sub(JOURNAL_MIN_HEIGHT));
+        journal -= from_journal;
+        need -= from_journal;
+        host = HOST_HELD_HEIGHT - need;
+    }
+    let mut rates = available
+        .saturating_sub(journal + live_request + host)
+        .max(RATES_COMPACT_HEIGHT);
+    // With no requests yet, prompt load is one line: the row hugs what
+    // compression and the sessions need but still scales with the terminal,
+    // like the Journal, instead of pinning six rows on every screen size.
+    let request = match (requests, compact) {
+        (true, _) => live_request,
+        (false, true) => 6,
+        (false, false) => (available * 20 / 100).clamp(5, 12).min(live_request),
+    };
+    let mut host = available.saturating_sub(journal + request + rates);
+    // Very short terminals keep a readable host row before throughput.
+    if host < HOST_MIN_HEIGHT {
+        let borrowed = (HOST_MIN_HEIGHT - host).min(rates.saturating_sub(3));
+        rates -= borrowed;
+        host += borrowed;
+    }
+    [host, request, rates, journal]
+}
 
 /// The last `visible` samples of a per-sample history spread over `width`
 /// plot columns, right-aligned, as every Overview chart's window is.
@@ -165,32 +239,14 @@ impl App {
         self.charts.regions.borrow_mut().clear();
         self.charts.geometry.set(Default::default());
         self.charts.overview_samples.set(None);
-        self.compact.set(area.width < 72 || area.height < 24);
+        self.compact.set(self.too_small_for_charts(area));
         if self.compact.get() {
-            // Too small for the dashboard, but not for the verdict: a
-            // terminal with a tmux status line is 80×23.
-            let verdict_rows = if area.height >= 8 && area.width >= 30 {
-                2
-            } else {
-                0
-            };
-            if verdict_rows > 0 {
-                crate::diagnostics_view::summary(
-                    frame,
-                    Rect::new(area.x, area.y, area.width, verdict_rows),
-                    &self.collector,
-                    self.paused,
-                    self.sampler_disconnected,
-                    None,
-                );
+            // Too small for the dashboard's charts, but not for what they
+            // say: the digest, whatever the view.
+            self.draw_digest(frame, area);
+            if self.help {
+                self.draw_digest_help(frame, area);
             }
-            let rest = Rect::new(
-                area.x,
-                area.y + verdict_rows,
-                area.width,
-                area.height - verdict_rows,
-            );
-            self.draw_compact_warning(frame, rest);
             if self.quit_prompt {
                 self.draw_quit_prompt(frame, area);
             }
@@ -666,55 +722,13 @@ impl App {
         let available = area
             .height
             .saturating_sub(info_height + summary_height + device_height);
-        // Supporting rows grow with the terminal and stop where more height
-        // adds nothing: the host row (about three tenths, enough for a KV
-        // cache and a runtime disk chart of five rows each at 42 rows),
-        // prompt bars and a few Journal events, now only changes and the
-        // requests that stand out. Throughput takes every remaining row.
-        let mut journal_height = if compact {
-            0
-        } else {
-            (available * 18 / 100).clamp(4, JOURNAL_MAX_HEIGHT)
-        };
-        // With no requests yet, prompt load is one line: the row hugs what
-        // compression and queue need but still scales with the terminal, like the
-        // Journal, instead of pinning six rows on every screen size.
-        let mut request_height = match (compact, devices) {
-            (true, _) if self.collector.request_history.len() == 0 => 6,
-            (true, true) => 6,
-            (true, false) => 7,
-            _ if self.collector.request_history.len() == 0 => (available * 20 / 100).clamp(5, 12),
-            _ => (available * 28 / 100).clamp(9, REQUEST_MAX_HEIGHT),
-        };
-        // Throughput is sized as if requests had arrived, so their arrival
-        // moves only the prompt row's lower edge and the host row's; until
-        // then the host row keeps the rows prompt load does not need.
-        let mut rates_height = if compact {
-            // Short terminals: the host row keeps about two fifths and
-            // throughput the rest, rather than the host row taking every
-            // spare row while the speeds keep two.
-            // Sized as if requests had arrived, as on taller terminals, so
-            // the first request moves only the host row's lower edge.
-            let live_request = if devices { 6 } else { 7 };
-            let host = (available * 40 / 100).clamp(HOST_MIN_HEIGHT, HOST_MAX_HEIGHT);
-            available
-                .saturating_sub(live_request + host)
-                .max(RATES_COMPACT_HEIGHT)
-        } else {
-            let live_request = (available * 28 / 100).clamp(9, REQUEST_MAX_HEIGHT);
-            let host = (available * 30 / 100).clamp(HOST_MIN_HEIGHT, HOST_MAX_HEIGHT);
-            available
-                .saturating_sub(journal_height + live_request + host)
-                .max(RATES_COMPACT_HEIGHT)
-        };
-        let mut host_height =
-            available.saturating_sub(journal_height + request_height + rates_height);
-        // Very short terminals keep a readable host row before throughput.
-        if host_height < HOST_MIN_HEIGHT {
-            let borrowed = (HOST_MIN_HEIGHT - host_height).min(rates_height.saturating_sub(3));
-            rates_height -= borrowed;
-            host_height += borrowed;
-        }
+        let [mut host_height, mut request_height, mut rates_height, mut journal_height] =
+            default_rows(
+                available,
+                compact,
+                devices,
+                self.collector.request_history.len() > 0,
+            );
         // Rows the user arranged keep their shares at any size, each at
         // least its minimum; compact terminals keep their own rows.
         if let Some(shares) = self.charts.arrangement.get().rows.filter(|_| !compact) {
@@ -901,6 +915,74 @@ impl App {
         );
     }
 
+    /// Whether paging can slow the model, over the last `visible` samples,
+    /// worst first, in words and in its grade: the paging panel's title,
+    /// and the digest's on a terminal too small for the panel. File paging
+    /// has no lane, so its verdict carries its own reading: the most it
+    /// reached in the window while memory was tight.
+    pub(crate) fn paging_verdict(&self, visible: usize) -> (String, Tone) {
+        let shown = |history: &VecDeque<ChartPoint>| {
+            history
+                .iter()
+                .rev()
+                .take(visible)
+                .filter(|point| point.value.is_some_and(|value| value > 0))
+                .map(|point| point.tone)
+                .collect::<Vec<_>>()
+        };
+        let swapped = shown(&self.collector.swap_history);
+        let counted: Vec<Tone> = shown(&self.collector.file_history)
+            .into_iter()
+            .filter(|tone| *tone != Tone::Blue)
+            .collect();
+        let compressing: Vec<Tone> = if self.shows_compression() {
+            shown(&self.collector.compression_history)
+                .into_iter()
+                .filter(|tone| matches!(tone, Tone::Yellow | Tone::Red))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let worst = |tones: &[Tone]| {
+            if tones.contains(&Tone::Red) {
+                Tone::Red
+            } else {
+                Tone::Yellow
+            }
+        };
+        let graded = |tones: &[Tone]| tones.iter().any(|t| matches!(t, Tone::Yellow | Tone::Red));
+        let file_peak = self
+            .collector
+            .file_history
+            .iter()
+            .rev()
+            .take(visible)
+            .filter(|point| point.tone != Tone::Blue)
+            .filter_map(|point| point.value)
+            .max()
+            .unwrap_or(0);
+        if graded(&swapped) {
+            ("swapping · memory is short".into(), worst(&swapped))
+        } else if !swapped.is_empty() && counted.is_empty() && compressing.is_empty() {
+            ("light swapping · memory not tight".into(), Tone::Green)
+        } else if !counted.is_empty() {
+            (
+                format!(
+                    "file paging up to {} · memory is tight",
+                    crate::formatting::rate(file_peak)
+                ),
+                worst(&counted),
+            )
+        } else if !compressing.is_empty() {
+            (
+                "heavy compression · memory is tight".into(),
+                worst(&compressing),
+            )
+        } else {
+            ("memory not tight".into(), Tone::Green)
+        }
+    }
+
     /// Swap and, on macOS, compression in one panel, a lane each on the
     /// time axis every chart shares: its name and reading on the left, its
     /// history beside them, each sample in its grade and on a scale no lower
@@ -935,60 +1017,7 @@ impl App {
                 .map(|point| point.tone)
                 .collect::<Vec<_>>()
         };
-        // What the window says, worst first.
-        let swapped = shown(&self.collector.swap_history);
-        let counted: Vec<Tone> = shown(&self.collector.file_history)
-            .into_iter()
-            .filter(|tone| *tone != Tone::Blue)
-            .collect();
-        let compressing: Vec<Tone> = if self.shows_compression() {
-            shown(&self.collector.compression_history)
-                .into_iter()
-                .filter(|tone| matches!(tone, Tone::Yellow | Tone::Red))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let worst = |tones: &[Tone]| {
-            if tones.contains(&Tone::Red) {
-                Tone::Red
-            } else {
-                Tone::Yellow
-            }
-        };
-        let graded = |tones: &[Tone]| tones.iter().any(|t| matches!(t, Tone::Yellow | Tone::Red));
-        // File paging has no lane, so its verdict carries its own reading:
-        // the most it reached in the window while memory was tight.
-        let file_peak = self
-            .collector
-            .file_history
-            .iter()
-            .rev()
-            .take(visible)
-            .filter(|point| point.tone != Tone::Blue)
-            .filter_map(|point| point.value)
-            .max()
-            .unwrap_or(0);
-        let (verdict, tone): (String, Tone) = if graded(&swapped) {
-            ("swapping · memory is short".into(), worst(&swapped))
-        } else if !swapped.is_empty() && counted.is_empty() && compressing.is_empty() {
-            ("light swapping · memory not tight".into(), Tone::Green)
-        } else if !counted.is_empty() {
-            (
-                format!(
-                    "file paging up to {} · memory is tight",
-                    crate::formatting::rate(file_peak)
-                ),
-                worst(&counted),
-            )
-        } else if !compressing.is_empty() {
-            (
-                "heavy compression · memory is tight".into(),
-                worst(&compressing),
-            )
-        } else {
-            ("memory not tight".into(), Tone::Green)
-        };
+        let (verdict, tone) = self.paging_verdict(visible);
         let verdict = verdict.as_str();
         let block = Block::default()
             .borders(Borders::ALL)
@@ -2087,32 +2116,6 @@ impl App {
         }
         frame.render_widget(
             Paragraph::new(line).block(panel("JOURNAL", Tone::Cyan)),
-            area,
-        );
-    }
-
-    pub(crate) fn draw_compact_warning(&self, frame: &mut Frame, area: Rect) {
-        let text = vec![
-            Line::from(Span::styled(
-                "mlxtop",
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-            )),
-            Line::from(""),
-            Line::from("This dashboard needs at least 72×24 terminal cells."),
-            Line::from(format!(
-                "Current size: {}×{}",
-                frame.area().width,
-                frame.area().height
-            )),
-            Line::from("Resize the terminal, or use --once for a static report."),
-            Line::from("q quit"),
-        ];
-        frame.render_widget(
-            Paragraph::new(text).alignment(Alignment::Center).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(YELLOW)),
-            ),
             area,
         );
     }

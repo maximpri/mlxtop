@@ -28,7 +28,11 @@ since that one needs attention. The machine sits at the right edge: device,
 GPU cores, the chip's peak memory bandwidth, and thermal state with the power
 drawn. The Apple GPU's own power and clock are charted in the GPU panel, not
 repeated here. Runtime prompt counters follow the state only when they differ from
-the request shown in prompt load, and they outrank the machine for room.
+the request shown in prompt load, and they outrank the machine for room. With
+more than one request in the server the strip gives nobody's counts and names
+no session: one request's prompt and output would describe only one of them,
+the [sessions panel](#operator-charts) says who is doing what, and the machine
+keeps its place at the right.
 
 The bandwidth, for example `410 GB/s`, is the peak the chip's maker
 publishes, and it bounds generation, which reads every weight for each token.
@@ -1097,6 +1101,52 @@ Time-series charts share zoom. Prompt and latency bars retain their own zoom. Zo
 shorter history range; it does not change the sampling interval or the values.
 Expanded charts keep sampling, and Enter/Esc restores the dashboard. Hold the
 terminal's selection modifier (usually Shift) to select text with the mouse.
+
+### Small terminals
+
+The charts need 72 columns and 22 rows (24 rows on a machine with a table
+of GPU cards above them). An 80×24 terminal with a tmux status line, 80×23,
+therefore keeps its charts, in the compact rows every terminal under 32 rows
+uses. From 40 rows the host row keeps eleven rows by default, enough for
+the KV cache and runtime disk charts at five rows each.
+
+Smaller than that, mlxtop does not refuse: it shows a **digest**, one
+column with the most important first, as many lines as the terminal has
+rows:
+
+```text
+ ● Reading prompt + generating · ≥11s observed
+   2,200 prompt tokens left · no requests waiting
+ gen live 113.8 tok/s · B 56 · D 57 · prefill last 227.0 tok/s
+ A 91.2k client's turn 23s
+ B 52.0k answering 56 tok/s
+ C 43.9k reading prompt 94% · 11s
+ D 40.3k answering 57 tok/s
+ E 34.2k client's turn 20s
+ memory 3.8 GiB for models before swapping · pressure normal
+ GPU 87% · 30 W · KV cache 64% · memory not tight
+ q quit · Space pause · charts from 72×22 · ? help
+```
+
+1. the verdict, and its advice where a row is left for it;
+2. the speeds now, with each session's own where the runtime gives them;
+3. a line per session: its letter, its context, what it is doing, and its
+   speed, or, while it has not answered yet, how long its request has been
+   in the server; short of rows, as many as fit and `+N more`, and with one
+   row to spare `5 sessions · 1 reading · 2 answering`;
+4. what memory models still have before swapping, and the pressure level;
+5. the GPU's load and power, the KV cache's hit rate, and the paging
+   panel's verdict;
+6. from 14 rows, three-row histories of generation and GPU load (side by
+   side from 60 columns), then the newest rows of the recent Journal;
+7. on the last row, the keys that act there and the size the charts need,
+   with the runtime and model at the right where they fit.
+
+A line too long for the width gives up whole fields, the least telling
+first, never half a word. Under 30×6 only the verdict is drawn. In the digest
+`q` (and Esc, which asks first) quits, `Space` or `p` pauses and resumes, and
+`?` lists those keys; every other key, the mouse and the other views wait
+for a terminal the charts fit in, since what they change could not be seen.
 
 ### Critical system alarms
 
@@ -2253,8 +2303,9 @@ ice, then round again; none of them a warning colour):
 - the generation chart draws a lane per session, named by its letter, and
   its title gives each session's own speed beside the total (`live 177.3
   tok/s · A 92 · B 85`) when the runtime gives every answer's speed;
-- the header, instead of one request's prompt and output, says what each
-  session in the server is doing: `A answering 63.9k · B reading 45.7k`.
+- the header names no session: with several requests in the server it
+  leaves one request's prompt and output out, and this panel says what each
+  session is doing.
 
 With one conversation the letter would say nothing, so requests stay `#16`.
 

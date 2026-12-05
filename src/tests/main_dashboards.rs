@@ -4282,12 +4282,15 @@ fn every_panel_names_a_request_by_its_sessions_letter() {
         screen.contains("A 63.9k") && screen.contains("B 9.1k"),
         "{screen}"
     );
-    // The header says what each session is doing, not one request's counts.
+    // The header names no session and no single request's counts: who does
+    // what is the sessions panel's, and the machine keeps its place.
     let header: String = screen.lines().take(3).collect();
-    assert!(
-        header.contains("A answering 63.9k · B answering 9.1k"),
-        "{header}"
-    );
+    assert!(!header.contains("answering"), "{header}");
+    assert!(!header.contains("prompt 6"), "{header}");
+    for fact in ["Apple M4 Max", "32 GPU cores", "410 GB/s", "thermal ok"] {
+        assert!(header.contains(fact), "missing {fact}: {header}");
+    }
+    assert!(screen.contains("answering"), "{screen}");
     // Generation: each session's own speed beside the total.
     assert!(screen.contains("A 92 · B 85"), "{screen}");
 }

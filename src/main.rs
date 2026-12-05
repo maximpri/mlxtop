@@ -21,6 +21,7 @@ mod context_left;
 mod decode_tracker;
 mod diagnosis;
 mod diagnostics_view;
+mod digest;
 mod domain;
 mod drop_marks;
 mod efficiency;

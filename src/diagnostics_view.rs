@@ -100,7 +100,12 @@ pub(crate) fn summary(
 }
 
 /// The verdict's second row carries context or the most recent stall recovery.
-fn advice(frame: &mut Frame, area: Rect, finding: &diagnosis::Finding, recovery: Option<&str>) {
+pub(crate) fn advice(
+    frame: &mut Frame,
+    area: Rect,
+    finding: &diagnosis::Finding,
+    recovery: Option<&str>,
+) {
     let room = usize::from(area.width).saturating_sub(3);
     let line = match recovery {
         Some(recovery) => {

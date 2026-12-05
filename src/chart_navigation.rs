@@ -53,7 +53,7 @@ impl Chart {
             Self::Cache => "cache",
             Self::Gpu => "GPU",
             Self::Memory => "memory",
-            Self::Paging => "swap",
+            Self::Paging => "paging",
             Self::FileIo => "file I/O",
             Self::Queue => "queue",
             Self::Latency => "first token",
