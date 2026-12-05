@@ -37,6 +37,9 @@ pub(crate) enum Verdict {
     PrefillSlowed,
     GenerationStalled,
     RequestsWaiting,
+    /// A request has waited ten seconds or more for its first token: in
+    /// the runtime's queue, or in the prompt phase with no token read.
+    FirstTokenWait,
     MemoryBottleneck,
     MemoryStress,
     SwapThrashing,
@@ -285,6 +288,172 @@ fn sharing_sessions(sample: &Sample, history: &crate::request_history::History) 
     })
 }
 
+/// One request before its first token that has waited long for it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Waiting {
+    /// Its session's letter where sessions are named, else its number.
+    pub(crate) name: String,
+    /// Seconds since polls first saw it, all of them before a first token.
+    pub(crate) seconds: f64,
+}
+
+/// The requests in `sample` that have waited ten seconds or more for their
+/// first token and still have none, the longest first. Waiting is the
+/// runtime's queue and the prompt phase while no token is read
+/// ([`crate::request_history::WAITING_AFTER`]): time spent reading a prompt
+/// is not waiting, however long the prompt.
+pub(crate) fn first_token_waits(
+    sample: &Sample,
+    history: &crate::request_history::History,
+) -> Vec<Waiting> {
+    if !sample.llm_fresh() {
+        return Vec::new();
+    }
+    let mut waits: Vec<Waiting> = Vec::new();
+    for request in sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed && (request.queued || request.prefilled.is_some()))
+    {
+        let Some(entry) = history.entry_for(request) else {
+            continue;
+        };
+        if entry.timing.waited() < crate::request_history::LONG_WAIT {
+            continue;
+        }
+        let name = history
+            .sessions
+            .named(entry.session)
+            .map_or_else(|| history.entry_name(entry), str::to_owned);
+        let seconds = entry.timing.first_token();
+        match waits.iter_mut().find(|wait| wait.name == name) {
+            Some(wait) => wait.seconds = wait.seconds.max(seconds),
+            None => waits.push(Waiting { name, seconds }),
+        }
+    }
+    waits.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
+    waits
+}
+
+/// `n thing(s)`.
+fn counted(n: usize, thing: &str) -> String {
+    format!("{n} {thing}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Replaces a calm verdict with the first-token wait, when a request has
+/// waited ten seconds or more for its first token: who waits and how long,
+/// what the server is doing meanwhile as the sample shows it (no cause is
+/// claimed), and the one step the measurements support. A warning or a
+/// fault keeps the line: it is the more urgent thing to read. Returns
+/// whether it took the line.
+pub(crate) fn first_token_wait(
+    finding: &mut Finding,
+    sample: &Sample,
+    history: &crate::request_history::History,
+) -> bool {
+    if matches!(finding.tone, Tone::Yellow | Tone::Red) {
+        return false;
+    }
+    let waits = first_token_waits(sample, history);
+    if waits.is_empty() {
+        return false;
+    }
+    let shown: Vec<String> = waits
+        .iter()
+        .take(3)
+        .map(|wait| {
+            format!(
+                "{} {}",
+                wait.name,
+                crate::formatting::duration_label(wait.seconds)
+            )
+        })
+        .collect();
+    let more = waits.len().saturating_sub(shown.len());
+    finding.verdict = Verdict::FirstTokenWait;
+    finding.tone = Tone::Yellow;
+    finding.actionable = true;
+    finding.title = format!(
+        "Waiting for first token · {}{}",
+        shown.join(" · "),
+        if more > 0 {
+            format!(" · +{more}")
+        } else {
+            String::new()
+        }
+    );
+    // What the server is doing while they wait, as this sample lists it.
+    let running = || {
+        sample
+            .llm_requests
+            .iter()
+            .filter(|request| !request.completed)
+    };
+    let waiting = running()
+        .filter(|request| {
+            history
+                .entry_for(request)
+                .is_some_and(|entry| entry.waiting())
+        })
+        .count();
+    let reading = running()
+        .filter(|request| !request.queued && request.prefilled.is_some())
+        .filter(|request| {
+            !history
+                .entry_for(request)
+                .is_some_and(|entry| entry.waiting())
+        })
+        .count();
+    let answering = running()
+        .filter(|request| !request.queued && request.prefilled.is_none())
+        .count();
+    let waiting = waiting.max(1);
+    finding.evidence = if answering > 0 {
+        format!(
+            "{} waiting while {} {} written",
+            counted(waiting, "prompt"),
+            counted(answering, "answer"),
+            if answering == 1 { "is" } else { "are" }
+        )
+    } else if reading > 0 {
+        format!(
+            "{} waiting while {} {} read",
+            counted(waiting, "prompt"),
+            counted(reading, "prompt"),
+            if reading == 1 { "is" } else { "are" }
+        )
+    } else {
+        format!("{} waiting · none being read", counted(waiting, "prompt"))
+    };
+    // With nothing read and nothing written, what the machine shows: an
+    // idle GPU, and the runtime's own disk reads.
+    let idle_gpu = sample.gpu_util.is_some_and(|gpu| gpu <= 10);
+    let reads = sample
+        .disk
+        .read
+        .filter(|rate| *rate >= crate::analysis::DISK_ACTIVE_RATE);
+    let seen = match (answering == 0 && reading == 0, idle_gpu, reads) {
+        (true, true, Some(read)) => format!(
+            "The GPU is idle while the runtime reads {} from disk. ",
+            rate(read)
+        ),
+        (true, true, None) => "The GPU is idle while they wait. ".to_owned(),
+        _ => String::new(),
+    };
+    // Fewer at once is the step the measurements support: first tokens came
+    // sooner with fewer sessions sharing the model.
+    let several = running().count() > 1 || history.sessions.several();
+    finding.next = format!(
+        "{seen}{}",
+        if several {
+            "Fewer sessions at once shortens the wait."
+        } else {
+            "Check the runtime's log if it repeats."
+        }
+    );
+    true
+}
+
 pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
     let sample = &view.current;
     let mut finding = assess_session(sample, &view.session.decode);
@@ -294,6 +463,10 @@ pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding
         if let Some(who) = sharing_sessions(sample, &view.request_history) {
             finding.evidence = finding.evidence.replacen(SHARING, &who, 1);
         }
+    }
+    // A request that has waited long for its first token leads a calm line.
+    if first_token_wait(&mut finding, sample, &view.request_history) {
+        return finding;
     }
     if !matches!(
         finding.verdict,
@@ -371,11 +544,24 @@ pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding
             details.push("checking speed dip".into());
         }
     }
-    if sample.llm_waiting_requests == Some(0) {
+    // The runtime's count of queued requests misses one that sits in its
+    // prompt phase with nothing read: that one is waiting too.
+    let stalled = sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed)
+        .any(|request| {
+            view.request_history
+                .entry_for(request)
+                .is_some_and(|entry| entry.waiting())
+        });
+    if sample.llm_waiting_requests == Some(0) && !stalled {
         details.push("no requests waiting".into());
     }
+    // The prefill speed, named: beside a live generation speed "current
+    // speed" read as that one.
     if !sample.llm_prefill_tps_live {
-        details.push("current speed unavailable".into());
+        details.push("prefill speed not reported".into());
     }
     finding.next = details.join(" · ");
     finding

@@ -945,3 +945,116 @@ fn every_row_a_finding_writes_is_counted_once() {
         "{report}"
     );
 }
+
+/// Counts what the first-token-wait rules do on a real recording:
+/// MLXTOP_REPLAY_RECORDING=path cargo test replay_recording_waits -- --ignored --nocapture
+#[test]
+#[ignore]
+fn replay_recording_waits() {
+    let Ok(path) = std::env::var("MLXTOP_REPLAY_RECORDING") else {
+        return;
+    };
+    let file = std::fs::File::open(path).unwrap();
+    let (mut samples, _) = read_counted(std::io::BufReader::new(file)).unwrap();
+    let thresholds = Thresholds::from_config(&Config::default());
+    let mut engine = CorrelationEngine::default();
+    let mut journal = Collector::with_host(
+        samples.len().max(20),
+        Config::default(),
+        Box::new(Nothing),
+        Platform::current(),
+        None,
+    );
+    journal.thresholds = thresholds;
+    let mut previous: Option<Sample> = None;
+    let (mut wait_verdict, mut busy, mut rows, mut done, mut done_shown) = (0, 0, 0, 0, 0);
+    let mut verdicts: std::collections::HashMap<String, usize> = Default::default();
+    let mut told = Vec::new();
+    for sample in samples.iter_mut() {
+        sample.correlation = engine.observe(sample, thresholds);
+        journal.record_journal_events(previous.as_ref(), sample);
+        journal.view.current = sample.clone();
+        let finding = crate::diagnosis::assess_overview(&journal.view);
+        if sample.llm_requests.iter().any(|request| !request.completed) {
+            busy += 1;
+        }
+        if finding.verdict == crate::diagnosis::Verdict::FirstTokenWait {
+            wait_verdict += 1;
+        }
+        *verdicts
+            .entry(finding.title.split(" · ").next().unwrap_or("").to_owned())
+            .or_default() += 1;
+        for event in journal.signals.drain(..) {
+            rows += 1;
+            match event.state.as_str() {
+                "DONE" => {
+                    done += 1;
+                    done_shown += usize::from(event.preview);
+                }
+                "FIRST TOKEN" => told.push(format!("{} {}", event.time, event.summary)),
+                _ => {}
+            }
+        }
+        journal.session.observe(sample);
+        previous = Some(sample.clone());
+    }
+    let timings: Vec<crate::request_history::Timing> = journal
+        .request_history
+        .entries
+        .iter()
+        .map(|entry| entry.timing)
+        .filter(|timing| timing.total() > 0.0)
+        .collect();
+    let sum = |part: fn(&crate::request_history::Timing) -> f64| -> f64 {
+        timings.iter().map(part).sum()
+    };
+    let total = sum(|t| t.total()).max(f64::EPSILON);
+    println!(
+        "samples {} · with a request in the server {busy}",
+        samples.len()
+    );
+    println!(
+        "verdict `Waiting for first token` in {wait_verdict} samples ({:.0}% of busy)",
+        wait_verdict as f64 * 100.0 / f64::from(busy.max(1))
+    );
+    let mut verdicts: Vec<_> = verdicts.into_iter().collect();
+    verdicts.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    println!("verdict titles: {verdicts:?}");
+    println!(
+        "requests {} · time: waited {:.0}s ({:.0}%) · prompt {:.0}s ({:.0}%) · answer {:.0}s ({:.0}%)",
+        timings.len(),
+        sum(|t| t.waited()),
+        sum(|t| t.waited()) * 100.0 / total,
+        sum(|t| t.prefill),
+        sum(|t| t.prefill) * 100.0 / total,
+        sum(|t| t.decode),
+        sum(|t| t.decode) * 100.0 / total
+    );
+    let mut waits: Vec<f64> = timings
+        .iter()
+        .filter(|t| t.decode > 0.0)
+        .map(|t| t.first_token())
+        .collect();
+    waits.sort_by(f64::total_cmp);
+    if !waits.is_empty() {
+        println!(
+            "first token: median {:.0}s · worst {:.0}s over {} requests that answered",
+            waits[waits.len() / 2],
+            waits[waits.len() - 1],
+            waits.len()
+        );
+    }
+    println!("journal rows {rows} · DONE {done}, of which in the preview {done_shown}");
+    println!("FIRST TOKEN rows {}:", told.len());
+    for row in told {
+        println!("  {row}");
+    }
+    // MLXTOP_RENDER_OUT=path writes the Overview as it stood at the
+    // recording's last sample, 180×42.
+    if let (Some(path), Some(last)) = (std::env::var_os("MLXTOP_RENDER_OUT"), previous) {
+        let mut app = crate::tests::test_app(0);
+        app.collector = journal.view();
+        app.collector.current = last;
+        std::fs::write(path, crate::tests::render_app(&app, 180, 42)).unwrap();
+    }
+}

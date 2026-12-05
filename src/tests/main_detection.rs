@@ -2606,3 +2606,45 @@ fn stall_recovery_requires_the_same_writer_and_expires_after_thirty_sample_secon
         }
     }
 }
+
+/// With several sessions a request is in its prompt phase beside the
+/// answers most of the time, so one beside is the usual count and never
+/// "unusual": the owner's server read `Generation slowed · Nothing on the
+/// machine explains it` with three sessions at work. A prompt beside the
+/// answers shares the model with them whether or not it is usual.
+#[test]
+fn a_prompt_beside_the_answers_is_the_reason_even_where_one_is_usually_there() {
+    // Twenty polls at the usual 50 tok/s with a prompt beside the answer
+    // throughout, then six at 20 tok/s with the same one prompt beside.
+    let shared = |second: u64, tps: f64| beside(paging(second, tps, 0), 30_000, true);
+    let mut samples: Vec<Sample> = (0..20).map(|second| shared(second, 50.0)).collect();
+    samples.extend((20..26).map(|second| shared(second, 20.0)));
+    observe_all(&mut CorrelationEngine::default(), &mut samples);
+    let slowed = &samples[25].correlation;
+    assert!(slowed.is_material_drop(), "{}", slowed.summary);
+    assert_eq!(slowed.cause, CorrelationCause::ConcurrentPrefill);
+    assert_eq!(slowed.lead, "30.0k prefill beside generation");
+    // Sharing the model: said calmly, never as a fault.
+    assert!(slowed.is_sharing());
+    assert_eq!(slowed.tone(), Tone::Cyan);
+    assert!(crate::diagnosis::slowdown_next_step(&samples[25]).contains("expected"));
+
+    // One request alone slowing the same way has no such reason, and is
+    // still told as a slowdown with nothing else unusual.
+    let mut alone: Vec<Sample> = (0..20).map(|second| paging(second, 50.0, 0)).collect();
+    alone.extend((20..26).map(|second| paging(second, 20.0, 0)));
+    observe_all(&mut CorrelationEngine::default(), &mut alone);
+    let slowed = &alone[25].correlation;
+    assert!(slowed.is_material_drop(), "{}", slowed.summary);
+    assert_eq!(slowed.cause, CorrelationCause::None);
+    assert!(!slowed.is_sharing());
+
+    // A limit of the host beside the prompt is the reason, named first.
+    let swap = defaults().swap_warn_rate * 2;
+    let mut paged: Vec<Sample> = (0..20).map(|second| shared(second, 50.0)).collect();
+    paged.extend((20..26).map(|second| beside(paging(second, 20.0, swap), 30_000, true)));
+    observe_all(&mut CorrelationEngine::default(), &mut paged);
+    let slowed = &paged[25].correlation;
+    assert_eq!(slowed.cause, CorrelationCause::Paging);
+    assert!(!slowed.is_sharing());
+}

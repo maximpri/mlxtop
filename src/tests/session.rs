@@ -81,7 +81,7 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
     assert_eq!(timing.first_token(), 12.0);
     assert_eq!(
         crate::collector::timing_label(&timing),
-        "queued 2s → prompt 10s → answer 10s"
+        "waited 2s → prompt 10s → answer 10s"
     );
 
     let sample = Sample {
@@ -94,7 +94,7 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
         "Speed lost: 3s of work",
         "paging",
         "generation stalled",
-        "Requests: 1 · time went to queue 9% · prompt 45% · answer 45%",
+        "Requests: 1 · time went to waiting 9% · prompt 45% · answer 45%",
         "first token: median 12s · slowest 12s",
         "slowest: a · 40 tok/s · 30.0k prompt",
         "KV cache: 91% of prompt tokens served from cache since the runtime started · ≈5m 0s of prefill saved while watched",

@@ -265,7 +265,7 @@ fn below_the_dashboards_size_the_digest_says_what_matters() {
     assert!(!screen.contains("needs at least"), "{screen}");
     let lines = rows(&screen);
     // The verdict leads, then the speeds with each session's own.
-    assert!(lines[0].contains("Reading prompt + generating"), "{screen}");
+    assert!(lines[0].contains("Waiting for first token"), "{screen}");
     let speeds = lines
         .iter()
         .position(|line| line.contains("gen live 113.8 tok/s"))
@@ -288,7 +288,7 @@ fn below_the_dashboards_size_the_digest_says_what_matters() {
     assert!(speeds < a && a < b && b < c && c < d && d < e, "{screen}");
     assert!(lines[a].contains("91.2k client's turn"), "{screen}");
     assert!(lines[b].contains("52.0k answering 56 tok/s"), "{screen}");
-    assert!(lines[c].contains("43.9k reading prompt 94%"), "{screen}");
+    assert!(lines[c].contains("43.9k waiting"), "{screen}");
     assert!(lines[d].contains("40.3k answering 57 tok/s"), "{screen}");
     // Memory as the panel's headline says it, then the GPU, cache, paging.
     let memory = lines
@@ -335,10 +335,10 @@ fn the_digest_keeps_the_most_important_lines_as_the_terminal_shrinks() {
     let screen = render_app(&app, 60, 16);
     keep("digest_60x16.txt", &screen);
     for wanted in [
-        "Reading prompt + generating",
+        "Waiting for first token",
         "gen live 113.8 tok/s",
         "B 52.0k answering 56 tok/s",
-        "C 43.9k reading prompt 94%",
+        "C 43.9k waiting",
         "memory 3.8 GiB for models before swapping",
         "GPU 87%",
         "q quit",
@@ -350,7 +350,7 @@ fn the_digest_keeps_the_most_important_lines_as_the_terminal_shrinks() {
     let screen = render_app(&app, 40, 10);
     keep("digest_40x10.txt", &screen);
     let lines = rows(&screen);
-    assert!(lines[0].contains("Reading prompt"), "{screen}");
+    assert!(lines[0].contains("Waiting for first token"), "{screen}");
     for letter in ["A", "B", "C", "D", "E"] {
         assert!(
             lines
@@ -370,16 +370,16 @@ fn the_digest_keeps_the_most_important_lines_as_the_terminal_shrinks() {
     let screen = render_app(&app, 30, 6);
     keep("digest_30x6.txt", &screen);
     let lines = rows(&screen);
-    assert!(lines[0].contains("Reading prompt"), "{screen}");
+    assert!(lines[0].contains("Waiting for first token"), "{screen}");
     assert!(lines[1].contains("gen live 113.8 tok/s"), "{screen}");
-    assert!(lines[2].contains("5 sessions · 1 reading"), "{screen}");
+    assert!(lines[2].contains("5 sessions · 1 waiting"), "{screen}");
     assert!(lines[3].contains("3.8 GiB before swapping"), "{screen}");
     assert!(lines[4].contains("GPU 87%"), "{screen}");
     assert!(lines[5].contains("q quit"), "{screen}");
     // Smaller still: the verdict alone.
     let screen = render_app(&app, 29, 5);
     let lines = rows(&screen);
-    assert!(lines[0].contains("Reading prompt"), "{screen}");
+    assert!(lines[0].contains("Waiting for first token"), "{screen}");
     assert!(
         lines[1..].iter().all(|line| line.trim().is_empty()),
         "{screen}"
@@ -531,7 +531,7 @@ fn a_critical_alarm_leads_the_digest_and_a_acknowledges_it() {
     );
     press(&mut app, KeyCode::Char('a'));
     assert!(app.alert.is_none());
-    assert!(rows(&render_app(&app, 60, 16))[0].contains("Reading prompt"));
+    assert!(rows(&render_app(&app, 60, 16))[0].contains("Waiting for first token"));
 }
 
 #[test]

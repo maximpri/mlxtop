@@ -1456,6 +1456,18 @@ impl CorrelationEngine {
         if current.tokens_per_pass.is_some() {
             findings.retain(|found| found.signal != Signal::DraftRejection);
         }
+        // A request in the prompt phase beside the answers shares the model
+        // with them whether or not that is unusual here. With several
+        // sessions one is there most of the time, so its count is the usual
+        // one and the rule above never names it: the slowdown read "nothing
+        // on the machine explains it". With no other reason, it is the
+        // reason.
+        if findings.is_empty() && current.generating > 0 && current.prefilling > 0 {
+            findings.push(Finding {
+                signal: Signal::Prefill,
+                text: Signal::Prefill.describe(current, 0.0),
+            });
+        }
         findings
     }
 

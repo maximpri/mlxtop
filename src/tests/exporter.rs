@@ -419,7 +419,7 @@ fn each_gpu_is_labelled_with_its_index() {
 fn the_verdict_is_a_state_set_with_one_state_on() {
     let names: Vec<String> = verdicts().map(state_name).collect();
     let distinct: BTreeSet<&String> = names.iter().collect();
-    assert_eq!(names.len(), 20);
+    assert_eq!(names.len(), 21);
     assert_eq!(distinct.len(), names.len());
     let mut taken = taken(&mac_studio_slowdown(), Platform::MacOs);
     for verdict in verdicts() {

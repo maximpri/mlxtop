@@ -158,15 +158,18 @@ pub(crate) fn lines(
     if !done.is_empty() {
         let sum = done.iter().fold(Timing::default(), |sum, (_, t)| Timing {
             queued: sum.queued + t.queued,
+            stalled: sum.stalled + t.stalled,
             prefill: sum.prefill + t.prefill,
             decode: sum.decode + t.decode,
         });
         let total = sum.total().max(f64::EPSILON);
         let share = |part: f64| part / total * 100.0;
+        // Waiting is the runtime's queue and the prompt phase while no
+        // token was read.
         lines.push(format!(
-            "Requests: {} · time went to queue {:.0}% · prompt {:.0}% · answer {:.0}%",
+            "Requests: {} · time went to waiting {:.0}% · prompt {:.0}% · answer {:.0}%",
             done.len(),
-            share(sum.queued),
+            share(sum.waited()),
             share(sum.prefill),
             share(sum.decode)
         ));

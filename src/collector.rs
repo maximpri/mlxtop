@@ -282,6 +282,9 @@ pub(crate) struct Collector {
     /// same-story window is the same stall.
     pub(crate) last_stall_row: Option<std::time::SystemTime>,
     pub(crate) stall_row_skipped: bool,
+    /// The stretch of long first-token waits the Journal has told, until
+    /// it has been over for [`WAITS_OVER`].
+    pub(crate) first_token_wait: Option<WaitEpisode>,
     /// The runtime connection state last written to the log.
     pub(crate) runtime_logged: Option<String>,
     /// Why config.json was ignored at start, told once in the Journal.
@@ -411,6 +414,7 @@ impl Collector {
             journal_turns: crate::journal_turns::Turns::default(),
             last_stall_row: None,
             stall_row_skipped: false,
+            first_token_wait: None,
             runtime_logged: None,
             config_ignored: None,
             slow_read_at: None,
@@ -1201,11 +1205,15 @@ impl Collector {
                 continue;
             };
             let computed = request.prompt.saturating_sub(start);
-            if computed > 0 && timing.prefill > 0.0 {
+            // The whole prompt phase, as before the phase told waiting from
+            // reading: a prompt whose count sat at zero and then jumped
+            // would otherwise chart at tens of thousands of tokens a second.
+            let phase = timing.prefill + timing.stalled;
+            if computed > 0 && phase > 0.0 {
                 // Overlapping prefills share the machine: their tokens over
                 // the longest of their times.
                 tokens = tokens.saturating_add(computed);
-                seconds = seconds.max(timing.prefill);
+                seconds = seconds.max(phase);
             }
         }
         // Requests that vanished unseen leave no start behind.
@@ -1432,6 +1440,7 @@ impl Collector {
                     done,
                     timing,
                     &history.session_totals(&sample.llm_requests, done),
+                    &history.session_waits(&sample.llm_requests, done),
                     sample.correlation.is_material_drop(),
                 ) {
                     ordinary.push(summary.clone());
@@ -1455,6 +1464,61 @@ impl Collector {
                     },
                     Tone::Cyan,
                 );
+            }
+
+            // Requests waiting ten seconds or more for a first token: one
+            // row when it starts, one when it has been over for half a
+            // minute. Sessions sharing a model wait request after request;
+            // that is one story, not a row each.
+            let waits = crate::diagnosis::first_token_waits(sample, &self.view.request_history);
+            let at = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
+            let longest = waits.first().map_or(0.0, |wait| wait.seconds);
+            match &mut self.first_token_wait {
+                None if !waits.is_empty() => {
+                    add(
+                        "FIRST TOKEN",
+                        format!(
+                            "{} waiting · longest {}",
+                            if waits.len() == 1 {
+                                "1 request".to_owned()
+                            } else {
+                                format!("{} requests", waits.len())
+                            },
+                            crate::formatting::duration_label(longest)
+                        ),
+                        Tone::Yellow,
+                    );
+                    self.first_token_wait = Some(WaitEpisode {
+                        began: at,
+                        last: at,
+                        worst: longest,
+                    });
+                }
+                Some(episode) if !waits.is_empty() => {
+                    episode.last = at;
+                    episode.worst = episode.worst.max(longest);
+                }
+                Some(episode)
+                    if at
+                        .duration_since(episode.last)
+                        .is_ok_and(|quiet| quiet >= WAITS_OVER) =>
+                {
+                    let lasted = episode
+                        .last
+                        .duration_since(episode.began)
+                        .map_or(0.0, |lasted| lasted.as_secs_f64());
+                    add(
+                        "FIRST TOKEN",
+                        format!(
+                            "waits over after {} · worst {}",
+                            crate::formatting::duration_label(lasted),
+                            crate::formatting::duration_label(episode.worst)
+                        ),
+                        Tone::Green,
+                    );
+                    self.first_token_wait = None;
+                }
+                _ => {}
             }
 
             let previous_waiting = previous.llm_waiting_requests.unwrap_or(0);
@@ -1818,6 +1882,7 @@ impl Collector {
         self.journal_turns = crate::journal_turns::Turns::default();
         self.last_stall_row = None;
         self.stall_row_skipped = false;
+        self.first_token_wait = None;
         self.previous_llm_cache = None;
         self.gpu_band = None;
         self.telemetry_online = None;
@@ -1953,12 +2018,21 @@ pub(crate) fn weight_reads(sample: &Sample) -> u64 {
     }
 }
 
-/// Whether a finished request belongs on the Overview's recent Journal,
-/// which is for what changed: a request stands out when it ended without
-/// an answer (or while still reading its prompt), waited 2 s or more, took
-/// at least twice the median of the requests before it (once five are
-/// known), or ended during a slowdown. Ordinary requests stay in the full
-/// Journal only, so a steady stream of them cannot push the changes out.
+/// A stretch in which requests waited ten seconds or more for a first
+/// token, as the Journal tells it: one row when it begins, one when it ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WaitEpisode {
+    pub(crate) began: SystemTime,
+    /// The latest sample in which a request had waited that long.
+    pub(crate) last: SystemTime,
+    /// The longest any request in it has waited for its first token.
+    pub(crate) worst: f64,
+}
+
+/// How long no request must have waited long for the waits to be over:
+/// with sessions taking turns the next one is seconds away.
+pub(crate) const WAITS_OVER: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How soon a status or GPU load must change again to count as flip-flopping.
 pub(crate) const FLIP_FLOP: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -2014,27 +2088,35 @@ fn gpu_band_name(band: Option<GpuBand>) -> &'static str {
     }
 }
 
+/// Whether a finished request belongs on the Overview's recent Journal,
+/// which is for what changed: a request stands out when it ended without
+/// an answer (or while still reading its prompt), waited ten seconds or
+/// more for the model and at least twice what the requests before it
+/// waited, took at least twice the median of the requests before it (once
+/// five are known), or ended during a slowdown. Ordinary requests stay in
+/// the full Journal only, so a steady stream of them cannot push the
+/// changes out.
 pub(crate) fn stands_out(
     done: &crate::domain::RequestUsage,
     timing: Option<crate::request_history::Timing>,
     earlier_totals: &[f64],
+    earlier_waits: &[f64],
     slowdown: bool,
 ) -> bool {
     let no_answer = done.output.filter(|out| *out > 0).is_none();
-    let waited = timing.is_some_and(|timing| timing.queued >= 2.0);
+    // Waited: ten seconds or more for the model, and at least twice what
+    // the requests before it waited. Where sessions share a model most
+    // requests wait; one row each would fill the preview again.
+    let waited = timing.is_some_and(|timing| {
+        let usual = crate::sessions::median(earlier_waits).unwrap_or(0.0);
+        timing.waited() >= crate::request_history::LONG_WAIT && timing.waited() >= 2.0 * usual
+    });
     let long = timing.is_some_and(|timing| {
-        let mut earlier = earlier_totals.to_vec();
-        if earlier.len() < 5 {
+        if earlier_totals.len() < 5 {
             return false;
         }
-        earlier.sort_by(f64::total_cmp);
-        let middle = earlier.len() / 2;
-        let median = if earlier.len().is_multiple_of(2) {
-            (earlier[middle - 1] + earlier[middle]) / 2.0
-        } else {
-            earlier[middle]
-        };
-        median > 0.0 && timing.total() >= 2.0 * median
+        crate::sessions::median(earlier_totals)
+            .is_some_and(|median| median > 0.0 && timing.total() >= 2.0 * median)
     });
     no_answer || waited || long || slowdown
 }
@@ -2067,12 +2149,13 @@ pub(crate) fn done_summary(
     }
 }
 
-/// A request's time in order: `queued 2s → prompt 18s → answer 12s`. Parts
-/// it spent no time in are left out.
+/// A request's time in order: `waited 34s → prompt 2s → answer 12s`. Parts
+/// it spent no time in are left out. Waited is the runtime's queue and the
+/// prompt phase while no token was read.
 pub(crate) fn timing_label(timing: &crate::request_history::Timing) -> String {
     let seconds = crate::formatting::phase_seconds;
     [
-        ("queued", timing.queued),
+        ("waited", timing.waited()),
         ("prompt", timing.prefill),
         ("answer", timing.decode),
     ]
@@ -2223,7 +2306,7 @@ pub(crate) fn journal_records(
     let toggle = match state {
         "PROMPT" | "DONE" => journal.prompts,
         "LLM" => journal.llm,
-        "QUEUE" => journal.queue,
+        "QUEUE" | "FIRST TOKEN" => journal.queue,
         "PRESSURE" if !critical_pressure => journal.memory,
         "PAGING" => journal.paging,
         "GPU" | "GPU BUSY" => journal.gpu,

@@ -92,6 +92,7 @@ fn timing(queued: f64, prefill: f64, decode: f64) -> crate::request_history::Tim
         queued,
         prefill,
         decode,
+        ..Default::default()
     }
 }
 

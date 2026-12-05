@@ -139,7 +139,7 @@ fn build(
         mlxtop_version: crate::cli::VERSION.into(),
         ts_ms: sample.ts,
         interval_s,
-        verdict: VerdictLine::of(sample, decode),
+        verdict: VerdictLine::of(sample, decode, requests),
         host: Host::of(sample, platform),
         runtime: Runtime::of(sample),
         efficiency: Efficiency::of(sample, decode),
@@ -176,10 +176,12 @@ pub(crate) struct ClientSession {
     pub(crate) requests: u32,
     /// Its latest prompt: the context the conversation has now.
     pub(crate) context_tokens: u64,
-    /// `waiting`, `reading_prompt`, `answering`, or `client_turn` while no
-    /// request of it is in the server.
+    /// `waiting` (in the runtime's queue, or in the prompt phase with no
+    /// token read for five seconds), `reading_prompt`, `answering`, or
+    /// `client_turn` while no request of it is in the server.
     pub(crate) state: &'static str,
-    /// Seconds its requests spent waiting in the runtime's queue.
+    /// Seconds its requests spent waiting: in the runtime's queue, and in
+    /// the prompt phase while no token was read.
     pub(crate) waited_s: f64,
 }
 
@@ -219,7 +221,12 @@ impl ClientSession {
                 });
                 let state = listed
                     .map(|request| {
-                        if request.queued {
+                        // In the prompt phase with nothing read is waiting.
+                        let stalled = entries.iter().any(|entry| {
+                            crate::request_history::same_request(&entry.usage, request)
+                                && entry.stalled()
+                        });
+                        if request.queued || (request.prefilled.is_some() && stalled) {
                             (0, "waiting")
                         } else if request.prefilled.is_some() {
                             (1, "reading_prompt")
@@ -236,7 +243,7 @@ impl ClientSession {
                     requests: session.requests,
                     context_tokens: session.last_prompt,
                     state,
-                    waited_s: round(entries.iter().map(|entry| entry.timing.queued).sum(), 1),
+                    waited_s: round(entries.iter().map(|entry| entry.timing.waited()).sum(), 1),
                 })
             })
             .collect()
@@ -261,11 +268,20 @@ pub(crate) struct VerdictLine {
 impl VerdictLine {
     /// As the dashboard words it with a session (`decode`), else as the
     /// static report does.
-    fn of(sample: &Sample, decode: Option<&Record>) -> Self {
-        let finding = match decode {
+    fn of(
+        sample: &Sample,
+        decode: Option<&Record>,
+        requests: Option<&crate::request_history::History>,
+    ) -> Self {
+        let mut finding = match decode {
             Some(decode) => assess_session(sample, decode),
             None => assess(sample),
         };
+        // With a session watching the requests: one that has waited long
+        // for its first token, as the dashboard's line says it.
+        if let Some(history) = requests {
+            crate::diagnosis::first_token_wait(&mut finding, sample, history);
+        }
         Self {
             state: finding.verdict,
             severity: match finding.tone {

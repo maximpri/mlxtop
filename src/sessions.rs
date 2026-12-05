@@ -63,6 +63,10 @@ pub(crate) struct Session {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lane {
     Own(String),
+    /// Requests in the server whose prompt size the runtime has not
+    /// reported yet: a session is inferred from the size, so until then
+    /// they belong to none, and the sessions panel lists them together.
+    Unsized,
     Other,
 }
 
@@ -177,6 +181,10 @@ pub(crate) const WINDOW: Duration = IDLE;
 
 /// One request on a session's timeline: when it began and how long it spent
 /// waiting, reading its prompt and writing its answer, in that order.
+/// Waiting is the runtime's queue and the prompt phase while no token was
+/// read; it is laid first, as it nearly always comes (a prompt that stalls
+/// part-way is drawn the same way: the parts' sizes are exact, their order
+/// is the usual one).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Stretch {
     /// Its session; `None` until its size was known.
@@ -188,6 +196,9 @@ pub(crate) struct Stretch {
     pub(crate) answer: f64,
     /// Still in the server at the latest sample.
     pub(crate) running: bool,
+    /// Running, before its first token and not being read now: queued, or
+    /// in its prompt phase with no token read for five seconds.
+    pub(crate) waiting_now: bool,
 }
 
 impl Stretch {
@@ -207,11 +218,17 @@ impl Stretch {
             start: end
                 .checked_sub(Duration::from_secs_f64(total))
                 .unwrap_or(end),
-            waiting: timing.queued.max(0.0),
+            waiting: timing.waited().max(0.0),
             prompt: timing.prefill.max(0.0),
             answer: timing.decode.max(0.0),
             running,
+            waiting_now: false,
         }
+    }
+
+    /// Time before its first token: waiting, then reading its prompt.
+    pub(crate) fn first_token(&self) -> f64 {
+        self.waiting + self.prompt
     }
 
     pub(crate) fn end(&self) -> SystemTime {

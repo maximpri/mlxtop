@@ -20,26 +20,63 @@ pub(crate) struct Entry {
     /// The client session it belongs to, as `sessions` infers it once its
     /// prompt size is known.
     pub(crate) session: Option<u64>,
+    /// Seconds its prompt phase has now gone without a token read; zero
+    /// while it reads, answers or waits in the runtime's queue.
+    pub(crate) still: f64,
 }
 
-/// Seconds a request spent waiting in the queue, reading its prompt and
-/// writing its answer. Each poll's interval goes to the phase the request
-/// was in at the start of it, so each part is accurate to one poll.
+impl Entry {
+    /// In the prompt phase with no token read for `WAITING_AFTER` or more:
+    /// waiting for the model, not reading.
+    pub(crate) fn stalled(&self) -> bool {
+        self.still >= WAITING_AFTER
+    }
+
+    /// Before its first token and not being read: in the runtime's queue,
+    /// or stalled in its prompt phase.
+    pub(crate) fn waiting(&self) -> bool {
+        !self.usage.completed && (self.usage.queued || self.stalled())
+    }
+}
+
+/// A request in the prompt phase whose count of tokens read has not moved
+/// for this many seconds is waiting, not reading.
+pub(crate) const WAITING_AFTER: f64 = 5.0;
+
+/// A request that has waited this long for its first token is news: the
+/// verdict says so, and the sessions panel turns its wait yellow.
+pub(crate) const LONG_WAIT: f64 = 10.0;
+
+/// Seconds a request spent waiting, reading its prompt and writing its
+/// answer. Each poll's interval goes to the phase the request was in at the
+/// start of it, so each part is accurate to one poll. Waiting is the
+/// runtime's queue (`queued`) and the prompt phase while no token was read
+/// (`stalled`): five requests sharing a model sit in "prefill" for a minute
+/// with their count at zero, which is waiting for a turn, not reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Timing {
     pub(crate) queued: f64,
+    /// Seconds in the prompt phase with no token read, counted from the
+    /// start of the stretch once it has lasted `WAITING_AFTER`.
+    pub(crate) stalled: f64,
     pub(crate) prefill: f64,
     pub(crate) decode: f64,
 }
 
 impl Timing {
+    /// Seconds it was not being worked on before its first token: in the
+    /// queue, or in the prompt phase with nothing read.
+    pub(crate) fn waited(&self) -> f64 {
+        self.queued + self.stalled
+    }
+
     /// Time to its first token: waiting, then reading the prompt.
     pub(crate) fn first_token(&self) -> f64 {
-        self.queued + self.prefill
+        self.waited() + self.prefill
     }
 
     pub(crate) fn total(&self) -> f64 {
-        self.queued + self.prefill + self.decode
+        self.first_token() + self.decode
     }
 
     fn add(&mut self, usage: &domain::RequestUsage, seconds: f64) {
@@ -54,6 +91,12 @@ impl Timing {
             self.decode += seconds;
         }
     }
+}
+
+/// Whether `usage` is in the prompt phase: listed, not queued, with a count
+/// of prompt tokens read (zero included).
+fn in_prompt(usage: &domain::RequestUsage) -> bool {
+    !usage.completed && !usage.queued && usage.prefilled.is_some()
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +126,10 @@ pub(super) struct History {
     pub(crate) next_number: u64,
     /// The client sessions the requests were inferred to belong to.
     pub(crate) sessions: crate::sessions::Tracker,
+    /// The sample being observed has one request in the prompt phase and a
+    /// live prefill speed: that prompt is being read, whatever its counter
+    /// says (some runtimes move it a chunk at a time).
+    lone_reader: bool,
 }
 
 pub(crate) fn same_request(a: &domain::RequestUsage, b: &domain::RequestUsage) -> bool {
@@ -148,7 +195,21 @@ impl History {
         except: &domain::RequestUsage,
         include: impl Fn(&Entry) -> bool,
     ) -> Vec<f64> {
-        let mut totals: Vec<f64> = self
+        self.finished_where(listed, except, include)
+            .into_iter()
+            .map(|timing| timing.total())
+            .collect()
+    }
+
+    /// The timings of the requests that finished most recently, up to
+    /// twenty, oldest first, among those `include` takes.
+    fn finished_where(
+        &self,
+        listed: &[domain::RequestUsage],
+        except: &domain::RequestUsage,
+        include: impl Fn(&Entry) -> bool,
+    ) -> Vec<Timing> {
+        let mut timings: Vec<Timing> = self
             .entries
             .iter()
             .rev()
@@ -158,12 +219,33 @@ impl History {
                     && !listed.iter().any(|now| same_request(now, &entry.usage))
                     && include(entry)
             })
-            .map(|entry| entry.timing.total())
-            .filter(|total| *total > 0.0)
+            .map(|entry| entry.timing)
+            .filter(|timing| timing.total() > 0.0)
             .take(20)
             .collect();
-        totals.reverse();
-        totals
+        timings.reverse();
+        timings
+    }
+
+    /// How long the requests before `except` waited for the model (queue,
+    /// and prompt phase with nothing read): its own session's, once that
+    /// session has finished five, else every session's. Where most requests
+    /// wait, a long wait is the usual one; a request stands out against it.
+    pub(crate) fn session_waits(
+        &self,
+        listed: &[domain::RequestUsage],
+        except: &domain::RequestUsage,
+    ) -> Vec<f64> {
+        let session = self.entry_for(except).and_then(|entry| entry.session);
+        let own = self.finished_where(listed, except, |entry| {
+            session.is_some() && entry.session == session
+        });
+        let timings = if own.len() >= 5 {
+            own
+        } else {
+            self.finished_where(listed, except, |_| true)
+        };
+        timings.into_iter().map(|timing| timing.waited()).collect()
     }
 
     /// Who took the room a cache miss lost: the largest prompt another
@@ -269,8 +351,9 @@ impl History {
                 } else {
                     entry.finished_at.unwrap_or(entry.last_seen)
                 };
-                (end >= from).then(|| {
-                    crate::sessions::Stretch::ending(
+                (end >= from).then(|| crate::sessions::Stretch {
+                    waiting_now: running && entry.waiting(),
+                    ..crate::sessions::Stretch::ending(
                         entry.session,
                         &entry.usage.id,
                         end.min(now),
@@ -345,7 +428,12 @@ impl History {
                     .llm_observed_at
                     .and_then(|now| now.duration_since(entry.last_seen).ok())
                 {
-                    entry.timing.add(&entry.usage, gap.as_secs_f64());
+                    // One that ended while stalled was still waiting.
+                    if entry.stalled() {
+                        entry.timing.stalled += gap.as_secs_f64();
+                    } else {
+                        entry.timing.add(&entry.usage, gap.as_secs_f64());
+                    }
                 }
             }
             if ended && complete_roster {
@@ -353,6 +441,13 @@ impl History {
             }
         }
         let first_new = self.next_number;
+        self.lone_reader = sample.llm_prefill_tps_live
+            && sample
+                .llm_requests
+                .iter()
+                .filter(|request| in_prompt(request))
+                .count()
+                == 1;
         for usage in &sample.llm_requests {
             let duplicate =
                 usage
@@ -373,6 +468,7 @@ impl History {
                 self.observe_one(usage, false);
             }
         }
+        self.lone_reader = false;
         let saw_arrival = contiguous.is_some_and(|before| {
             before.llm_active_requests == Some(0) && before.llm_waiting_requests == Some(0)
         });
@@ -395,6 +491,7 @@ impl History {
     }
 
     fn observe_one(&mut self, usage: &domain::RequestUsage, consecutive: bool) {
+        let lone_reader = self.lone_reader;
         if let Some(entry) = self
             .entries
             .iter_mut()
@@ -403,13 +500,39 @@ impl History {
             // Retained provider responses and repeated file reads do not
             // refresh an observation's age.
             let seen = usage.observed_at.unwrap_or(entry.last_seen);
+            // In the prompt phase at both ends of the interval with the
+            // same count of tokens read: nothing of the prompt was read.
+            let still = in_prompt(&entry.usage)
+                && in_prompt(usage)
+                && entry.usage.prefilled == usage.prefilled
+                && !lone_reader;
             if !consecutive {
                 entry.from_arrival = false;
+                entry.still = 0.0;
             } else if !entry.usage.completed {
                 let elapsed = seen
                     .duration_since(entry.last_seen)
                     .map_or(0.0, |gap| gap.as_secs_f64());
-                entry.timing.add(&entry.usage, elapsed);
+                if still && elapsed.is_finite() && elapsed > 0.0 {
+                    // Until the stretch has lasted `WAITING_AFTER` it counts
+                    // as reading; once it has, all of it was waiting.
+                    let was = entry.stalled();
+                    entry.still += elapsed;
+                    if was {
+                        entry.timing.stalled += elapsed;
+                    } else if entry.stalled() {
+                        let counted = (entry.still - elapsed).min(entry.timing.prefill);
+                        entry.timing.prefill -= counted;
+                        entry.timing.stalled += counted + elapsed;
+                    } else {
+                        entry.timing.prefill += elapsed;
+                    }
+                } else {
+                    entry.timing.add(&entry.usage, elapsed);
+                }
+            }
+            if !still {
+                entry.still = 0.0;
             }
             entry.last_seen = seen;
             entry.finished_at = usage.completed.then_some(seen);
@@ -448,6 +571,7 @@ impl History {
                 from_arrival: false,
                 finished_at: usage.completed.then_some(last_seen),
                 session: (usage.prompt > 0).then(|| self.sessions.join(usage.prompt, last_seen)),
+                still: 0.0,
             });
             while self.entries.len() > HISTORY_LIMIT {
                 self.entries.pop_front();
@@ -455,3 +579,7 @@ impl History {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/request_history.rs"]
+mod tests;

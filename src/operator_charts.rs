@@ -406,41 +406,66 @@ struct SessionRow<'a> {
     stretches: Vec<&'a crate::sessions::Stretch>,
 }
 
-/// What a session is doing now, in words: `answering`, `reading prompt 42%`,
-/// `waiting`, or `client's turn 38s` since its last request ended.
+/// What a session is doing now, in words: `answering`, `reading prompt 42%`
+/// while tokens of its prompt are being read, `waiting 68s` while its
+/// request is queued or sits in the prompt phase with nothing read (yellow
+/// from ten seconds), or `client's turn 38s` since its last request ended.
 fn session_state(
     history: &History,
     row: &SessionRow,
     now: std::time::SystemTime,
 ) -> (String, Color) {
+    // A request in the server with no session yet may be this session's
+    // next one: then "client's turn" would claim more than is known.
+    let unattributed = history
+        .stretches
+        .iter()
+        .any(|stretch| stretch.running && stretch.session.is_none());
     let session_of = |id: &str| {
         history
             .points
             .back()
             .and_then(|point| point.requests.iter().find(|r| r.id == id))
     };
-    let mut doing: Option<(u8, String)> = None;
+    let mut doing: Option<(u8, String, f64)> = None;
     for stretch in row.stretches.iter().filter(|s| s.running) {
         let Some(request) = session_of(&stretch.id) else {
             continue;
         };
+        let waiting = |seconds: f64| {
+            if seconds >= 1.0 {
+                format!("waiting {}", crate::formatting::duration_label(seconds))
+            } else {
+                "waiting".to_owned()
+            }
+        };
         let state = match request.phase {
-            Phase::Generate => (3, "answering".to_owned()),
+            Phase::Generate => (3, "answering".to_owned(), 0.0),
+            // In the prompt phase with nothing read is waiting, not reading.
+            Phase::Prefill(_) if stretch.waiting_now => {
+                (1, waiting(stretch.waiting), stretch.waiting)
+            }
             Phase::Prefill(done) if request.prompt > 0 => (
                 2,
                 format!("reading prompt {}%", progress_percent(done, request.prompt)),
+                0.0,
             ),
-            Phase::Prefill(_) => (2, "reading prompt".to_owned()),
-            Phase::Queued => (1, "waiting".to_owned()),
+            Phase::Prefill(_) => (2, "reading prompt".to_owned(), 0.0),
+            Phase::Queued => (1, waiting(stretch.waiting), stretch.waiting),
         };
-        if doing.as_ref().is_none_or(|d| state.0 > d.0) {
+        if doing
+            .as_ref()
+            .is_none_or(|d| state.0 > d.0 || (state.0 == d.0 && state.2 > d.2))
+        {
             doing = Some(state);
         }
     }
     match doing {
-        Some((3, text)) => (text, CYAN),
-        Some((2, text)) => (text, BLUE),
-        Some((_, text)) => (text, YELLOW),
+        Some((3, text, _)) => (text, CYAN),
+        Some((2, text, _)) => (text, BLUE),
+        // A short wait is ordinary; a long one is what holds the session up.
+        Some((_, text, waited)) if waited >= crate::request_history::LONG_WAIT => (text, YELLOW),
+        Some((_, text, _)) => (text, Color::White),
         None => {
             let since = row
                 .stretches
@@ -449,8 +474,13 @@ fn session_state(
                 .max()
                 .and_then(|end| now.duration_since(end).ok())
                 .map_or(0.0, |gap| gap.as_secs_f64());
+            let since = crate::formatting::duration_label(since);
             (
-                format!("client's turn {}", crate::formatting::duration_label(since)),
+                if unattributed {
+                    format!("idle {since}")
+                } else {
+                    format!("client's turn {since}")
+                },
                 MUTED,
             )
         }
@@ -473,15 +503,27 @@ fn session_speed(history: &History, row: &SessionRow) -> Option<f64> {
 /// doing now in words (letter, context, state, its own speed, requests),
 /// then its timeline on the panel's own ten-minute axis, `·` waiting
 /// (yellow), prompt (blue) and answer (cyan) filled, blank while the client
-/// works. Side calls share one `other` line. The bottom edge keys the marks
-/// and gives the server's measured speed together and alone.
+/// works. Waiting is the runtime's queue and the prompt phase while no
+/// token is read. When the sessions do not fit at two lines each, each
+/// takes one: words at the left, timeline beside them. Side calls share
+/// one `other` line, the first to go. The bottom edge keys the marks, then
+/// gives how long requests waited for their first token and the server's
+/// measured speed together and alone.
 fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
     let sessions = &history.sessions;
     let now = history.now.unwrap_or_else(std::time::SystemTime::now);
     // The sessions with a request in the window, by first request.
     let mut rows: Vec<SessionRow> = Vec::new();
     for stretch in &history.stretches {
-        let lane = sessions.lane(stretch.session);
+        // A request in the server whose size is not reported yet has no
+        // session so far: such requests share one line, after the sessions.
+        // (With five sessions on one model nearly all the waiting is done
+        // in that state: the size arrives a second before the answer.)
+        let lane = if stretch.session.is_none() && stretch.running {
+            Lane::Unsized
+        } else {
+            sessions.lane(stretch.session)
+        };
         let latest = stretch.end();
         match rows.iter_mut().find(|row| row.lane == lane) {
             Some(row) => {
@@ -490,7 +532,8 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
             }
             None => rows.push(SessionRow {
                 order: match lane {
-                    Lane::Own(_) => stretch.session.unwrap_or(u64::MAX - 1),
+                    Lane::Own(_) => stretch.session.unwrap_or(u64::MAX - 2),
+                    Lane::Unsized => u64::MAX - 1,
                     Lane::Other => u64::MAX,
                 },
                 lane,
@@ -506,10 +549,18 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
             .filter(|row| session_state(history, row, now).0.starts_with(word))
             .count()
     };
+    // Requests with no session yet that are waiting count with the sessions
+    // that are: each is some session's next request.
+    let unsized_waiting = rows
+        .iter()
+        .filter(|row| row.lane == Lane::Unsized)
+        .flat_map(|row| row.stretches.iter())
+        .filter(|stretch| stretch.waiting_now)
+        .count();
     let (answering, reading, waiting) = (
         count_state("answering"),
         count_state("reading"),
-        count_state("waiting"),
+        count_state("waiting") + unsized_waiting,
     );
     let total = own.clone().count();
     let mut title = vec![Span::styled(
@@ -549,7 +600,25 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
         Span::styled("█", Style::default().fg(CYAN)),
         Span::styled(" answer ", Style::default().fg(MUTED)),
     ];
+    // What contention costs first: how long requests waited for their first
+    // token in the window, in the longest wording that fits beside the key
+    // (on the Overview's panel that is the median alone). Then what running
+    // together buys.
     let mut notes = Vec::new();
+    if let Some((median, worst)) = first_token_wait(&history.stretches) {
+        let (median, worst) = (
+            crate::formatting::phase_seconds(median),
+            crate::formatting::phase_seconds(worst),
+        );
+        let key_width = Line::from(key.clone()).width();
+        let fits = |note: &String| key_width + note.chars().count() + 3 <= inner_width;
+        let wordings = [
+            format!("first token: median {median} · worst {worst}"),
+            format!("first token median {median}"),
+            format!("first token {median}"),
+        ];
+        notes.extend(wordings.into_iter().find(fits));
+    }
     if let Some((together, alone)) = trade_off(history) {
         notes.push(format!("together {together:.0} · alone {alone:.0} tok/s"));
     }
@@ -580,27 +649,31 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
     if inner.height < 2 || inner.width <= INDENT + 4 {
         return;
     }
-    // Rows: two a session, one for `other`, the time scale last. When not
-    // all fit, the most recently active stay and one row says how many not.
+    // Rows: two a session (words, then its timeline), one for `other`, the
+    // time scale last. When they do not all fit that way, every session
+    // takes one row, its words at the left and its timeline beside them, so
+    // each is still listed. Only when even that does not fit do sessions go:
+    // `other` first, then the least recently active, with a row saying how
+    // many are not shown.
     let need = |rows: &[SessionRow]| {
         rows.iter()
             .map(|r| if r.lane == Lane::Other { 1 } else { 2 })
             .sum::<usize>()
     };
     let available = usize::from(inner.height - 1);
+    let one_row = need(&rows) > available;
     let mut hidden = 0;
-    if need(&rows) > available {
+    if one_row && rows.len() > available {
+        rows.retain(|row| row.lane != Lane::Other);
+    }
+    if one_row && rows.len() > available {
         let mut recent: Vec<usize> = (0..rows.len()).collect();
         recent.sort_by_key(|i| std::cmp::Reverse(rows[*i].latest));
-        let mut keep = Vec::new();
-        let mut used = 1; // the `+N more` row
-        for i in recent {
-            let cost = if rows[i].lane == Lane::Other { 1 } else { 2 };
-            if used + cost <= available {
-                used += cost;
-                keep.push(i);
-            }
-        }
+        // One row is the `+N more` line.
+        let keep: Vec<usize> = recent
+            .into_iter()
+            .take(available.saturating_sub(1))
+            .collect();
         hidden = rows.len() - keep.len();
         let mut index = 0;
         rows.retain(|_| {
@@ -609,46 +682,9 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
             kept
         });
     }
-    let plot = Rect::new(
-        inner.x + INDENT,
-        inner.y,
-        inner.width - INDENT,
-        inner.height,
-    );
-    let width = usize::from(plot.width);
-    let started = history.started;
-    let window = crate::sessions::WINDOW.as_secs_f64();
-    let from = now.checked_sub(crate::sessions::WINDOW).unwrap_or(now);
-    let column_at = |at: std::time::SystemTime| {
-        at.duration_since(from)
-            .ok()
-            .map(|since| ((since.as_secs_f64() / window * width as f64) as usize).min(width))
-    };
-    let draw_marks =
-        |frame: &mut Frame, y: u16, marks: &[Option<crate::sessions::Doing>], skip: u16| {
-            for (column, doing) in marks.iter().enumerate() {
-                let x = plot.x + column as u16;
-                if x < skip {
-                    continue;
-                }
-                let Some(doing) = doing else { continue };
-                let cell = &mut frame.buffer_mut()[(x, y)];
-                match doing {
-                    crate::sessions::Doing::Waiting => {
-                        cell.set_symbol("·").set_fg(YELLOW);
-                    }
-                    crate::sessions::Doing::Prompt => {
-                        cell.set_symbol(" ").set_bg(BLUE).set_fg(BLUE);
-                    }
-                    crate::sessions::Doing::Answer => {
-                        cell.set_symbol(" ").set_bg(CYAN).set_fg(CYAN);
-                    }
-                }
-            }
-        };
-    let mut y = inner.y;
-    for row in &rows {
-        let marks = crate::sessions::timeline(&row.stretches, now, width);
+    // Each session's words: letter, context, state, then its speed and
+    // requests while they fit `room`. The state never drops.
+    let words_of = |row: &SessionRow, room: usize| -> Line<'static> {
         match &row.lane {
             Lane::Own(letter) => {
                 let session = row
@@ -693,11 +729,141 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
                 let mut line = Line::from(words);
                 for extra in extras {
                     let span = Span::styled(extra, Style::default().fg(MUTED));
-                    if line.width() + span.width() <= usize::from(inner.width) {
+                    if line.width() + span.width() <= room {
                         line.spans.push(span);
                     }
                 }
-                frame.render_widget(Paragraph::new(line), Rect::new(inner.x, y, inner.width, 1));
+                line
+            }
+            // Requests whose size is not known yet: how many, and how long
+            // the longest of them has waited. `?` stands where a session's
+            // letter would.
+            Lane::Unsized => {
+                let count = row.stretches.len();
+                let waited = row
+                    .stretches
+                    .iter()
+                    .filter(|stretch| stretch.waiting_now)
+                    .map(|stretch| stretch.waiting)
+                    .fold(None, |longest: Option<f64>, waited| {
+                        Some(longest.map_or(waited, |longest| longest.max(waited)))
+                    });
+                let (state, color) = match waited {
+                    Some(waited) => (
+                        format!("waiting {}", crate::formatting::duration_label(waited)),
+                        if waited >= crate::request_history::LONG_WAIT {
+                            YELLOW
+                        } else {
+                            Color::White
+                        },
+                    ),
+                    None => ("arriving".to_owned(), Color::White),
+                };
+                let mut line = Line::from(vec![
+                    Span::styled(
+                        "?  ",
+                        Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{count} request{} · ", if count == 1 { "" } else { "s" }),
+                        Style::default().fg(MUTED),
+                    ),
+                    Span::styled(
+                        state,
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    ),
+                ]);
+                let why = Span::styled(" · size not known yet", Style::default().fg(MUTED));
+                if line.width() + why.width() <= room {
+                    line.spans.push(why);
+                }
+                line
+            }
+            Lane::Other => {
+                let calls = row.stretches.len();
+                Line::from(Span::styled(
+                    format!(
+                        "other · {calls} small call{}",
+                        if calls == 1 { "" } else { "s" }
+                    ),
+                    Style::default().fg(MUTED),
+                ))
+            }
+        }
+    };
+    // On one row each, the words take what the widest needs, three fifths
+    // of the panel at most, and the timelines the rest.
+    let words_room = if one_row {
+        usize::from(inner.width) * 3 / 5
+    } else {
+        usize::from(inner.width)
+    };
+    let lines: Vec<Line<'static>> = rows.iter().map(|row| words_of(row, words_room)).collect();
+    let indent = if one_row {
+        // What a session is doing is never cut while the timelines keep a
+        // dozen columns; only its extras stop at three fifths.
+        let widest = lines.iter().map(Line::width).max().unwrap_or(0) + 1;
+        (widest as u16).min(inner.width.saturating_sub(12))
+    } else {
+        INDENT
+    };
+    let plot = Rect::new(
+        inner.x + indent,
+        inner.y,
+        inner.width - indent,
+        inner.height,
+    );
+    let width = usize::from(plot.width);
+    let started = history.started;
+    let window = crate::sessions::WINDOW.as_secs_f64();
+    let from = now.checked_sub(crate::sessions::WINDOW).unwrap_or(now);
+    let column_at = |at: std::time::SystemTime| {
+        at.duration_since(from)
+            .ok()
+            .map(|since| ((since.as_secs_f64() / window * width as f64) as usize).min(width))
+    };
+    let draw_marks =
+        |frame: &mut Frame, y: u16, marks: &[Option<crate::sessions::Doing>], skip: u16| {
+            for (column, doing) in marks.iter().enumerate() {
+                let x = plot.x + column as u16;
+                if x < skip {
+                    continue;
+                }
+                let Some(doing) = doing else { continue };
+                let cell = &mut frame.buffer_mut()[(x, y)];
+                match doing {
+                    crate::sessions::Doing::Waiting => {
+                        cell.set_symbol("·").set_fg(YELLOW);
+                    }
+                    crate::sessions::Doing::Prompt => {
+                        cell.set_symbol(" ").set_bg(BLUE).set_fg(BLUE);
+                    }
+                    crate::sessions::Doing::Answer => {
+                        cell.set_symbol(" ").set_bg(CYAN).set_fg(CYAN);
+                    }
+                }
+            }
+        };
+    let mut y = inner.y;
+    for (row, line) in rows.iter().zip(lines) {
+        if y >= inner.bottom() - 1 {
+            break;
+        }
+        let marks = crate::sessions::timeline(&row.stretches, now, width);
+        let words_width = line.width() as u16;
+        if one_row {
+            // Words at the left, cut to their column; the timeline beside.
+            frame.render_widget(
+                Paragraph::new(line),
+                Rect::new(inner.x, y, indent.saturating_sub(1).max(1), 1),
+            );
+            draw_marks(frame, y, &marks, 0);
+            y += 1;
+            continue;
+        }
+        frame.render_widget(Paragraph::new(line), Rect::new(inner.x, y, inner.width, 1));
+        match &row.lane {
+            Lane::Own(_) | Lane::Unsized => {
                 y += 1;
                 if y >= inner.bottom() - 1 {
                     break;
@@ -705,23 +871,11 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
                 draw_marks(frame, y, &marks, 0);
                 y += 1;
             }
+            // Side calls keep one line: their marks beside the words.
             Lane::Other => {
-                let calls = row.stretches.len();
-                let words = format!(
-                    "other · {calls} small call{}",
-                    if calls == 1 { "" } else { "s" }
-                );
-                let width = words.chars().count() as u16;
-                frame.render_widget(
-                    Paragraph::new(Span::styled(words, Style::default().fg(MUTED))),
-                    Rect::new(inner.x, y, inner.width, 1),
-                );
-                draw_marks(frame, y, &marks, inner.x + width + 1);
+                draw_marks(frame, y, &marks, inner.x + words_width + 1);
                 y += 1;
             }
-        }
-        if y >= inner.bottom() - 1 {
-            break;
         }
     }
     if hidden > 0 && y < inner.bottom() - 1 {
@@ -773,6 +927,23 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
         }
         minute = minute.saturating_sub(step);
     }
+}
+
+/// How long the window's requests took to their first token (waiting, then
+/// reading the prompt): the median and the worst, once three of them have
+/// produced one. With several sessions it is what sharing the model costs.
+pub(crate) fn first_token_wait(stretches: &[crate::sessions::Stretch]) -> Option<(f64, f64)> {
+    const ENOUGH: usize = 3;
+    let waits: Vec<f64> = stretches
+        .iter()
+        .filter(|stretch| stretch.answer > 0.0)
+        .map(crate::sessions::Stretch::first_token)
+        .collect();
+    if waits.len() < ENOUGH {
+        return None;
+    }
+    let worst = waits.iter().copied().fold(0.0_f64, f64::max);
+    Some((crate::sessions::median(&waits)?, worst))
 }
 
 /// The server's median generation speed with two or more requests writing

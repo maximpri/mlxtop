@@ -231,10 +231,18 @@ pub(crate) fn replay_with(
             if let Some(finding) = told {
                 replay.told(finding).rows += 1;
             }
+            // Waits for a first token: the row they begin with and the one
+            // they end with.
             if told.is_some()
                 || matches!(
                     event.state.as_str(),
-                    "SLOWDOWN" | "STALL" | "RESUMED" | "RECOVERED" | "SETTLED" | "ENDED"
+                    "SLOWDOWN"
+                        | "STALL"
+                        | "RESUMED"
+                        | "RECOVERED"
+                        | "SETTLED"
+                        | "ENDED"
+                        | "FIRST TOKEN"
                 )
             {
                 replay.findings.push((
@@ -344,8 +352,11 @@ pub(crate) fn write_report(out: &mut dyn Write, replay: &Replay) -> io::Result<(
     let started = replay
         .findings
         .iter()
-        .filter(|(_, state, _)| {
-            matches!(state.as_str(), "SLOWDOWN" | "STALL") || before_first_token(state).is_some()
+        .filter(|(_, state, summary)| {
+            matches!(state.as_str(), "SLOWDOWN" | "STALL")
+                || before_first_token(state).is_some()
+                // A wait for a first token that began; its end is not one.
+                || (state == "FIRST TOKEN" && !summary.starts_with("waits over"))
         })
         .count();
     if replay.skipped > 0 {

@@ -313,6 +313,30 @@ recovers when the prompt is read. The verdict says so in a neutral colour,
 tok/s)` (the letters where sessions are known, else `an answer beside a new
 prompt`), with nothing to fix; no chart is painted and no panel tagged.
 Paging, memory, heat, disk, a stall and the other reasons stay warnings.
+A request in its prompt phase beside the answers is that reason whether or
+not it is unusual: with several sessions one is there most of the time, so
+its count is the usual one, and a slowdown with nothing else unusual would
+read "nothing on the machine explains it". With one request in the server
+nothing is shared, and that slowdown is still told as one.
+
+**Waiting for a first token is the verdict.** While any request has waited
+ten seconds or more for its first token (in the runtime's queue, or in its
+prompt phase with [no token read](#operator-charts)) and still has none,
+a calm verdict gives way to `▲ Waiting for first token · C 1m 8s · E 1m 6s`:
+who waits, by session letter (by request number with one conversation), and
+for how long, the longest three and `+N` for the rest. Beside it is what
+the server is doing meanwhile, as the sample lists it: `3 prompts waiting
+while 1 answer is written`, `… while 1 prompt is read`, or `3 prompts
+waiting · none being read`. The line under it is the step the measurements
+support, `→ Fewer sessions at once shortens the wait.` (on the server this
+was found on, first tokens took a median 1.6 s with two sessions and 9.8 s
+with five). When nothing is read and nothing written, it first says what
+the machine shows: `The GPU is idle while the runtime reads 36.1 MiB/s from
+disk.` That is what was seen, not a cause: mlxtop does not know why the
+runtime makes a request wait. A warning or a fault (paging, memory, heat, a
+stall) keeps the line; time spent reading a prompt is not waiting, however
+long the prompt. The Journal writes one `FIRST TOKEN` row when the waits
+begin and one when half a minute has passed with none.
 
 A reading that stays unusual for 30 seconds while generation keeps its usual
 speed becomes the usual value. Requests, prompts and the queue are not marked
@@ -1312,6 +1336,8 @@ Each request the engine lists gets one row, `DONE`, written when it ends:
 its number, its prompt, the share the cache held and what it wrote, then,
 in a column of its own, where its time went, such as
 `#9    32.8k prompt · 98% cached · 1.4k out   prompt 5s → answer 25s`.
+Time it waited comes first, `waited 34s → prompt 2s → answer 2s`: the
+runtime's queue, and the prompt phase while no token of the prompt was read.
 mlxtop numbers requests as they arrive, `#1` onwards, and every panel names
 a request by that number: prompt load's headline, the enlarged sessions
 panel's list, the generation lanes and Journal. With two sessions or more
@@ -1323,8 +1349,10 @@ Slowdowns, memory pressure, paging and engine changes keep rows of their own.
 
 The Overview's recent Journal is for what changed. It shows every change,
 but a finished request only when it stands out: it ended without an answer
-or while reading its prompt, waited 2 s or more, took at least twice the
-median time of the requests before it (its own session's, once that
+or while reading its prompt, waited ten seconds or more for the model and
+at least twice what the requests before it waited (where sessions share a
+model most requests wait, and one row each would fill the preview), took at
+least twice the median time of the requests before it (its own session's, once that
 session has finished five; else every session's, once five have finished),
 or ended during a slowdown. The others stay in the full Journal, and the
 preview's bottom edge counts them, `6 events · 14 requests in full journal`,
@@ -1560,7 +1588,7 @@ Every field follows the same rules:
 | `mlxtop_version` | The mlxtop that wrote it |
 | `ts_ms` | When the sample was taken |
 | `interval_s` | Seconds between samples: what rates are measured over |
-| `verdict.state` | The verdict by name: `healthy`, `no_bottleneck` (nothing found, but memory pressure is not reported normal), `collecting_baseline`, `counters_incomplete`, `generation_slowed`, `prefill_slowed`, `generation_stalled`, `requests_waiting`, `memory_bottleneck`, `memory_stress`, `swap_thrashing`, `heavy_paging`, `page_in_recovery`, `paging_active`, `watch_paging`, `compression_active`, `thermal_limit`, `cpu_offload`, `vram_full` or `gpu_throttled` |
+| `verdict.state` | The verdict by name: `healthy`, `no_bottleneck` (nothing found, but memory pressure is not reported normal), `collecting_baseline`, `counters_incomplete`, `generation_slowed`, `prefill_slowed`, `generation_stalled`, `requests_waiting`, `first_token_wait` (a request has waited ten seconds or more for its first token; only with a session watching the requests, so never from `--once --json`), `memory_bottleneck`, `memory_stress`, `swap_thrashing`, `heavy_paging`, `page_in_recovery`, `paging_active`, `watch_paging`, `compression_active`, `thermal_limit`, `cpu_offload`, `vram_full` or `gpu_throttled` |
 | `verdict.severity` | Its icon on screen: `ok` ✓, `warning` ▲, `critical` ✖ or `neutral` ● |
 | `verdict.title` | The headline, as the Overview shows it |
 | `verdict.evidence` | The reading behind it |
@@ -1764,8 +1792,8 @@ Every field follows the same rules:
 | `sessions[].last_active_ms` | When it last had a request in the server |
 | `sessions[].requests` | How many requests it has sent |
 | `sessions[].context_tokens` | Its latest prompt: the context the conversation has now |
-| `sessions[].state` | `waiting`, `reading_prompt`, `answering`, or `client_turn` while none of its requests is in the server |
-| `sessions[].waited_s` | Seconds its requests spent waiting in the runtime's queue |
+| `sessions[].state` | `waiting` (in the runtime's queue, or in the prompt phase with no token read for five seconds), `reading_prompt`, `answering`, or `client_turn` while none of its requests is in the server |
+| `sessions[].waited_s` | Seconds its requests spent waiting: in the runtime's queue, and in the prompt phase while no token was read |
 
 ## Prometheus endpoint
 
@@ -2031,7 +2059,7 @@ you leave out keeps its built-in default.
 | `baselines` | boolean | true | `false` keeps no [usual speeds across sessions](#usual-speeds-across-sessions): the file is neither read nor written |
 | `journal.prompts` | boolean | true | Record a row for each finished request: prompt, cached share, output and where its time went |
 | `journal.llm` | boolean | true | Record model, status, telemetry and request start/finish changes |
-| `journal.queue` | boolean | true | Record requests starting to wait and the queue clearing |
+| `journal.queue` | boolean | true | Record requests starting to wait and the queue clearing, and waits of ten seconds or more for a first token starting and ending (`FIRST TOKEN`) |
 | `journal.memory` | boolean | true | Record memory pressure changes; a move to critical pressure is always recorded |
 | `journal.paging` | boolean | true | Record light paging starting and clearing |
 | `journal.gpu` | boolean | true | Record GPU BUSY, saturated and eased changes |
@@ -2294,16 +2322,16 @@ When the runtime lists its requests (oMLX, mlx-serve, llama.cpp slots and
 others), the panel is **sessions**: each client session of the last ten
 minutes, so two agents working at once are two sessions side by side. A
 session takes two lines. The first says in words what it is doing now: its
-letter, the context it has, `answering`, `reading prompt 42%`, `waiting` or
-`client's turn 38s` (since its last request ended: the client is running a
-tool, or a person is reading), its running request's own speed where the
+letter, the context it has, `answering`, `reading prompt 42%`, `waiting 68s`
+or `client's turn 38s` (since its last request ended: the client is running
+a tool, or a person is reading), its running request's own speed where the
 runtime gives one, and how many requests it has sent. Fields drop from the
 right when narrow; what it is doing never does. The second line is its last
 ten minutes on the panel's own time axis, with minutes marked along the
-bottom: `·` waiting for a slot (yellow), reading its prompt (blue) and
-writing its answer (cyan) as filled cells, blank while the client works.
-Every request shows in one column at least. Small side calls share one
-`other` line, their marks beside the words:
+bottom: `·` waiting (yellow), reading its prompt (blue) and writing its
+answer (cyan) as filled cells, blank while the client works. Every request
+shows in one column at least. Small side calls share one `other` line,
+their marks beside the words:
 
 ```text
 ┌ sessions ──────────────────────────── 2 sessions · 1 answering ┐
@@ -2320,6 +2348,33 @@ The ten minutes are the panel's own, whatever the other charts' zoom: a
 session lasts that long between requests, so one in its client's turn
 stays listed. Before mlxtop's first sample the axis is dimmed: the
 timelines know nothing there.
+
+**Waiting is not reading.** A request is waiting while it is in the
+runtime's queue, and while it is in the prompt phase with no token of its
+prompt read: one rule, a request in the prompt phase whose count of tokens
+read has not moved for 5 seconds or more is waiting, counted from the
+second the count stopped. With several sessions on one model this is where
+the time goes: on one server five agent sessions sat in "prefill" for a
+minute at a time with their count at zero, then had the whole prompt in one
+poll; 82% of their requests' time was before the first token, and the
+runtime's own count of waiting requests was 0 throughout. `reading prompt
+42%` is said only while the count moves. `waiting` is plain under ten
+seconds and yellow from ten. On the timeline those seconds are the yellow
+`·`, laid before the prompt (their length is exact; a prompt that stalls
+part-way is drawn the same way). A runtime that moves its counter in steps
+more than five seconds apart would read as waiting between them; a lone
+prompt beside a live prefill speed is always taken as being read.
+
+**Requests with no session yet.** A session is inferred from a request's
+prompt size, and some runtimes report the size only when the prompt starts
+to be read (oMLX serving through Splash: on that server 97% of the waiting
+was done before the size was known). Until then the request belongs to no
+session, and such requests share one line after the sessions, `?  4
+requests · waiting 2m 1s · size not known yet`, with the longest wait among
+them; the title counts them as waiting. While one is there, a session with
+no request listed says `idle 27s` instead of `client's turn 27s`: one of
+the `?` requests may be its next. Once its size is known the request joins
+its session, and the session's timeline shows the whole wait.
 
 Runtimes report requests, never the conversation they belong to, so mlxtop
 infers sessions. An agent resends its whole context each turn, so a
@@ -2349,15 +2404,23 @@ ice, then round again; none of them a warning colour):
 
 With one conversation the letter would say nothing, so requests stay `#16`.
 
-Sessions are listed in the order they started, `other` last; when not all
-fit, the most recently active stay and a row says how many more there are.
-The title counts the sessions and how many are answering, reading or
-waiting now. The bottom edge keys the marks, then gives the server's
+Sessions are listed in the order they started, `other` last. When they do
+not all fit at two lines each, every session takes one line instead, its
+words at the left (three fifths of the panel at most) and its timeline
+beside them, so each is still listed. Only when even that does not fit do
+sessions go: `other` first, then the least recently active, and a row says
+how many more there are. The title counts the sessions and how many are
+answering, reading or waiting now. The bottom edge keys the marks, then
+says what sharing the model costs, `first token: median 10s · worst 37s`:
+how long the window's requests took to their first token (waiting, then
+reading the prompt), once three of them have answered; on a panel too
+narrow for both it is `first token median 10s`. Then the server's
 measured trade-off, `together 177 · alone 121 tok/s`: its median generation
 speed this run with two or more requests writing against one alone, once
 each has 20 samples. Together the server writes more in all while each
 session writes slower. Then `longest wait 3s` when a request waited 2 s or
-more, as room allows. Prompt load compares a request with the one before
+more. The notes drop from the right as room runs out, so the first-token
+wait is the last to go. Prompt load compares a request with the one before
 it in its own session (`Δ +692 (+8.2%) vs previous in B`), so interleaved
 sessions do not read as a prompt that shrank. With a runtime that lists no
 requests, the panel is the queue: the active and waiting counts over time,

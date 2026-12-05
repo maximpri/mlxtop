@@ -559,6 +559,7 @@ fn a_finished_requests_time_lines_up_in_a_column_of_its_own() {
         queued: 0.0,
         prefill,
         decode,
+        ..Default::default()
     };
     let long = crate::collector::done_summary(
         &request(
@@ -637,28 +638,58 @@ fn a_finished_request_stands_out_only_when_something_about_it_does() {
             queued,
             prefill: 0.0,
             decode,
+            ..Default::default()
         })
     };
     let usual = [3.0, 2.0, 3.0, 4.0, 3.0];
+    // The requests before it did not wait.
+    let none = [0.0; 5];
+    let answered = done(Some(241));
     // An ordinary request: answered, no wait, near the usual time.
-    assert!(!stands_out(&done(Some(241)), ran(0.0, 3.0), &usual, false));
+    assert!(!stands_out(&answered, ran(0.0, 3.0), &usual, &none, false));
     // No answer, or ended while reading its prompt.
-    assert!(stands_out(&done(None), ran(0.0, 3.0), &usual, false));
-    assert!(stands_out(&done(Some(0)), ran(0.0, 3.0), &usual, false));
-    // Waited two seconds or more.
-    assert!(stands_out(&done(Some(241)), ran(2.0, 3.0), &usual, false));
-    assert!(!stands_out(&done(Some(241)), ran(1.0, 3.0), &usual, false));
-    // Twice the median of the requests before it, once five are known.
-    assert!(stands_out(&done(Some(241)), ran(0.0, 6.0), &usual, false));
-    assert!(!stands_out(&done(Some(241)), ran(0.0, 5.9), &usual, false));
+    assert!(stands_out(&done(None), ran(0.0, 3.0), &usual, &none, false));
+    assert!(stands_out(
+        &done(Some(0)),
+        ran(0.0, 3.0),
+        &usual,
+        &none,
+        false
+    ));
+    // Waited ten seconds or more for the model, where requests do not
+    // usually wait. (Long turns before it, so its total is not the news.)
+    let slow = [60.0; 5];
+    assert!(stands_out(&answered, ran(10.0, 3.0), &slow, &none, false));
+    assert!(!stands_out(&answered, ran(9.0, 3.0), &slow, &none, false));
+    // Where sessions share the model and every request waits, a wait like
+    // the ones before it is not news; twice as long is.
+    let chronic = [30.0, 40.0, 35.0, 30.0, 45.0];
     assert!(!stands_out(
-        &done(Some(241)),
+        &answered,
+        ran(40.0, 3.0),
+        &slow,
+        &chronic,
+        false
+    ));
+    assert!(stands_out(
+        &answered,
+        ran(70.0, 3.0),
+        &slow,
+        &chronic,
+        false
+    ));
+    // Twice the median of the requests before it, once five are known.
+    assert!(stands_out(&answered, ran(0.0, 6.0), &usual, &none, false));
+    assert!(!stands_out(&answered, ran(0.0, 5.9), &usual, &none, false));
+    assert!(!stands_out(
+        &answered,
         ran(0.0, 60.0),
         &usual[..4],
+        &none,
         false
     ));
     // Ended during a slowdown.
-    assert!(stands_out(&done(Some(241)), ran(0.0, 3.0), &usual, true));
+    assert!(stands_out(&answered, ran(0.0, 3.0), &usual, &none, true));
 }
 
 #[test]
@@ -796,11 +827,18 @@ fn a_request_is_long_against_its_own_session_once_it_has_five() {
         decode: 9.0,
         ..Default::default()
     };
-    assert!(crate::collector::stands_out(&b, Some(timing), &own, false));
+    assert!(crate::collector::stands_out(
+        &b,
+        Some(timing),
+        &own,
+        &[],
+        false
+    ));
     assert!(!crate::collector::stands_out(
         &b,
         Some(timing),
         &mixed,
+        &[],
         false
     ));
 }
@@ -1386,4 +1424,180 @@ fn five_sessions_read_cleanly_on_the_overview() {
     assert!(screen.contains("│tok/s "), "{screen}");
     assert!(screen.contains("+3 awaiting size▲"), "{screen}");
     assert_eq!(screen.matches('…').count(), 0, "{screen}");
+}
+
+/// A live poll at `second` listing `requests`, with nothing else to tell.
+fn served(second: u64, requests: Vec<RequestUsage>) -> Sample {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + second);
+    Sample {
+        impact: "LLM READY".into(),
+        llm_status: if requests.is_empty() {
+            "idle"
+        } else {
+            "prefilling"
+        }
+        .into(),
+        llm_provider: "oMLX".into(),
+        llm_model: "m".into(),
+        llm_source: TelemetrySource::Live,
+        llm_active_requests: Some(requests.len() as u64),
+        llm_waiting_requests: Some(0),
+        llm_observed_at: Some(at),
+        llm_requests: requests
+            .into_iter()
+            .map(|request| RequestUsage {
+                observed_at: Some(at),
+                ..request
+            })
+            .collect(),
+        ..Sample::default()
+    }
+}
+
+#[test]
+fn a_first_token_wait_is_one_row_when_it_starts_and_one_when_it_is_over() {
+    let mut collector = Collector::with_host(
+        200,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let request = |read: Option<u64>, out: Option<u64>| RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: "a".into(),
+        prompt: 60_000,
+        prefilled: read,
+        output: out,
+        ..RequestUsage::default()
+    };
+    // Forty polls in the prompt phase with nothing read, the whole prompt
+    // in the next, three polls of answer, then an idle minute.
+    let mut samples = vec![served(0, Vec::new())];
+    samples.extend((1..=40).map(|second| served(second, vec![request(Some(0), None)])));
+    samples.push(served(41, vec![request(Some(60_000), None)]));
+    samples.extend((42..=44).map(|second| served(second, vec![request(None, Some(second))])));
+    samples.extend((45..=80).map(|second| served(second, Vec::new())));
+    let mut told: Vec<(usize, String, String, bool)> = Vec::new();
+    for (index, pair) in samples.windows(2).enumerate() {
+        collector.record_journal_events(Some(&pair[0]), &pair[1]);
+        for event in collector.signals.drain(..) {
+            told.push((index + 1, event.state, event.summary, event.preview));
+        }
+    }
+    let rows: Vec<(usize, &str, &str)> = told
+        .iter()
+        .map(|(second, state, summary, _)| (*second, state.as_str(), summary.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            // Ten seconds waited: the wait is news, once.
+            (11, "FIRST TOKEN", "1 request waiting · longest 10s"),
+            // Its own row says where its time went: waiting, not reading.
+            (
+                45,
+                "DONE",
+                "#1    60.0k prompt · 44 out                     waited 39s → prompt 2s → answer 3s"
+            ),
+            // Half a minute with nobody waiting that long: it is over.
+            (71, "FIRST TOKEN", "waits over after 30s · worst 40s"),
+        ],
+        "{told:#?}"
+    );
+    // Both rows of the wait, and the request that waited, are on the
+    // Overview's preview; they are the queue's kind in the full Journal.
+    assert!(told.iter().all(|(_, _, _, preview)| *preview), "{told:#?}");
+    assert_eq!(EventKind::from_state("FIRST TOKEN"), EventKind::Queue);
+    // `journal.queue: false` leaves them out.
+    let quiet = crate::config::JournalConfig {
+        queue: Some(false),
+        ..Default::default()
+    };
+    assert!(!crate::collector::journal_records(
+        &quiet,
+        "FIRST TOKEN",
+        false
+    ));
+}
+
+#[test]
+fn requests_taking_turns_wait_as_one_story_not_a_row_each() {
+    let mut collector = Collector::with_host(
+        400,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let request = |id: &str, prompt: u64, read: Option<u64>, out: Option<u64>| RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        prefilled: read,
+        output: out,
+        ..RequestUsage::default()
+    };
+    // Two sessions take turns for ten minutes: while one answers for
+    // twenty seconds the other's next request sits in its prompt phase with
+    // nothing read, then they swap. Every request waits about that long.
+    let mut samples = vec![served(0, Vec::new())];
+    for second in 1..=600u64 {
+        let turn = (second - 1) / 20;
+        let (answering, waiting) = if turn.is_multiple_of(2) {
+            ("a", "b")
+        } else {
+            ("b", "a")
+        };
+        let prompt = |session: &str, turn: u64| {
+            if session == "a" {
+                60_000 + turn * 100
+            } else {
+                9_000 + turn * 100
+            }
+        };
+        samples.push(served(
+            second,
+            vec![
+                request(
+                    &format!("{answering}{turn}"),
+                    prompt(answering, turn),
+                    None,
+                    Some(second),
+                ),
+                request(
+                    &format!("{waiting}{}", turn + 1),
+                    prompt(waiting, turn + 1),
+                    Some(0),
+                    None,
+                ),
+            ],
+        ));
+    }
+    let mut rows: Vec<(String, bool)> = Vec::new();
+    for pair in samples.windows(2) {
+        collector.record_journal_events(Some(&pair[0]), &pair[1]);
+        for event in collector.signals.drain(..) {
+            rows.push((event.state, event.preview));
+        }
+    }
+    // One row for the waits, however many requests waited in turn.
+    let waits = rows.iter().filter(|(state, _)| state == "FIRST TOKEN");
+    assert_eq!(waits.count(), 1, "{rows:#?}");
+    // The finished requests are all in the full Journal; once waiting ten
+    // seconds is the usual thing, it no longer puts each on the preview.
+    let done: Vec<bool> = rows
+        .iter()
+        .filter(|(state, _)| state == "DONE")
+        .map(|(_, preview)| *preview)
+        .collect();
+    assert!(done.len() >= 25, "{rows:#?}");
+    // The first to wait stood out: nobody had waited before it.
+    assert!(done.iter().take(3).any(|preview| *preview), "{done:?}");
+    assert!(
+        done.iter().skip(8).all(|preview| !preview),
+        "ordinary once waiting is usual: {done:?}"
+    );
 }

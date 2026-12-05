@@ -411,6 +411,7 @@ fn stretch(
             queued: waiting,
             prefill: prompt,
             decode: answer,
+            ..Default::default()
         },
         running,
     )
@@ -475,12 +476,24 @@ fn the_sessions_panel_says_what_each_session_does_and_draws_its_last_ten_minutes
     // The time scale, ten minutes back to now.
     let scale = rows[rows.len() - 2];
     assert!(scale.contains("-10m") && scale.contains("now"), "{text}");
-    // The bottom edge keys the marks and gives the measured trade-off and
-    // B's 3 s wait.
+    // The bottom edge keys the marks, then says how long requests took to
+    // their first token (5 s, 0.5 s, 7 s and 3 s here): it comes before the
+    // measured trade-off, which goes first when room is short.
     let bottom = rows.last().unwrap();
     assert!(bottom.contains("· waiting █ prompt █ answer"), "{text}");
-    assert!(bottom.contains("together 177 · alone 121 tok/s"), "{text}");
-    assert!(bottom.contains("longest wait 3s"), "{text}");
+    assert!(
+        bottom.contains("first token: median 4s · worst 7s"),
+        "{text}"
+    );
+    assert!(!bottom.contains("together"), "{text}");
+    // With room, the trade-off and B's 3 s wait follow.
+    let (wide, _) = panel_at(&history, 140, 9);
+    let bottom = wide.lines().last().unwrap();
+    assert!(
+        bottom.contains("first token: median 4s · worst 7s · together 177 · alone 121 tok/s"),
+        "{wide}"
+    );
+    assert!(bottom.contains("longest wait 3s"), "{wide}");
     // Each session's timeline is the row under its words: A's answers in
     // filled cyan with a gap between its two requests; B's prompt in blue.
     let cells = |y: usize| -> Vec<Color> { (4..99).map(|x| buffer[(x, y as u16)].bg).collect() };
@@ -496,12 +509,11 @@ fn the_sessions_panel_says_what_each_session_does_and_draws_its_last_ten_minutes
     assert_eq!(buffer[(98, (a + 1) as u16)].bg, CYAN, "{text}");
 }
 
-#[test]
-fn sessions_that_do_not_fit_leave_the_most_recent_and_say_how_many_more() {
+/// Five sessions, one after another, each smaller than the last so none
+/// continues another; the newest ended most recently. Then a side call.
+fn five_sessions() -> History {
     let mut tracker = crate::sessions::Tracker::default();
     let mut stretches = Vec::new();
-    // Five sessions, one after another, each smaller than the last so none
-    // continues another; the newest ended most recently.
     for (index, prompt) in [50_000, 40_000, 30_000, 20_000, 10_000]
         .into_iter()
         .enumerate()
@@ -516,14 +528,246 @@ fn sessions_that_do_not_fit_leave_the_most_recent_and_say_how_many_more() {
             false,
         ));
     }
+    let side = tracker.join(600, ago(30));
+    stretches.push(stretch(side, "t1", 30, (0.0, 0.5, 1.0), false));
     let mut history = History::default();
     history.observe(&doing(&[]), 60);
     history.mark_sessions(|_| None, &tracker, stretches, ago(0));
-    // Seven rows inside: two sessions of two rows, the count, the scale.
+    history
+}
+
+#[test]
+fn sessions_that_do_not_fit_at_two_rows_take_one_row_each() {
+    let history = five_sessions();
+    // Eight rows inside, the scale last: five sessions and `other` need
+    // eleven at two rows each, six at one.
+    let (text, buffer) = panel_at(&history, 60, 10);
+    let rows: Vec<&str> = text.lines().collect();
+    let row = |label: &str| rows.iter().position(|row| row.contains(label));
+    let listed: Vec<usize> = [
+        "│A  50.0k",
+        "│B  40.0k",
+        "│C  30.0k",
+        "│D  20.0k",
+        "│E  10.0k",
+    ]
+    .into_iter()
+    .map(|label| row(label).expect(&text))
+    .collect();
+    // Every session is listed, one row each, in order, then `other`.
+    assert!(
+        listed.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{text}"
+    );
+    assert_eq!(row("│other · 1 small call"), Some(listed[4] + 1), "{text}");
+    assert!(!text.contains("more"), "{text}");
+    // Its timeline is beside its words, on the same row: E's answer, which
+    // ended a minute ago, is filled cyan near the right.
+    let e = listed[4] as u16;
+    assert!((30..59).any(|x| buffer[(x, e)].bg == CYAN), "{text}");
+    // The words keep their column: no timeline cell under them.
+    assert!((1..12).all(|x| buffer[(x, e)].bg != CYAN), "{text}");
+}
+
+#[test]
+fn sessions_that_do_not_fit_at_one_row_drop_other_then_the_least_recent() {
+    let history = five_sessions();
+    // Five rows inside: `other` goes first, and five sessions fit.
     let (text, _) = panel_at(&history, 60, 8);
+    assert!(!text.contains("other"), "{text}");
+    assert!(text.contains("│A ") && text.contains("│E "), "{text}");
+    assert!(!text.contains("more"), "{text}");
+    // Three rows inside: the two most recently active and how many more.
+    let (text, _) = panel_at(&history, 60, 6);
     assert!(text.contains("+3 more"), "{text}");
     assert!(text.contains("│D ") && text.contains("│E "), "{text}");
-    assert!(!text.contains("│A "), "{text}");
+    assert!(!text.contains("│A ") && !text.contains("other"), "{text}");
+}
+
+/// Session A's request has sat in its prompt phase for `waited` seconds
+/// with nothing read; B is answering.
+fn one_waiting(waited: f64) -> History {
+    let mut tracker = crate::sessions::Tracker::default();
+    let a = tracker.join(60_000, ago(400));
+    let b = tracker.join(9_000, ago(300));
+    assert_eq!(tracker.join(63_900, ago(waited as u64)), a);
+    assert_eq!(tracker.join(9_100, ago(20)), b);
+    let mut history = History::default();
+    history.observe(
+        &doing(&[
+            ("a2", 63_900, QPhase::Prefill(0)),
+            ("b2", 9_100, QPhase::Generate),
+        ]),
+        60,
+    );
+    let waiting = crate::sessions::Stretch {
+        waiting_now: true,
+        ..stretch(a, "a2", 0, (waited, 0.0, 0.0), true)
+    };
+    history.mark_sessions(
+        |id| Some(if id == "a2" { a } else { b }),
+        &tracker,
+        vec![
+            stretch(a, "a1", 330, (0.0, 5.0, 60.0), false),
+            stretch(b, "b1", 200, (0.0, 2.0, 30.0), false),
+            waiting,
+            stretch(b, "b2", 0, (0.0, 2.0, 18.0), true),
+        ],
+        ago(0),
+    );
+    history
+}
+
+#[test]
+fn a_prompt_phase_with_nothing_read_is_waiting_not_reading() {
+    let history = one_waiting(68.0);
+    let (text, buffer) = panel_at(&history, 100, 9);
+    let rows: Vec<&str> = text.lines().collect();
+    // The title counts it as waiting; nothing is reading.
+    assert!(
+        rows[0].contains("2 sessions · 1 answering · 1 waiting"),
+        "{text}"
+    );
+    assert!(!text.contains("reading prompt"), "{text}");
+    // In words, with how long, in yellow from ten seconds.
+    let a = rows
+        .iter()
+        .position(|row| row.contains("│A  63.9k · waiting 1m 8s"))
+        .expect(&text);
+    let x = rows[a]
+        .find("waiting")
+        .map(|byte| rows[a][..byte].chars().count())
+        .unwrap();
+    assert_eq!(buffer[(x as u16, a as u16)].fg, YELLOW, "{text}");
+    // Its timeline shows those seconds as waiting dots, never prompt blue.
+    let line: Vec<(String, Color)> = (4..99)
+        .map(|x| {
+            let cell = &buffer[(x, (a + 1) as u16)];
+            (cell.symbol().to_owned(), cell.bg)
+        })
+        .collect();
+    assert!(
+        line.iter().rev().take(5).all(|(symbol, _)| symbol == "·"),
+        "{text}"
+    );
+    let dots = line.iter().filter(|(symbol, _)| symbol == "·").count();
+    assert!(
+        dots >= 9,
+        "68 s of ten minutes is a tenth of the row\n{text}"
+    );
+    assert!(
+        !line.iter().rev().take(dots).any(|(_, bg)| *bg == BLUE),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_short_wait_is_said_without_the_warning_colour() {
+    let history = one_waiting(6.0);
+    let (text, buffer) = panel_at(&history, 100, 9);
+    let rows: Vec<&str> = text.lines().collect();
+    let a = rows
+        .iter()
+        .position(|row| row.contains("│A  63.9k · waiting 6s"))
+        .expect(&text);
+    let x = rows[a]
+        .find("waiting")
+        .map(|byte| rows[a][..byte].chars().count())
+        .unwrap();
+    assert_eq!(buffer[(x as u16, a as u16)].fg, Color::White, "{text}");
+}
+
+#[test]
+fn the_first_token_wait_needs_three_requests_that_answered() {
+    let two = vec![
+        stretch(1, "a", 100, (30.0, 2.0, 5.0), false),
+        stretch(1, "b", 50, (0.0, 4.0, 5.0), false),
+        // Still waiting: it has produced no first token yet.
+        stretch(1, "c", 0, (60.0, 0.0, 0.0), true),
+    ];
+    assert_eq!(first_token_wait(&two), None);
+    let mut three = two;
+    three.push(stretch(2, "d", 20, (10.0, 0.0, 3.0), false));
+    // 32 s, 4 s and 10 s to a first token: the middle one, and the worst.
+    assert_eq!(first_token_wait(&three), Some((10.0, 32.0)));
+}
+
+/// A and B have each finished a request; two requests sit in the server
+/// with no prompt size reported, so with no session yet: one for two
+/// minutes, one for twenty seconds. On the owner's server nearly all the
+/// waiting was done in that state.
+fn two_unsized() -> History {
+    let mut tracker = crate::sessions::Tracker::default();
+    let a = tracker.join(60_000, ago(300));
+    let b = tracker.join(9_000, ago(200));
+    let mut history = History::default();
+    history.observe(
+        &doing(&[("p1", 0, QPhase::Prefill(0)), ("p2", 0, QPhase::Prefill(0))]),
+        60,
+    );
+    let unsized_request = |id: &str, waited: f64| crate::sessions::Stretch {
+        session: None,
+        waiting_now: true,
+        ..stretch(0, id, 0, (waited, 0.0, 0.0), true)
+    };
+    history.mark_sessions(
+        |_| None,
+        &tracker,
+        vec![
+            stretch(a, "a1", 27, (40.0, 2.0, 30.0), false),
+            stretch(b, "b1", 75, (0.0, 2.0, 20.0), false),
+            unsized_request("p1", 121.0),
+            unsized_request("p2", 20.0),
+        ],
+        ago(0),
+    );
+    history
+}
+
+#[test]
+fn requests_whose_size_is_not_known_yet_wait_on_a_line_of_their_own() {
+    let history = two_unsized();
+    let (text, buffer) = panel_at(&history, 100, 10);
+    let rows: Vec<&str> = text.lines().collect();
+    // They count as waiting, though no session can be named for them.
+    assert!(rows[0].contains("2 sessions · 2 waiting"), "{text}");
+    let row = |label: &str| rows.iter().position(|row| row.contains(label));
+    let a = row("│A  60.0k · idle 27s").expect(&text);
+    let b = row("│B  9.0k · idle 1m 15s").expect(&text);
+    let unsized_row = row("│?  2 requests · waiting 2m 1s · size not known yet").expect(&text);
+    assert!(a < b && b < unsized_row, "{text}");
+    // One of them may be A's or B's next request: neither is said to be in
+    // its client's turn.
+    assert!(!text.contains("client's turn"), "{text}");
+    // The longest wait, in the warning colour; their dots under the words.
+    let x = rows[unsized_row]
+        .find("waiting")
+        .map(|byte| rows[unsized_row][..byte].chars().count())
+        .unwrap();
+    assert_eq!(buffer[(x as u16, unsized_row as u16)].fg, YELLOW, "{text}");
+    assert_eq!(
+        buffer[(98, (unsized_row + 1) as u16)].symbol(),
+        "·",
+        "{text}"
+    );
+    // They are not side calls.
+    assert!(!text.contains("other"), "{text}");
+}
+
+#[test]
+fn on_one_row_each_what_a_session_is_doing_is_never_cut() {
+    let history = two_unsized();
+    // Four rows inside: three lines of sessions and the scale, so each
+    // takes one row; the widest words set the column the timelines start at.
+    let (text, _) = panel_at(&history, 60, 6);
+    for words in [
+        "│A  60.0k · idle 27s",
+        "│B  9.0k · idle 1m 15s",
+        "│?  2 requests · waiting 2m 1s",
+    ] {
+        assert!(text.contains(words), "missing {words}\n{text}");
+    }
+    assert!(text.contains("-10m") || text.contains("-5m"), "{text}");
 }
 
 #[test]

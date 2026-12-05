@@ -3388,6 +3388,9 @@ fn replay_server_log() {
     let mut leads: HashMap<String, usize> = HashMap::new();
     let mut gpu_zero_generating = 0;
     let mut previous: Option<Sample> = None;
+    // Each slowdown by its reason and whether a request was in the prompt
+    // phase beside the answers when it began (and how many wrote).
+    let mut began: HashMap<(String, bool, bool), usize> = HashMap::new();
     for line in text.lines() {
         let f: HashMap<&str, &str> = line
             .split_whitespace()
@@ -3440,6 +3443,25 @@ fn replay_server_log() {
                 .collect(),
             ..Sample::default()
         };
+        // The requests in the server that are not writing are in the prompt
+        // phase: the log counts them (`active`) without listing them.
+        let in_prompt = int("active")
+            .unwrap_or(0)
+            .saturating_sub(writers.len() as u64);
+        for index in 0..in_prompt {
+            sample.llm_requests.push(RequestUsage {
+                provider: "oMLX".into(),
+                id: format!("prompt-{index}"),
+                prefilled: Some(0),
+                observed_at: Some(at),
+                ..RequestUsage::default()
+            });
+        }
+        // The runtime's disk work, as the live app reads it.
+        sample.disk.read = int("disk_read");
+        sample.disk.write = int("disk_write");
+        sample.disk.loads = int("ssd_loads").unwrap_or(0);
+        sample.disk.saves = int("ssd_saves").unwrap_or(0);
         if sample.llm_generation_tps_live && sample.llm_generation_tps.is_some_and(|t| t > 0.0) {
             generating += 1;
             if sample.gpu_util == Some(0) {
@@ -3462,8 +3484,29 @@ fn replay_server_log() {
         }
         if dropping && !in_drop {
             episodes += 1;
+            // MLXTOP_REPLAY_EPISODES=1 lists each slowdown as it begins.
+            if std::env::var_os("MLXTOP_REPLAY_EPISODES").is_some() {
+                println!(
+                    "  ts {ts} · {} writing, {in_prompt} in prompt · {}",
+                    writers.len(),
+                    insight.summary
+                );
+            }
+            *began
+                .entry((
+                    insight.cause.label().to_string(),
+                    in_prompt > 0,
+                    writers.len() > 1,
+                ))
+                .or_default() += 1;
         }
         in_drop = dropping;
+    }
+    let mut began: Vec<_> = began.into_iter().collect();
+    began.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    println!("slowdowns by (reason, a prompt beside the answers, several writing):");
+    for ((cause, prompt, several), count) in &began {
+        println!("  {count:>4}  {cause} · prompt beside: {prompt} · several writing: {several}");
     }
     println!("samples {} · generating {generating} · in a slowdown {slow} ({:.1}%) · episodes {episodes}", text.lines().count(), 100.0 * slow as f64 / generating.max(1) as f64);
     println!("generating with GPU 0%: {gpu_zero_generating}");

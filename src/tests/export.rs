@@ -1885,3 +1885,65 @@ fn the_snapshot_lists_each_client_session() {
     let once = serde_json::to_value(super::snapshot(&sample, Platform::MacOs, 1)).unwrap();
     assert!(once["sessions"].is_null());
 }
+
+#[test]
+fn a_session_waiting_for_its_first_token_is_exported_as_waiting() {
+    let mut collector = watching(watched());
+    let at = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds);
+    let request = |id: &str, prompt: u64, seconds: u64| crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        output: Some(100),
+        observed_at: Some(at(seconds)),
+        ..crate::domain::RequestUsage::default()
+    };
+    for (id, prompt, seconds) in [("a1", 60_000, 0), ("b1", 9_000, 10)] {
+        collector
+            .request_history
+            .observe(&[request(id, prompt, seconds)]);
+    }
+    // A is answering; B's next request has sat in its prompt phase for 68 s
+    // with no token read.
+    let answering = request("a2", 61_000, 20);
+    let waiting = crate::domain::RequestUsage {
+        output: None,
+        prefilled: Some(0),
+        ..request("b2", 9_900, 30)
+    };
+    collector
+        .request_history
+        .observe(&[answering.clone(), waiting.clone()]);
+    let entry = collector.request_history.entries.back_mut().unwrap();
+    entry.timing.stalled = 68.0;
+    entry.still = 68.0;
+    // A machine with nothing else to say: no slowdown, no paging.
+    let mut sample = splash_slowdown();
+    sample.correlation = Default::default();
+    sample.swap_in = 0;
+    sample.swap_out = 0;
+    sample.impact = "LLM READY".into();
+    sample.llm_observed_at = Some(at(98));
+    sample.llm_requests = vec![answering, waiting];
+    let json = serde_json::to_value(super::session_snapshot(&collector, &sample, 1)).unwrap();
+    let sessions = json["sessions"].as_array().unwrap();
+    assert_eq!(sessions[0]["state"], "answering", "{sessions:#?}");
+    assert_eq!(sessions[1]["state"], "waiting", "{sessions:#?}");
+    // Its wait counts the prompt phase with nothing read, as the queue.
+    assert_eq!(sessions[1]["waited_s"], 68.0);
+    // The verdict is the one the dashboard shows.
+    let verdict = &json["verdict"];
+    assert_eq!(verdict["state"], "first_token_wait", "{verdict:#?}");
+    assert_eq!(verdict["severity"], "warning");
+    assert_eq!(verdict["title"], "Waiting for first token · B 1m 8s");
+    assert_eq!(
+        verdict["evidence"],
+        "1 prompt waiting while 1 answer is written"
+    );
+    assert_eq!(verdict["actionable"], true);
+    assert_eq!(verdict["next"], "Fewer sessions at once shortens the wait.");
+    // A single report watches no requests: its verdict cannot know.
+    let once = serde_json::to_value(super::snapshot(&sample, Platform::MacOs, 1)).unwrap();
+    assert_ne!(once["verdict"]["state"], "first_token_wait");
+}

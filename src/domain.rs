@@ -55,7 +55,7 @@ impl EventKind {
             | "ENDED" | "SETTLED" | "CACHE MISS" | "MODEL LOAD" | "OVERLAP" | "KV CACHE FULL" => {
                 Self::Llm
             }
-            "QUEUE" => Self::Queue,
+            "QUEUE" | "FIRST TOKEN" => Self::Queue,
             "PRESSURE" | "MEMORY BOTTLENECK" | "MEMORY STRESS" => Self::Pressure,
             "PAGING" | "SWAP THRASHING" | "HEAVY PAGING" | "PAGE-IN RECOVERY" | "PAGING ACTIVE"
             | "WATCH PAGING" => Self::Paging,
