@@ -503,8 +503,39 @@ pub(crate) fn weights_from_disk(
 /// what limited the session most, with the key that lists the rest. A
 /// warning, a fault, a wait or a prompt being read keeps its own line: the
 /// session's findings wait for a calm moment.
+/// The step under a memory verdict, from what is measured: what models
+/// have left, and the prompt being read when one is (the usual cause of a
+/// sudden shortage on a machine that serves one model), instead of a
+/// generic "free memory".
+fn memory_step(finding: &mut Finding, sample: &Sample) {
+    if !matches!(
+        finding.verdict,
+        Verdict::MemoryStress | Verdict::MemoryBottleneck | Verdict::CompressionActive
+    ) {
+        return;
+    }
+    let room = sample.memory_use_label();
+    let reading = sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed && !request.queued && request.prefilled.is_some())
+        .map(|request| request.prompt)
+        .max()
+        .filter(|prompt| *prompt > 0);
+    finding.next = match reading {
+        Some(prompt) => format!(
+            "{room} · a {} prompt is being read: a smaller context or a smaller model keeps the OS from compressing and swapping.",
+            crate::formatting::compact_tokens(prompt)
+        ),
+        None => format!(
+            "{room}: a smaller context or a smaller model keeps the OS from compressing and swapping; so does quitting other apps."
+        ),
+    };
+}
+
 pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
     let mut finding = assess_now(view);
+    memory_step(&mut finding, &view.current);
     if finding.verdict == Verdict::Healthy && finding.tone == Tone::Green {
         if let Some(line) = crate::limits::overview_line(&crate::limits::of(view)) {
             finding.next = line;

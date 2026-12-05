@@ -1,5 +1,62 @@
 # Changelog
 
+## 3.6.0-rc.22 — 2026-12-05
+
+### What limits this server
+
+- **mlxtop says what limits the server and what to change.** A ranked list
+  of what this session measured, each with its cost (seconds waited, answer
+  time lost), what was measured and the one step it supports: requests
+  waiting for a first token, weights read from disk while answering (with
+  the model size that would fit), memory episodes (how long, what was
+  compressed, the prompt being read), lost cache, heat, and sessions sharing
+  the model. Under a healthy verdict the Overview names the biggest
+  (`Biggest limit this session: … · b for all`); `b` opens the list; `u`,
+  `--once` and `limits[]` in `stream`/`serve` carry it. mlxtop now finds a
+  GGUF model's size on disk (`runtime.model_size_bytes`).
+- **A memory verdict says what is measured:** the room left for models and
+  the prompt being read, instead of `Free memory; stop unused models or
+  apps`.
+
+### Sessions
+
+- **A one-off request starts its own session.** A request continues a
+  session only when its prompt is at most twice that session's last plus
+  16,000 tokens: a 261.9k test prompt no longer takes over session A and
+  pushes A's next requests into B. Two days of the oMLX log: four requests
+  re-filed, no conversation broken.
+- **One row a session:** letter, context, `answering 110 tok/s`, `reading
+  prompt 86%`, `waiting 36s` or `idle 4m`, then its last ten minutes on the
+  same row. Prompt and answer marks no longer merge between rows; sessions
+  idle for two minutes are dimmed; the footer says `sessions`.
+
+### Paging
+
+- **The title says what memory is doing now** (the last 10 s): `memory not
+  tight`, or the OS's level and what moves, `pressure watch · compressing
+  865.0 MiB/s`. It no longer shows a red `swapping · memory is short` a
+  minute after an event, for 0.6 MiB/s of swap.
+- **Each lane's bars are coloured by their own rate**, and a one-second
+  compression blip is not heavy compression (3 s at the warning rate, or
+  1 GiB in a spike).
+- **One Journal story per memory episode:** a `MEMORY` row when it begins
+  (`pressure watch · 2.1 GiB left for models · GPU memory 27.8 GiB, +1.2 GiB
+  in 4m · while a 261.9k prompt is read`) and one when it ends (`normal again
+  after 1m 45s · compressed 1.6 GiB · swap peak 614.4 KiB/s`), instead of
+  seven rows in the preview.
+
+### Prompt load
+
+- **One huge prompt does not set the scale:** it covers the prompts shown up
+  to three times their median; a larger one is drawn to the top with `↑` and
+  its own size.
+- **Quieter rows:** the change and the prefill progress share a row on a
+  wide panel; the speed row shows only when most bars have one; `cached
+  unknown` only where the runtime reports cached counts per request.
+- **Empty charts say what is in hand:** the KV cache chart `reading a 261.9k
+  prompt · hit counted when it ends`, generation `no answer yet · first
+  token in about 30s`.
+
 ## 3.6.0-rc.21 — 2026-12-05
 
 - **A model read from disk while it answers is named.** On the owner's

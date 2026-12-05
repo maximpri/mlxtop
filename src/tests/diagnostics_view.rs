@@ -514,3 +514,46 @@ fn a_model_read_from_disk_while_it_answers_is_named_with_both_speeds() {
         Verdict::MemoryBottleneck
     );
 }
+
+#[test]
+fn a_memory_verdict_names_the_room_left_and_the_prompt_being_read() {
+    use crate::diagnosis::{assess_overview, Verdict};
+    use crate::tests::{populate_dashboard_fixture, test_app};
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let sample = &mut app.collector.current;
+    sample.correlation = Default::default();
+    sample.pressure = "YELLOW".into();
+    sample.impact = "MEMORY STRESS".into();
+    sample.llm_requests = vec![crate::domain::RequestUsage {
+        provider: sample.llm_provider.clone(),
+        model: sample.llm_model.clone(),
+        id: "max".into(),
+        prompt: 261_889,
+        prefilled: Some(225_280),
+        ..Default::default()
+    }];
+    let finding = assess_overview(&app.collector);
+    assert_eq!(finding.verdict, Verdict::MemoryStress);
+    // What models have left, as the memory panel says it.
+    let room = app.collector.current.memory_use_label();
+    assert!(finding.next.starts_with(&room), "{}", finding.next);
+    assert!(
+        finding.next.contains("a 261.9k prompt is being read"),
+        "{}",
+        finding.next
+    );
+    assert!(
+        !finding.next.contains("stop unused models"),
+        "{}",
+        finding.next
+    );
+    // With no prompt in hand: the room, and the steps that apply.
+    app.collector.current.llm_requests.clear();
+    let finding = assess_overview(&app.collector);
+    assert!(
+        finding.next.contains("quitting other apps"),
+        "{}",
+        finding.next
+    );
+}
