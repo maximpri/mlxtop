@@ -13,7 +13,7 @@ See whether memory, paging or the GPU is what's slowing your model down.
 
 ![mlxtop Overview on a Mac Studio running oMLX through Splash](docs/screenshots/overview-3.1.png)
 
-[Install](#install) · [Quick start](#quick-start) · [Engines](#supported-inference-engines) · [Why mlxtop](#why-mlxtop) · [User guide](docs/USER_GUIDE.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Quick start](#quick-start) · [Engines](#supported-inference-engines) · [Export](#export-and-integrations) · [Why mlxtop](#why-mlxtop) · [User guide](docs/USER_GUIDE.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -101,7 +101,7 @@ cargo install --path . --locked
 mlxtop            # open the dashboard
 mlxtop --once     # print a text report and exit (works over SSH)
 mlxtop stream     # one line of JSON per sample, for scripts (--once --json for one)
-mlxtop serve      # /metrics for Prometheus at 127.0.0.1:10063, loopback only
+mlxtop serve      # /metrics, /snapshot and /health at 127.0.0.1:10063, loopback only
 mlxtop doctor     # check the engine connection and which readings are available
 ```
 
@@ -174,6 +174,98 @@ ports, custom URLs and authentication, and the
 
 macOS 11 or later is required. Intel Macs aren't supported.
 
+## Export and integrations
+
+Everything mlxtop shows can also go to your own scripts, dashboards and
+agents. It all stays on this machine unless you forward it yourself.
+
+| Command | What you get | Good for |
+| --- | --- | --- |
+| `mlxtop --once` | A plain-text report, then exit | SSH sessions, cron, bug reports |
+| `mlxtop --once --json` | One JSON snapshot, then exit (two samples an interval apart, so rates are measured) | A quick check from a script |
+| `mlxtop stream [-i N]` | One JSON snapshot per sample, a line each (about 3–4 KB), until stopped | `jq`, log shippers, agents |
+| `mlxtop serve [--listen ADDR] [-i N]` | An HTTP server on `127.0.0.1:10063` | Prometheus, Grafana, the OpenTelemetry Collector |
+| `--record FILE` | Every sample appended to `FILE`, one JSON line each, with the dashboard or `serve`; the file is readable by you only | Keeping a session, attaching it to an issue |
+| `mlxtop replay FILE` | A recording run back through today's detection rules: samples, slowdowns, the reasons given | Checking whether a rule change helps |
+| Diagnostic log | One `event=sample` line of `name=value` fields per poll, plus sampler errors and crashes | `tail -f`, quick history without a recording |
+
+```sh
+mlxtop --once --json | jq .verdict
+mlxtop stream | jq -c '{ts: .ts_ms, gen: .runtime.generation.tok_per_s, verdict: .verdict.state}'
+mlxtop stream -i 5 >> samples.ndjson
+mlxtop --record ~/session.jsonl            # the dashboard, recording as it runs
+mlxtop replay ~/session.jsonl
+tail -f ~/Library/Logs/mlxtop/mlxtop.log   # Linux: ~/.local/state/mlxtop/mlxtop.log
+```
+
+### JSON
+
+`--once --json`, `stream` and `serve`'s `/snapshot` write the same snapshot.
+(A recording is different: it keeps mlxtop's own sample format for `replay`,
+not this schema.)
+
+- **Versioned.** Each snapshot carries `schema_version` (now 1). Fields are
+  added without a new number, so ignore fields you don't know; renaming or
+  removing one, or changing its unit or meaning, takes a new number.
+  `--schema 1` makes mlxtop stop with an error instead of writing a schema
+  your script doesn't expect.
+- **Units in the names:** `_bytes`, `_bytes_per_s`, `_tok_per_s`, `_tokens`,
+  `_s`, `_ms`, `_w`, `_celsius`; shares are `_ratio` from 0 to 1. Times are
+  milliseconds since the Unix epoch.
+- **Unknown is `null`, never 0**, so a missing counter can't pass for an
+  idle one.
+- **Where each figure comes from:** every object has a `source`: `host` (read
+  from the operating system), `runtime` (reported by the engine) or
+  `estimate` (mlxtop's own judgement, such as the usual speed or how much
+  more context fits).
+- **No process names, command lines or process ids**, so a stream can leave
+  the machine. Engine and model names stay.
+- `stream` and `serve` watch a session as the dashboard does, so their
+  snapshots also carry what only a session knows: the best decode reached
+  and the time lost before first tokens. `--once --json` has none of that.
+
+### Prometheus
+
+`mlxtop serve` samples in the background and answers three paths:
+
+| Path | Answer |
+| --- | --- |
+| `/metrics` | The newest sample in Prometheus text format |
+| `/snapshot` | The newest sample as one line of JSON, as `stream` writes it |
+| `/health` | `ok` while sampling is current; 503 with how long it has been otherwise |
+
+- **Metric names** start with `mlxtop_` and end in their base unit
+  (`_bytes`, `_seconds`, `_watts`, `_per_second`, `_ratio`); counters end in
+  `_total`. Examples: `mlxtop_llm_generation_tokens_per_second`,
+  `mlxtop_memory_pressure_level`, `mlxtop_gpu_busy_ratio`,
+  `mlxtop_gpu_power_watts`.
+- **Unknown readings are left out**, never written as 0. When sampling falls
+  behind, `mlxtop_up` is 0 and no stale reading is served.
+- **Labels are few and bounded** (`provider`, `model`, `gpu`, `cluster`,
+  `limiter`), never a request id or a process name.
+- **Loopback only.** `--listen` refuses any address that isn't loopback,
+  `0.0.0.0` included, and requests must name a loopback host, which stops DNS
+  rebinding from a web page. Only GET and HEAD are answered.
+
+To scrape it from another machine, forward the port over SSH:
+
+```sh
+ssh -N -L 10063:127.0.0.1:10063 you@mac-studio.local
+```
+
+```yaml
+scrape_configs:
+  - job_name: mlxtop
+    static_configs:
+      - targets: ["127.0.0.1:10063"]
+```
+
+Every JSON field and metric, with its meaning, is listed in the user guide:
+[JSON output](docs/USER_GUIDE.md#json-output),
+[Prometheus endpoint](docs/USER_GUIDE.md#prometheus-endpoint),
+[recording and replay](docs/USER_GUIDE.md#command-line-options) and the
+[diagnostic log](docs/USER_GUIDE.md#crash-diagnostics).
+
 ## Why mlxtop
 
 Hardware monitors show the machine. mlxtop also reads the inference engine,
@@ -221,7 +313,10 @@ Every field and default is listed in the
 mlxtop reads system counters, process information and your engine's local
 APIs. It doesn't track how you use it, doesn't upload anything, and by
 default sends provider credentials only to endpoints on your own machine. Its local
-diagnostic log never contains prompts, model output or API keys. See
+diagnostic log never contains prompts, model output or API keys. It goes to
+the internet only when you run `mlxtop update`, which downloads a release from
+GitHub and checks its SHA-256; it never checks for updates by itself, and
+`serve` listens on loopback only. See
 [data sources and privacy](docs/USER_GUIDE.md#data-sources-and-privacy) and the
 [security policy](SECURITY.md).
 
