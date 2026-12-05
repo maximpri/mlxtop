@@ -51,7 +51,7 @@ that only the model's side can make it faster (see
 [Decode efficiency](#decode-efficiency)).
 
 The **host row** takes the remaining height: **memory**, **KV cache / model
-I/O**, and **swap** above **file I/O**, on macOS (memory spans two columns on Linux and
+I/O**, and **paging** (swap and, on macOS, compression), on macOS (memory spans two columns on Linux and
 Windows). **Prompt load** spans two columns of the next row, with
 **compression** above **queue** in the third. **Generation**, **prefill** and **GPU** share a compact
 row, and the bottom **recent Journal** shows timestamped changes, newest
@@ -114,11 +114,13 @@ ratio, compress plus decompress traffic as bars, and the compressor's share of
 RAM, with its axis never below the warning rate, drawn as a dotted orange
 line, so a trickle stays a short bar.
 
-Disk paging has two panels above compression, so file traffic is never read
-as swapping: **swap**, with a swap capacity bar (`swap off` when none is
-allocated), and **file I/O**, the file pages the OS reads in and writes out.
-Each draws a chart only while what it measures can slow the model: swap
-while anything is swapped in the window, file I/O while memory is tight.
+**Swap** has a lane in the paging panel, with a swap capacity bar (`swap
+off` when none is allocated). File paging, the file pages the OS reads in
+and writes out, has no lane: outside tight memory it is every process's
+ordinary file reading, and the KV cache panel's `weights` row shows the
+runtime's own reads from disk. It still counts in the paging panel's title,
+which says `file paging · memory is tight` when it is heavy while memory is
+tight. Swap draws a chart while anything is swapped in the window.
 Otherwise each says its state on one row, such as `no swapping · 0 B swap
 used`, and compression takes the rows; the queue has the slot beside prompt
 load to itself. That row describes the panel's whole window rather than the
@@ -2071,7 +2073,6 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | memory | what RAM has left over time on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; a GPU meter (wired against the GPU limit) and a RAM meter (in use, cache, what is left) |
 | compression | bars from zero, axis at least the warning rate | stored / compressed bytes and ratio, compressing / decompressing rates, share of RAM |
 | swap | a read lane above a write lane, each at least the warning rate | swap-in / swap-out rate, swap capacity bar |
-| file I/O | a read lane above a write lane, each at least the warning rate | file page-in / page-out rate; graded only while memory is tight |
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
 | GPU | area on 0–100% | utilization and load state |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |

@@ -779,23 +779,19 @@ impl App {
         self.draw_paging_charts(frame, columns[2]);
     }
 
-    /// Swap, file paging and, on macOS, compression in one panel, a lane
-    /// each on the time axis every chart shares: its name and reading on the
-    /// left, its history beside them, each sample in its grade and on a
-    /// scale no lower than its warning rate, so a trickle stays small. A lane
-    /// with no traffic in the window keeps two rows; the others share the
-    /// rest. The title says whether any of it can slow the model.
+    /// Swap and, on macOS, compression in one panel, a lane each on the
+    /// time axis every chart shares: its name and reading on the left, its
+    /// history beside them, each sample in its grade and on a scale no lower
+    /// than its warning rate, so a trickle stays small. A lane with no
+    /// traffic in the window keeps two rows; the others share the rest. The
+    /// title says whether any of it can slow the model, file paging included:
+    /// it has no lane, since outside tight memory it is every process's
+    /// ordinary file reading, and the cache panel's `weights` row shows the
+    /// runtime's own reads from disk.
     pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
         self.charts.register(Chart::Paging, area);
         let sample = &self.collector.current;
-        let mut lanes = vec![
-            ("swap", &self.collector.swap_history, ChartMetric::Swap),
-            (
-                "file I/O",
-                &self.collector.file_history,
-                ChartMetric::FileIo,
-            ),
-        ];
+        let mut lanes = vec![("swap", &self.collector.swap_history, ChartMetric::Swap)];
         if self.shows_compression() {
             lanes.push((
                 "compression",

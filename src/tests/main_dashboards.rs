@@ -764,7 +764,6 @@ fn overview_renders_the_first_glance_cards_at_reference_size() {
         "memory",
         "┌ paging",
         "│swap",
-        "│file I/O",
         "GPU",
         "cache",
         "generation",
@@ -3640,28 +3639,33 @@ fn paging_is_one_panel_whose_title_says_whether_it_can_slow_the_model() {
             .unwrap_or_else(|| panic!("no {name} lane\n{screen}"))
     };
     // No swapping, and file reads while memory is not tight (blue): the
-    // title says memory is not tight, and quiet swap keeps two rows with
-    // what it holds on its baseline.
+    // title says memory is not tight, file reads get no lane, and quiet
+    // swap keeps two rows with what it holds on its baseline.
     fill(&mut app.collector.swap_history, 0, Tone::Green);
     fill(&mut app.collector.file_history, 400 * 1024, Tone::Blue);
     let screen = render_app(&app, 180, 50);
     let paging = region(&app, Chart::Paging);
     assert!(screen.contains("memory not tight ┐"), "{screen}");
+    assert!(!screen.contains("file I/O"), "{screen}");
     assert_eq!(
-        lane(&screen, "file I/O") - lane(&screen, "swap"),
+        lane(&screen, "compression") - lane(&screen, "swap"),
         2,
         "{screen}"
     );
     assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
     assert!(paging.height > 6, "{screen}");
-    // Swapping, and file paging that counts: the title names the worst in
-    // its grade, and swap's lane opens.
-    fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
+    // File paging that counts, with no swapping: no lane, but the title
+    // still says so.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains("file paging · memory is tight ┐"), "{screen}");
+    // Swapping too: the title names the worst in its grade, and swap's
+    // lane opens.
+    fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
     assert!(screen.contains("swapping · memory is short ┐"), "{screen}");
     assert!(
-        lane(&screen, "file I/O") - lane(&screen, "swap") > 2,
+        lane(&screen, "compression") - lane(&screen, "swap") > 2,
         "{screen}"
     );
     // A trickle of swap without a grade is light, not short.
