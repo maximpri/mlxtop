@@ -889,7 +889,7 @@ none; neither do several cards.
 | `3` / `j` | Journal |
 | `4` | Settings |
 | `Tab` / `Shift-Tab` | Next / previous view, including while filtering processes |
-| `p` / `Space` | Pause or resume sampling |
+| `Space` / `p` | Pause or resume sampling |
 | `r` | Reset rates, charts, the Journal and session totals, after asking: `y` or `Enter` resets, `f` also forgets the [usual speeds kept across sessions](#usual-speeds-across-sessions) for this machine, any other key keeps everything |
 | `{` / `}` | Change refresh interval (1–60 seconds) |
 | `a` | Acknowledge the current critical system alarm |

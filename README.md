@@ -125,7 +125,7 @@ dashboard: it lists what your engine reports and how to turn on the rest.
 | `1`–`4` / `Tab` | Switch view |
 | Arrows / click, `Enter` / double-click | Select a chart, enlarge or restore it |
 | `+` `-` / wheel | Zoom chart history |
-| `p` / `Space` | Pause sampling |
+| `Space` / `p` | Pause or resume sampling |
 | `[` `]` | Select a GPU card |
 | `d` | Diagnostics and setup help for the current engine |
 | `?` / `q` | Help / quit (`Esc` asks first) |

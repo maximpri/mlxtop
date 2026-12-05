@@ -69,7 +69,7 @@ impl App {
                 ("↑↓", "scroll"),
                 ("PgUp/Dn", "page"),
                 ("Tab", "view"),
-                ("p", if self.paused { "resume" } else { "pause" }),
+                ("Space", if self.paused { "resume" } else { "pause" }),
             ]
         } else {
             match self.tab {
@@ -85,7 +85,7 @@ impl App {
                     ("↑↓←→", "chart"),
                     ("+/−", "zoom"),
                     ("Tab", "view"),
-                    ("p", if self.paused { "resume" } else { "pause" }),
+                    ("Space", if self.paused { "resume" } else { "pause" }),
                     ("Shift+↑↓", "requests"),
                     ("{ / }", "interval"),
                 ],
@@ -94,14 +94,14 @@ impl App {
                     ("s", "sort"),
                     ("/", "filter"),
                     ("Tab", "view"),
-                    ("p", "pause"),
+                    ("Space", if self.paused { "resume" } else { "pause" }),
                 ],
                 2 => vec![
                     ("↑↓", "scroll"),
                     ("f", "filter"),
                     ("Tab", "view"),
                     ("r", "reset"),
-                    ("p", "pause"),
+                    ("Space", if self.paused { "resume" } else { "pause" }),
                 ],
                 _ if self.settings.editing.is_some() => {
                     vec![("Enter", "save"), ("Esc", "cancel")]
@@ -200,7 +200,7 @@ impl App {
             Line::from("d               diagnostics and runtime setup"),
             Line::from("u               session summary: time lost, where requests' time went"),
             Line::from("Tab / Shift-Tab next / previous view"),
-            Line::from("p / Space       pause or resume"),
+            Line::from("Space / p       pause or resume"),
             Line::from("r               reset history, chart zoom and alarm"),
             Line::from("{ / }           change refresh interval (1–60s)"),
             Line::from("a               acknowledge critical system alarm"),

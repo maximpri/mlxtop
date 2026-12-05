@@ -218,7 +218,10 @@ impl App {
             Some(&self.collector.session.decode),
         );
         if self.paused {
-            lines.insert(0, "PAUSED · retained observations; resume with p".into());
+            lines.insert(
+                0,
+                "PAUSED · retained observations; resume with Space".into(),
+            );
         }
         let lines = wrapped(&lines, usize::from(inner.width));
         let max = lines
