@@ -271,6 +271,10 @@ fn lanes_top(samples: &[(Tone, &Vec<(String, u64)>)]) -> u64 {
 /// that starts after another ended takes its lane, so there are as many
 /// lanes as requests ran at once; each is named by its latest request.
 ///
+/// With several sessions the caller keys `speeds` by session, so a lane is
+/// a session's, named by its letter in its colour: `name` gives a lane's
+/// label and colour from its key.
+///
 /// Draws nothing and returns false when one request (or none) generated at
 /// a time in the window, or the lanes would not each get a row: the summed
 /// chart is drawn then.
@@ -280,7 +284,7 @@ pub(crate) fn requests(
     history: &VecDeque<ChartPoint>,
     speeds: &VecDeque<Vec<(String, u64)>>,
     visible: usize,
-    name: &dyn Fn(&str) -> String,
+    name: &dyn Fn(&str) -> (String, ratatui::style::Color),
 ) -> bool {
     let Some(Lanes { samples, lanes }) = plan(history, speeds, visible) else {
         return false;
@@ -310,7 +314,8 @@ pub(crate) fn requests(
         let latest = occupants.last().copied().unwrap_or_default();
         // Only the request's name: the lanes share one scale, which the
         // bottom edge gives once (`0–400 tok/s per request`).
-        labels[bottom] = (format!("{} ", name(latest)), MUTED);
+        let (label, color) = name(latest);
+        labels[bottom] = (format!("{label} "), color);
         for column in 0..width {
             let index = column * columns / width;
             if gaps && (column + 1) * columns / width != index {

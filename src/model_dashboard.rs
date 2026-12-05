@@ -48,11 +48,57 @@ fn work_parts(sample: &Sample, history: &request_history::History) -> Vec<String
             ];
         }
     }
+    if let Some(parts) = session_parts(sample, history) {
+        return parts;
+    }
     vec![
         format!("prompt {}", optional_tokens(sample.llm_prompt_tokens)),
         format!("out {}", optional_tokens(sample.llm_output_tokens)),
         format!("context {}", llm_context_label(sample)),
     ]
+}
+
+/// With requests from two sessions or more in the server, one short status
+/// each, in letter order: `A answering 67.2k · B reading 45.7k`. One
+/// request's prompt, output and context would describe only one of them.
+fn session_parts(sample: &Sample, history: &request_history::History) -> Option<Vec<String>> {
+    if !sample.llm_fresh() || !history.sessions.several() {
+        return None;
+    }
+    let mut parts: Vec<(String, &str, u64)> = Vec::new();
+    for request in sample.llm_requests.iter().filter(|r| !r.completed) {
+        let Some(letter) = history
+            .entry_for(request)
+            .and_then(|entry| history.sessions.named(entry.session))
+        else {
+            continue;
+        };
+        let doing = if request.queued {
+            "waiting"
+        } else if request.prefilled.is_some() {
+            "reading"
+        } else {
+            "answering"
+        };
+        // A session with two requests in at once is said once, busiest first.
+        match parts.iter_mut().find(|(seen, _, _)| seen == letter) {
+            Some(part) if part.1 != "answering" && doing == "answering" => {
+                *part = (letter.to_owned(), doing, request.prompt);
+            }
+            Some(_) => {}
+            None => parts.push((letter.to_owned(), doing, request.prompt)),
+        }
+    }
+    if parts.len() < 2 {
+        return None;
+    }
+    parts.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+    Some(
+        parts
+            .into_iter()
+            .map(|(letter, doing, prompt)| format!("{letter} {doing} {}", compact_tokens(prompt)))
+            .collect(),
+    )
 }
 
 /// Overview's prompt load panel already shows the latest request's prompt and
@@ -358,8 +404,27 @@ fn strip(frame: &mut Frame, area: Rect, sample: &Sample, history: &request_histo
     left.spans.push(Span::raw("  "));
     left.spans.extend(status.spans);
     // Counters the prompt panel lacks, whole fields only: they are about the
-    // request, so they outrank the machine's name for the room.
-    if !prompt_panel_covers(sample, history) {
+    // request, so they outrank the machine's name for the room. With two
+    // sessions in the server, what each is doing, its letter in its colour.
+    if let Some(parts) = session_parts(sample, history) {
+        for part in parts {
+            let (letter, rest) = part.split_once(' ').unwrap_or((part.as_str(), ""));
+            let field = Line::from(vec![
+                Span::styled(" · ", Style::default().fg(MUTED)),
+                Span::styled(
+                    letter.to_owned(),
+                    Style::default()
+                        .fg(crate::sessions::color(letter))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!(" {rest}"), Style::default().fg(MUTED)),
+            ]);
+            if left.width() + field.width() + 2 > width {
+                break;
+            }
+            left.spans.extend(field.spans);
+        }
+    } else if !prompt_panel_covers(sample, history) {
         for part in work_parts(sample, history)
             .into_iter()
             .filter(|part| !part.ends_with('—'))

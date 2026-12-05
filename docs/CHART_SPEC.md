@@ -52,6 +52,28 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | runtime disk | Under the KV cache chart while the runtime reports its disk traffic (or weights read while decoding) anywhere in the history and each chart keeps five rows: a `weights` row first while decoding reads weights from disk (`23% · 124 vs 166 tok/s`), then read and write lanes with their scale; the read rate in the title (`read 40.0 MiB/s`) and the SSD tier's activity on the bottom edge. Without room for both, the KV cache chart draws the weights row and lanes itself |
 | queue / sessions | While the runtime lists its requests, **sessions**: every inferred client session with a request in the last 10 min (`sessions::WINDOW`), two lines each. Line 1, words: bold letter (`A`, … `AA`, never reused), the context now (last prompt), the state now (`answering` cyan, `reading prompt 42%` blue, `waiting` yellow, else `client's turn 38s` muted since its last request ended), the running request's own tok/s where reported, `N requests`; fields drop from the right, the state never. Line 2: its timeline on the panel's own 10-minute axis (independent of the shared window and zoom), built from request history (`Stretch`: start = end − queued + prefill + decode; a running request ends now): each column the phase with most time in it, `·` waiting (yellow), prompt (blue fill), answer (cyan fill), blank while the client works; every request at least one column. Side calls (`other`): one line, words then marks. A tick row (`-10m … now`, steps of 1/2/5/10 min to fit), dimmed before mlxtop's first sample. Sessions by first request, `other` last; too many: the most recently active and `+N more`. Title: `N sessions · M answering` (`· R reading`, `· W waiting` when any). Bottom edge: `· waiting █ prompt █ answer`, then `together 177 · alone 121 tok/s` (medians of the server's live generation tok/s this run with ≥ 2 vs exactly 1 request writing, once each has 20 samples), then `longest wait Xs` (≥ 2 s), as room allows; enlarged, the requests now listed above. Inference (`src/sessions.rs`): a request joins the session active in the last 10 min with the largest last prompt no larger than its own, else starts one; a one-request session under 2,000 tokens is a side call, continued only by another small request. Prompt load's `Δ` compares with the previous request in the same session (`vs previous in B`). Otherwise independent active/waiting request history and counts; request marks when compact |
 
+**Session identity.** Once a second session has had a lane of its own
+(`sessions::Tracker::several`), every panel names a request by its session
+too, and each session keeps one colour (`sessions::COLORS`, by letter order:
+violet, pink, sand, ice; never a grade, the anomaly colour, or the
+timelines' prompt and answer colours): requests are `A·16` (prompt load's
+headline, the Journal, the enlarged sessions list, request findings); prompt
+load writes the letter before each bar's size (`A 63.9k`, slots two columns
+wider); generation lanes are keyed by session, a lane per session named by
+its letter in its colour, its requests at once added up; the generation
+title adds each session's own speed (`live 177.3 tok/s · A 92 · B 85`) when
+every answer's speed is reported, else nothing per session; the header's
+work fields become one status per session in the server (`A answering 63.9k
+· B reading 45.7k`) when two or more are in. With one session, `#16` and the
+previous header.
+
+**Sharing is not a fault.** A slowdown whose reason is a new prompt read
+beside an answer (`CorrelationInsight::is_sharing`) is titled `Sharing the
+model`, neutral (cyan, `●`), evidence `A's answer beside B's prompt · gen
+↓62%…` (letters where known), not actionable; it paints no chart samples,
+draws no anomaly usual line or `▼` reason, and tags no panel. Every other
+reason keeps its warning colour.
+
 Cache and Queue must remain separate, independently selectable panels; never
 merge them under a shared card. Consolidate cache readings only with Cache.
 Do not add summary cards repeating these charts. Reserve space for recent Journal events; show explicitly measured first-token

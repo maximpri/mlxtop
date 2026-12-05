@@ -567,6 +567,15 @@ impl CorrelationInsight {
         self.direction == ThroughputDirection::Down
     }
 
+    /// A slower answer because the model is shared, which is expected: a
+    /// new prompt read beside it. Said calmly, never painted as a fault;
+    /// the speed returns when the prompt is read.
+    pub(crate) fn is_sharing(&self) -> bool {
+        self.is_material_drop()
+            && self.cause == CorrelationCause::ConcurrentPrefill
+            && self.stall_seconds.is_none()
+    }
+
     /// What `cause`'s signal is doing, when it is unusual in this sample.
     pub(crate) fn note(&self, cause: CorrelationCause) -> Option<&str> {
         let index = self.unusual.iter().position(|found| *found == cause)?;
@@ -604,6 +613,8 @@ impl CorrelationInsight {
 
     pub(crate) fn tone(&self) -> Tone {
         match self.direction {
+            // Sharing the model is no fault: neutral, however deep the dip.
+            ThroughputDirection::Down if self.is_sharing() => Tone::Cyan,
             ThroughputDirection::Down => {
                 let severe = self
                     .delta_percent

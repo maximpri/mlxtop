@@ -695,11 +695,9 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         // The runtime's CPU is a figure in the header, not a chart.
         (CorrelationCause::Cpu, "x", None),
         (CorrelationCause::DiskIo, "x", Some(Chart::RuntimeDisk)),
-        (
-            CorrelationCause::ConcurrentPrefill,
-            "x",
-            Some(Chart::Prefill),
-        ),
+        // A prompt read beside an answer is sharing the model, expected:
+        // no panel is tagged as its cause.
+        (CorrelationCause::ConcurrentPrefill, "x", None),
         (CorrelationCause::Queueing, "x", Some(Chart::Queue)),
         (
             CorrelationCause::Stall,

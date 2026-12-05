@@ -139,9 +139,19 @@ impl History {
     /// What a person reads a request by: its place in arrival order since
     /// mlxtop started, `#14`, the same on every panel. A runtime's own id is
     /// a hash nobody can relate to; it stays in exports.
+    /// With several sessions, a request also carries its session's letter,
+    /// `A·14`, so the panels say which conversation it belongs to.
     pub(crate) fn name(&self, request: &domain::RequestUsage) -> String {
         self.entry_for(request)
-            .map_or_else(|| "#?".into(), |entry| format!("#{}", entry.number))
+            .map_or_else(|| "#?".into(), |entry| self.entry_name(entry))
+    }
+
+    /// `name` for an entry of this history.
+    pub(crate) fn entry_name(&self, entry: &Entry) -> String {
+        match self.sessions.named(entry.session) {
+            Some(letter) => format!("{letter}·{}", entry.number),
+            None => format!("#{}", entry.number),
+        }
     }
 
     /// `name` for a request known only by its runtime id.
@@ -150,7 +160,7 @@ impl History {
             .iter()
             .rev()
             .find(|entry| entry.usage.id == id)
-            .map_or_else(|| "#?".into(), |entry| format!("#{}", entry.number))
+            .map_or_else(|| "#?".into(), |entry| self.entry_name(entry))
     }
 
     /// Every request on the sessions panel's timeline as of `now`: those

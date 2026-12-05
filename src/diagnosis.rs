@@ -250,9 +250,44 @@ pub(crate) fn assess_session(sample: &Sample, decode: &crate::efficiency::Record
 }
 
 /// Lead with the request phase when the host has no actionable finding.
+/// Whose answer and whose prompt share the model now, by session letter:
+/// `A's answer beside B's prompt`, or `A's answer beside its own next
+/// prompt`. `None` unless both are in named sessions.
+fn sharing_sessions(sample: &Sample, history: &crate::request_history::History) -> Option<String> {
+    let letter = |request: &crate::domain::RequestUsage| {
+        history
+            .entry_for(request)
+            .and_then(|entry| history.sessions.named(entry.session))
+    };
+    let running = || {
+        sample
+            .llm_requests
+            .iter()
+            .filter(|request| !request.completed && !request.queued)
+    };
+    let answering = running()
+        .filter(|request| request.prefilled.is_none() && request.output.is_some())
+        .find_map(letter)?;
+    let reading = running()
+        .filter(|request| request.prefilled.is_some())
+        .find_map(letter)?;
+    Some(if answering == reading {
+        format!("{answering}'s answer beside its next prompt")
+    } else {
+        format!("{answering}'s answer beside {reading}'s prompt")
+    })
+}
+
 pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
     let sample = &view.current;
     let mut finding = assess_session(sample, &view.session.decode);
+    // Sharing the model, with the sessions named where they are known:
+    // `A's answer beside B's prompt`.
+    if sample.correlation.is_sharing() {
+        if let Some(who) = sharing_sessions(sample, &view.request_history) {
+            finding.evidence = finding.evidence.replacen(SHARING, &who, 1);
+        }
+    }
     if !matches!(
         finding.verdict,
         Verdict::Healthy | Verdict::NoBottleneck | Verdict::CollectingBaseline
@@ -375,6 +410,9 @@ fn live_rate(sample: &Sample) -> bool {
         }
 }
 
+/// What sharing the model is, before the Overview can name the sessions.
+const SHARING: &str = "an answer beside a new prompt";
+
 /// A measured slowdown or stall, written into `finding`. It leads the
 /// headline over any host state that is not critical: the host reading it
 /// coincides with is already its reason.
@@ -424,6 +462,14 @@ fn measured_slowdown(sample: &Sample, finding: &mut Finding) -> bool {
         finding.next = slowdown_next_step(sample);
         finding.actionable = true;
         finding.tone = sample.correlation.tone();
+        // A prompt read beside an answer shares the model: expected, so it
+        // is said as what is happening, in a neutral colour, not as a fault.
+        // The Overview names the sessions when it knows them.
+        if sample.correlation.is_sharing() {
+            finding.title = "Sharing the model".into();
+            finding.evidence = format!("{SHARING} · {}", finding.evidence);
+            finding.actionable = false;
+        }
         return true;
     }
     false

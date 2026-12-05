@@ -104,13 +104,44 @@ fn a_slowdown_names_what_else_was_unusual() {
     let mut sample = busy_sample();
     sample.correlation = CorrelationInsight {
         direction: ThroughputDirection::Down,
-        cause: CorrelationCause::ConcurrentPrefill,
-        summary: "gen ↓34.3% (39.3→25.8 tok/s) · unusual: 35.6k prefill beside generation".into(),
-        lead: "35.6k prefill beside generation".into(),
+        cause: CorrelationCause::DiskIo,
+        summary: "gen ↓34.3% (39.3→25.8 tok/s) · unusual: disk read 250 MiB/s".into(),
+        lead: "disk read 250 MiB/s".into(),
         ..CorrelationInsight::default()
     };
     let finding = assess(&sample);
     assert_eq!(finding.title, "Generation slowed");
+    assert_eq!(finding.context, "WITH disk read 250 MiB/s");
+    // A real fault keeps its warning colour.
+    assert_eq!(finding.tone, Tone::Yellow);
+}
+
+/// A prompt read beside an answer shares the model: expected, so the
+/// verdict says what is happening in a neutral colour, not "slowed" in red,
+/// and nothing to fix.
+#[test]
+fn sharing_the_model_is_said_calmly() {
+    let mut sample = busy_sample();
+    sample.correlation = CorrelationInsight {
+        direction: ThroughputDirection::Down,
+        cause: CorrelationCause::ConcurrentPrefill,
+        delta_percent: Some(-62.0),
+        summary: "gen ↓62.0% (125.0→47.5 tok/s) · unusual: 35.6k prefill beside generation".into(),
+        lead: "35.6k prefill beside generation".into(),
+        ..CorrelationInsight::default()
+    };
+    assert!(sample.correlation.is_sharing());
+    let finding = assess(&sample);
+    assert_eq!(finding.title, "Sharing the model");
+    assert_eq!(finding.tone, Tone::Cyan);
+    assert!(!finding.actionable);
+    assert!(
+        finding
+            .evidence
+            .starts_with("an answer beside a new prompt · gen ↓62.0%"),
+        "{}",
+        finding.evidence
+    );
     assert_eq!(finding.context, "WITH 35.6k prefill beside generation");
     assert!(
         finding

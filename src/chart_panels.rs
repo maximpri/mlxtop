@@ -22,6 +22,29 @@ use std::collections::VecDeque;
 
 impl App {
     /// The reading in a panel's title: what its newest sample says.
+    /// The latest sample's answer speed of each session writing, `A 92 · B
+    /// 85`, while two sessions or more write and the runtime gives every
+    /// answer's own speed; otherwise nothing rather than a guess.
+    pub(crate) fn session_speeds(&self) -> Option<String> {
+        let speeds = self.generation_lane_speeds();
+        let latest = speeds.back()?;
+        let mut sessions: Vec<(&str, u64)> = latest
+            .iter()
+            .filter_map(|(key, speed)| Some((key.strip_prefix("session:")?, *speed)))
+            .collect();
+        sessions.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
+        if sessions.len() < 2 || sessions.len() != latest.len() {
+            return None;
+        }
+        Some(
+            sessions
+                .iter()
+                .map(|(letter, speed)| format!("{letter} {:.0}", *speed as f64 / 10.0))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+    }
+
     pub(crate) fn chart_reading(
         &self,
         area: Rect,
@@ -44,7 +67,17 @@ impl App {
                             _ => false,
                         };
                         if live {
-                            format!("live {rate}")
+                            let total = format!("live {rate}");
+                            // Each session's own speed beside the total, when
+                            // the runtime gives every answer's speed.
+                            let sessions = (metric == ChartMetric::Generation)
+                                .then(|| self.session_speeds())
+                                .flatten()
+                                .map(|each| format!("{total} · {each}"))
+                                .filter(|text| {
+                                    text.chars().count() + 16 <= usize::from(area.width)
+                                });
+                            sessions.unwrap_or(total)
                         } else {
                             format!("last {rate}")
                         }
@@ -200,7 +233,7 @@ impl App {
                 // gutter, and the scale is said here, once.
                 let lanes = crate::lane_chart::shows_requests(
                     history,
-                    &self.collector.generation_requests,
+                    &self.generation_lane_speeds(),
                     visible,
                     usize::from(area.height.saturating_sub(2)),
                 );
@@ -208,7 +241,7 @@ impl App {
                     .then(|| {
                         crate::lane_chart::requests_top(
                             history,
-                            &self.collector.generation_requests,
+                            &self.generation_lane_speeds(),
                             visible,
                         )
                     })
@@ -231,9 +264,9 @@ impl App {
                 // The speed slowdowns are judged against, and the work it is
                 // for: the dashed line on the chart, solid while slow.
                 // It gives way before the unit does.
-                let slow = insight
-                    .episode
-                    .filter(|_| insight.concerns(metric) && insight.is_material_drop());
+                let slow = insight.episode.filter(|_| {
+                    insight.concerns(metric) && insight.is_material_drop() && !insight.is_sharing()
+                });
                 // Request lanes draw no usual-speed line: the speed is for
                 // all requests together, so it is said in words alone.
                 let (dashed, solid) = if lanes { ("", "") } else { ("┄ ", "━ ") };

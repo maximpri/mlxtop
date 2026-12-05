@@ -11,8 +11,30 @@
 //! chains. A context the client compacts, or one that overtakes another
 //! session's, can start a new session or join the wrong one: the lanes are
 //! a reading, not the runtime's record.
+use ratatui::style::Color;
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
+
+/// Each session's colour, by letter order, wherever it is named: none of
+/// them a grade (green, orange, red), the anomaly colour, or the prompt and
+/// answer colours of the sessions' timelines.
+pub(crate) const COLORS: [Color; 4] = [
+    Color::Rgb(190, 155, 255),
+    Color::Rgb(250, 145, 205),
+    Color::Rgb(226, 198, 140),
+    Color::Rgb(215, 225, 240),
+];
+
+/// The colour of the session lettered `letter`: `A` the first of `COLORS`,
+/// and so on round them.
+pub(crate) fn color(letter: &str) -> Color {
+    let index = letter
+        .bytes()
+        .filter(u8::is_ascii_uppercase)
+        .fold(0_usize, |n, b| n * 26 + usize::from(b - b'A') + 1)
+        .saturating_sub(1);
+    COLORS[index % COLORS.len()]
+}
 
 /// A session with no request for this long is over.
 pub(crate) const IDLE: Duration = Duration::from_secs(10 * 60);
@@ -120,6 +142,22 @@ impl Tracker {
         if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
             session.last_active = session.last_active.max(at);
         }
+    }
+
+    /// Whether more than one session has had a lane of its own this run:
+    /// only then do requests carry their session's letter (`A·16`), which
+    /// with one conversation would say nothing.
+    pub(crate) fn several(&self) -> bool {
+        self.letters > 1
+    }
+
+    /// The letter session `id` is named by on every panel, once there are
+    /// several; `None` for one in `other` or while there is one session.
+    pub(crate) fn named(&self, id: Option<u64>) -> Option<&str> {
+        if !self.several() {
+            return None;
+        }
+        self.get(id?)?.letter.as_deref()
     }
 
     pub(crate) fn get(&self, id: u64) -> Option<&Session> {

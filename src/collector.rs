@@ -1048,8 +1048,9 @@ impl Collector {
     pub(crate) fn mark_unusual(&mut self, sample: &Sample) {
         let insight = &sample.correlation;
         // Colour means impact: nothing is painted while the model keeps
-        // its speed, however unusual a reading is.
-        if !insight.is_material_drop() {
+        // its speed, however unusual a reading is; nor while it is shared,
+        // which is expected.
+        if !insight.is_material_drop() || insight.is_sharing() {
             return;
         }
         let span = insight.marked_samples();

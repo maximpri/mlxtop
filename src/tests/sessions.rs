@@ -160,6 +160,36 @@ fn a_running_request_ends_now_on_the_timeline() {
 }
 
 #[test]
+fn each_letter_keeps_one_colour_none_of_them_a_grade() {
+    use crate::theme::{BLUE, CYAN, GREEN, RED, UNUSUAL, YELLOW};
+    // By letter order, round the palette: the same letter, the same colour.
+    assert_eq!(color("A"), COLORS[0]);
+    assert_eq!(color("B"), COLORS[1]);
+    assert_eq!(color("E"), COLORS[0]);
+    assert_eq!(color("AA"), color(&letter(26)));
+    assert_eq!(color(&letter(26)), COLORS[26 % COLORS.len()]);
+    assert_ne!(color("A"), color("B"));
+    for colour in COLORS {
+        assert!(![GREEN, YELLOW, RED, UNUSUAL, CYAN, BLUE].contains(&colour));
+    }
+}
+
+#[test]
+fn letters_name_requests_only_once_there_are_two_sessions() {
+    let mut tracker = Tracker::default();
+    let a = tracker.join(40_000, at(0));
+    assert!(!tracker.several());
+    assert_eq!(tracker.named(Some(a)), None);
+    let b = tracker.join(8_000, at(1));
+    assert!(tracker.several());
+    assert_eq!(tracker.named(Some(a)), Some("A"));
+    assert_eq!(tracker.named(Some(b)), Some("B"));
+    // A side call has no letter of its own.
+    let side = tracker.join(600, at(2));
+    assert_eq!(tracker.named(Some(side)), None);
+}
+
+#[test]
 fn the_median_is_the_middle_value() {
     assert_eq!(median(&[]), None);
     assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));

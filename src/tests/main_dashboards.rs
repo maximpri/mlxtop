@@ -4183,3 +4183,166 @@ fn the_overview_queue_draws_a_lane_for_each_client_session() {
     // Prompt load compares the newest request with its own session's.
     assert!(screen.contains("vs previous in B"), "{screen}");
 }
+
+/// Two agent sessions answering at once, as the collector would see them,
+/// with each answer's own speed: every panel names a request by its
+/// session's letter, in its colour.
+fn two_sessions_answering() -> App {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.request_history = Default::default();
+    app.collector.operator_history = Default::default();
+    let mut base = app.collector.current.clone();
+    base.llm_status = "generating".into();
+    base.llm_waiting_requests = Some(0);
+    base.llm_generation_tps_live = true;
+    let request = |id: &str, prompt: u64, tps: f64| RequestUsage {
+        provider: base.llm_provider.clone(),
+        model: base.llm_model.clone(),
+        id: id.into(),
+        prompt,
+        output: Some(120),
+        output_tps: Some(tps),
+        ..RequestUsage::default()
+    };
+    let mut steps: Vec<Vec<RequestUsage>> = Vec::new();
+    steps.extend((0..6).map(|_| vec![request("a1", 62_500, 120.0)]));
+    steps.extend((0..6).map(|_| vec![request("b1", 8_400, 120.0)]));
+    steps.extend((0..12).map(|_| vec![request("a2", 63_947, 92.0), request("b2", 9_092, 85.0)]));
+    let mut collector = crate::collector::Collector::with_host(
+        600,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let start = SystemTime::now() - Duration::from_secs(steps.len() as u64);
+    let mut previous: Option<Sample> = None;
+    let mut speeds = VecDeque::new();
+    for (second, requests) in steps.into_iter().enumerate() {
+        let mut sample = base.clone();
+        let at = start + Duration::from_secs(second as u64);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(requests.len() as u64);
+        speeds.push_back(
+            requests
+                .iter()
+                .map(|r| (r.id.clone(), (r.output_tps.unwrap_or(0.0) * 10.0) as u64))
+                .collect::<Vec<_>>(),
+        );
+        sample.llm_requests = requests
+            .into_iter()
+            .map(|mut request| {
+                request.observed_at = Some(at);
+                request
+            })
+            .collect();
+        collector.record_journal_events(previous.as_ref(), &sample);
+        previous = Some(sample);
+    }
+    app.collector.request_history = collector.view.request_history.clone();
+    app.collector.operator_history = collector.view.operator_history.clone();
+    app.collector.generation_requests = speeds;
+    let mut current = previous.unwrap();
+    current.llm_generation_tps = Some(177.0);
+    app.collector.current = current;
+    app
+}
+
+#[test]
+fn every_panel_names_a_request_by_its_sessions_letter() {
+    let app = two_sessions_answering();
+    let history = &app.collector.request_history;
+    assert!(history.sessions.several());
+    let newest = history.entries.back().unwrap();
+    assert_eq!(history.entry_name(newest), format!("B·{}", newest.number));
+    let screen = render_app(&app, 180, 42);
+    if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    // Prompt load: the headline and each size lead with the letter.
+    assert!(
+        screen.contains(&format!("B·{} · 9,092 tokens", newest.number)),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("A 63.9k") && screen.contains("B 9.1k"),
+        "{screen}"
+    );
+    // The header says what each session is doing, not one request's counts.
+    let header: String = screen.lines().take(3).collect();
+    assert!(
+        header.contains("A answering 63.9k · B answering 9.1k"),
+        "{header}"
+    );
+    // Generation: each session's own speed beside the total.
+    assert!(screen.contains("A 92 · B 85"), "{screen}");
+}
+
+#[test]
+fn one_session_keeps_plain_request_numbers() {
+    let mut history = crate::request_history::History::default();
+    let at = SystemTime::now();
+    let request = |id: &str, prompt| RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        output: Some(10),
+        observed_at: Some(at),
+        ..RequestUsage::default()
+    };
+    history.observe(&[request("a1", 40_000)]);
+    history.observe(&[request("a2", 41_000)]);
+    assert!(!history.sessions.several());
+    let newest = history.entries.back().unwrap();
+    assert_eq!(history.entry_name(newest), format!("#{}", newest.number));
+}
+
+#[test]
+fn sharing_the_model_paints_no_chart_and_tags_no_panel() {
+    let mut collector = crate::collector::Collector::with_host(
+        600,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    for _ in 0..6 {
+        push_history_with_tone(
+            &mut collector.view.generation_history,
+            Some(475),
+            Tone::Cyan,
+            600,
+        );
+    }
+    let mut sample = Sample {
+        correlation: CorrelationInsight {
+            direction: ThroughputDirection::Down,
+            cause: CorrelationCause::ConcurrentPrefill,
+            delta_percent: Some(-62.0),
+            lead: "9.1k prefill beside generation".into(),
+            phase: crate::domain::Phase::Generation,
+            slow: true,
+            ..CorrelationInsight::default()
+        },
+        ..Sample::default()
+    };
+    let tones = |collector: &crate::collector::Collector| -> Vec<Tone> {
+        collector
+            .view
+            .generation_history
+            .iter()
+            .map(|point| point.tone)
+            .collect()
+    };
+    let before = tones(&collector);
+    collector.mark_unusual(&sample);
+    assert_eq!(before, tones(&collector));
+    assert!(crate::drop_marks::linked(&sample.correlation).is_none());
+    // The same drop from paging is a fault: painted.
+    sample.correlation.cause = CorrelationCause::Paging;
+    sample.correlation.lead = "paging 80 MiB/s".into();
+    collector.mark_unusual(&sample);
+    assert!(tones(&collector).contains(&Tone::Unusual));
+}

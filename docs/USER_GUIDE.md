@@ -274,7 +274,8 @@ work. A grey dashed line marks that usual speed on the chart; during a
 slowdown it turns solid yellow, so the gap under it is the drop.
 
 When more than one request writes its answer at once, the generation chart
-gives each its own lane, named by its number (`#14`), all on
+gives each its own lane, named by its number (`#14`), or with several
+sessions a lane per session named by its letter in its colour, all on
 one scale: the request getting less of the model is the shorter lane. The
 lanes' gutter holds only their names; the bottom edge gives the scale once,
 `0–400 tok/s per request`. A request that starts after another has ended
@@ -292,6 +293,14 @@ slowed or stalled:
 
 A reading that is unusual while the model keeps its speed changes no colour;
 Diagnostics lists it under `Unusual:`.
+
+**Sharing the model is not a fault.** When the reason is a new prompt read
+beside an answer, the answer is slower because the two share the GPU, and it
+recovers when the prompt is read. The verdict says so in a neutral colour,
+`● Sharing the model · A's answer beside B's prompt · gen ↓62.0% (125.0→47.5
+tok/s)` (the letters where sessions are known, else `an answer beside a new
+prompt`), with nothing to fix; no chart is painted and no panel tagged.
+Paging, memory, heat, disk, a stall and the other reasons stay warnings.
 
 A reading that stays unusual for 30 seconds while generation keeps its usual
 speed becomes the usual value. Requests, prompts and the queue are not marked
@@ -1209,7 +1218,8 @@ in a column of its own, where its time went, such as
 `#9    32.8k prompt · 98% cached · 1.4k out   prompt 5s → answer 25s`.
 mlxtop numbers requests as they arrive, `#1` onwards, and every panel names
 a request by that number: prompt load's headline, the enlarged sessions
-panel's list, the generation lanes and Journal. The engine's own id stays in exports.
+panel's list, the generation lanes and Journal. With two sessions or more
+the number carries the session's letter, `A·16`. The engine's own id stays in exports.
 A long prompt or answer stands out by its place. Requests are not written
 as they start: prompt load and the sessions panel show them while they run.
 Slowdowns, memory pressure, paging and engine changes keep rows of their own.
@@ -2167,6 +2177,21 @@ has a second request. Sessions get letters, `A` onwards, in the order they
 started, never reused while mlxtop runs. The rule is a reading, not the
 runtime's record: a client that compacts its context starts a new session,
 and one conversation overtaking another's size can be joined to it.
+
+Once a second session has had a lane of its own, every panel names a request
+by its session too, and each session keeps one colour (violet, pink, sand,
+ice, then round again; none of them a warning colour):
+
+- requests are `A·16`, not `#16`: prompt load's headline, the Journal, the
+  enlarged sessions list and the generation lanes;
+- prompt load writes the letter before each bar's size (`A 63.9k`);
+- the generation chart draws a lane per session, named by its letter, and
+  its title gives each session's own speed beside the total (`live 177.3
+  tok/s · A 92 · B 85`) when the runtime gives every answer's speed;
+- the header, instead of one request's prompt and output, says what each
+  session in the server is doing: `A answering 63.9k · B reading 45.7k`.
+
+With one conversation the letter would say nothing, so requests stay `#16`.
 
 Sessions are listed in the order they started, `other` last; when not all
 fit, the most recently active stay and a row says how many more there are.

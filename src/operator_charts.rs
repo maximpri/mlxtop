@@ -657,10 +657,11 @@ fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
                     .find_map(|s| s.session.and_then(|id| sessions.get(id)));
                 let (state, color) = session_state(history, row, now);
                 let busy = color != MUTED;
+                // The letter in the session's colour, as every panel names it.
                 let mut words = vec![Span::styled(
                     format!("{letter:<3}"),
                     Style::default()
-                        .fg(Color::White)
+                        .fg(crate::sessions::color(letter))
                         .add_modifier(Modifier::BOLD),
                 )];
                 if let Some(session) = session {

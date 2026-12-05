@@ -34,8 +34,9 @@ pub(crate) fn chart_of(cause: CorrelationCause) -> Option<Chart> {
 
 /// The panel showing the signal a slowdown or stall is given as the reason
 /// for: the first unusual one, or what the host was doing beside a stall.
+/// Sharing the model is expected, so it tags no panel.
 pub(crate) fn linked(insight: &CorrelationInsight) -> Option<Chart> {
-    if !insight.is_material_drop() || insight.lead.is_empty() {
+    if !insight.is_material_drop() || insight.lead.is_empty() || insight.is_sharing() {
         return None;
     }
     match insight.cause {

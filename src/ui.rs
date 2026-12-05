@@ -1185,6 +1185,49 @@ impl App {
         window_columns(&self.collector.gpu_memory_history, visible, width)
     }
 
+    /// Each sample's answer speeds for the generation lanes, keyed by what a
+    /// lane is: with several sessions a session (`session:A`, speeds of its
+    /// requests at once added up), so its lane keeps its letter from one
+    /// request to the next; otherwise the request's id.
+    pub(crate) fn generation_lane_speeds(
+        &self,
+    ) -> std::borrow::Cow<'_, VecDeque<Vec<(String, u64)>>> {
+        let history = &self.collector.request_history;
+        if !history.sessions.several() {
+            return std::borrow::Cow::Borrowed(&self.collector.generation_requests);
+        }
+        let key = |id: &str| match history.sessions.named(history.session_of_id(id)) {
+            Some(letter) => format!("session:{letter}"),
+            None => id.to_owned(),
+        };
+        std::borrow::Cow::Owned(
+            self.collector
+                .generation_requests
+                .iter()
+                .map(|speeds| {
+                    let mut keyed: Vec<(String, u64)> = Vec::new();
+                    for (id, speed) in speeds {
+                        let key = key(id);
+                        match keyed.iter_mut().find(|(k, _)| *k == key) {
+                            Some((_, total)) => *total += speed,
+                            None => keyed.push((key, *speed)),
+                        }
+                    }
+                    keyed
+                })
+                .collect(),
+        )
+    }
+
+    /// A generation lane's label and colour: a session's letter in its
+    /// colour, or a request's name.
+    pub(crate) fn generation_lane_name(&self, key: &str) -> (String, Color) {
+        match key.strip_prefix("session:") {
+            Some(letter) => (letter.to_owned(), crate::sessions::color(letter)),
+            None => (self.collector.request_history.name_of_id(key), MUTED),
+        }
+    }
+
     pub(crate) fn gpu_chart_title(&self) -> &'static str {
         if self.collector.current.has_discrete_gpus() && self.collector.current.gpus.len() > 1 {
             "GPU max"
@@ -1248,7 +1291,8 @@ impl App {
         // solid in the anomaly colour while slow, and the gap under it is
         // the drop. Until a usual speed is known, the plain midline.
         let insight = &sample.correlation;
-        let slowed = insight.concerns(metric) && insight.is_material_drop();
+        let slowed =
+            insight.concerns(metric) && insight.is_material_drop() && !insight.is_sharing();
         let normal = insight
             .episode
             .filter(|episode| slowed && episode.reference > 0.0)
@@ -1409,24 +1453,25 @@ impl App {
             // While generation is slow, its chart says why under the bars
             // that show it, in the anomaly colour: ▼ and what else is unusual.
             let room = usize::from(area.width.saturating_sub(4));
-            let reason = (insight.concerns(metric) && insight.is_material_drop())
-                .then(|| {
-                    let lead = insight.lead.split(" → ").next().unwrap_or("");
-                    // With nothing else unusual the label says so, rather
-                    // than leave the arrow on its own.
-                    let mut reasons = Vec::new();
-                    if !lead.is_empty() {
-                        reasons.push(format!("▼ {lead}"));
-                        reasons.push(format!("▼ {}", lead.split(" · ").next().unwrap_or("")));
-                        reasons.push(format!("▼ {}", lead.split(" (").next().unwrap_or("")));
-                    }
-                    reasons.push(format!("▼ {}", insight.cause.label()));
-                    reasons.push("▼".to_owned());
-                    reasons
-                        .into_iter()
-                        .find(|text| Line::from(text.as_str()).width() + 2 <= room)
-                })
-                .flatten();
+            let reason =
+                (insight.concerns(metric) && insight.is_material_drop() && !insight.is_sharing())
+                    .then(|| {
+                        let lead = insight.lead.split(" → ").next().unwrap_or("");
+                        // With nothing else unusual the label says so, rather
+                        // than leave the arrow on its own.
+                        let mut reasons = Vec::new();
+                        if !lead.is_empty() {
+                            reasons.push(format!("▼ {lead}"));
+                            reasons.push(format!("▼ {}", lead.split(" · ").next().unwrap_or("")));
+                            reasons.push(format!("▼ {}", lead.split(" (").next().unwrap_or("")));
+                        }
+                        reasons.push(format!("▼ {}", insight.cause.label()));
+                        reasons.push("▼".to_owned());
+                        reasons
+                            .into_iter()
+                            .find(|text| Line::from(text.as_str()).width() + 2 <= room)
+                    })
+                    .flatten();
             block = block.title_bottom(match reason {
                 Some(reason) => Line::from(Span::styled(
                     format!(" {reason} "),
@@ -1675,9 +1720,9 @@ impl App {
                 frame,
                 inner,
                 history,
-                &self.collector.generation_requests,
+                &self.generation_lane_speeds(),
                 visible_count,
-                &|id| self.collector.request_history.name_of_id(id),
+                &|key| self.generation_lane_name(key),
             )
         {
             return;

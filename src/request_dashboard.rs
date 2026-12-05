@@ -86,7 +86,9 @@ fn history_window(history: &History, index: usize, width: u16, zoom: u16) -> (us
         .map(|entry| compact_tokens(entry.usage.prompt).len() as u16)
         .max()
         .unwrap_or(1)
-        .max(4);
+        .max(4)
+        // With several sessions each size leads with its session's letter.
+        + if history.sessions.several() { 2 } else { 0 };
     // Newest requests stay at the right edge, just like the time series.
     // A short history must not stretch its slots across the plot: one request
     // would float in the middle and move when another request arrived.
@@ -590,9 +592,22 @@ pub(super) fn draw(
     };
     let cache_span = Span::styled(cache_label, Style::default().fg(cache_color));
     // Its number, as the queue, the generation lanes and Journal name it.
-    let mut headline = Line::from(vec![
+    // With several sessions its name leads with its session's letter, in the
+    // session's colour: `A·16`.
+    let letter = history.sessions.named(entry.session).map(|letter| {
         Span::styled(
-            format!("#{} · ", entry.number),
+            format!("{letter}·"),
+            Style::default()
+                .fg(crate::sessions::color(letter))
+                .add_modifier(Modifier::BOLD),
+        )
+    });
+    let mut headline = Line::from(vec![
+        letter.unwrap_or_else(|| {
+            Span::styled("#", Style::default().fg(color).add_modifier(Modifier::BOLD))
+        }),
+        Span::styled(
+            format!("{} · ", entry.number),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -768,22 +783,35 @@ pub(super) fn draw(
             );
         }
         let selected = start + offset == index;
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{}{}",
-                if pending_size(&old.usage) {
-                    "…".into()
-                } else {
-                    compact_tokens(old.usage.prompt)
-                },
-                if selected { "▲" } else { "" }
-            ))
-            .alignment(Alignment::Center)
-            .style(if selected {
-                Style::default().fg(color).add_modifier(Modifier::BOLD)
+        let size = format!(
+            "{}{}",
+            if pending_size(&old.usage) {
+                "…".into()
             } else {
-                Style::default().fg(MUTED)
-            }),
+                compact_tokens(old.usage.prompt)
+            },
+            if selected { "▲" } else { "" }
+        );
+        let size_style = if selected {
+            Style::default().fg(color).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(MUTED)
+        };
+        // Its session's letter, in the session's colour, before its size.
+        let label = match history.sessions.named(old.session) {
+            Some(letter) => Line::from(vec![
+                Span::styled(
+                    format!("{letter} "),
+                    Style::default()
+                        .fg(crate::sessions::color(letter))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(size, size_style),
+            ]),
+            None => Line::from(Span::styled(size, size_style)),
+        };
+        frame.render_widget(
+            Paragraph::new(label).alignment(Alignment::Center),
             Rect::new(x, plot.bottom(), slot_width, 1),
         );
         if show_speeds {
