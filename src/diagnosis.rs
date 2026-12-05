@@ -40,6 +40,9 @@ pub(crate) enum Verdict {
     /// A request has waited ten seconds or more for its first token: in
     /// the runtime's queue, or in the prompt phase with no token read.
     FirstTokenWait,
+    /// The runtime reads the model's weights from disk in half or more of
+    /// its answering seconds and answers at least 15% slower in them.
+    WeightsFromDisk,
     MemoryBottleneck,
     MemoryStress,
     SwapThrashing,
@@ -454,6 +457,48 @@ pub(crate) fn first_token_wait(
     true
 }
 
+/// The least share of answering seconds that read weights from disk for
+/// the disk to be what limits the answers.
+pub(crate) const WEIGHTS_FROM_DISK_SHARE: f64 = 0.5;
+/// How much slower those seconds must be than the others: 15%.
+pub(crate) const WEIGHTS_FROM_DISK_SPEED: f64 = 0.85;
+
+/// A model that does not fit in memory: while it answers, the runtime reads
+/// its weights from disk in at least half of the answering seconds, and
+/// answers at least 15% slower in those seconds than in the others. mlxtop
+/// measures both speeds, so the line gives them. It takes a calm line only:
+/// a warning, a fault, a wait for a first token or sessions sharing the
+/// model are the more urgent things to read. Returns whether it took the
+/// line.
+pub(crate) fn weights_from_disk(
+    finding: &mut Finding,
+    sample: &Sample,
+    reads: &std::collections::VecDeque<crate::domain::DecodeRead>,
+) -> bool {
+    if matches!(finding.tone, Tone::Yellow | Tone::Red)
+        || sample.correlation.is_sharing()
+        || !sample.llm_fresh()
+        || !sample.llm_generation_tps_live
+        || sample.llm_remote
+    {
+        return false;
+    }
+    let Some((share, Some(disk), Some(memory))) = crate::cache_impact::weights(reads) else {
+        return false;
+    };
+    if share < WEIGHTS_FROM_DISK_SHARE || memory <= 0.0 || disk > memory * WEIGHTS_FROM_DISK_SPEED {
+        return false;
+    }
+    finding.verdict = Verdict::WeightsFromDisk;
+    finding.tone = Tone::Yellow;
+    finding.actionable = true;
+    finding.title =
+        format!("Weights read from disk while answering · {disk:.0} vs {memory:.0} tok/s");
+    finding.evidence = format!("{:.0}% of answering time", share * 100.0);
+    finding.next = "The model does not all fit in memory, so the runtime reads part of it from disk as it answers. A smaller model or quantisation keeps it in memory.".into();
+    true
+}
+
 pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
     let sample = &view.current;
     let mut finding = assess_session(sample, &view.session.decode);
@@ -466,6 +511,11 @@ pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding
     }
     // A request that has waited long for its first token leads a calm line.
     if first_token_wait(&mut finding, sample, &view.request_history) {
+        return finding;
+    }
+    // A model partly on disk: answers are slower whenever its weights are
+    // read back, which the cache panel's weights row measures.
+    if weights_from_disk(&mut finding, sample, &view.decode_reads) {
         return finding;
     }
     if !matches!(

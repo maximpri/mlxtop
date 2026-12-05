@@ -15,6 +15,7 @@ mlxtop_bottleneck{limiter="prefill_slowed"} 0
 mlxtop_bottleneck{limiter="generation_stalled"} 0
 mlxtop_bottleneck{limiter="requests_waiting"} 0
 mlxtop_bottleneck{limiter="first_token_wait"} 0
+mlxtop_bottleneck{limiter="weights_from_disk"} 0
 mlxtop_bottleneck{limiter="memory_bottleneck"} 0
 mlxtop_bottleneck{limiter="memory_stress"} 0
 mlxtop_bottleneck{limiter="swap_thrashing"} 0

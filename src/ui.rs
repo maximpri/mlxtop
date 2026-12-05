@@ -2033,9 +2033,11 @@ impl App {
         let mut previous_point = None;
         if bars {
             // With two or more columns per sample, the last one of each stays
-            // empty so neighbouring bars read as separate samples.
+            // empty so neighbouring bars read as separate samples. Not GPU
+            // power: it is drawn under the GPU's unbroken load line, and a
+            // comb of gaps there reads as missing samples.
             let samples = points.len().max(1);
-            let gaps = plot_width >= 2 * samples;
+            let gaps = plot_width >= 2 * samples && metric != ChartMetric::GpuPower;
             for (column, point) in visible_points.iter().enumerate() {
                 let Some(value) = point.value else {
                     continue;

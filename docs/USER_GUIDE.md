@@ -375,6 +375,20 @@ stall) keeps the line; time spent reading a prompt is not waiting, however
 long the prompt. The Journal writes one `FIRST TOKEN` row when the waits
 begin and one when half a minute has passed with none.
 
+**A model read from disk while it answers is the verdict.** A model whose
+files are larger than the memory it has is read partly from disk as it
+answers, and it answers slower in those seconds. The runtime disk chart's
+`weights` row measures that: the share of answering seconds that read
+weights from disk, and the speed with and without those reads. When that
+share is half or more and the answers are at least 15% slower in those
+seconds, a calm verdict gives way to `▲ Weights read from disk while
+answering · 118 vs 172 tok/s`, with the share beside it (`75% of answering
+time`) and the step under it: `The model does not all fit in memory, so the
+runtime reads part of it from disk as it answers. A smaller model or
+quantisation keeps it in memory.` It shows only while an answer is being
+written; a warning, a fault, a wait for a first token or sessions sharing
+the model keep the line.
+
 A reading that stays unusual for 30 seconds while generation keeps its usual
 speed becomes the usual value. Requests, prompts and the queue are not marked
 on their own; they are what you asked the runtime to do.
@@ -1651,7 +1665,7 @@ Every field follows the same rules:
 | `mlxtop_version` | The mlxtop that wrote it |
 | `ts_ms` | When the sample was taken |
 | `interval_s` | Seconds between samples: what rates are measured over |
-| `verdict.state` | The verdict by name: `healthy`, `no_bottleneck` (nothing found, but memory pressure is not reported normal), `collecting_baseline`, `counters_incomplete`, `generation_slowed`, `prefill_slowed`, `generation_stalled`, `requests_waiting`, `first_token_wait` (a request has waited ten seconds or more for its first token; only with a session watching the requests, so never from `--once --json`), `memory_bottleneck`, `memory_stress`, `swap_thrashing`, `heavy_paging`, `page_in_recovery`, `paging_active`, `watch_paging`, `compression_active`, `thermal_limit`, `cpu_offload`, `vram_full` or `gpu_throttled` |
+| `verdict.state` | The verdict by name: `healthy`, `no_bottleneck` (nothing found, but memory pressure is not reported normal), `collecting_baseline`, `counters_incomplete`, `generation_slowed`, `prefill_slowed`, `generation_stalled`, `requests_waiting`, `first_token_wait` (a request has waited ten seconds or more for its first token; only with a session watching the requests, so never from `--once --json`), `weights_from_disk` (the runtime reads the model's weights from disk in half or more of its answering seconds and answers at least 15% slower in them; a session's finding too), `memory_bottleneck`, `memory_stress`, `swap_thrashing`, `heavy_paging`, `page_in_recovery`, `paging_active`, `watch_paging`, `compression_active`, `thermal_limit`, `cpu_offload`, `vram_full` or `gpu_throttled` |
 | `verdict.severity` | Its icon on screen: `ok` ✓, `warning` ▲, `critical` ✖ or `neutral` ● |
 | `verdict.title` | The headline, as the Overview shows it |
 | `verdict.evidence` | The reading behind it |

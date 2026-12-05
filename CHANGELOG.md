@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.6.0-rc.21 — 2026-12-05
+
+- **A model read from disk while it answers is named.** On the owner's
+  server the model's files are 42 GiB on a 36 GiB Mac: three answering
+  seconds in four read weights from disk, at 118 tok/s against 172 without,
+  and the verdict said `Healthy · no bottleneck`. When half or more of the
+  answering seconds read weights from disk and the answers are at least 15%
+  slower in them, the verdict is `▲ Weights read from disk while answering ·
+  118 vs 172 tok/s`, with the share of answering time and the step that
+  follows (a smaller model or quantisation). `verdict.state` gains
+  `weights_from_disk`.
+- **GPU power draws no gaps between samples** on a wide panel: under the
+  GPU's unbroken load line they read as missing samples.
+
 ## 3.6.0-rc.20 — 2026-12-04
 
 - **A quick way back to the default layout.** `L` (or `l`, without Shift) on

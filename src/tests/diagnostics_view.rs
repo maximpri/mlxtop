@@ -445,3 +445,72 @@ fn the_overview_says_who_waits_for_a_first_token_on_every_panel() {
     assert_eq!(told, ["1 request waiting · longest 10s"]);
     assert!(screen.contains("FIRST TOKEN"), "{screen}");
 }
+
+#[test]
+fn a_model_read_from_disk_while_it_answers_is_named_with_both_speeds() {
+    use crate::diagnosis::{assess_overview, Verdict};
+    use crate::domain::DecodeRead;
+    use crate::tests::{populate_dashboard_fixture, test_app};
+    let answering = |reads: &[(f64, bool)]| {
+        let mut app = test_app(0);
+        populate_dashboard_fixture(&mut app);
+        let sample = &mut app.collector.current;
+        sample.correlation = Default::default();
+        sample.llm_source = crate::domain::TelemetrySource::Live;
+        sample.llm_status = "generating".into();
+        sample.llm_generation_tps = Some(118.0);
+        sample.llm_generation_tps_live = true;
+        sample.llm_requests.clear();
+        app.collector.request_history = Default::default();
+        app.collector.decode_reads = reads
+            .iter()
+            .map(|(speed, from_disk)| DecodeRead {
+                speed: *speed,
+                from_disk: *from_disk,
+            })
+            .collect();
+        app
+    };
+    // The owner's server: three answering seconds in four read weights from
+    // disk, at 118 tok/s against 172 without.
+    let mut reads = vec![(118.0, true); 30];
+    reads.extend(vec![(172.0, false); 10]);
+    let app = answering(&reads);
+    let finding = assess_overview(&app.collector);
+    assert_eq!(finding.verdict, Verdict::WeightsFromDisk);
+    assert_eq!(
+        finding.title,
+        "Weights read from disk while answering · 118 vs 172 tok/s"
+    );
+    assert_eq!(finding.evidence, "75% of answering time");
+    assert!(finding.actionable && finding.next.contains("does not all fit in memory"));
+
+    // Reads that cost no speed are not a bottleneck.
+    let mut even = vec![(165.0, true); 30];
+    even.extend(vec![(172.0, false); 10]);
+    assert_ne!(
+        assess_overview(&answering(&even).collector).verdict,
+        Verdict::WeightsFromDisk
+    );
+    // Nor a minority of the answering time.
+    let mut rare = vec![(118.0, true); 10];
+    rare.extend(vec![(172.0, false); 30]);
+    assert_ne!(
+        assess_overview(&answering(&rare).collector).verdict,
+        Verdict::WeightsFromDisk
+    );
+    // Not while nothing is answering.
+    let mut idle = answering(&reads);
+    idle.collector.current.llm_generation_tps_live = false;
+    assert_ne!(
+        assess_overview(&idle.collector).verdict,
+        Verdict::WeightsFromDisk
+    );
+    // A warning keeps the line.
+    let mut pressed = answering(&reads);
+    pressed.collector.current.pressure = "RED".into();
+    assert_eq!(
+        assess_overview(&pressed.collector).verdict,
+        Verdict::MemoryBottleneck
+    );
+}
