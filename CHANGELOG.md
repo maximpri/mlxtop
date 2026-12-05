@@ -1,5 +1,51 @@
 # Changelog
 
+## 3.6.0-rc.15 — 2026-12-04
+
+### Several sessions at once
+
+- **Every panel knows the sessions.** With two sessions or more, each has a
+  letter and a colour of its own (none of them a warning colour), and a
+  request is named `A·16` on every panel: prompt load's headline and bars, the
+  generation lanes (one per session), the sessions panel and the Journal. The
+  header gives one status per session: `A answering 63.9k · B reading 45.7k`.
+- **Sharing the model is said calmly.** A slowdown whose reason is a new
+  prompt read beside an answer is `● Sharing the model · A's answer beside
+  B's prompt`, in cyan; nothing is painted and no panel is tagged. Real
+  causes stay warnings. The generation title gives each session's speed when
+  the runtime reports every answer's.
+- **Journal:** finished requests carry their session; the full Journal's
+  filter steps through each session; a request is long against its own
+  session's usual; a cache miss says whose prompt took the room
+  (`after B's 9.9k prompt`); status and GPU rows that flip back within 30 s
+  stay out of the Overview's preview.
+- **Export:** `sessions[]` in the JSON snapshot; `mlxtop_sessions_active` and
+  `mlxtop_sessions_running` in Prometheus.
+- **A conversation's first prompt is not graded:** it is new to the cache,
+  so prompt load says `cached 14% · new conversation` in cyan and the KV
+  cache chart does not draw that interval red.
+
+### Arrange the Overview
+
+- **Drag a border** between rows or columns to resize panels, or the line
+  between GPU and GPU power, or KV cache and runtime disk; drag a corner to
+  move both. Double-click a border to reset it, `L` resets everything. With a
+  chart selected, Ctrl (or Alt) + arrows grow and shrink it. The layout is
+  kept in `config.json` as proportions, so it fits any window size.
+- **The pointer shows what it can do** in terminals that support OSC 22
+  (kitty, Ghostty, foot): resize arrows over borders and corners, a hand over
+  charts. In every terminal a border under the pointer turns cyan and the
+  footer says `drag to resize · double-click resets`. `pointer_shapes`
+  turns the shapes off.
+- **Short windows:** throughput keeps 8 rows at 100×30 (it had 4), and a
+  resize redraws the whole screen.
+
+### Smaller changes
+
+- The GPU chart has no load word on its edge; its colour says it.
+- `cached unknown this request` appears only where other requests' cached
+  counts are known; the baseline status is said once.
+
 ## 3.6.0-rc.14 — 2026-12-04
 
 ### Overview
