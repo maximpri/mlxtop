@@ -26,8 +26,8 @@ a dot in the state's colour, the spinner while work is under way, and where
 the reading comes from. Only an unreachable runtime gets a filled badge,
 since that one needs attention. The machine sits at the right edge: device,
 GPU cores, the chip's peak memory bandwidth, and thermal state with the power
-drawn. On Apple silicon the GPU's own power follows, and its clock while it
-works (`thermal ok · 61 W · GPU 21 W 1578 MHz`). Runtime prompt counters follow the state only when they differ from
+drawn. The Apple GPU's own power and clock are charted in the GPU panel, not
+repeated here. Runtime prompt counters follow the state only when they differ from
 the request shown in prompt load, and they outrank the machine for room.
 
 The bandwidth, for example `410 GB/s`, is the peak the chip's maker
@@ -722,9 +722,20 @@ the GPU and each CPU cluster spent at each clock step, priced at the clocks
 the device tree lists for those steps. mlxtop reads them through public IOKit
 calls, not Apple's private IOReport library. The power is the GPU's alone, an
 average since the last sample. The clock is the average while the GPU worked,
-shown once it worked a fifth of the time, so `1204/1578 MHz` on the GPU chart's
-bottom edge while it is busy means it ran below its highest clock. A chip
-whose clock steps do not match its table shows the power without a clock. The
+recorded once it worked a fifth of the time.
+
+With these readings the GPU panel draws three lanes on the shared time axis,
+as the paging panel does, each with its name and current reading at the left:
+
+- **busy:** the GPU's busy share on 0–100%, in its load grade.
+- **power:** its watts, scaled to the window's peak but never below 5 W, so
+  an idle GPU stays a sliver.
+- **clock:** its average clock while it worked, scaled to its highest, so a
+  clock held back shows as a dip while busy stays high. The lane is empty and
+  reads `—` while the GPU idles, where an average clock means nothing.
+
+A chip whose clock steps do not match its table shows the power without a
+clock. The
 power manager's CPU, Neural Engine and memory energy counters do not update
 for a process without root, so mlxtop shows no power for them.
 

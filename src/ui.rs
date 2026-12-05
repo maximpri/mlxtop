@@ -119,6 +119,41 @@ fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
     glyphs
 }
 
+/// `history` as bars across `area`, the newest at the right, `ceiling`
+/// filling its height: each column in its sample's grade, `scale` mapping a
+/// stored value to the one plotted (a percent metric's normalisation).
+fn draw_bars(
+    frame: &mut Frame,
+    area: Rect,
+    history: &VecDeque<ChartPoint>,
+    ceiling: u64,
+    scale: impl Fn(u64) -> u64,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let ceiling = ceiling.max(1);
+    let points = chart_columns(history, usize::from(area.width));
+    for (column, point) in points.iter().enumerate() {
+        let Some(value) = point.value else {
+            continue;
+        };
+        let value = scale(value);
+        let display = (u128::from(value) * 100 / u128::from(ceiling)).min(100) as u64;
+        let glyphs = baseline_bar(bar_cells(display, usize::from(area.height)), value);
+        let color = point.tone.color();
+        for (height, glyph) in glyphs.into_iter().enumerate() {
+            let cell = &mut frame.buffer_mut()
+                [(area.x + column as u16, area.bottom() - 1 - height as u16)];
+            if glyph == '█' {
+                cell.set_symbol(" ").set_bg(color);
+            } else {
+                cell.set_symbol(&glyph.to_string()).set_fg(color);
+            }
+        }
+    }
+}
+
 impl App {
     /// Draws a frame, then recolours it in the chosen theme.
     pub(crate) fn draw(&self, frame: &mut Frame) {
@@ -549,11 +584,10 @@ impl App {
                         ChartMetric::Prefill,
                     ),
                     Chart::Cache => self.cache_panel(),
-                    Chart::Gpu => (
-                        self.gpu_chart_title(),
-                        &self.collector.gpu_history,
-                        ChartMetric::Gpu,
-                    ),
+                    Chart::Gpu => {
+                        self.draw_gpu_chart(frame, area);
+                        return;
+                    }
                     Chart::Memory => ("memory", &self.collector.load_history, ChartMetric::Memory),
                     Chart::Paging => {
                         self.draw_paging_charts(frame, area);
@@ -952,13 +986,174 @@ impl App {
             &self.collector.prefill_history,
             ChartMetric::Prefill,
         );
-        self.render_indicator_chart(
-            frame,
-            columns[2],
-            self.gpu_chart_title(),
-            &self.collector.gpu_history,
-            ChartMetric::Gpu,
-        );
+        self.draw_gpu_chart(frame, columns[2]);
+    }
+
+    /// The GPU panel: lanes for the Apple GPU's busy share, power and clock
+    /// when it reports them, else the utilization chart.
+    pub(crate) fn draw_gpu_chart(&self, frame: &mut Frame, area: Rect) {
+        if self.shows_gpu_lanes() {
+            self.draw_gpu_lanes(frame, area);
+        } else {
+            self.render_indicator_chart(
+                frame,
+                area,
+                self.gpu_chart_title(),
+                &self.collector.gpu_history,
+                ChartMetric::Gpu,
+            );
+        }
+    }
+
+    /// Whether the Apple GPU reports its own power: then the GPU panel draws
+    /// lanes. Once it has, the panel keeps them, so one missed sample does
+    /// not swap the panel's form.
+    pub(crate) fn shows_gpu_lanes(&self) -> bool {
+        !self.collector.current.has_discrete_gpus()
+            && (self.collector.current.soc.is_some()
+                || self
+                    .collector
+                    .gpu_power_history
+                    .iter()
+                    .any(|point| point.value.is_some()))
+    }
+
+    /// The Apple GPU in three lanes on the time axis every chart shares, as
+    /// the paging panel draws its own: how busy it was, what it drew and
+    /// its clock while it worked, each with its name and reading in the
+    /// gutter. Busy is on 0–100% in its load grade; power on its visible
+    /// peak but no less than 5 W, so an idle GPU stays a sliver; the clock
+    /// on the GPU's highest, so a clock held back is a dip. The clock lane is
+    /// empty while the GPU idles, where an average clock means nothing.
+    pub(crate) fn draw_gpu_lanes(&self, frame: &mut Frame, area: Rect) {
+        self.charts.register(Chart::Gpu, area);
+        let sample = &self.collector.current;
+        let busy = &self.collector.gpu_history;
+        let power = &self.collector.gpu_power_history;
+        let clock = &self.collector.gpu_clock_history;
+        let busy_now = busy.back().and_then(|point| point.value);
+        let busy_tone = busy.back().map_or(Tone::Muted, |point| point.tone);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(DIM))
+            .style(Style::default().bg(PANEL))
+            .title(Span::styled(
+                " GPU ",
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+            ))
+            .title(
+                Line::from(Span::styled(
+                    format!(
+                        " {} ",
+                        busy_now.map_or_else(|| "—".into(), |v| format!("{v}%"))
+                    ),
+                    Style::default()
+                        .fg(busy_tone.color())
+                        .add_modifier(Modifier::BOLD),
+                ))
+                .right_aligned(),
+            );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.mark_if_linked(frame, area, Chart::Gpu);
+        const GUTTER: u16 = 12;
+        if inner.height == 0 || inner.width <= GUTTER {
+            return;
+        }
+        let visible = self
+            .charts
+            .visible_samples(Chart::Gpu, usize::from(inner.width - GUTTER));
+        let peak = |history: &VecDeque<ChartPoint>| {
+            history
+                .iter()
+                .rev()
+                .take(visible)
+                .filter_map(|point| point.value)
+                .max()
+        };
+        let clock_ceiling = sample
+            .soc
+            .and_then(|soc| soc.gpu)
+            .and_then(|gpu| gpu.max_mhz)
+            .map(u64::from)
+            .or_else(|| peak(clock))
+            .unwrap_or(1);
+        let latest = |history: &VecDeque<ChartPoint>| history.back().and_then(|point| point.value);
+        // Each lane: name, history, the value that fills it, reading, colour.
+        let lanes = [
+            (
+                "busy",
+                busy,
+                100,
+                busy_now.map(|v| format!("{v}%")),
+                busy_tone,
+            ),
+            (
+                "power",
+                power,
+                peak(power).unwrap_or(0).max(5_000),
+                latest(power).map(crate::ioreport::watts_label),
+                Tone::Blue,
+            ),
+            (
+                "clock",
+                clock,
+                clock_ceiling,
+                latest(clock).map(|mhz| format!("{mhz} MHz")),
+                Tone::Blue,
+            ),
+        ];
+        let rows = Layout::vertical([Constraint::Fill(1); 3]).split(inner);
+        for ((name, history, ceiling, reading, tone), lane) in lanes.into_iter().zip(rows.iter()) {
+            if lane.height == 0 {
+                continue;
+            }
+            // A reading in its colour while there is one; an idle 0% muted.
+            let lit = if name == "busy" {
+                busy_now.is_some_and(|v| v > 0)
+            } else {
+                reading.is_some()
+            };
+            let reading_style = Style::default().fg(if lit { tone.color() } else { MUTED });
+            let reading = reading.unwrap_or_else(|| "—".into());
+            if lane.height == 1 {
+                // One row: the name and its reading side by side.
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(format!("{name} "), Style::default().fg(Color::White)),
+                        Span::styled(reading, reading_style),
+                    ])),
+                    Rect::new(lane.x, lane.y, GUTTER - 1, 1),
+                );
+            } else {
+                frame.render_widget(
+                    Paragraph::new(name).style(Style::default().fg(Color::White)),
+                    Rect::new(lane.x, lane.y, GUTTER - 1, 1),
+                );
+                frame.render_widget(
+                    Paragraph::new(reading).style(reading_style),
+                    Rect::new(lane.x, lane.y + 1, GUTTER - 1, 1),
+                );
+            }
+            let width = (lane.width - GUTTER).min(visible as u16);
+            let plot = Rect::new(lane.right() - width, lane.y, width, lane.height);
+            if peak(history).is_none() {
+                // Nothing in the window: a baseline.
+                for x in plot.x..plot.right() {
+                    frame.buffer_mut()[(x, plot.bottom() - 1)]
+                        .set_symbol("─")
+                        .set_fg(DIM);
+                }
+                continue;
+            }
+            if name == "busy" {
+                draw_bars(frame, plot, history, ceiling, |value| {
+                    normalize_chart_value(ChartMetric::Gpu, value)
+                });
+            } else {
+                draw_bars(frame, plot, history, ceiling, |value| value);
+            }
+        }
     }
 
     /// Recent history as bars across `area`, for panels too short for axes:
@@ -1011,28 +1206,13 @@ impl App {
                 .max(floor)
                 .max(1)
         };
-        for (column, point) in points.iter().enumerate() {
-            let Some(value) = point.value else {
-                continue;
-            };
-            let value = if percent {
+        draw_bars(frame, area, history, ceiling, |value| {
+            if percent {
                 normalize_chart_value(metric, value)
             } else {
                 value
-            };
-            let display = (u128::from(value) * 100 / u128::from(ceiling)).min(100) as u64;
-            let glyphs = baseline_bar(bar_cells(display, usize::from(area.height)), value);
-            let color = point.tone.color();
-            for (height, glyph) in glyphs.into_iter().enumerate() {
-                let cell = &mut frame.buffer_mut()
-                    [(area.x + column as u16, area.bottom() - 1 - height as u16)];
-                if glyph == '█' {
-                    cell.set_symbol(" ").set_bg(color);
-                } else {
-                    cell.set_symbol(&glyph.to_string()).set_fg(color);
-                }
             }
-        }
+        });
     }
 
     /// The composition samples behind each memory chart column, aligned with

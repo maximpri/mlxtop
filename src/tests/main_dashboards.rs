@@ -3820,24 +3820,68 @@ fn a_closed_paging_panel_keeps_its_words_while_traffic_comes_and_goes() {
     assert!(row(&app, &quiet).contains("no file paging"));
 }
 
-#[test]
-fn the_gpu_chart_edge_gives_the_apple_gpu_s_power_and_clock_against_its_highest() {
+/// An app whose Apple GPU reports `busy`% at `mw` and `mhz` (none while idle)
+/// for a few samples.
+fn apple_gpu_app(busy: u8, mw: u64, mhz: Option<u32>) -> App {
     use crate::ioreport::{Activity, SocReading};
     let mut app = test_app(0);
+    app.collector.current.gpu_util = Some(busy);
     app.collector.current.soc = Some(SocReading {
-        gpu_mw: Some(8_500),
+        gpu_mw: Some(mw),
         gpu: Some(Activity {
-            busy: 60,
-            mhz: Some(1_204),
+            busy,
+            mhz,
             max_mhz: Some(1_578),
         }),
         ..SocReading::default()
     });
+    let clock = mhz.filter(|_| busy >= 20).map(u64::from);
+    app.collector.gpu_history = (0..8)
+        .map(|_| ChartPoint::new(Some(u64::from(busy)), Tone::Green))
+        .collect();
+    app.collector.gpu_power_history = (0..8)
+        .map(|_| ChartPoint::new(Some(mw), Tone::Blue))
+        .collect();
+    app.collector.gpu_clock_history = (0..8).map(|_| ChartPoint::new(clock, Tone::Blue)).collect();
+    app
+}
+
+#[test]
+fn the_apple_gpu_panel_charts_busy_power_and_clock_in_lanes() {
+    let app = apple_gpu_app(91, 33_000, Some(1_577));
     let rendered = render_app(&app, 180, 50);
-    assert!(rendered.contains("8.5 W · 1204/1578 MHz"), "{rendered}");
-    // The machine line at the top gives it too, while it has room.
+    for lane in ["busy", "power", "clock", "91%", "33 W", "1577 MHz"] {
+        assert!(rendered.contains(lane), "{lane}\n{rendered}");
+    }
+    // The readings are charted, not repeated as text on the edge or in the
+    // machine line at the top.
+    assert!(!rendered.contains("1577/1578 MHz"), "{rendered}");
     let top: String = rendered.lines().take(3).collect();
-    assert!(top.contains("GPU 8.5 W 1204 MHz"), "{top}");
+    assert!(!top.contains("GPU 33 W"), "{top}");
+}
+
+#[test]
+fn an_idle_apple_gpu_has_no_clock_reading() {
+    let app = apple_gpu_app(2, 80, Some(795));
+    let rendered = render_app(&app, 180, 50);
+    assert!(rendered.contains("0.1 W"), "{rendered}");
+    assert!(!rendered.contains("795"), "{rendered}");
+    let clock_row = rendered
+        .lines()
+        .skip_while(|line| !line.contains("clock"))
+        .nth(1)
+        .unwrap_or_default();
+    assert!(clock_row.contains('—'), "{rendered}");
+}
+
+#[test]
+fn without_the_apple_reading_the_gpu_panel_keeps_its_chart() {
+    let app = test_app(0);
+    let rendered = render_app(&app, 180, 50);
+    assert!(rendered.contains("┌ GPU"), "{rendered}");
+    for lane in ["power", "clock"] {
+        assert!(!rendered.contains(lane), "{lane}\n{rendered}");
+    }
 }
 
 #[test]

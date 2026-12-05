@@ -114,6 +114,11 @@ pub(crate) struct CollectorView {
     /// Which host counters exist; Linux has no compressor counters to chart.
     pub(crate) platform: Platform,
     pub(crate) gpu_history: VecDeque<ChartPoint>,
+    /// The Apple GPU's own power in mW, aligned with `gpu_history`.
+    pub(crate) gpu_power_history: VecDeque<ChartPoint>,
+    /// The Apple GPU's average clock in MHz while it works, aligned with
+    /// `gpu_history`: no value while it idles, where a clock means nothing.
+    pub(crate) gpu_clock_history: VecDeque<ChartPoint>,
     pub(crate) signals: VecDeque<SignalEvent>,
     pub(crate) request_history: request_history::History,
     pub(crate) operator_history: operator_history::History,
@@ -1008,6 +1013,20 @@ impl Collector {
             ChartMetric::Gpu,
             self.history_limit,
             self.thresholds,
+        );
+        let soc = sample.soc;
+        push_history_with_tone(
+            &mut self.view.gpu_power_history,
+            soc.and_then(|soc| soc.gpu_mw),
+            Tone::Blue,
+            self.history_limit,
+        );
+        push_history_with_tone(
+            &mut self.view.gpu_clock_history,
+            soc.and_then(|soc| soc.gpu_clock())
+                .map(|(mhz, _)| u64::from(mhz)),
+            Tone::Blue,
+            self.history_limit,
         );
 
         self.mark_unusual(&sample);
