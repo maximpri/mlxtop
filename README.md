@@ -22,11 +22,11 @@ Macs, Linux machines with NVIDIA or AMD cards, and Windows PCs. It began as
 a Mac tool for MLX, hence the name, and now reads 17 inference engines, among
 them Ollama, llama.cpp, vLLM, LM Studio, Strata and oMLX.
 
-When a local model slows down, the cause is usually the machine: memory
-pressure, swapping, a full GPU or a throttled card. mlxtop shows those
-readings next to the engine's own numbers, such as tokens per second, prefill
-progress, queued requests and cache reuse, so you can see which one changed
-when the model slowed.
+When a local model slows down, the cause is usually the machine: a model
+larger than memory, memory pressure, swapping, a full GPU or a throttled
+card. mlxtop shows those readings next to the engine's own numbers, such as
+tokens per second, prefill progress, sessions waiting and cache reuse, says
+which one changed when the model slowed, and what to change.
 
 - **Every platform:** macOS, Linux (x86_64 and ARM64) and Windows, with Apple,
   NVIDIA and AMD GPUs. One binary, no sudo.
@@ -53,24 +53,29 @@ when the model slowed.
 
 ### New in 3.6
 
-- **Several sessions at once.** mlxtop tells your concurrent agent sessions
-  apart and gives each a row: what it is doing now (answering, reading its
-  prompt, waiting, idle), its context size, and its last ten minutes on a
-  timeline.
-- **Waiting for a first token is named.** A request that sits in the prompt
-  phase without being read is waiting, not working. The verdict says who is
-  waiting and for how long, and what the machine is doing meanwhile, such as
-  `The GPU is idle while the runtime reads 36 MiB/s from disk`.
-- **Memory in the model's terms:** `3.8 GiB for models before swapping`, not
-  a count of free bytes.
+- **What limits this server, and what to change.** mlxtop ranks what held
+  the session back by the time it cost (requests waiting for a first token,
+  a model read from disk while it answers, memory running short, lost
+  cache, heat) and gives the one step each measurement supports. The
+  biggest shows under the verdict; `b` lists them all.
+- **Several sessions at once.** Concurrent agent sessions are told apart:
+  each has a row with what it is doing now (answering, reading its prompt,
+  waiting, idle), its context size and its last ten minutes on a timeline.
+  Two sessions sharing the model is said calmly, not as a fault.
+- **Verdicts that name the cost.** `Waiting for first token · C 1m 8s`, with
+  what the machine did meanwhile; `Weights read from disk while answering ·
+  118 vs 172 tok/s` when the model does not fit in memory.
+- **Memory in the model's terms:** `3.8 GiB for models before swapping`, and
+  one Journal story per memory episode: when it began, what grew, the prompt
+  being read, and how long until it was normal again.
 - **What caused a memory spike** (macOS): a compression or decompression
   spike is put on the processes behind it (`Safari, Notes squeezed · splash
   grew 2.1 GiB`).
 - **Apple GPU power and clock, without sudo:** the GPU's own watts on a chart
-  beside its load, and a warning when its clock is held below its top speed.
+  under its load, and `clock held` when it is busy below its top speed.
 - **Arrange the Overview:** drag the borders between panels; the layout is
-  saved and scales to any window. `L` resets it. A small window gets a digest
-  instead of a refusal.
+  saved as proportions and scales to any window, and `L` resets it. A small
+  window gets a digest instead of a refusal.
 
 [All changes →](CHANGELOG.md)
 
@@ -140,8 +145,8 @@ dashboard: it lists what your engine reports and how to turn on the rest.
 
 | View | What it shows |
 | --- | --- |
-| **1 · Overview** | The verdict, memory, compression, paging, prompt load, generation, prefill, GPU, cache, client sessions (or the queue) and recent events |
-| **2 · Processes** | Model processes and the CPU, memory and page-ins each one uses |
+| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; prompt load and sessions; generation, prefill, GPU load and GPU power; recent events |
+| **2 · Processes** | Model processes and the CPU, memory, compressed memory and page-ins each one uses |
 | **3 · Journal** | Requests and resource changes during the session |
 | **4 · Settings** | Every config option, edited in place and applied without a restart |
 
@@ -333,7 +338,10 @@ Every field and default is listed in the
 - Polling is sampled, so a request that starts and finishes between two
   samples can be missed.
 - mlxtop shows what changed when a model slowed down; it can't prove the
-  cause.
+  cause. Its findings say what was measured and how, so you can judge them.
+- Sessions are inferred from how each conversation's prompt grows: engines
+  don't report them. After an agent compacts its context, its next request
+  can be counted as a new session.
 - History is kept for the current session only.
 
 ## Privacy
