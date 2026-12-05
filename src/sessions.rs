@@ -134,6 +134,148 @@ impl Tracker {
     }
 }
 
+/// How far back the sessions panel looks: as long as a session lasts idle.
+pub(crate) const WINDOW: Duration = IDLE;
+
+/// One request on a session's timeline: when it began and how long it spent
+/// waiting, reading its prompt and writing its answer, in that order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stretch {
+    /// Its session; `None` until its size was known.
+    pub(crate) session: Option<u64>,
+    pub(crate) id: String,
+    pub(crate) start: SystemTime,
+    pub(crate) waiting: f64,
+    pub(crate) prompt: f64,
+    pub(crate) answer: f64,
+    /// Still in the server at the latest sample.
+    pub(crate) running: bool,
+}
+
+impl Stretch {
+    /// A request that ended at `end` (now, for one still running), its parts
+    /// laid back from there: `start = end − total`.
+    pub(crate) fn ending(
+        session: Option<u64>,
+        id: &str,
+        end: SystemTime,
+        timing: crate::request_history::Timing,
+        running: bool,
+    ) -> Self {
+        let total = timing.total().max(0.0);
+        Self {
+            session,
+            id: id.to_owned(),
+            start: end
+                .checked_sub(Duration::from_secs_f64(total))
+                .unwrap_or(end),
+            waiting: timing.queued.max(0.0),
+            prompt: timing.prefill.max(0.0),
+            answer: timing.decode.max(0.0),
+            running,
+        }
+    }
+
+    pub(crate) fn end(&self) -> SystemTime {
+        self.start + Duration::from_secs_f64(self.waiting + self.prompt + self.answer)
+    }
+
+    /// The phase it was in over `[from, to)`, by the most time spent: none
+    /// when it was not in the server then.
+    fn doing_between(&self, from: SystemTime, to: SystemTime) -> Option<(Doing, f64)> {
+        let secs = |at: SystemTime| {
+            at.duration_since(self.start)
+                .map_or_else(|early| -early.duration().as_secs_f64(), |d| d.as_secs_f64())
+        };
+        let (a, b) = (secs(from), secs(to));
+        let parts = [
+            (Doing::Waiting, 0.0, self.waiting),
+            (Doing::Prompt, self.waiting, self.waiting + self.prompt),
+            (
+                Doing::Answer,
+                self.waiting + self.prompt,
+                self.waiting + self.prompt + self.answer,
+            ),
+        ];
+        parts
+            .into_iter()
+            .map(|(doing, lo, hi)| (doing, (b.min(hi) - a.max(lo)).max(0.0)))
+            .filter(|(_, overlap)| *overlap > 0.0)
+            .max_by(|x, y| x.1.total_cmp(&y.1).then(x.0.cmp(&y.0)))
+    }
+}
+
+/// What a session was doing in one column of its timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Doing {
+    Waiting,
+    Prompt,
+    Answer,
+}
+
+/// A timeline `width` columns wide covering the `WINDOW` up to `now`: each
+/// column the phase that took most of its time among `stretches`; every
+/// request in the window shows in one column at least, the one it ended in.
+pub(crate) fn timeline(
+    stretches: &[&Stretch],
+    now: SystemTime,
+    width: usize,
+) -> Vec<Option<Doing>> {
+    let mut columns = vec![None; width];
+    if width == 0 {
+        return columns;
+    }
+    let window = WINDOW.as_secs_f64();
+    let from = now.checked_sub(WINDOW).unwrap_or(now);
+    let at = |column: usize| from + Duration::from_secs_f64(window * column as f64 / width as f64);
+    let mut best = vec![0.0_f64; width];
+    for stretch in stretches {
+        let mut shown = false;
+        for (column, cell) in columns.iter_mut().enumerate() {
+            if let Some((doing, overlap)) = stretch.doing_between(at(column), at(column + 1)) {
+                if overlap > best[column] || (overlap == best[column] && Some(doing) > *cell) {
+                    best[column] = overlap;
+                    *cell = Some(doing);
+                    shown = true;
+                }
+            }
+        }
+        // Too short to win any column: the one it ended in shows it.
+        let end = stretch.end().min(now);
+        if let Some(since) = end.duration_since(from).ok().filter(|_| !shown) {
+            let column = ((since.as_secs_f64() / window * width as f64) as usize).min(width - 1);
+            if columns[column].is_none() {
+                let doing = if stretch.answer > 0.0 {
+                    Doing::Answer
+                } else if stretch.prompt > 0.0 {
+                    Doing::Prompt
+                } else if stretch.waiting > 0.0 {
+                    Doing::Waiting
+                } else {
+                    Doing::Answer
+                };
+                columns[column] = Some(doing);
+            }
+        }
+    }
+    columns
+}
+
+/// The middle of `values`: the mean of the two middle ones for an even count.
+pub(crate) fn median(values: &[f64]) -> Option<f64> {
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
+        return None;
+    }
+    sorted.sort_by(f64::total_cmp);
+    let middle = sorted.len() / 2;
+    Some(if sorted.len().is_multiple_of(2) {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    } else {
+        sorted[middle]
+    })
+}
+
 #[cfg(test)]
 #[path = "tests/sessions.rs"]
 mod tests;

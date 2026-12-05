@@ -1217,9 +1217,21 @@ impl Collector {
         self.view
             .operator_history
             .name_requests(|id| names.name_of_id(id));
-        self.view
-            .operator_history
-            .mark_sessions(|id| names.session_of_id(id), &names.sessions);
+        // The sessions' timelines run to this sample's moment.
+        let now = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
+        let in_server = |usage: &crate::domain::RequestUsage| {
+            sample.llm_fresh()
+                && sample.llm_requests.iter().any(|request| {
+                    !request.completed && request_history::same_request(request, usage)
+                })
+        };
+        let stretches = names.stretches(now, in_server);
+        self.view.operator_history.mark_sessions(
+            |id| names.session_of_id(id),
+            &names.sessions,
+            stretches,
+            now,
+        );
         // What requests lost before their first tokens: cache misses, model
         // loads, overlap that bought nothing, a full KV cache. Told after
         // the requests' own rows; none of it colours anything.

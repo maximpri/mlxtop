@@ -86,3 +86,82 @@ fn a_small_side_call_gets_a_lane_with_its_second_request() {
     assert_eq!(tracker.join(700, at(2)), small);
     assert_eq!(tracker.lane(Some(small)), Lane::Own("B".into()));
 }
+
+fn timing(queued: f64, prefill: f64, decode: f64) -> crate::request_history::Timing {
+    crate::request_history::Timing {
+        queued,
+        prefill,
+        decode,
+    }
+}
+
+#[test]
+fn a_stretch_lays_its_parts_back_from_its_end_waiting_then_prompt_then_answer() {
+    // 60 s waiting, 120 s prompt, 180 s answer, ending at 1,000 s: on a
+    // 60-column, ten-minute timeline each column is ten seconds.
+    let stretch = Stretch::ending(Some(1), "r", at(1_000), timing(60.0, 120.0, 180.0), false);
+    assert_eq!(stretch.start, at(640));
+    assert_eq!(stretch.end(), at(1_000));
+    let columns = timeline(&[&stretch], at(1_000), 60);
+    // 400 s to 640 s: nothing; then 6 columns waiting, 12 prompt, 18 answer.
+    assert!(columns[..24].iter().all(Option::is_none), "{columns:?}");
+    assert!(
+        columns[24..30].iter().all(|c| *c == Some(Doing::Waiting)),
+        "{columns:?}"
+    );
+    assert!(
+        columns[30..42].iter().all(|c| *c == Some(Doing::Prompt)),
+        "{columns:?}"
+    );
+    assert!(
+        columns[42..].iter().all(|c| *c == Some(Doing::Answer)),
+        "{columns:?}"
+    );
+}
+
+#[test]
+fn a_request_too_short_for_a_column_still_shows_in_the_one_it_ended_in() {
+    // Half a second of answer, ending 300 s before now: the column it ran
+    // in, 290–300 s into the window, is 29 of 60.
+    let stretch = Stretch::ending(Some(1), "r", at(700), timing(0.0, 0.1, 0.5), false);
+    let columns = timeline(&[&stretch], at(1_000), 60);
+    assert_eq!(
+        columns.iter().filter(|c| c.is_some()).count(),
+        1,
+        "{columns:?}"
+    );
+    assert_eq!(columns[29], Some(Doing::Answer));
+    // One that ended before the window shows nowhere.
+    let old = Stretch::ending(Some(1), "r", at(300), timing(0.0, 0.0, 5.0), false);
+    assert!(timeline(&[&old], at(1_000), 60).iter().all(Option::is_none));
+}
+
+#[test]
+fn a_running_request_ends_now_on_the_timeline() {
+    let mut history = crate::request_history::History::default();
+    let usage = crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: "live".into(),
+        prompt: 9_000,
+        output: Some(10),
+        observed_at: Some(at(990)),
+        ..crate::domain::RequestUsage::default()
+    };
+    history.observe(std::slice::from_ref(&usage));
+    let stretches = history.stretches(at(1_000), |request| request.id == "live");
+    assert_eq!(stretches.len(), 1);
+    assert!(stretches[0].running);
+    assert_eq!(stretches[0].end(), at(1_000));
+    // Not running, it ends when it was last seen; past the window, it is gone.
+    let ended = history.stretches(at(1_000), |_| false);
+    assert_eq!(ended[0].end(), at(990));
+    assert!(history.stretches(at(2_000), |_| false).is_empty());
+}
+
+#[test]
+fn the_median_is_the_middle_value() {
+    assert_eq!(median(&[]), None);
+    assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
+    assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
+}

@@ -153,6 +153,37 @@ impl History {
             .map_or_else(|| "#?".into(), |entry| format!("#{}", entry.number))
     }
 
+    /// Every request on the sessions panel's timeline as of `now`: those
+    /// that ended in the last `sessions::WINDOW`, and those still `running`,
+    /// which end at `now`.
+    pub(crate) fn stretches(
+        &self,
+        now: SystemTime,
+        running: impl Fn(&domain::RequestUsage) -> bool,
+    ) -> Vec<crate::sessions::Stretch> {
+        let from = now.checked_sub(crate::sessions::WINDOW).unwrap_or(now);
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let running = running(&entry.usage);
+                let end = if running {
+                    now
+                } else {
+                    entry.finished_at.unwrap_or(entry.last_seen)
+                };
+                (end >= from).then(|| {
+                    crate::sessions::Stretch::ending(
+                        entry.session,
+                        &entry.usage.id,
+                        end.min(now),
+                        entry.timing,
+                        running,
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// The session of the request known by the runtime id `id`.
     pub(crate) fn session_of_id(&self, id: &str) -> Option<u64> {
         self.entries

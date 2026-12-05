@@ -4130,6 +4130,8 @@ fn the_overview_queue_draws_a_lane_for_each_client_session() {
     steps.extend((0..3).map(|_| vec![request("b1", 8_400, false), request("t1", 626, false)]));
     steps.extend((0..2).map(|_| vec![request("a2", 63_947, true), request("b1", 8_400, false)]));
     steps.extend((0..12).map(|_| vec![request("a2", 63_947, false), request("b2", 9_092, false)]));
+    // B's answer is done: its client's turn, while A keeps answering.
+    steps.extend((0..6).map(|_| vec![request("a2", 63_947, false)]));
     let mut collector = crate::collector::Collector::with_host(
         600,
         offline_config(),
@@ -4164,10 +4166,20 @@ fn the_overview_queue_draws_a_lane_for_each_client_session() {
         std::fs::write(path, &screen).unwrap();
     }
     let lane = |label: &str| screen.lines().position(|line| line.contains(label));
-    let (a, b, other) = (lane("│A  63.9k"), lane("│B  9.1k"), lane("│other"));
+    let (a, b, other) = (
+        lane("│A  63.9k · answering"),
+        lane("│B  9.1k · client's turn"),
+        lane("│other · 1 small call"),
+    );
     assert!(a.is_some() && b.is_some() && other.is_some(), "{screen}");
     assert!(a < b && b < other, "{screen}");
-    assert!(screen.contains("2 active · 0 waiting"), "{screen}");
+    assert!(screen.contains("2 sessions · 1 answering"), "{screen}");
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("-10m") && line.contains("now")),
+        "{screen}"
+    );
     // Prompt load compares the newest request with its own session's.
     assert!(screen.contains("vs previous in B"), "{screen}");
 }

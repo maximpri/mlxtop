@@ -362,33 +362,9 @@ fn sessionize(history: &mut History) {
     history.sessions = tracker;
 }
 
-/// Two agent sessions working at once and a side call: session A answers,
-/// thinks, then reads its next prompt and answers; B waits 3 s while A
-/// works, then reads its prompt and answers beside it.
-fn two_sessions() -> History {
-    let answer = QPhase::Generate;
-    let read = QPhase::Prefill(5);
-    let wait = QPhase::Queued;
-    let mut history = History::default();
-    let mut steps: Vec<Vec<(&str, u64, QPhase)>> = Vec::new();
-    steps.extend((0..6).map(|_| vec![("a1", 30_000, answer)]));
-    steps.extend((0..3).map(|_| vec![("a1", 30_000, answer), ("b1", 9_000, wait)]));
-    steps.extend((0..2).map(|_| vec![("b1", 9_000, read)]));
-    steps.extend((0..4).map(|_| vec![("b1", 9_000, answer), ("t1", 600, answer)]));
-    steps.push(vec![]);
-    steps.extend((0..2).map(|_| vec![("a2", 31_000, read), ("b1", 9_000, answer)]));
-    steps.extend((0..6).map(|_| vec![("a2", 31_000, answer), ("b1", 9_000, answer)]));
-    for step in &steps {
-        history.observe(&doing(step), 60);
-    }
-    number_requests(&mut history);
-    sessionize(&mut history);
-    history
-}
-
-/// The panel at `width` × `height` on the Overview's shared window, and its
-/// buffer for colours.
-fn lanes(history: &History, width: u16, height: u16) -> (String, ratatui::buffer::Buffer) {
+/// The panel at `width` × `height` on the Overview, and its buffer for
+/// colours.
+fn panel_at(history: &History, width: u16, height: u16) -> (String, ratatui::buffer::Buffer) {
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
@@ -398,7 +374,7 @@ fn lanes(history: &History, width: u16, height: u16) -> (String, ratatui::buffer
                 history,
                 Duration::from_secs(1),
                 1,
-                Some(history.points.len()),
+                Some(60),
             )
         })
         .unwrap();
@@ -414,108 +390,137 @@ fn lanes(history: &History, width: u16, height: u16) -> (String, ratatui::buffer
     (text, buffer)
 }
 
-#[test]
-fn the_queue_is_a_lane_for_each_session_and_side_calls_share_one() {
-    let history = two_sessions();
-    // Wide enough for the key and the worst on the bottom edge; on the
-    // Overview's shared window each sample spans a column or more.
-    let (text, buffer) = lanes(&history, 70, 8);
-    let rows: Vec<&str> = text.lines().collect();
-    assert!(
-        rows[0].contains("sessions") && rows[0].contains("2 active · 0 waiting"),
-        "{text}"
+/// Seconds before `NOW`, the moment the panel is drawn at.
+const NOW: u64 = 10_000;
+fn ago(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(NOW - seconds)
+}
+
+fn stretch(
+    session: u64,
+    id: &str,
+    ended: u64,
+    (waiting, prompt, answer): (f64, f64, f64),
+    running: bool,
+) -> crate::sessions::Stretch {
+    crate::sessions::Stretch::ending(
+        Some(session),
+        id,
+        ago(ended),
+        crate::request_history::Timing {
+            queued: waiting,
+            prefill: prompt,
+            decode: answer,
+        },
+        running,
+    )
+}
+
+/// Two agent sessions, as the owner runs them, and a side call: A is
+/// answering its second request at 96 tok/s; B's last request (3 s waiting,
+/// 4 s prompt, 30 s answer) ended 38 s ago, so it is the client's turn.
+fn two_sessions() -> History {
+    let mut tracker = crate::sessions::Tracker::default();
+    let a = tracker.join(30_000, ago(400));
+    let b = tracker.join(9_000, ago(300));
+    let side = tracker.join(600, ago(200));
+    assert_eq!(tracker.join(47_900, ago(30)), a);
+    assert_eq!(tracker.join(9_100, ago(75)), b);
+    let mut history = History::default();
+    history.observe(&doing(&[("a2", 47_900, QPhase::Generate)]), 60);
+    history.running = vec![crate::operator_history::Running {
+        id: "a2".into(),
+        name: "#5".into(),
+        prompt: 47_900,
+        cached: 0,
+        phase: QPhase::Generate,
+        output: Some(900),
+        tps: Some(96.0),
+    }];
+    let now = ago(0);
+    history.mark_sessions(
+        |id| (id == "a2").then_some(a),
+        &tracker,
+        vec![
+            stretch(a, "a1", 330, (0.0, 5.0, 60.0), false),
+            stretch(side, "t1", 200, (0.0, 0.5, 1.0), false),
+            stretch(b, "b1", 38, (3.0, 4.0, 30.0), false),
+            stretch(a, "a2", 0, (0.0, 3.0, 25.0), true),
+        ],
+        now,
     );
-    // A lane per session in the order they started, its letter and the
-    // context it has now; the side call in `other`, last.
-    let row = |label: &str| rows.iter().position(|row| row.contains(label));
-    let (a, b, other) = (row("│A  31.0k"), row("│B  9.0k"), row("│other"));
-    assert!(a.is_some() && b.is_some() && other.is_some(), "{text}");
-    assert!(a < b && b < other, "{text}");
-    // Never a runtime id or a request number: sessions are the subject.
-    assert!(!text.contains("a1") && !text.contains("#1"), "{text}");
-    // The bottom edge keys the marks, then the worst: two at once and B's
-    // 3 s wait, yellow because it reached 2 s.
-    let bottom = rows.last().unwrap();
-    assert!(bottom.contains("░ waiting ▒ prompt █ answer"), "{text}");
-    assert!(bottom.contains("2 at once · longest wait 3s"), "{text}");
-    // Lane by lane, what each did when: B's wait in yellow, its prompt in
-    // blue, A's answer as a filled cyan cell, and a gap while A's client
-    // worked between its two requests.
-    let cells = |y: usize| -> Vec<(String, Color, Color)> {
-        (11..69)
-            .map(|x| {
-                let cell = &buffer[(x, y as u16)];
-                (cell.symbol().to_owned(), cell.fg, cell.bg)
-            })
-            .collect()
-    };
-    let a_cells = cells(a.unwrap());
-    let b_cells = cells(b.unwrap());
-    assert!(a_cells.iter().any(|c| c.2 == CYAN), "{a_cells:?}");
-    assert!(
-        a_cells.iter().any(|c| c.0 == "▒" && c.1 == BLUE),
-        "{a_cells:?}"
-    );
-    let busy: Vec<bool> = a_cells.iter().map(|c| c.0 != " " || c.2 == CYAN).collect();
-    let first_idle = busy.iter().position(|busy| !busy).unwrap();
-    assert!(
-        busy[first_idle..].iter().any(|busy| *busy),
-        "A's lane has a gap\n{text}"
-    );
-    assert!(
-        b_cells.iter().any(|c| c.0 == "░" && c.1 == YELLOW),
-        "{b_cells:?}"
-    );
-    assert!(
-        b_cells.iter().any(|c| c.0 == "▒" && c.1 == BLUE),
-        "{b_cells:?}"
-    );
-    // The lanes line up with every chart's window: one column per sample.
-    assert_eq!(queue_plot_width(&history, 70), 58);
+    history.started = Some(ago(540));
+    history.alone = (0..25).map(|_| 121.0).collect();
+    history.together = (0..25).map(|_| 177.0).collect();
+    history
 }
 
 #[test]
-fn a_short_wait_stays_muted_in_its_lane() {
-    let mut history = History::default();
-    history.observe(
-        &doing(&[
-            ("a1", 30_000, QPhase::Generate),
-            ("b1", 9_000, QPhase::Queued),
-        ]),
-        60,
+fn the_sessions_panel_says_what_each_session_does_and_draws_its_last_ten_minutes() {
+    let history = two_sessions();
+    let (text, buffer) = panel_at(&history, 100, 9);
+    let rows: Vec<&str> = text.lines().collect();
+    assert!(
+        rows[0].contains("sessions") && rows[0].contains("2 sessions · 1 answering"),
+        "{text}"
     );
-    for _ in 0..5 {
-        history.observe(&doing(&[("b1", 9_000, QPhase::Generate)]), 60);
-    }
-    sessionize(&mut history);
-    let (text, buffer) = lanes(&history, 40, 6);
-    let b = text.lines().position(|row| row.contains("│B ")).unwrap() as u16;
-    let mut waits: Vec<Color> = (0..40)
-        .filter(|x| buffer[(*x, b)].symbol() == "░")
-        .map(|x| buffer[(x, b)].fg)
-        .collect();
-    waits.dedup();
-    assert_eq!(waits, vec![MUTED], "{text}");
-    assert!(text.contains("longest wait 1s"), "{text}");
+    // Words first: letter, context, what it is doing, its speed, requests.
+    let row = |label: &str| rows.iter().position(|row| row.contains(label));
+    let a = row("│A  47.9k · answering · 96 tok/s · 2 requests").expect(&text);
+    let b = row("│B  9.1k · client's turn 38s · 2 requests").expect(&text);
+    let other = row("│other · 1 small call").expect(&text);
+    assert!(a < b && b < other, "{text}");
+    // Never a runtime id or a request number.
+    assert!(!text.contains("a1") && !text.contains("#5"), "{text}");
+    // The time scale, ten minutes back to now.
+    let scale = rows[rows.len() - 2];
+    assert!(scale.contains("-10m") && scale.contains("now"), "{text}");
+    // The bottom edge keys the marks and gives the measured trade-off and
+    // B's 3 s wait.
+    let bottom = rows.last().unwrap();
+    assert!(bottom.contains("· waiting █ prompt █ answer"), "{text}");
+    assert!(bottom.contains("together 177 · alone 121 tok/s"), "{text}");
+    assert!(bottom.contains("longest wait 3s"), "{text}");
+    // Each session's timeline is the row under its words: A's answers in
+    // filled cyan with a gap between its two requests; B's prompt in blue.
+    let cells = |y: usize| -> Vec<Color> { (4..99).map(|x| buffer[(x, y as u16)].bg).collect() };
+    let a_cells = cells(a + 1);
+    let a_busy: Vec<usize> = (0..a_cells.len()).filter(|x| a_cells[*x] == CYAN).collect();
+    assert!(a_busy.len() >= 2, "{text}");
+    assert!(
+        a_busy.windows(2).any(|pair| pair[1] - pair[0] > 1),
+        "A's timeline has a gap\n{text}"
+    );
+    assert!(cells(b + 1).contains(&CYAN), "{text}");
+    // The newest work sits at the right edge, now.
+    assert_eq!(buffer[(98, (a + 1) as u16)].bg, CYAN, "{text}");
 }
 
 #[test]
 fn sessions_that_do_not_fit_leave_the_most_recent_and_say_how_many_more() {
-    let mut history = History::default();
-    // Five sessions, one after another, each smaller than the last so
-    // none continues another.
+    let mut tracker = crate::sessions::Tracker::default();
+    let mut stretches = Vec::new();
+    // Five sessions, one after another, each smaller than the last so none
+    // continues another; the newest ended most recently.
     for (index, prompt) in [50_000, 40_000, 30_000, 20_000, 10_000]
         .into_iter()
         .enumerate()
     {
-        let id = format!("s{index}");
-        for _ in 0..3 {
-            history.observe(&doing(&[(id.as_str(), prompt, QPhase::Generate)]), 60);
-        }
+        let ended = 300 - index as u64 * 60;
+        let id = tracker.join(prompt, ago(ended));
+        stretches.push(stretch(
+            id,
+            &format!("s{index}"),
+            ended,
+            (0.0, 2.0, 10.0),
+            false,
+        ));
     }
-    sessionize(&mut history);
-    // Three rows inside: two lanes and the count of the rest.
-    let (text, _) = lanes(&history, 40, 5);
+    let mut history = History::default();
+    history.observe(&doing(&[]), 60);
+    history.mark_sessions(|_| None, &tracker, stretches, ago(0));
+    // Seven rows inside: two sessions of two rows, the count, the scale.
+    let (text, _) = panel_at(&history, 60, 8);
     assert!(text.contains("+3 more"), "{text}");
     assert!(text.contains("│D ") && text.contains("│E "), "{text}");
     assert!(!text.contains("│A "), "{text}");
@@ -545,7 +550,6 @@ fn enlarged_the_requests_now_sit_above_the_session_lanes() {
     ] {
         assert!(enlarged.contains(label), "missing {label}\n{enlarged}");
     }
-    assert_eq!(enlarged.matches("0 waiting").count(), 1, "{enlarged}");
 }
 
 #[test]
@@ -611,8 +615,8 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     assert_eq!(buffer[(1, 1)].fg, CYAN);
     assert_eq!(buffer[(1, 3)].fg, YELLOW);
     assert_eq!(buffer[(3, 3)].fg, Color::White);
-    // The timeline's counts become marks on a short border.
-    assert!((5..16).any(|y| line(y).contains("●2 ○1")), "no counts");
+    // The sessions panel sits under the list.
+    assert!((4..16).any(|y| line(y).contains("sessions")), "no sessions");
 }
 
 #[test]
@@ -1059,4 +1063,34 @@ fn the_queue_colours_samples_that_were_unusual_beside_a_slowdown() {
     let compact = buffer_of(&history, 40, 4);
     assert_eq!(active_at(&compact), Tone::Unusual.color());
     assert_eq!(compact[(38, 2)].fg, Tone::Unusual.color());
+}
+
+#[test]
+fn together_and_alone_need_twenty_samples_each_and_are_medians() {
+    let mut history = History::default();
+    history.alone = (0..25).map(|n| 100.0 + n as f64).collect();
+    history.together = (0..19).map(|_| 170.0).collect();
+    assert_eq!(trade_off(&history), None);
+    history.together.push_back(180.0);
+    assert_eq!(trade_off(&history), Some((170.0, 112.0)));
+    // Through the collector's history: one request writing counts alone,
+    // two together, none and stale samples nowhere.
+    let mut history = History::default();
+    let mut sample = doing(&[("a", 9_000, QPhase::Generate)]);
+    sample.llm_generation_tps = Some(121.0);
+    sample.llm_generation_tps_live = true;
+    history.observe(&sample, 60);
+    let mut both = doing(&[
+        ("a", 9_000, QPhase::Generate),
+        ("b", 30_000, QPhase::Generate),
+    ]);
+    both.llm_generation_tps = Some(177.0);
+    both.llm_generation_tps_live = true;
+    history.observe(&both, 60);
+    let mut reading = doing(&[("a", 9_000, QPhase::Prefill(10))]);
+    reading.llm_generation_tps = Some(5.0);
+    reading.llm_generation_tps_live = true;
+    history.observe(&reading, 60);
+    assert_eq!(history.alone, [121.0]);
+    assert_eq!(history.together, [177.0]);
 }

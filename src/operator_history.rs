@@ -68,7 +68,20 @@ pub(super) struct History {
     /// The request history's sessions as of the latest sample: their lanes,
     /// letters and context sizes.
     pub(crate) sessions: crate::sessions::Tracker,
+    /// The requests of the last `sessions::WINDOW`, for the sessions'
+    /// timelines, and the moment they were taken at.
+    pub(crate) stretches: Vec<crate::sessions::Stretch>,
+    pub(crate) now: Option<SystemTime>,
+    /// When the first sample came: before it the timelines know nothing.
+    pub(crate) started: Option<SystemTime>,
+    /// The server's live generation speed over this run, with exactly one
+    /// request writing (`alone`) and with two or more (`together`).
+    pub(crate) alone: VecDeque<f64>,
+    pub(crate) together: VecDeque<f64>,
 }
+
+/// The most speeds kept for each of `alone` and `together`.
+const SPEEDS_KEPT: usize = 3_600;
 
 impl History {
     /// Names the latest sample's requests as the request history numbers
@@ -91,6 +104,8 @@ impl History {
         &mut self,
         session: impl Fn(&str) -> Option<u64>,
         sessions: &crate::sessions::Tracker,
+        stretches: Vec<crate::sessions::Stretch>,
+        now: SystemTime,
     ) {
         if let Some(point) = self.points.back_mut() {
             for request in &mut point.requests {
@@ -98,6 +113,9 @@ impl History {
             }
         }
         self.sessions = sessions.clone();
+        self.stretches = stretches;
+        self.now = Some(now);
+        self.started.get_or_insert(now);
     }
 
     pub fn observe(&mut self, sample: &Sample, limit: usize) {
@@ -135,6 +153,29 @@ impl History {
         }
         while self.points.len() > limit {
             self.points.pop_front();
+        }
+        // The server's speed by how many requests were writing.
+        if fresh && sample.llm_generation_tps_live {
+            let writing = sample
+                .llm_requests
+                .iter()
+                .filter(|r| {
+                    !r.completed && !r.queued && r.prefilled.is_none() && r.output.is_some()
+                })
+                .count();
+            let speeds = match writing {
+                0 => None,
+                1 => Some(&mut self.alone),
+                _ => Some(&mut self.together),
+            };
+            if let (Some(speeds), Some(tps)) = (speeds, sample.llm_generation_tps) {
+                if tps.is_finite() && tps > 0.0 {
+                    speeds.push_back(tps);
+                    if speeds.len() > SPEEDS_KEPT {
+                        speeds.pop_front();
+                    }
+                }
+            }
         }
         let mut running: Vec<Running> = sample
             .llm_requests

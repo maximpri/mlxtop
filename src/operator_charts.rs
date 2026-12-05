@@ -342,8 +342,10 @@ fn request_list(frame: &mut Frame, area: Rect, history: &History, counts: bool) 
 
 pub(super) fn queue_plot_width(history: &History, width: u16) -> u16 {
     let inner = width.saturating_sub(2);
+    // The sessions keep their own ten-minute axis: they set nothing for the
+    // charts that share a window.
     if lists_requests(history) {
-        return inner.saturating_sub(LANE_GUTTER).max(1);
+        return inner.max(1);
     }
     let (gutter, _, _) = queue_axis(history, inner, 1, None);
     inner.saturating_sub(gutter)
@@ -357,348 +359,434 @@ pub(super) fn queue(
     zoom: u16,
     window: Option<usize>,
 ) {
-    // When the runtime lists its requests, the panel is the client sessions'
-    // lanes. Enlarged, the requests in the server now are listed above them.
-    if area.height > 5 && window.is_none() && !history.running.is_empty() && area.height >= 12 {
-        let rows = (history.running.len() as u16 + 2).min(area.height / 2);
-        request_list(
-            frame,
-            Rect::new(area.x, area.y, area.width, rows),
-            history,
-            false,
-        );
-        let below = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
-        if !session_lanes(frame, below, history, interval, zoom, window) {
-            queue_history(frame, below, history, interval, zoom, window);
+    // When the runtime lists its requests, the panel is the client
+    // sessions. Enlarged, the requests in the server now are listed above.
+    if lists_requests(history) {
+        if window.is_none() && !history.running.is_empty() && area.height >= 16 {
+            let rows = (history.running.len() as u16 + 2).min(area.height / 3);
+            request_list(
+                frame,
+                Rect::new(area.x, area.y, area.width, rows),
+                history,
+                false,
+            );
+            let below = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
+            session_panel(frame, below, history);
+            return;
         }
-        return;
-    }
-    if area.height > 3 && session_lanes(frame, area, history, interval, zoom, window) {
-        return;
+        if area.height > 3 {
+            session_panel(frame, area, history);
+            return;
+        }
     }
     queue_history(frame, area, history, interval, zoom, window);
 }
 
-/// A session lane's gutter: its letter and its context now, `AA 67.2k`.
-const LANE_GUTTER: u16 = 10;
-
-/// Whether the runtime has listed its requests in the history: then the
-/// panel is the sessions' lanes.
+/// Whether the runtime has listed its requests: then the panel is the
+/// client sessions.
 fn lists_requests(history: &History) -> bool {
-    history
-        .points
-        .iter()
-        .any(|point| !point.requests.is_empty())
+    !history.stretches.is_empty()
+        || history
+            .points
+            .iter()
+            .any(|point| !point.requests.is_empty())
 }
 
-/// What a lane's session was doing in one sample, the busiest last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Doing {
-    Waiting,
-    Prompt,
-    Answer,
-}
+/// Columns the timelines are indented by, under the session's letter.
+const INDENT: u16 = 3;
 
-impl Doing {
-    fn of(phase: Phase) -> Self {
-        match phase {
-            Phase::Queued => Self::Waiting,
-            Phase::Prefill(_) => Self::Prompt,
-            Phase::Generate => Self::Answer,
-        }
-    }
-}
-
-/// One lane: a session with its own letter, or every side call together.
-struct LaneRow {
+/// One session as the panel lists it.
+struct SessionRow<'a> {
     lane: Lane,
-    /// The session's context now; none for `other`.
-    context: Option<u64>,
-    /// Orders lanes by when their session started, `other` last.
+    /// Orders sessions by their first request, `other` last.
     order: u64,
-    /// The newest visible column it was busy in, to keep the most recently
-    /// active lanes when not all fit.
-    last_column: usize,
-    running_now: bool,
+    /// The latest moment it had a request in the server, to keep the most
+    /// recently active when not all fit.
+    latest: std::time::SystemTime,
+    stretches: Vec<&'a crate::sessions::Stretch>,
 }
 
-/// The client sessions on the time axis every chart shares, a lane each,
-/// newest at the right: `░` waiting (yellow once a wait reaches 2 s), `▒`
-/// reading its prompt (blue), `█` writing its answer (cyan), blank while the
-/// client works between requests. Sessions are inferred (see `sessions`);
-/// side calls share the `other` lane. Returns false, drawing nothing, where
-/// the runtime lists no requests.
-fn session_lanes(
-    frame: &mut Frame,
-    area: Rect,
+/// What a session is doing now, in words: `answering`, `reading prompt 42%`,
+/// `waiting`, or `client's turn 38s` since its last request ended.
+fn session_state(
     history: &History,
-    interval: Duration,
-    zoom: u16,
-    window: Option<usize>,
-) -> bool {
-    if !lists_requests(history) {
-        return false;
-    }
-    let sessions = &history.sessions;
-    let step = interval.as_secs_f64();
-    let plot_width = area.width.saturating_sub(2 + LANE_GUTTER).max(1);
-    let visible = window
-        .unwrap_or(usize::from(plot_width))
-        .div_ceil(usize::from(zoom.max(1)))
-        .max(1);
-    let len = history.points.len();
-    let indices: Vec<Option<usize>> = (0..usize::from(plot_width))
-        .map(|column| len.checked_sub(visible - column * visible / usize::from(plot_width)))
-        .collect();
-    let lane_of = |session: Option<u64>| sessions.lane(session);
-    // How long each request waited, over the whole history.
-    let mut waits: Vec<(&str, usize)> = Vec::new();
-    for point in &history.points {
-        for request in point.requests.iter().filter(|r| r.phase == Phase::Queued) {
-            match waits.iter_mut().find(|(id, _)| *id == request.id) {
-                Some(wait) => wait.1 += 1,
-                None => waits.push((&request.id, 1)),
-            }
-        }
-    }
-    let waited = |id: &str| waits.iter().find(|w| w.0 == id).map_or(0, |w| w.1);
-    let long_wait = |id: &str| waited(id) as f64 * step >= 2.0;
-    let now = history.points.back();
-    // The lanes the window shows.
-    let mut lanes: Vec<LaneRow> = Vec::new();
-    for (column, index) in indices.iter().enumerate() {
-        let Some(point) = index.map(|i| &history.points[i]) else {
+    row: &SessionRow,
+    now: std::time::SystemTime,
+) -> (String, Color) {
+    let session_of = |id: &str| {
+        history
+            .points
+            .back()
+            .and_then(|point| point.requests.iter().find(|r| r.id == id))
+    };
+    let mut doing: Option<(u8, String)> = None;
+    for stretch in row.stretches.iter().filter(|s| s.running) {
+        let Some(request) = session_of(&stretch.id) else {
             continue;
         };
-        for request in &point.requests {
-            let lane = lane_of(request.session);
-            let row = match lanes.iter().position(|row| row.lane == lane) {
-                Some(position) => &mut lanes[position],
-                None => {
-                    let session = request.session.and_then(|id| sessions.get(id));
-                    lanes.push(LaneRow {
-                        order: match lane {
-                            Lane::Own(_) => session.map_or(u64::MAX - 1, |s| s.id),
-                            Lane::Other => u64::MAX,
-                        },
-                        context: match lane {
-                            Lane::Own(_) => session.map(|s| s.last_prompt),
-                            Lane::Other => None,
-                        },
-                        lane: lane.clone(),
-                        last_column: column,
-                        running_now: false,
-                    });
-                    lanes.last_mut().unwrap()
-                }
-            };
-            row.last_column = column;
-        }
-    }
-    if let Some(point) = now {
-        for request in point.requests.iter().filter(|r| r.phase != Phase::Queued) {
-            let lane = lane_of(request.session);
-            if let Some(row) = lanes.iter_mut().find(|row| row.lane == lane) {
-                row.running_now = true;
-            }
-        }
-    }
-    // The most sessions running together in the window, and the longest wait.
-    let running_sessions = |point: &crate::operator_history::Point| {
-        let mut running: Vec<String> = point
-            .requests
-            .iter()
-            .filter(|r| r.phase != Phase::Queued)
-            .map(|r| r.session.map_or_else(|| r.id.clone(), |s| s.to_string()))
-            .collect();
-        running.sort_unstable();
-        running.dedup();
-        running.len()
-    };
-    let peak = indices
-        .iter()
-        .flatten()
-        .map(|i| running_sessions(&history.points[*i]))
-        .max()
-        .unwrap_or(0);
-    let shown_waits: Vec<&str> = indices
-        .iter()
-        .flatten()
-        .flat_map(|i| history.points[*i].requests.iter())
-        .filter(|r| r.phase == Phase::Queued)
-        .map(|r| r.id.as_str())
-        .collect();
-    let longest_wait = shown_waits.iter().map(|id| waited(id)).max().unwrap_or(0);
-    let any_long_wait = shown_waits.iter().any(|id| long_wait(id));
-
-    // Title: sessions with a request running now, and the runtime's queue.
-    let active = now.map_or(0, running_sessions);
-    let waiting = now.and_then(|p| p.waiting);
-    let waiting_color = if waiting.is_some_and(|n| n > 0) {
-        YELLOW
-    } else {
-        MUTED
-    };
-    let mut counts = Line::from(vec![
-        Span::styled(
-            format!(" {active} active"),
-            Style::default().fg(Color::White),
-        ),
-        Span::styled(" · ", Style::default().fg(MUTED)),
-        Span::styled(
-            format!("{} waiting ", count(waiting)),
-            Style::default().fg(waiting_color),
-        ),
-    ]);
-    if counts.width() + "sessions".len() + 6 > usize::from(area.width) {
-        counts = Line::from(vec![
-            Span::styled(format!(" ●{active}"), Style::default().fg(CYAN)),
-            Span::styled(
-                format!(" ○{} ", count(waiting)),
-                Style::default().fg(waiting_color),
+        let state = match request.phase {
+            Phase::Generate => (3, "answering".to_owned()),
+            Phase::Prefill(done) if request.prompt > 0 => (
+                2,
+                format!("reading prompt {}%", progress_percent(done, request.prompt)),
             ),
-        ]);
+            Phase::Prefill(_) => (2, "reading prompt".to_owned()),
+            Phase::Queued => (1, "waiting".to_owned()),
+        };
+        if doing.as_ref().is_none_or(|d| state.0 > d.0) {
+            doing = Some(state);
+        }
     }
-    let mut block = panel("sessions", Tone::Cyan).title(counts.right_aligned());
-    // The bottom edge: the key, then the worst seen; the worst outranks the
-    // key when both don't fit.
+    match doing {
+        Some((3, text)) => (text, CYAN),
+        Some((2, text)) => (text, BLUE),
+        Some((_, text)) => (text, YELLOW),
+        None => {
+            let since = row
+                .stretches
+                .iter()
+                .map(|s| s.end())
+                .max()
+                .and_then(|end| now.duration_since(end).ok())
+                .map_or(0.0, |gap| gap.as_secs_f64());
+            (
+                format!("client's turn {}", crate::formatting::duration_label(since)),
+                MUTED,
+            )
+        }
+    }
+}
+
+/// The running request's own speed in this session, where the runtime
+/// reports one.
+fn session_speed(history: &History, row: &SessionRow) -> Option<f64> {
+    row.stretches
+        .iter()
+        .filter(|s| s.running)
+        .filter_map(|s| history.running.iter().find(|r| r.id == s.id))
+        .filter(|r| r.phase == Phase::Generate)
+        .filter_map(|r| r.tps)
+        .reduce(f64::max)
+}
+
+/// The client sessions of the last ten minutes, two lines each: what it is
+/// doing now in words (letter, context, state, its own speed, requests),
+/// then its timeline on the panel's own ten-minute axis, `·` waiting
+/// (yellow), prompt (blue) and answer (cyan) filled, blank while the client
+/// works. Side calls share one `other` line. The bottom edge keys the marks
+/// and gives the server's measured speed together and alone.
+fn session_panel(frame: &mut Frame, area: Rect, history: &History) {
+    let sessions = &history.sessions;
+    let now = history.now.unwrap_or_else(std::time::SystemTime::now);
+    // The sessions with a request in the window, by first request.
+    let mut rows: Vec<SessionRow> = Vec::new();
+    for stretch in &history.stretches {
+        let lane = sessions.lane(stretch.session);
+        let latest = stretch.end();
+        match rows.iter_mut().find(|row| row.lane == lane) {
+            Some(row) => {
+                row.latest = row.latest.max(latest);
+                row.stretches.push(stretch);
+            }
+            None => rows.push(SessionRow {
+                order: match lane {
+                    Lane::Own(_) => stretch.session.unwrap_or(u64::MAX - 1),
+                    Lane::Other => u64::MAX,
+                },
+                lane,
+                latest,
+                stretches: vec![stretch],
+            }),
+        }
+    }
+    rows.sort_by_key(|row| row.order);
+    let own = rows.iter().filter(|r| matches!(r.lane, Lane::Own(_)));
+    let count_state = |word: &str| {
+        own.clone()
+            .filter(|row| session_state(history, row, now).0.starts_with(word))
+            .count()
+    };
+    let (answering, reading, waiting) = (
+        count_state("answering"),
+        count_state("reading"),
+        count_state("waiting"),
+    );
+    let total = own.clone().count();
+    let mut title = vec![Span::styled(
+        format!(" {total} session{}", if total == 1 { "" } else { "s" }),
+        Style::default().fg(Color::White),
+    )];
+    for (n, word, color) in [
+        (answering, "answering", CYAN),
+        (reading, "reading", BLUE),
+        (waiting, "waiting", YELLOW),
+    ] {
+        if n > 0 {
+            title.push(Span::styled(" · ", Style::default().fg(MUTED)));
+            title.push(Span::styled(
+                format!("{n} {word}"),
+                Style::default().fg(color),
+            ));
+        }
+    }
+    title.push(Span::raw(" "));
+    let mut title = Line::from(title);
+    if title.width() + 12 > usize::from(area.width) {
+        title = Line::from(Span::styled(
+            format!(" {total} · {answering} answering "),
+            Style::default().fg(Color::White),
+        ));
+    }
+    let mut block = panel("sessions", Tone::Cyan).title(title.right_aligned());
+    // The bottom edge: the key, then the measured trade-off and the longest
+    // wait as room allows.
     let inner_width = usize::from(area.width.saturating_sub(4));
-    let mut legend = Line::from(vec![
-        Span::styled("░", Style::default().fg(MUTED)),
+    let key = vec![
+        Span::styled(" ·", Style::default().fg(YELLOW)),
         Span::styled(" waiting ", Style::default().fg(MUTED)),
-        Span::styled("▒", Style::default().fg(BLUE)),
+        Span::styled("█", Style::default().fg(BLUE)),
         Span::styled(" prompt ", Style::default().fg(MUTED)),
         Span::styled("█", Style::default().fg(CYAN)),
         Span::styled(" answer ", Style::default().fg(MUTED)),
-    ]);
-    let mut worst = Vec::new();
-    if peak > 1 {
-        worst.push(format!("{peak} at once"));
+    ];
+    let mut notes = Vec::new();
+    if let Some((together, alone)) = trade_off(history) {
+        notes.push(format!("together {together:.0} · alone {alone:.0} tok/s"));
     }
-    if longest_wait > 0 {
-        worst.push(format!(
+    let longest = history
+        .stretches
+        .iter()
+        .map(|s| s.waiting)
+        .fold(0.0_f64, f64::max);
+    if longest >= 2.0 {
+        notes.push(format!(
             "longest wait {}",
-            crate::formatting::phase_seconds(longest_wait as f64 * step)
+            crate::formatting::phase_seconds(longest)
         ));
     }
-    let worst = Span::styled(
-        format!(" {} ", worst.join(" · ")),
-        Style::default().fg(if any_long_wait { YELLOW } else { MUTED }),
-    );
-    let worst_width = if worst.width() > 2 {
-        worst.width() + 1
-    } else {
-        0
-    };
-    if legend.width() + worst_width > inner_width {
-        legend = Line::default();
+    let mut edge = Line::from(key.clone());
+    for note in notes {
+        let span = Span::styled(format!("· {note} "), Style::default().fg(MUTED));
+        if edge.width() + span.width() <= inner_width {
+            edge.spans.push(span);
+        }
     }
-    block = block.title_bottom(legend);
-    if worst_width > 0 && worst_width <= inner_width {
-        block = block.title_bottom(Line::from(worst).right_aligned());
+    if edge.width() > inner_width {
+        edge = Line::default();
     }
+    block = block.title_bottom(edge);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if inner.height == 0 || inner.width <= LANE_GUTTER {
-        return true;
+    if inner.height < 2 || inner.width <= INDENT + 4 {
+        return;
     }
-    // Lanes by when their session started, `other` last. When not all fit,
-    // the most recently active stay and one row says how many did not.
-    lanes.sort_by_key(|row| row.order);
-    let rows = usize::from(inner.height);
+    // Rows: two a session, one for `other`, the time scale last. When not
+    // all fit, the most recently active stay and one row says how many not.
+    let need = |rows: &[SessionRow]| {
+        rows.iter()
+            .map(|r| if r.lane == Lane::Other { 1 } else { 2 })
+            .sum::<usize>()
+    };
+    let available = usize::from(inner.height - 1);
     let mut hidden = 0;
-    if lanes.len() > rows {
-        let keep = rows.saturating_sub(1).max(1);
-        let mut recent: Vec<(usize, u64)> = lanes
-            .iter()
-            .map(|row| (row.last_column, row.order))
-            .collect();
-        recent.sort_by_key(|key| std::cmp::Reverse(*key));
-        recent.truncate(keep);
-        hidden = lanes.len() - keep;
-        lanes.retain(|row| recent.contains(&(row.last_column, row.order)));
-    }
-    let reserved = usize::from(hidden > 0);
-    let height =
-        ((rows - reserved) / lanes.len().max(1)).clamp(1, if window.is_some() { 2 } else { 3 });
-    // A lane of two rows or more leaves its last row as space between lanes.
-    let drawn = if height >= 2 { height - 1 } else { 1 } as u16;
-    let plot_x = inner.x + LANE_GUTTER;
-    for (number, row) in lanes.iter().enumerate() {
-        let y = inner.y + (number * height) as u16;
-        if y >= inner.bottom() - reserved as u16 {
-            break;
+    if need(&rows) > available {
+        let mut recent: Vec<usize> = (0..rows.len()).collect();
+        recent.sort_by_key(|i| std::cmp::Reverse(rows[*i].latest));
+        let mut keep = Vec::new();
+        let mut used = 1; // the `+N more` row
+        for i in recent {
+            let cost = if rows[i].lane == Lane::Other { 1 } else { 2 };
+            if used + cost <= available {
+                used += cost;
+                keep.push(i);
+            }
         }
-        let (name, context) = match &row.lane {
-            Lane::Own(letter) => (
-                format!("{letter:<3}"),
-                row.context.map(compact_tokens).unwrap_or_default(),
-            ),
-            Lane::Other => ("other".to_owned(), String::new()),
-        };
-        let name_style = if row.running_now {
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(MUTED)
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(name, name_style),
-                Span::styled(context, Style::default().fg(MUTED)),
-            ])),
-            Rect::new(inner.x, y, LANE_GUTTER - 1, 1),
-        );
-        for (column, index) in indices.iter().enumerate() {
-            let Some(point) = index.map(|i| &history.points[i]) else {
-                continue;
-            };
-            let mine: Vec<_> = point
-                .requests
-                .iter()
-                .filter(|r| lane_of(r.session) == row.lane)
-                .collect();
-            let Some(doing) = mine.iter().map(|r| Doing::of(r.phase)).max() else {
-                continue;
-            };
-            let unusual = point.unusual.then(|| Tone::Unusual.color());
-            let x = plot_x + column as u16;
-            for line in 0..drawn {
-                let cell_y = y + line;
-                if cell_y >= inner.bottom() {
-                    break;
+        hidden = rows.len() - keep.len();
+        let mut index = 0;
+        rows.retain(|_| {
+            let kept = keep.contains(&index);
+            index += 1;
+            kept
+        });
+    }
+    let plot = Rect::new(
+        inner.x + INDENT,
+        inner.y,
+        inner.width - INDENT,
+        inner.height,
+    );
+    let width = usize::from(plot.width);
+    let started = history.started;
+    let window = crate::sessions::WINDOW.as_secs_f64();
+    let from = now.checked_sub(crate::sessions::WINDOW).unwrap_or(now);
+    let column_at = |at: std::time::SystemTime| {
+        at.duration_since(from)
+            .ok()
+            .map(|since| ((since.as_secs_f64() / window * width as f64) as usize).min(width))
+    };
+    let draw_marks =
+        |frame: &mut Frame, y: u16, marks: &[Option<crate::sessions::Doing>], skip: u16| {
+            for (column, doing) in marks.iter().enumerate() {
+                let x = plot.x + column as u16;
+                if x < skip {
+                    continue;
                 }
-                let cell = &mut frame.buffer_mut()[(x, cell_y)];
+                let Some(doing) = doing else { continue };
+                let cell = &mut frame.buffer_mut()[(x, y)];
                 match doing {
-                    Doing::Waiting => {
-                        let color = if mine.iter().any(|r| long_wait(&r.id)) {
-                            YELLOW
-                        } else {
-                            MUTED
-                        };
-                        cell.set_symbol("░").set_fg(unusual.unwrap_or(color));
+                    crate::sessions::Doing::Waiting => {
+                        cell.set_symbol("·").set_fg(YELLOW);
                     }
-                    Doing::Prompt => {
-                        cell.set_symbol("▒").set_fg(unusual.unwrap_or(BLUE));
+                    crate::sessions::Doing::Prompt => {
+                        cell.set_symbol(" ").set_bg(BLUE).set_fg(BLUE);
                     }
-                    Doing::Answer => {
-                        // A filled background: block glyphs leave gaps
-                        // between rows in many terminals.
-                        let color = unusual.unwrap_or(CYAN);
-                        cell.set_symbol(" ").set_fg(color).set_bg(color);
+                    crate::sessions::Doing::Answer => {
+                        cell.set_symbol(" ").set_bg(CYAN).set_fg(CYAN);
                     }
                 }
             }
+        };
+    let mut y = inner.y;
+    for row in &rows {
+        let marks = crate::sessions::timeline(&row.stretches, now, width);
+        match &row.lane {
+            Lane::Own(letter) => {
+                let session = row
+                    .stretches
+                    .iter()
+                    .find_map(|s| s.session.and_then(|id| sessions.get(id)));
+                let (state, color) = session_state(history, row, now);
+                let busy = color != MUTED;
+                let mut words = vec![Span::styled(
+                    format!("{letter:<3}"),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )];
+                if let Some(session) = session {
+                    words.push(Span::styled(
+                        format!("{} · ", compact_tokens(session.last_prompt)),
+                        Style::default().fg(MUTED),
+                    ));
+                }
+                words.push(Span::styled(
+                    state,
+                    Style::default().fg(color).add_modifier(if busy {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+                ));
+                // Fields drop from the right; the state never does.
+                let mut extras = Vec::new();
+                if let Some(tps) = session_speed(history, row) {
+                    extras.push(format!(" · {tps:.0} tok/s"));
+                }
+                if let Some(session) = session {
+                    extras.push(format!(
+                        " · {} request{}",
+                        session.requests,
+                        if session.requests == 1 { "" } else { "s" }
+                    ));
+                }
+                let mut line = Line::from(words);
+                for extra in extras {
+                    let span = Span::styled(extra, Style::default().fg(MUTED));
+                    if line.width() + span.width() <= usize::from(inner.width) {
+                        line.spans.push(span);
+                    }
+                }
+                frame.render_widget(Paragraph::new(line), Rect::new(inner.x, y, inner.width, 1));
+                y += 1;
+                if y >= inner.bottom() - 1 {
+                    break;
+                }
+                draw_marks(frame, y, &marks, 0);
+                y += 1;
+            }
+            Lane::Other => {
+                let calls = row.stretches.len();
+                let words = format!(
+                    "other · {calls} small call{}",
+                    if calls == 1 { "" } else { "s" }
+                );
+                let width = words.chars().count() as u16;
+                frame.render_widget(
+                    Paragraph::new(Span::styled(words, Style::default().fg(MUTED))),
+                    Rect::new(inner.x, y, inner.width, 1),
+                );
+                draw_marks(frame, y, &marks, inner.x + width + 1);
+                y += 1;
+            }
+        }
+        if y >= inner.bottom() - 1 {
+            break;
         }
     }
-    if hidden > 0 {
+    if hidden > 0 && y < inner.bottom() - 1 {
         frame.render_widget(
             Paragraph::new(format!("+{hidden} more")).style(Style::default().fg(MUTED)),
-            Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+            Rect::new(inner.x, y, inner.width, 1),
         );
     }
-    true
+    // The time scale: minutes back from now, as many ticks as fit.
+    let scale_y = inner.bottom() - 1;
+    let step = [1u64, 2, 5, 10]
+        .into_iter()
+        .find(|step| width / (10 / *step as usize).max(1) >= 7)
+        .unwrap_or(10);
+    // Before mlxtop's first sample the timelines know nothing: dim there.
+    if let Some(column) = started.and_then(column_at).filter(|c| *c > 0) {
+        for x in plot.x..plot.x + column.min(width) as u16 {
+            frame.buffer_mut()[(x, scale_y)].set_symbol("╌").set_fg(DIM);
+        }
+    }
+    let mut minute: u64 = 10;
+    loop {
+        let column =
+            ((10 - minute) as f64 / 10.0 * (width.saturating_sub(1)) as f64).round() as u16;
+        let label = if minute == 0 {
+            "now".to_owned()
+        } else {
+            format!("-{minute}m")
+        };
+        let label_width = label.chars().count() as u16;
+        let x = if minute == 10 {
+            plot.x
+        } else if minute == 0 {
+            plot.right().saturating_sub(label_width)
+        } else {
+            (plot.x + column).saturating_sub(label_width / 2)
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(label, Style::default().fg(MUTED))),
+            Rect::new(
+                x,
+                scale_y,
+                label_width.min(plot.right().saturating_sub(x)),
+                1,
+            ),
+        );
+        if minute == 0 {
+            break;
+        }
+        minute = minute.saturating_sub(step);
+    }
+}
+
+/// The server's median generation speed with two or more requests writing
+/// against one alone, once each has 20 samples this run.
+pub(crate) fn trade_off(history: &History) -> Option<(f64, f64)> {
+    const ENOUGH: usize = 20;
+    if history.together.len() < ENOUGH || history.alone.len() < ENOUGH {
+        return None;
+    }
+    let together: Vec<f64> = history.together.iter().copied().collect();
+    let alone: Vec<f64> = history.alone.iter().copied().collect();
+    Some((
+        crate::sessions::median(&together)?,
+        crate::sessions::median(&alone)?,
+    ))
 }
 
 fn queue_history(

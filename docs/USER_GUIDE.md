@@ -2098,7 +2098,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; the SSD tier's activity |
-| sessions / queue | a lane per inferred client session on the shared time axis (`░` waiting, `▒` prompt, `█` answer) while the runtime lists its requests; otherwise two series on a shared count axis; `●`/`○` marks when compact | sessions running and requests waiting; the window's most at once and longest wait |
+| sessions / queue | per inferred client session, a line in words and its last ten minutes on the panel's own time axis (`·` waiting, prompt, answer) while the runtime lists its requests; otherwise two series on a shared count axis; `●`/`○` marks when compact | sessions and how many are answering, reading or waiting; together vs alone speed; the longest wait |
 | prompt load, first token | one bar per request | the selected request |
 
 All time-series panels share a visible sample window and zoom in Overview. The
@@ -2122,22 +2122,35 @@ maximum. Idle zeros are valid; stale, missing and client-reported values
 produce gaps. Queue length is a demand signal, not a latency measurement.
 
 When the runtime lists its requests (oMLX, mlx-serve, llama.cpp slots and
-others), the panel is **sessions**: a lane for each client session on the
-time axis every chart shares, newest at the right, so two agents working at
-once are two lanes and their overlap is plain to see. Each column of a lane
-shows what that session's request was doing then: `░` waiting for a slot
-(muted, yellow once a wait reaches 2 s), `▒` reading its prompt (blue), `█`
-writing its answer (cyan), and nothing while the client works between
-requests (running a tool, or a person reading). The gutter gives the
-session's letter and the context it has now:
+others), the panel is **sessions**: each client session of the last ten
+minutes, so two agents working at once are two sessions side by side. A
+session takes two lines. The first says in words what it is doing now: its
+letter, the context it has, `answering`, `reading prompt 42%`, `waiting` or
+`client's turn 38s` (since its last request ended: the client is running a
+tool, or a person is reading), its running request's own speed where the
+runtime gives one, and how many requests it has sent. Fields drop from the
+right when narrow; what it is doing never does. The second line is its last
+ten minutes on the panel's own time axis, with minutes marked along the
+bottom: `·` waiting for a slot (yellow), reading its prompt (blue) and
+writing its answer (cyan) as filled cells, blank while the client works.
+Every request shows in one column at least. Small side calls share one
+`other` line, their marks beside the words:
 
 ```text
-┌ sessions ──────────────────── 2 active · 0 waiting ┐
-│A  67.2k  ▒▒██████   ▒█████████      ▒▒████       │
-│B  45.7k      ▒█████ ▒░░█████   ▒███    ▒███      │
-│other        ▒█                  ▒█               │
-└ ░ waiting ▒ prompt █ answer · 2 at once ─────────┘
+┌ sessions ──────────────────────────── 2 sessions · 1 answering ┐
+│A  47.9k · answering · 96 tok/s · 14 requests                   │
+│   ██████  █████████  ██████   ··█████████████████              │
+│B  45.7k · client's turn 38s · 11 requests                      │
+│       ████    ███████   ████         ████                      │
+│other · 3 small calls     █         █           █               │
+│   -10m        -8m        -6m        -4m        -2m         now │
+└ · waiting █ prompt █ answer · together 177 · alone 121 tok/s ──┘
 ```
+
+The ten minutes are the panel's own, whatever the other charts' zoom: a
+session lasts that long between requests, so one in its client's turn
+stays listed. Before mlxtop's first sample the axis is dimmed: the
+timelines know nothing there.
 
 Runtimes report requests, never the conversation they belong to, so mlxtop
 infers sessions. An agent resends its whole context each turn, so a
@@ -2151,18 +2164,21 @@ started, never reused while mlxtop runs. The rule is a reading, not the
 runtime's record: a client that compacts its context starts a new session,
 and one conversation overtaking another's size can be joined to it.
 
-Lanes are in the order their sessions started, `other` last; when not all
+Sessions are listed in the order they started, `other` last; when not all
 fit, the most recently active stay and a row says how many more there are.
-The title gives the sessions with a request running now and the runtime's
-waiting count. The bottom edge keys the marks and gives the worst seen,
-`2 at once · longest wait 3s`, yellow when a wait reached 2 s; when both do
-not fit, the worst stays. Prompt load compares a request with the one before
+The title counts the sessions and how many are answering, reading or
+waiting now. The bottom edge keys the marks, then gives the server's
+measured trade-off, `together 177 · alone 121 tok/s`: its median generation
+speed this run with two or more requests writing against one alone, once
+each has 20 samples. Together the server writes more in all while each
+session writes slower. Then `longest wait 3s` when a request waited 2 s or
+more, as room allows. Prompt load compares a request with the one before
 it in its own session (`Δ +692 (+8.2%) vs previous in B`), so interleaved
 sessions do not read as a prompt that shrank. With a runtime that lists no
 requests, the panel is the queue: the active and waiting counts over time,
 as above.
 
-Enlarged, the panel lists the requests in the server now above the lanes,
+Enlarged, the panel lists the requests in the server now above the sessions,
 one per line: its number, the tokens it has generated and its own
 speed, such as `● GEN     #11   1.7k out    41.0 tok/s`. Compare a row with
 what that request's client measures; the generation panel reports the whole
