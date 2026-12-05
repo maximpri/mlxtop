@@ -128,7 +128,7 @@ fn the_request_panel_shows_tokens_per_pass_beside_the_live_output() {
     let shared = judged("request-two-writers", shared, &mut failures);
     for (width, height) in SIZES {
         let screen = words(&alone, width, height);
-        if screen.matches("OUT 1,200 · 7.8 tok/pass").count() != 1 {
+        if screen.matches("out 1,200 · 7.8 tok/pass").count() != 1 {
             failures.push(format!(
                 "{width}×{height}: tokens per pass not beside the output"
             ));

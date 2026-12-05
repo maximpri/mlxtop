@@ -8,8 +8,8 @@ METAL        Apple M4 Max · 32 cores · 410 GB/s · GPU 0% · renderer 96% · t
 RUNTIME      thermal nominal · LLM 1 · footprint — · Metal limit 27.3 GiB
 LLM          oMLX · Splash · idle · LIVE · Qwen3.8-27B-oQ4e-mtp
 PROVIDER     context capacity 262144 tokens · server TTFT 1.8s
-SERVING      SERVER AVG GEN 123.4 tok/s · SERVER AVG PREFILL 298.4 tok/s · active 0 · cache 91.5%
-TOKENS       PROMPT 40.2k · OUT 812
+SERVING      server avg gen 123.4 tok/s · server avg prefill 298.4 tok/s · active 0 · cache 91.5%
+TOKENS       prompt 40.2k · out 812
 PROCESS OS   pid 4242 · footprint 19.0 GiB · lifetime peak 20.0 GiB · RSS 2.0 GiB · growth +1.0 MiB/s
 ENGINE       Splash under oMLX · engine status is private to oMLX
 USUAL SPEED   123.0 tok/s for 1 request · 41.0k context · slow below 98.4

@@ -38,7 +38,7 @@ fn a_slowdown_while_requests_are_recomputed_is_put_down_to_a_full_kv_cache() {
     );
     assert_eq!(
         slowed.summary,
-        "GEN ↓50.0% (50.0→25.0 tok/s) · unusual: KV cache full · 2 requests recomputed (usual 0)"
+        "gen ↓50.0% (50.0→25.0 tok/s) · unusual: KV cache full · 2 requests recomputed (usual 0)"
     );
     assert_eq!(crate::diagnosis::slowdown_next_step(&samples[14]), KV_FULL);
     assert_eq!(
@@ -46,7 +46,7 @@ fn a_slowdown_while_requests_are_recomputed_is_put_down_to_a_full_kv_cache() {
         vec![(
             "SLOWDOWN".to_owned(),
             format!(
-                "GEN ↓50.0% (50.0→25.0 tok/s) · KV cache full · 2 requests recomputed (usual 0) → {KV_FULL}"
+                "gen ↓50.0% (50.0→25.0 tok/s) · KV cache full · 2 requests recomputed (usual 0) → {KV_FULL}"
             )
         )]
     );

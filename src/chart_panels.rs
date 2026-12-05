@@ -44,9 +44,9 @@ impl App {
                             _ => false,
                         };
                         if live {
-                            format!("LIVE {rate}")
+                            format!("live {rate}")
                         } else {
-                            format!("LAST {rate}")
+                            format!("last {rate}")
                         }
                     }
                 })
@@ -67,13 +67,13 @@ impl App {
                         let rate =
                             format!("{:.1} tok/s", point.value.unwrap_or_default() as f64 / 10.0);
                         let with_age =
-                            format!("LAST {rate} · {}", telemetry_age(Some(point.observed_at)));
+                            format!("last {rate} · {}", telemetry_age(Some(point.observed_at)));
                         // Narrow panels keep the state word (decoding), which
                         // says why there is no current rate.
                         if area.width >= 44 {
                             return with_age;
                         } else if area.width >= 38 {
-                            return format!("LAST {rate}");
+                            return format!("last {rate}");
                         }
                     }
                     // A runtime's last prefill still says something; its
@@ -84,7 +84,7 @@ impl App {
                         && area.width >= 38
                     {
                         let label = llm_prefill_rate_label(sample);
-                        if !label.starts_with("SERVER AVG ") {
+                        if !label.starts_with("server avg ") {
                             return label;
                         }
                     }
@@ -113,12 +113,12 @@ impl App {
                 let value = match (current, last) {
                     (Some(value), _) => format!("{value}%"),
                     (None, Some((value, at))) if area.width >= 44 => {
-                        format!("LAST {value}% · {}", telemetry_age(Some(at)))
+                        format!("last {value}% · {}", telemetry_age(Some(at)))
                     }
-                    (None, Some((value, _))) if area.width >= 28 => format!("LAST {value}%"),
+                    (None, Some((value, _))) if area.width >= 28 => format!("last {value}%"),
                     _ => "—".into(),
                 };
-                if value.starts_with("LAST") || area.width < 28 {
+                if value.starts_with("last") || area.width < 28 {
                     value
                 } else {
                     format!("hit {value}")
@@ -132,7 +132,7 @@ impl App {
             ChartMetric::Memory => {
                 let state = pressure_state_label(&self.collector.current);
                 if area.width >= 34 {
-                    format!("PRESSURE {state}")
+                    format!("pressure {state}")
                 } else {
                     state.into()
                 }
@@ -681,7 +681,7 @@ impl App {
         if metric == ChartMetric::Cache && area.width < 38 && inner.height >= 4 {
             frame.render_widget(
                 Paragraph::new(format!(
-                    "PREFIX HIT {}",
+                    "prefix hit {}",
                     percent(sample.llm_prefix_hit_rate)
                 ))
                 .style(Style::default().fg(MUTED)),

@@ -765,17 +765,17 @@ fn retained_omlx_rates_are_not_marked_live_when_idle() {
     };
     assert_eq!(
         llm_generation_rate_label(&sample),
-        "SERVER AVG GEN 31.6 tok/s"
+        "server avg gen 31.6 tok/s"
     );
     assert_eq!(
         llm_prefill_rate_label(&sample),
-        "SERVER AVG PREFILL 133.2 tok/s"
+        "server avg prefill 133.2 tok/s"
     );
     let native = Sample {
         llm_provider: "mlx-serve".into(),
         ..sample
     };
-    assert_eq!(llm_prefill_rate_label(&native), "LAST PREFILL 133.2 tok/s");
+    assert_eq!(llm_prefill_rate_label(&native), "last prefill 133.2 tok/s");
 }
 
 #[test]
@@ -966,7 +966,7 @@ fn reported_prefill_keeps_its_last_result_label() {
         llm_prefill_tps: Some(133.2),
         ..Sample::default()
     };
-    assert_eq!(llm_prefill_rate_label(&sample), "LAST PREFILL 133.2 tok/s");
+    assert_eq!(llm_prefill_rate_label(&sample), "last prefill 133.2 tok/s");
 }
 
 #[test]
@@ -1019,8 +1019,8 @@ fn parses_captured_live_omlx_generating_and_cached_prefill_rows() {
     let screen = render_view(100, 10, |frame| {
         crate::request_dashboard::draw(frame, frame.area(), &history, &sample, 0, 1)
     });
-    assert!(screen.contains("CACHED unknown"), "{screen}");
-    assert!(screen.contains("PREFILL"), "{screen}");
+    assert!(screen.contains("cached unknown"), "{screen}");
+    assert!(screen.contains("prefill"), "{screen}");
     assert!(screen.contains("72,000 / 74,666"), "{screen}");
 }
 

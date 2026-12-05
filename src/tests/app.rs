@@ -518,7 +518,7 @@ fn static_report_lists_memory_paging_runtime_and_diagnosis() {
     assert!(text.contains("LLM          oMLX · ready"));
     assert!(text.contains("PROVIDER     remote API · context capacity 8192 tokens"));
     assert!(text.contains("active 1"));
-    assert!(text.contains("TOKENS       PROMPT 1.2k · OUT 30"));
+    assert!(text.contains("TOKENS       prompt 1.2k · out 30"));
     assert!(text.contains("REQUEST      "));
     assert!(text.contains("PROCESS OS   pid 42 · footprint 3.0 GiB · lifetime peak 4.0 GiB"));
     assert!(text.contains("growth +1.0 KiB/s"));
@@ -545,7 +545,7 @@ fn the_static_report_carries_the_prefill_progress() {
     };
     let text = report(&sample, Platform::MacOs);
     assert!(
-        text.contains("PREFILL 4100.0 tok/s · 41.0k / 61.5k · 66%"),
+        text.contains("prefill 4100.0 tok/s · 41.0k / 61.5k · 66%"),
         "{text}"
     );
     // An idle prefill gauge is not progress.
@@ -555,7 +555,7 @@ fn the_static_report_carries_the_prefill_progress() {
         ..Sample::default()
     };
     assert!(
-        report(&idle, Platform::MacOs).contains("SERVING      GEN — · PREFILL — · active —"),
+        report(&idle, Platform::MacOs).contains("SERVING      gen — · prefill — · active —"),
         "progress needs a target, and an idle gauge has none"
     );
 }
@@ -1459,9 +1459,9 @@ fn gpu_and_llm_summaries_prefer_correlation_and_rates() {
     assert_eq!(signal_summary(&busy), "GPU 91% busy");
     busy.llm_generation_tps = Some(61.0);
     busy.llm_generation_tps_live = true;
-    assert_eq!(signal_summary(&busy), "GPU 91% busy · GEN 61.0 tok/s");
-    busy.correlation.summary = "GEN ↓20% · GPU".into();
-    assert_eq!(signal_summary(&busy), "GEN ↓20% · GPU");
+    assert_eq!(signal_summary(&busy), "GPU 91% busy · gen 61.0 tok/s");
+    busy.correlation.summary = "gen ↓20% · GPU".into();
+    assert_eq!(signal_summary(&busy), "gen ↓20% · GPU");
     let ready = Sample {
         impact: "LLM READY".into(),
         llm_count: 2,

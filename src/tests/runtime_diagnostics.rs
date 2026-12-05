@@ -101,7 +101,7 @@ fn capabilities_preserve_sources_and_missing_or_stale_observations() {
     assert_eq!(capabilities("Ollama")[1].source, "client recorder");
     assert!(capabilities("Ollama")[1]
         .observed(&sample)
-        .contains("LAST result"));
+        .contains("last result"));
 }
 
 #[test]
@@ -222,11 +222,11 @@ fn capability_freshness_belongs_to_its_source() {
     };
     assert!(capabilities("oMLX")[1]
         .observed(&sample)
-        .starts_with("LIVE"));
+        .starts_with("live"));
     sample.llm_generation_tps_live = false;
     assert!(capabilities("llama.cpp")[1]
         .observed(&sample)
-        .starts_with("SERVER AVG"));
+        .starts_with("server avg"));
     assert_eq!(
         capabilities("LM Studio")[0].observed(&sample),
         "loaded inventory"

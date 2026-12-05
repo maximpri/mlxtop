@@ -41,7 +41,7 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | runtime card | Provider, engine and model; status badge (spinner while working, prefill %); source age once 3 s old; on the bottom edge device, GPU cores, the chip's peak memory bandwidth (muted, first to drop), GPU memory meter (orange from 90%, red from 97%), runtime memory and CPU; thermal only when not normal |
 | generation / prefill | Separate tok/s bar histories with independent axes; no outer throughput box |
 | prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; generated tokens under the sizes when the panel keeps four bar rows |
-| memory | PRESSURE in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it what is left (free plus cache, or the room under the GPU limit) and how much more context fits (muted, the first row to drop); then what is left over time on its own scale, each column in its sample's grade; the parts with their sizes on the bottom edge (two inside rows, or names, when narrow). The GPU's share of its limit is the header's |
+| memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it what is left (free plus cache, or the room under the GPU limit) and how much more context fits (muted, the first row to drop); then what is left over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom; the word "left" is the reading's alone), each column in its sample's grade; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
 | compression | macOS compress + decompress traffic bars (B/s, axis at least `compression_warn_rate`), stored/compressor bytes and ratio, compressing/decompressing rates and the compressor's share of RAM; orange from `compression_warn_rate`, never red |
 | GPU | Utilization area and load state; on the bottom edge, while it has room, the cards' power against their caps and a lone card's memory activity; hardware belongs in the runtime card. On Apple silicon with the GPU's own readings, three lanes instead, as paging draws them (12-column gutter, name and reading): busy (0–100%, the chart's own colour), power (window peak, at least 5 W), clock (to its highest; empty and `—` while idle); the busy % in the title |
 | paging | One panel, a lane each for swap, file I/O and (macOS) compression on the shared time axis: name and reading in a 12-column gutter, history scaled to its own peak in each sample's grade; a lane quiet in the window keeps two rows (swap's baseline says what it holds), busy lanes share the rest. The title is the verdict: `swapping · memory is short` (swap graded orange or red), `file paging · memory is tight`, `heavy compression · memory is tight`, `light swapping · memory not tight` or `memory not tight`; the cause alone when narrow |
@@ -132,10 +132,10 @@ The current configured defaults are:
 
 | Metric | Green | Orange | Red |
 | --- | --- | --- | --- |
-| PRESSURE label and memory ribbon (or trace) | normal pressure | warning pressure | critical pressure |
+| `pressure` label and memory ribbon (or trace) | normal pressure | warning pressure | critical pressure |
 | Paging rate (swap, plus file paging while memory is tight) | below 1 MiB/s | 1 MiB/s to below 16 MiB/s | 16 MiB/s or more, or a critical paging finding (swap thrashing, heavy paging, page-in recovery) |
 | Compression traffic | below 64 MiB/s, or below 32 MiB/s once active | 64 MiB/s or more; stays orange down to 32 MiB/s | none: no critical threshold is defined |
-| Cache reuse (interval and prompt CACHED share) | 50% or more | 20% to below 50% | below 20% |
+| Cache reuse (interval and prompt `cached` share) | 50% or more | 20% to below 50% | below 20% |
 | GPU wired-limit marker | — | wired memory over the limit, with `wired over GPU limit` in the legend | — |
 
 Generation and prefill speeds have no threshold and no grade: their samples
@@ -154,7 +154,7 @@ bottom edge gives the shared scale once (`0–400 tok/s per request`, or
 another ended takes its lane. Lanes draw no reference line: the usual speed
 is for all requests together. If the lanes would not each get a row, the
 summed chart is drawn. The GPU's load word on the bottom edge (`busy`,
-`saturated`) is in the chart's own colour, as its line and reading are. Prompt CACHED shares below 4,096 tokens stay
+`saturated`) is in the chart's own colour, as its line and reading are. Prompt `cached` shares below 4,096 tokens stay
 neutral cyan.
 
 Chart colors agree with the assessment where both grade the same signal:
@@ -166,7 +166,7 @@ green. The compact paging label uses the finding's words: `Light paging`,
 `Watch paging` (from 1 MiB/s), `Paging active` (from 4 MiB/s).
 
 RAM percentage and bytes still measure physical occupancy including file cache.
-The memory chart's reading slot shows the PRESSURE label in its severity color.
+The memory chart's reading slot shows the `pressure` label in its severity color.
 Its meters read wired memory against the GPU limit and RAM in use against
 the total, each with what is left. The history is what was left (free plus
 file cache), and each sample keeps the pressure severity captured with it,
@@ -229,7 +229,7 @@ stay in the text color. System memory labels its physical occupancy as
 resident, with bytes/total. macOS uses total RAM minus free and speculative pages;
 Linux uses MemTotal minus MemFree. Neither includes swapped-out bytes.
 Missing counters yield a gap, never 0% or 100%. Resident occupancy does not
-establish memory pressure. The PRESSURE label remains authoritative, including critical pressure at low
+establish memory pressure. The `pressure` label remains authoritative, including critical pressure at low
 occupancy and normal pressure at high occupancy. GPU, paging and measured
 throughput warnings retain their captured severity colors.
 
@@ -276,13 +276,13 @@ its zoom, while expanded views expose detailed window statistics.
   headline is not repeated; a differing per-request speed is.
   Never sacrifice a reading or bar label to fit optional fields.
 - Only measured live rates enter throughput traces. Session averages and
-  retained results use `AVG`/`LAST` labels and never become live samples.
+  retained results use `avg`/`last` labels and never become live samples.
 - oMLX prefill progress initializes `speed` to zero before a chunk rate exists;
   treat that placeholder as missing, retaining the separately labeled average.
 - Distinguish Cache's interval reading and last interval age from aggregate
   reuse `since start` (and `prefix` hit rate), and both from the selected
-  request's `CACHED` share in prompt load. An expanded chart's title labels its statistics `avg` and `peak` over the visible window; provider averages use
-  `SERVER AVG` in expanded views; keep Overview focused on LIVE and LAST. Explain trailing gaps with the last sample
+  request's `cached` share in prompt load. An expanded chart's title labels its statistics `avg` and `peak` over the visible window; provider averages use
+  `server avg` in expanded views; keep Overview focused on `live` and `last`. Explain trailing gaps with the last sample
   and age, and mark isolated observations with a visible dot. Counter resets,
   stale intervals and inconsistent cache deltas leave gaps, never false zeros.
 - Round area lines to the nearest terminal row; bars use eighth-cell tops.
@@ -306,14 +306,14 @@ its zoom, while expanded views expose detailed window statistics.
 - An all-zero paging window keeps measured zero samples and gaps, says
   No paging traffic in this window, and suppresses the artificial nonzero
   ceiling and middle tick. Real historical traffic retains its automatic axis.
-- Percentage ticks include `%`. LAST SAMPLE identifies a polled observation;
-  SERVER AVG identifies provider counters which may predate this monitor.
+- Percentage ticks include `%`. `last sample` identifies a polled observation;
+  `server avg` identifies provider counters which may predate this monitor.
   Cache `since start` identifies aggregate reuse, distinct from interval samples.
 
 - Prompt output speed belongs to the selected provider/model/request ID. Read
   oMLX generation speed or distributed per-request decode_tps, never prefill
-  or aggregate throughput. LIVE marks active measurements; AVG requires a
-  completed request with measured speed; LAST retains the last sampled rate
+  or aggregate throughput. `live` marks active measurements; `avg` requires a
+  completed request with measured speed; `last` retains the last sampled rate
   and its age. Missing/invalid timing never becomes zero or another request's
   rate. A completion without timing must not promote a retained sample to AVG.
   Keep prompt panel allocation unchanged and preserve size labels on its bars.

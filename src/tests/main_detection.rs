@@ -638,7 +638,7 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         ChartMetric::Swap,
     );
     let rows = buffer_rows(&buffer);
-    assert!(rows[9].ends_with(" ▲ with GEN drop ↓50% ─┘"), "{}", rows[9]);
+    assert!(rows[9].ends_with(" ▲ with gen drop ↓50% ─┘"), "{}", rows[9]);
     // The border takes the anomaly colour; the summary keeps its own.
     assert_eq!(buffer[(0, 0)].fg, UNUSUAL);
     assert_eq!(buffer[(59, 5)].fg, UNUSUAL);
@@ -654,7 +654,7 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
     );
     let bottom = buffer_rows(&narrow).pop().unwrap();
     assert!(
-        bottom.ends_with(" ▼ GEN ─┘") && !bottom.contains("in "),
+        bottom.ends_with(" ▼ gen ─┘") && !bottom.contains("in "),
         "{bottom}"
     );
     // Other panels are left alone.
@@ -753,12 +753,12 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         &paging_history,
         ChartMetric::Swap,
     );
-    assert!(buffer_rows(&buffer)[9].ends_with(" ▲ with GEN stall ─┘"));
+    assert!(buffer_rows(&buffer)[9].ends_with(" ▲ with gen stall ─┘"));
     app.collector.current.correlation.cause = CorrelationCause::Queueing;
     let queue = render_view(60, 8, |frame| {
         app.draw_operator_chart(frame, frame.area(), Chart::Queue)
     });
-    assert!(queue.contains("with GEN drop"), "{queue}");
+    assert!(queue.contains("with gen drop"), "{queue}");
     // Too small to hold the tag: the panel is left as drawn.
     let tiny = render_view(8, 3, |frame| app.draw_request_chart(frame, frame.area()));
     assert!(!tiny.contains('▼') && !tiny.contains('▲'), "{tiny}");
@@ -780,7 +780,7 @@ fn a_slowdown_is_three_slow_samples_and_ends_after_three_usual_ones() {
     assert_eq!(began.cause, CorrelationCause::Paging);
     assert_eq!(
         began.summary,
-        format!("GEN ↓50.0% (50.0→25.0 tok/s) · unusual: {reason}")
+        format!("gen ↓50.0% (50.0→25.0 tok/s) · unusual: {reason}")
     );
     assert_eq!(began.lead, reason);
     assert_eq!(began.details, format!("paging · {reason}"));
@@ -805,7 +805,7 @@ fn a_slowdown_is_three_slow_samples_and_ends_after_three_usual_ones() {
         let insight = &samples[index].correlation;
         assert!(insight.is_material_drop(), "{index}");
         assert!(!insight.slow, "{index}: this sample is not itself slow");
-        assert!(insight.summary.starts_with("GEN ↓50.0% (50.0→25.0 tok/s)"));
+        assert!(insight.summary.starts_with("gen ↓50.0% (50.0→25.0 tok/s)"));
     }
     let over = &samples[22].correlation;
     assert_eq!(over.direction, ThroughputDirection::Flat);
@@ -829,7 +829,7 @@ fn a_slowdown_is_three_slow_samples_and_ends_after_three_usual_ones() {
             (
                 "SLOWDOWN".to_owned(),
                 format!(
-                    "GEN ↓50.0% (50.0→25.0 tok/s) · {reason} → The model no longer fits in RAM: close other apps or models, or use a smaller quant."
+                    "gen ↓50.0% (50.0→25.0 tok/s) · {reason} → The model no longer fits in RAM: close other apps or models, or use a smaller quant."
                 )
             ),
             (
@@ -871,7 +871,7 @@ fn speed_that_jumps_about_is_usual_and_a_steady_runtime_shows_a_small_drop() {
     assert!(slowed.is_material_drop());
     assert_eq!(
         slowed.summary,
-        "GEN ↓24.0% (50.0→38.0 tok/s) · nothing else unusual"
+        "gen ↓24.0% (50.0→38.0 tok/s) · nothing else unusual"
     );
     assert_eq!(slowed.cause, CorrelationCause::None);
     assert!(slowed.lead.is_empty() && slowed.details.is_empty());
@@ -907,7 +907,7 @@ fn a_slowdown_with_nothing_else_unusual_becomes_the_usual_speed_after_thirty_sec
         vec![
             (
                 "SLOWDOWN".to_owned(),
-                "GEN ↓40.0% (50.0→30.0 tok/s) · nothing else unusual → Nothing on the machine explains it: the text, the draft model or the runtime itself; check the runtime's log at this time.".to_owned()
+                "gen ↓40.0% (50.0→30.0 tok/s) · nothing else unusual → Nothing on the machine explains it: the text, the draft model or the runtime itself; check the runtime's log at this time.".to_owned()
             ),
             (
                 "SETTLED".to_owned(),
@@ -1125,7 +1125,7 @@ fn each_signal_that_is_unusual_beside_a_slowdown_is_named_host_limits_first() {
     assert_eq!(both.cause, CorrelationCause::Thermal);
     assert_eq!(
         both.summary,
-        "GEN ↓50.0% (50.0→25.0 tok/s) · unusual: thermal pressure moderate + 2 waiting (usual 0)"
+        "gen ↓50.0% (50.0→25.0 tok/s) · unusual: thermal pressure moderate + 2 waiting (usual 0)"
     );
     assert_eq!(
         both.details,
@@ -1167,7 +1167,7 @@ fn heat_is_a_slowdowns_reason_only_while_macos_raises_its_thermal_pressure() {
     assert_eq!(hot.lead, "thermal pressure moderate");
     assert_eq!(
         hot.summary,
-        "GEN ↓50.0% (50.0→25.0 tok/s) · unusual: thermal pressure moderate"
+        "gen ↓50.0% (50.0→25.0 tok/s) · unusual: thermal pressure moderate"
     );
     // A level that held while speed was usual is not the reason; heat that
     // rises from it is.
@@ -1226,7 +1226,7 @@ fn a_stall_inside_a_slowdown_is_journaled_once_and_the_slowdown_is_not_repeated(
     let stall = &samples[15].correlation;
     assert_eq!(stall.cause, CorrelationCause::Stall);
     assert!(stall.slow && stall.unusual.is_empty());
-    assert_eq!(stall.summary, format!("GEN stalled · {}", stall.lead));
+    assert_eq!(stall.summary, format!("gen stalled · {}", stall.lead));
     assert_eq!(stall.episode.unwrap().samples, 6);
     assert!(samples[17].correlation.repeat);
     let rows = journal_rows(&samples, &["SLOWDOWN", "STALL", "RESUMED"]);
@@ -1925,7 +1925,7 @@ fn speed_is_judged_against_earlier_samples_of_similar_work() {
     );
     assert_eq!(
         slowdown.summary,
-        "GEN ↓60.0% (30.0→12.0 tok/s) · nothing else unusual"
+        "gen ↓60.0% (30.0→12.0 tok/s) · nothing else unusual"
     );
 }
 
@@ -2011,7 +2011,7 @@ fn a_slow_prefill_is_found_named_and_drawn_like_a_slow_answer() {
     assert_eq!(slow.phase, domain::Phase::Prefill);
     assert!(
         slow.summary
-            .starts_with("PREFILL ↓61.1% (180.0→70.0 tok/s)"),
+            .starts_with("prefill ↓61.1% (180.0→70.0 tok/s)"),
         "{}",
         slow.summary
     );
@@ -2051,7 +2051,7 @@ fn a_slow_prefill_is_found_named_and_drawn_like_a_slow_answer() {
     assert_eq!(marked(&collector.prefill_history), 3);
     assert_eq!(marked(&collector.swap_history), 3);
     assert_eq!(marked(&collector.generation_history), 0);
-    assert!(crate::drop_marks::tag(slow, 40).contains("with PREFILL drop"));
+    assert!(crate::drop_marks::tag(slow, 40).contains("with prefill drop"));
 
     // An answer being written beside a prompt keeps the finding on generation.
     let mut both = beside(paging(20, 50.0, 0), 30_000, true);

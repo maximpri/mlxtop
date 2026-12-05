@@ -56,9 +56,9 @@ pub(crate) fn tag(insight: &CorrelationInsight, room: usize) -> String {
         .map(|percent| format!(" ↓{:.0}%", percent.abs()))
         .unwrap_or_default();
     let (verb, short) = match (stall, insight.phase) {
-        (true, _) => ("with GEN stall", " ▼ STALL "),
-        (false, crate::domain::Phase::Generation) => ("with GEN drop", " ▼ GEN "),
-        (false, crate::domain::Phase::Prefill) => ("with PREFILL drop", " ▼ PREFILL "),
+        (true, _) => ("with gen stall", " ▼ stall "),
+        (false, crate::domain::Phase::Generation) => ("with gen drop", " ▼ gen "),
+        (false, crate::domain::Phase::Prefill) => ("with prefill drop", " ▼ prefill "),
     };
     [
         format!(" ▲ {verb}{drop} "),

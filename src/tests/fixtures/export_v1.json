@@ -7,7 +7,7 @@
     "state": "generation_slowed",
     "severity": "critical",
     "title": "Generation slowed",
-    "evidence": "GEN ↓49.8% (123.0→61.8 tok/s) for 12s",
+    "evidence": "gen ↓49.8% (123.0→61.8 tok/s) for 12s",
     "context": "WITH paging 8.0 MiB/s (usual none)",
     "next": "The model no longer fits in RAM (9.0 GiB of RAM left): close other apps or models, or use a smaller quant.",
     "actionable": true

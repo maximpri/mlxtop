@@ -8,12 +8,12 @@ METAL        Apple M4 Max · 32 cores · 410 GB/s · GPU 3% · renderer 96% · t
 RUNTIME      thermal nominal · LLM 1 · footprint — · Metal limit 27.3 GiB
 LLM          oMLX · Splash · generating · LIVE · Qwen3.8-27B-oQ4e-mtp
 PROVIDER     context capacity 262144 tokens · server TTFT 1.8s
-SERVING      GEN 0.0 tok/s · SERVER AVG PREFILL 298.4 tok/s · active 1 · cache 91.5%
-TOKENS       PROMPT 40.2k · OUT 812
+SERVING      gen 0.0 tok/s · server avg prefill 298.4 tok/s · active 1 · cache 91.5%
+TOKENS       prompt 40.2k · out 812
 REQUEST      observed prompt 40211 · out 812 · oMLX · Qwen3.8-27B-oQ4e-mtp · req-7f3a · cached 39936 · output 61.8 tok/s (sampled) · first token 1840 ms (reported)
 PROCESS OS   pid 4242 · footprint 19.0 GiB · lifetime peak 20.0 GiB · RSS 2.0 GiB · growth +1.0 MiB/s
 ENGINE       Splash under oMLX · engine status is private to oMLX
-SLOWDOWN      GEN stalled · no new token for 4s at 812 out · GPU idle
+SLOWDOWN      gen stalled · no new token for 4s at 812 out · GPU idle
 UNUSUAL       generation stalled · no new token for 4s at 812 out · GPU idle
 USUAL SPEED   123.0 tok/s for 1 request · 41.0k context · slow below 98.4
 DIAGNOSIS    Generation stalled

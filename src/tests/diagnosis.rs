@@ -70,7 +70,7 @@ fn measured_slowdown_keeps_rate_change_and_conditional_guidance() {
     sample.correlation = CorrelationInsight {
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::Queueing,
-        summary: "GEN ↓20.0% (30.0→24.0 tok/s) · unusual: 2 waiting (usual 0)".into(),
+        summary: "gen ↓20.0% (30.0→24.0 tok/s) · unusual: 2 waiting (usual 0)".into(),
         lead: "2 waiting (usual 0)".into(),
         ..CorrelationInsight::default()
     };
@@ -87,10 +87,10 @@ fn measured_slowdown_keeps_rate_change_and_conditional_guidance() {
     });
     assert_eq!(
         assess(&lasting).evidence,
-        "GEN ↓20.0% (30.0→24.0 tok/s) for 34s"
+        "gen ↓20.0% (30.0→24.0 tok/s) for 34s"
     );
     lasting.correlation.episode.as_mut().unwrap().seconds = 3.0;
-    assert_eq!(assess(&lasting).evidence, "GEN ↓20.0% (30.0→24.0 tok/s)");
+    assert_eq!(assess(&lasting).evidence, "gen ↓20.0% (30.0→24.0 tok/s)");
     assert_eq!(finding.context, "WITH 2 waiting (usual 0)");
     assert!(
         finding.next.starts_with("Requests are waiting"),
@@ -108,7 +108,7 @@ fn a_slowdown_names_what_else_was_unusual() {
     sample.correlation = CorrelationInsight {
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::ConcurrentPrefill,
-        summary: "GEN ↓34.3% (39.3→25.8 tok/s) · unusual: 35.6k prefill beside generation".into(),
+        summary: "gen ↓34.3% (39.3→25.8 tok/s) · unusual: 35.6k prefill beside generation".into(),
         lead: "35.6k prefill beside generation".into(),
         ..CorrelationInsight::default()
     };
@@ -212,7 +212,7 @@ fn slowdown_findings_recommend_a_check_for_each_cause() {
         sample.correlation = CorrelationInsight {
             direction: ThroughputDirection::Down,
             cause,
-            summary: "GEN ↓30.0% (30.0→21.0 tok/s) · unusual: x".into(),
+            summary: "gen ↓30.0% (30.0→21.0 tok/s) · unusual: x".into(),
             lead: if cause == CorrelationCause::None {
                 String::new()
             } else {
@@ -222,7 +222,7 @@ fn slowdown_findings_recommend_a_check_for_each_cause() {
         };
         let finding = assess(&sample);
         assert_eq!(finding.title, "Generation slowed");
-        assert_eq!(finding.evidence, "GEN ↓30.0% (30.0→21.0 tok/s)");
+        assert_eq!(finding.evidence, "gen ↓30.0% (30.0→21.0 tok/s)");
         assert!(finding.next.contains(next), "{cause:?}: {}", finding.next);
         assert!(finding.actionable);
         if cause == CorrelationCause::None {
@@ -302,7 +302,7 @@ fn verdict_holds_between_samples_and_while_paused() {
     sample.correlation = CorrelationInsight {
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::Queueing,
-        summary: "GEN ↓20.0% (30.0→24.0 tok/s) · unusual: 2 waiting (usual 0)".into(),
+        summary: "gen ↓20.0% (30.0→24.0 tok/s) · unusual: 2 waiting (usual 0)".into(),
         lead: "2 waiting (usual 0)".into(),
         ..CorrelationInsight::default()
     };
@@ -323,7 +323,7 @@ fn a_measured_slowdown_outranks_a_non_critical_host_state() {
         sample.correlation = CorrelationInsight {
             direction: ThroughputDirection::Down,
             cause,
-            summary: "GEN ↓66.9% (45.1→14.9 tok/s) · unusual: compression 94.5 MiB/s".into(),
+            summary: "gen ↓66.9% (45.1→14.9 tok/s) · unusual: compression 94.5 MiB/s".into(),
             lead: "compression 94.5 MiB/s (usual 2.0 MiB/s)".into(),
             ..CorrelationInsight::default()
         };

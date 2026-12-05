@@ -140,31 +140,6 @@ fn model_share(sample: &Sample, used: u64) -> Option<u64> {
         .filter(|model| *model > 0 && *model <= used)
 }
 
-/// `16.0` when `value` shares `unit` with the row, else the value in full.
-fn in_unit(value: u64, unit: Option<&str>) -> String {
-    let text = bytes(value);
-    match (unit, text.rsplit_once(' ')) {
-        (Some(unit), Some((number, own))) if own == unit => number.to_owned(),
-        _ => text,
-    }
-}
-
-/// The unit every value would print in, when they share one.
-fn shared_unit(values: &[u64]) -> Option<String> {
-    let units: Vec<String> = values
-        .iter()
-        .filter_map(|value| {
-            bytes(*value)
-                .rsplit_once(' ')
-                .map(|(_, unit)| unit.to_owned())
-        })
-        .collect();
-    units
-        .first()
-        .filter(|first| units.iter().all(|unit| unit == *first))
-        .cloned()
-}
-
 /// One entry of the breakdown: a kind of memory, its colour and its size.
 #[derive(Clone, Copy)]
 struct Part {
@@ -193,28 +168,24 @@ fn legend_rows_spaced(
     swatch: &'static str,
     gap: usize,
 ) -> Option<Vec<Vec<Span<'static>>>> {
-    let sizes: Vec<u64> = parts.iter().map(|part| part.size).collect();
-    let unit = shared_unit(&sizes);
-    let item = |index: usize, last: bool| {
+    // Every size with its unit: `GPU 26.1 GiB`, never a bare `26.1`.
+    let item = |index: usize| {
         let part = parts[index];
-        let size = in_unit(part.size, unit.as_deref());
-        let text = match (&unit, last) {
-            (Some(unit), true) => format!("{} {size} {unit}", part.name),
-            _ => format!("{} {size}", part.name),
-        };
         vec![
             Span::styled(swatch, Style::default().fg(part.color)),
-            Span::styled(text, Style::default().fg(MUTED)),
+            Span::styled(
+                format!("{} {}", part.name, bytes(part.size)),
+                Style::default().fg(MUTED),
+            ),
         ]
     };
     let line = |indent: usize, range: std::ops::Range<usize>| {
         let mut spans = vec![Span::raw(" ".repeat(indent))];
-        let end = range.end;
         for index in range {
             if spans.len() > 1 {
                 spans.push(Span::raw(" ".repeat(gap)));
             }
-            spans.extend(item(index, index + 1 == end));
+            spans.extend(item(index));
         }
         spans
     };
@@ -558,7 +529,8 @@ pub(crate) fn draw_for(
     level_chart(
         frame,
         Rect::new(area.x, y, area.width, rows),
-        Some("left"),
+        // A plain scale: the panel's reading above says what is left now.
+        None,
         top,
         &points,
         |column| {

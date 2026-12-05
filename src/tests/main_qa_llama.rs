@@ -152,8 +152,8 @@ fn a_reported_request_shows_its_model_load_and_prompt_speed_whole_or_not_at_all(
     for (width, height) in SIZES {
         let screen = render_app(&case.app, width, height);
         for (whole, start) in [
-            ("MODEL LOAD 3.2s", "MODEL LOAD"),
-            ("PREFILL 812 tok/s", "PREFILL 812"),
+            ("model load 3.2s", "MODEL LOAD"),
+            ("prefill 812 tok/s", "prefill 812"),
         ] {
             if screen.contains(start) && !screen.contains(whole) {
                 failures.push(format!("{width}×{height}: {start:?} cut\n{screen}"));
@@ -161,7 +161,7 @@ fn a_reported_request_shows_its_model_load_and_prompt_speed_whole_or_not_at_all(
         }
         // Where the panel has room, both are there.
         if width >= 160
-            && !(screen.contains("MODEL LOAD 3.2s") && screen.contains("PREFILL 812 tok/s"))
+            && !(screen.contains("model load 3.2s") && screen.contains("prefill 812 tok/s"))
         {
             failures.push(format!("{width}×{height}: timings missing\n{screen}"));
         }
@@ -175,11 +175,11 @@ fn a_reported_request_shows_its_model_load_and_prompt_speed_whole_or_not_at_all(
     entry.usage.cached = Some(30500);
     let screen = render_app(&app, 200, 60);
     assert!(!screen.contains("MODEL LOAD"), "{screen}");
-    assert!(!screen.contains("PREFILL 812"), "{screen}");
+    assert!(!screen.contains("prefill 812"), "{screen}");
     // A long load reads in minutes.
     app.collector.current.llm_request_timings[0].load_ms = Some(75_400);
     let screen = render_app(&app, 200, 60);
-    assert!(screen.contains("MODEL LOAD 1m 15s"), "{screen}");
+    assert!(screen.contains("model load 1m 15s"), "{screen}");
     assert!(failures.is_empty(), "QA judge:\n{}", failures.join("\n"));
 }
 

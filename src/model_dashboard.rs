@@ -42,16 +42,16 @@ fn work_parts(sample: &Sample, history: &request_history::History) -> Vec<String
     if sample.llm_prompt_tokens.is_none() && sample.llm_active_requests == Some(0) {
         if let Some((request, observed)) = history.latest_for(sample) {
             return vec![
-                format!("LAST PROMPT {}", compact_tokens(request.prompt)),
+                format!("last prompt {}", compact_tokens(request.prompt)),
                 telemetry_age(Some(observed)),
-                format!("OUT {}", optional_tokens(request.output)),
+                format!("out {}", optional_tokens(request.output)),
             ];
         }
     }
     vec![
-        format!("PROMPT {}", optional_tokens(sample.llm_prompt_tokens)),
-        format!("OUT {}", optional_tokens(sample.llm_output_tokens)),
-        format!("CONTEXT {}", llm_context_label(sample)),
+        format!("prompt {}", optional_tokens(sample.llm_prompt_tokens)),
+        format!("out {}", optional_tokens(sample.llm_output_tokens)),
+        format!("context {}", llm_context_label(sample)),
     ]
 }
 
@@ -136,7 +136,7 @@ fn rss(sample: &Sample) -> String {
 fn thermal_note(sample: &Sample) -> Option<String> {
     sample
         .thermal_news()
-        .then(|| format!("THERMAL {}", sample.thermal))
+        .then(|| format!("thermal {}", sample.thermal))
 }
 
 /// Thermal state, always, with the power the machine draws beside it.
@@ -467,10 +467,10 @@ pub(super) fn draw(
         fitted_parts(
             gpu_memory(sample)
                 .into_iter()
-                .chain([format!("COMP {}", compressed_memory_label(sample))])
+                .chain([format!("comp {}", compressed_memory_label(sample))])
                 .chain(
                     (sample.llm_count > 0)
-                        .then(|| format!("LOCAL {}", process_count_label(sample))),
+                        .then(|| format!("local {}", process_count_label(sample))),
                 ),
             width.saturating_sub(2),
         )
@@ -521,7 +521,7 @@ pub(super) fn draw(
                 fitted_parts(
                     [
                         ram(sample),
-                        format!("COMP {}", compressed_memory_label(sample)),
+                        format!("comp {}", compressed_memory_label(sample)),
                     ],
                     hardware_width,
                 ),
@@ -567,7 +567,7 @@ pub(super) fn draw(
                 plain(
                     fitted_parts(
                         [
-                            format!("LOCAL {}", process_count_label(sample)),
+                            format!("local {}", process_count_label(sample)),
                             cpu(sample),
                             rss(sample),
                         ],

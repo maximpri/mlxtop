@@ -113,10 +113,10 @@ fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
     // Token counts are whole numbers; round an even-sized median half up.
     let median = exact(sum.div_ceil(2) as u64);
     let mut line = Line::from(Span::styled(
-        format!(" MEDIAN {median} tokens"),
+        format!(" median {median} tokens"),
         Style::default().fg(MUTED),
     ));
-    append_detail(&mut line, format!("RECENT {}", sizes.len()), MUTED, width);
+    append_detail(&mut line, format!("recent {}", sizes.len()), MUTED, width);
     if line.width() < usize::from(width) {
         line.spans.push(Span::raw(" "));
     }
@@ -222,7 +222,7 @@ fn progress_or_output(entry: &Entry, live: bool, sample: &Sample, width: u16) ->
     let left = left
         .map(|left| format!(" · {left} left"))
         .unwrap_or_default();
-    let label = "PREFILL ";
+    let label = "prefill ";
     // Whole details fit or drop: the percentage and time left outrank counts.
     let width = usize::from(width);
     let counts = format!(" · {} / {}", exact(done), exact(prompt));
@@ -253,20 +253,20 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
     let live_duplicate = live && repeats_generation_rate(entry, sample);
     let speed = entry.output_speed.map(|speed| {
         let state = if speed.completed {
-            "AVG"
+            "avg"
         } else if live && entry.usage.output_tps == Some(speed.tps) {
-            "LIVE"
+            "live"
         } else {
-            "LAST"
+            "last"
         };
         (format!("{state} {:.1} tok/s", speed.tps), state)
     });
     let speed_label = speed
         .as_ref()
         .map(|(label, _)| label.as_str())
-        .unwrap_or("SPEED —");
+        .unwrap_or("speed —");
     let mut count = entry.usage.output.map(exact).unwrap_or_else(|| "—".into());
-    if format!("OUT {count} · {speed_label}").chars().count() > usize::from(width) {
+    if format!("out {count} · {speed_label}").chars().count() > usize::from(width) {
         count = entry
             .usage
             .output
@@ -274,10 +274,10 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
             .unwrap_or_else(|| "—".into());
     }
     let mut line = Line::from(Span::styled(
-        format!("OUT {count}"),
+        format!("out {count}"),
         Style::default().fg(CYAN),
     ));
-    if !(live_duplicate && speed.as_ref().is_some_and(|(_, state)| *state == "LIVE")) {
+    if !(live_duplicate && speed.as_ref().is_some_and(|(_, state)| *state == "live")) {
         append_detail(
             &mut line,
             speed_label.into(),
@@ -285,7 +285,7 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
             width,
         );
     }
-    if speed.is_some_and(|(_, state)| state == "LAST") {
+    if speed.is_some_and(|(_, state)| state == "last") {
         append_detail(
             &mut line,
             telemetry_age(entry.output_speed.map(|speed| speed.observed_at)),
@@ -303,7 +303,7 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
         if let Some(ms) = timing.load_ms.filter(|ms| *ms >= SHOWN_LOAD_MS) {
             append_detail(
                 &mut line,
-                format!("MODEL LOAD {}", load_label(ms)),
+                format!("model load {}", load_label(ms)),
                 CYAN,
                 width,
             );
@@ -314,7 +314,7 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
             .prefill_tps
             .filter(|_| computed >= TIMED_PROMPT_TOKENS)
         {
-            append_detail(&mut line, format!("PREFILL {speed:.0} tok/s"), CYAN, width);
+            append_detail(&mut line, format!("prefill {speed:.0} tok/s"), CYAN, width);
         }
     }
     line
@@ -537,13 +537,13 @@ pub(super) fn draw(
     let previous = index.checked_sub(1).and_then(|i| history.entries.get(i));
     let color = if live { CYAN } else { BLUE };
     let state = if live && entry.usage.queued {
-        "QUEUED"
+        "queued"
     } else if live {
-        "LIVE"
+        "live"
     } else if entry.usage.completed {
-        "REPORTED"
+        "reported"
     } else {
-        "LAST SEEN"
+        "last seen"
     };
     let cache_label = cached
         .map(|n| {
@@ -552,9 +552,9 @@ pub(super) fn draw(
             } else {
                 n as f64 / entry.usage.prompt as f64
             };
-            format!("CACHED {:.0}% this request", ratio * 100.0)
+            format!("cached {:.0}% this request", ratio * 100.0)
         })
-        .unwrap_or_else(|| "CACHED unknown this request".into());
+        .unwrap_or_else(|| "cached unknown this request".into());
     // The cache chart's bands; reuse barely matters for small prompts.
     let cache_color = match cached {
         None => MUTED,
@@ -635,7 +635,7 @@ pub(super) fn draw(
         };
         Line::from(Span::styled(
             compact_label(
-                &format!("REQUEST {} · {}", entry.usage.provider, entry.usage.model),
+                &format!("request {} · {}", entry.usage.provider, entry.usage.model),
                 usize::from(inner.width).saturating_sub(cache_width),
             ),
             Style::default().fg(color),
@@ -671,7 +671,7 @@ pub(super) fn draw(
             if other_runtime {
                 append_detail(
                     &mut output,
-                    format!("REQUEST {} · {}", entry.usage.provider, entry.usage.model),
+                    format!("request {} · {}", entry.usage.provider, entry.usage.model),
                     color,
                     inner.width,
                 );

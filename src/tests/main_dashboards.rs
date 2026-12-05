@@ -11,7 +11,7 @@ fn flat_panels_keep_units_and_explain_a_zoomed_gap() {
         assert!(screen.contains("Qwen3.8-27B-oQ4e-mtp"));
         assert!(screen.contains("Apple M4 Max"));
         assert!(
-            !screen.contains("THERMAL no warning"),
+            !screen.contains("thermal no warning"),
             "normal thermals are not news"
         );
         assert!(
@@ -100,7 +100,7 @@ fn memory_chart_colors_follow_pressure_even_with_high_cache_occupancy() {
         let reading: String = (0..51).map(|x| buffer[(x, 1)].symbol()).collect();
         let footer: String = (0..51).map(|x| buffer[(x, 12)].symbol()).collect();
         // Pressure is the verdict in the reading slot; occupancy supports it.
-        let pressure = format!("PRESSURE {label}");
+        let pressure = format!("pressure {label}");
         assert!(headline.contains(&pressure), "{headline}");
         let at = headline.find(&pressure).unwrap();
         let column = headline[..at].chars().count() as u16;
@@ -298,13 +298,13 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
             ChartMetric::Generation,
             "generation",
             Some(400),
-            vec!["LAST 40.0 tok/s · 25s old", "tok/s"],
+            vec!["last 40.0 tok/s · 25s old", "tok/s"],
         ),
         (
             ChartMetric::Cache,
             "cache",
             Some(0),
-            vec!["LAST 0% · 25s old", "since start 62.8%", "prefix 39.7%"],
+            vec!["last 0% · 25s old", "since start 62.8%", "prefix 39.7%"],
         ),
         (
             ChartMetric::Prefill,
@@ -324,7 +324,7 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
         for label in labels {
             assert!(screen.contains(label), "missing {label}\n{screen}");
         }
-        assert!(!screen.contains("AVG PREFILL"), "{screen}");
+        assert!(!screen.contains("avg PREFILL"), "{screen}");
         if metric == ChartMetric::Generation {
             // A bar of filled cells (blank in text) cutting the guides, not a point.
             assert!(screen.contains("┄ ┄") && screen.contains("▁ ▁"), "{screen}");
@@ -363,7 +363,7 @@ fn the_prefill_chart_shows_how_far_the_prefill_has_got() {
         )
     });
     assert!(screen.contains("41.0k / 61.5k · 66%"), "{screen}");
-    assert!(screen.contains("LIVE 4100.0 tok/s"), "{screen}");
+    assert!(screen.contains("live 4100.0 tok/s"), "{screen}");
 }
 
 #[test]
@@ -385,10 +385,10 @@ fn native_last_prefill_labels_itself_last_instead_of_live() {
         )
     });
     assert!(
-        screen.contains("LAST PREFILL 2134.4 tok/s"),
+        screen.contains("last prefill 2134.4 tok/s"),
         "the held reading is labeled last, not live\n{screen}"
     );
-    assert!(!screen.contains("LIVE"), "{screen}");
+    assert!(!screen.contains("live"), "{screen}");
 }
 
 #[test]
@@ -947,7 +947,7 @@ fn overview_uses_semantic_state_labels_instead_of_color_names() {
     app.collector.current.availability = Some(50);
     let rendered = render_app(&app, 180, 50);
 
-    assert!(rendered.contains("PRESSURE normal"));
+    assert!(rendered.contains("pressure normal"));
     assert!(!rendered.contains("GREEN"));
     assert!(!rendered.contains("YELLOW"));
     assert!(!rendered.contains("RED"));
@@ -1025,7 +1025,7 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
     }
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
         let screen = render_app(&app, width, height);
-        for label in ["prompt load", "32,768", "CACHE", "12.0k", "20.0k", "32.8k▲"] {
+        for label in ["prompt load", "32,768", "cache", "12.0k", "20.0k", "32.8k▲"] {
             assert!(
                 screen.contains(label),
                 "missing {label} at {width}x{height}\n{screen}"
@@ -1629,7 +1629,7 @@ fn log_rates_are_labeled_as_last_results() {
         ..Sample::default()
     };
 
-    assert_eq!(llm_generation_rate_label(&sample), "LAST GEN 28.5 tok/s");
+    assert_eq!(llm_generation_rate_label(&sample), "last gen 28.5 tok/s");
 }
 
 #[test]
@@ -1766,11 +1766,11 @@ fn cache_never_replaces_missing_interval_samples_with_cumulative_gauge() {
             !text.contains('█'),
             "aggregate must never become a gauge: {text}"
         );
-        // The last measured interval stays marked LAST while it is in view;
+        // The last measured interval stays marked last while it is in view;
         // past the window the reading is unknown and the panel says why.
         let reading = match missing {
             0 => "hit 0%",
-            4 => "LAST 0%",
+            4 => "last 0%",
             _ => "hit —",
         };
         assert!(text.contains(reading), "{text}");
@@ -1801,9 +1801,9 @@ fn server_rate_averages_are_secondary_details_in_expanded_charts() {
                 ChartMetric::Generation,
             )
         });
-        assert!(text.contains("LAST 24.7 tok/s"), "{text}");
+        assert!(text.contains("last 24.7 tok/s"), "{text}");
         assert_eq!(
-            text.contains("SERVER AVG GEN 35.7 tok/s"),
+            text.contains("server avg gen 35.7 tok/s"),
             expanded,
             "{text}"
         );
@@ -1874,7 +1874,7 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     populate_dashboard_fixture(&mut app);
     let screen = render_app(&app, 120, 40);
     for label in [
-        "PRESSURE normal",
+        "pressure normal",
         // A narrow panel wraps the kinds; it never drops their sizes.
         "wired 3.2",
         "cache 3.3 GiB",
@@ -2311,10 +2311,10 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "28.0 / 36.0 GiB",
         "8.0 GiB left",
         // The legend is the breakdown, on the bottom edge: each kind with
-        // its size.
-        "█ wired 20.0  █ app 6.0  █ comp 2.0  █ cache 4.0 GiB",
+        // its size, every one in its unit.
+        "█wired 20.0 GiB █app 6.0 GiB █comp 2.0 GiB █cache 4.0 GiB",
         // What is left over time, on its own scale.
-        "    left ",
+        "│20.0 GiB ",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
     }
@@ -2323,6 +2323,9 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     assert!(!text.contains("│GPU "), "{text}");
     assert!(!text.contains("32.0 GiB \n"), "{text}");
     assert!(!text.contains("resident"), "{text}");
+    // The chart's scale is a plain size: "left" is the reading's word, so
+    // a second "… left" beside it would read as a second reading.
+    assert!(!text.contains("    left "), "{text}");
     // The GPU's share of its limit is the header's; the panel says what
     // is left.
     assert!(!text.contains("GPU at "), "{text}");
@@ -2352,7 +2355,8 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     for label in [
         // One edge row: the most detailed split whose sizes fit, the GPU's
         // part with the rest of wired RAM beside it.
-        "█GPU 19.0 █wired 1.0 █app 6.0 █comp 2.0 █cache 4.0 GiB",
+        "█model 16.0 GiB █KV cache & other 3.0 GiB",
+        "█wired 1.0 GiB █app 6.0 GiB █comp 2.0 GiB █cache 4.0 GiB",
         "28.0 / 36.0 GiB",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
@@ -2443,8 +2447,9 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "RAM ",
         "28.0 / 36.0 GiB",
         "8.0 GiB left",
-        // What the card has left over time: the model's pool.
-        "    left ",
+        // What the card has left over time, the model's pool, on its own
+        // plain scale.
+        "25.0 GiB  ",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
     }
@@ -2517,7 +2522,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
             ChartMetric::Generation,
         )
     });
-    assert!(text.contains("LIVE 43.6 tok/s"), "{text}");
+    assert!(text.contains("live 43.6 tok/s"), "{text}");
     assert!(text.contains("tok/s · total of 2 requests"), "{text}");
 
     let mut last = ChartPoint::new(Some(717), Tone::Green);
@@ -2534,9 +2539,9 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
     });
     // The headline is the plotted sample. The server's lifetime average is
     // a different figure; it lives in diagnostics, not beside the chart.
-    assert!(text.contains("LAST 71.7 tok/s · 1s old"), "{text}");
+    assert!(text.contains("last 71.7 tok/s · 1s old"), "{text}");
     assert!(!text.contains("server avg"), "{text}");
-    assert!(!text.contains("AVG PREFILL"), "{text}");
+    assert!(!text.contains("avg PREFILL"), "{text}");
 }
 
 #[test]
@@ -3013,9 +3018,9 @@ fn the_enlarged_memory_view_gives_each_kinds_size() {
         })
     };
     let tall = render(20);
-    // The legend is the breakdown: each kind with its size, in one unit.
+    // The legend is the breakdown: each kind with its size and unit.
     assert!(
-        tall.contains("wired 3.2") && tall.contains("app 12.4"),
+        tall.contains("wired 3.2 GiB") && tall.contains("app 12.4 GiB"),
         "{tall}"
     );
     assert!(tall.contains("cache 3.3 GiB"), "{tall}");
@@ -3024,8 +3029,8 @@ fn the_enlarged_memory_view_gives_each_kinds_size() {
         app.render_indicator_chart(frame, frame.area(), "memory", &history, ChartMetric::Memory)
     });
     assert!(
-        narrow.contains("█ wired 3.2  █ app 12.4")
-            && narrow.contains("█ comp 1.6  █ cache 3.3 GiB"),
+        narrow.contains("█ wired 3.2 GiB  █ app 12.4 GiB")
+            && narrow.contains("█ comp 1.6 GiB  █ cache 3.3 GiB"),
         "{narrow}"
     );
     assert!(
@@ -3159,7 +3164,7 @@ fn the_overview_headline_names_a_slowdown_while_paging_is_active() {
     app.collector.current.correlation = CorrelationInsight {
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::Paging,
-        summary: "GEN ↓50.0% (50.0→25.0 tok/s) · paging 6.0 MiB/s".into(),
+        summary: "gen ↓50.0% (50.0→25.0 tok/s) · paging 6.0 MiB/s".into(),
         lead: "paging 6.0 MiB/s (usual 0.5 MiB/s)".into(),
         ..CorrelationInsight::default()
     };
@@ -3209,7 +3214,7 @@ fn the_oldest_journal_event_is_reachable_with_wrapped_rows() {
             kind: crate::domain::EventKind::from_state("SLOWDOWN"),
             state: "SLOWDOWN".into(),
             summary: format!(
-                "event {index:02} · GEN ↓50% (50.0→25.0 tok/s) · paging 6.0 MiB/s → The model no longer fits in RAM; reduce context or load a smaller quant"
+                "event {index:02} · gen ↓50% (50.0→25.0 tok/s) · paging 6.0 MiB/s → The model no longer fits in RAM; reduce context or load a smaller quant"
             ),
             tone: Tone::Unusual,
             preview: true,
@@ -3692,7 +3697,7 @@ fn a_prefill_without_a_tokenized_length_keeps_the_request_visible_without_a_fals
     app.collector.request_history.observe(&[pending]);
     let rendered = render_app(&app, 160, 48);
     assert!(
-        rendered.contains("Awaiting prompt size · LIVE"),
+        rendered.contains("Awaiting prompt size · live"),
         "{rendered}"
     );
     assert!(!rendered.contains("−100.0%") && !rendered.contains("0 tokens · LIVE"));

@@ -61,7 +61,7 @@ place when requests arrive or the model becomes idle; an empty prompt load is
 one line, and the host charts get its rows.
 
 **Memory** says what holds memory and how close it is to a limit, with the
-OS **PRESSURE** label in the reading slot. It is laid out as the hardware is.
+OS **pressure** label in the reading slot. It is laid out as the hardware is.
 
 Where the GPU has no memory of its own (Apple Silicon, NVIDIA's integrated
 GPUs such as DGX Spark and Jetson, which report no device memory, and AMD
@@ -86,14 +86,14 @@ bar:
   (`≈37k tokens at 2 requests`). It is an estimate, in muted text, never a
   warning colour, and the first row to go: it is drawn only where every
   other row keeps its own. Diagnostics (`d`) gives the arithmetic.
-- Then **what is left over time** (`left`), on its own scale, so a margin
-  shrinking shows: a model load or a growing KV cache is the bars falling.
+- Then **what is left over time**, on its own plain scale (`5.0 GiB` at the
+  top, `0` at the bottom), so a margin shrinking shows: a model load or a growing KV cache is the bars falling.
   Each column is in its sample's pressure grade, and samples marked as part
   of a slowdown are marked here too.
-- Each part's size is on the panel's bottom edge, the most detailed split
-  that fits (`█GPU 23.8 █wired 2.1 █app 4.4 █comp 2.1 █cache 2.3 GiB`). A
+- Each part's size, with its unit, is on the panel's bottom edge, the most
+  detailed split that fits (`█GPU 23.8 GiB █wired 2.1 GiB █app 4.4 GiB …`). A
   panel too narrow for the sizes on one row puts them on its last two rows
-  instead; names alone are the last resort. Which app holds the memory is in
+  instead; names alone are the last resort, never a size without its unit. Which app holds the memory is in
   Processes; the header's `LLM` figure is the runtime's footprint.
 
 Where cards have memory of their own there are two pools, so **VRAM** and
@@ -156,11 +156,11 @@ Overview time series uses the same trailing window. Wider plots widen those
 same observations; no samples are dropped. Expanded charts show more history.
 
 Rate charts contain only active-request telemetry. Server averages and
-retained results stay explicitly labeled `AVG` or `LAST`; they are never
+retained results stay explicitly labeled `avg` or `last`; they are never
 plotted as live samples. Missing, stale, idle and completion-log-only rate
 samples leave gaps. A provider/model change starts a new throughput history.
 When recent samples are missing, the chart labels the last visible reading and
-its age. An expanded chart's `avg` and `peak` summarize the visible captured samples; `SERVER AVG` in
+its age. An expanded chart's `avg` and `peak` summarize the visible captured samples; `server avg` in
 expanded views is the separate provider average, which may predate mlxtop.
 Cache labels interval samples independently from its cumulative reuse since
 start and prefix hit rate; it never switches to a cumulative gauge. oMLX's
@@ -230,7 +230,7 @@ like:
 Generation is **slow** when its speed is unusually low for its work (and at
 least a fifth below usual) for three samples in a row. While no answer is
 being written, **prefill** is judged the same way against earlier prefills of
-similar prompts, and a slow one reads `PREFILL ↓61% (180.0→70.0 tok/s)`. A
+similar prompts, and a slow one reads `prefill ↓61% (180.0→70.0 tok/s)`. A
 sample in which a request started or ended is not judged: its tokens are
 divided over an interval it worked for only part of. The reason given is
 whatever else is unusual at the same time: thermal limiting, memory pressure,
@@ -295,7 +295,7 @@ Diagnostics also lists everything unusual right now.
 The Journal writes one row when a slowdown begins and one when it ends:
 
 ```text
-SLOWDOWN   GEN ↓50.0% (50.0→25.0 tok/s) · paging 96.0 MiB/s (usual 2.0 MiB/s) → Reduce active models; recheck paging.
+SLOWDOWN   gen ↓50.0% (50.0→25.0 tok/s) · paging 96.0 MiB/s (usual 2.0 MiB/s) → Reduce active models; recheck paging.
 RECOVERED  generation back to 50.0 tok/s after 42s · low 25.0 tok/s
 ```
 
@@ -370,7 +370,7 @@ samples turn yellow, it leads the assessment with the sentence as its next
 step, and the Journal tells it once:
 
 ```text
-SLOWDOWN   GEN ↓31.0% (58.0→40.0 tok/s) · below earlier sessions → This model now generates 31% below its usual from earlier sessions at this depth, since oMLX 0.7.3 became 0.8.0.
+SLOWDOWN   gen ↓31.0% (58.0→40.0 tok/s) · below earlier sessions → This model now generates 31% below its usual from earlier sessions at this depth, since oMLX 0.7.3 became 0.8.0.
 ```
 
 Anything else unusual at the time is named instead, as for any slowdown.
@@ -557,7 +557,7 @@ with `No API key configured`, and mlxtop then tries the statistics without a
 login as well. If oMLX still asks for a login, `mlxtop doctor` says that oMLX
 has no API key configured.
 
-When the local admin API is available, values are marked `LIVE`. If it is not,
+When the local admin API is available, values are marked `live`. If it is not,
 mlxtop may use the latest structured completion record from these logs and
 labels that fallback with its age:
 
@@ -572,7 +572,7 @@ the whole request, the wait for the first token included, when it recorded no
 first token: an answer that was not streamed, which on one Mac Studio was most
 short requests served through Splash. That figure is no generation speed, so
 the fallback shows a logged rate only when it is clearly faster than the
-request's tokens over its whole time, and leaves `GEN` unknown otherwise.
+request's tokens over its whole time, and leaves `gen` unknown otherwise.
 
 API credentials are sent only to loopback endpoints by default. To use an
 intentionally remote oMLX endpoint, set `MLXTOP_ALLOW_REMOTE_AUTH=1` and use a
@@ -709,7 +709,7 @@ The thermal state on macOS is macOS's own thermal pressure level, read every
 five seconds with `notifyutil -g com.apple.system.thermalpressurelevel`:
 `nominal`, `moderate`, `heavy`, `trapping` or `sleeping`. From `moderate` up,
 macOS is holding the Mac back for heat: the runtime card reads
-`THERMAL heavy`, the assessment `Thermal limit`, and a slowdown at the same
+`thermal heavy`, the assessment `Thermal limit`, and a slowdown at the same
 time is put down to heat (`thermal pressure heavy`) unless the level was
 already that high while speed was usual. `pmset -g therm` reports no CPU speed
 limit on Apple Silicon; on Intel Macs mlxtop reads its `CPU_Speed_Limit` too
@@ -1513,7 +1513,7 @@ Every field follows the same rules:
 | `runtime.mlx.peak_bytes` | MLX's peak |
 | `runtime.mlx.process_footprint_bytes` | The serving process's footprint, as the runtime reports it |
 | `runtime.generation.tok_per_s` | How fast the answer is written |
-| `runtime.generation.basis` | What that rate is: `live` (over the last interval), `average` (the runtime's own, while it reports no live rate) or `last_request` (the last finished request's), as the screen's GEN, SERVER AVG GEN and LAST GEN |
+| `runtime.generation.basis` | What that rate is: `live` (over the last interval), `average` (the runtime's own, while it reports no live rate) or `last_request` (the last finished request's), as the screen's gen, server avg gen and last gen |
 | `runtime.prefill.tok_per_s` | How fast prompts are read |
 | `runtime.prefill.basis` | What that rate is, as for generation |
 | `runtime.prefill.done_tokens` | Prompt tokens read so far by the prefill in flight |
@@ -1669,7 +1669,7 @@ id or a process name. Help that begins
 `Estimate:` is mlxtop's own judgement, as `source` `estimate` is in the
 JSON. A runtime's speed is written under the name of its kind: measured over
 the last interval, the runtime's own average, or the last finished
-request's, as the screen's GEN, SERVER AVG GEN and LAST GEN. To see a figure beside
+request's, as the screen's gen, server avg gen and last gen. To see a figure beside
 the model it was measured for, join the info metric:
 `mlxtop_llm_generation_tokens_per_second * on(instance) group_left(model) mlxtop_llm_model_info`.
 
@@ -1951,10 +1951,10 @@ browsing. Exact selected tokens, cache reuse and the previous-request
 comparison stay above the chart, with the local observation time and age for
 requests that are no longer live; recent prompt-size statistics sit in the
 bottom border.
-`LIVE` requires a matching request in a fresh live sample. A request waiting
-in the runtime's queue reads `QUEUED` and its bar is hatched. Once absent or
-stale, an incomplete request reads `LAST SEEN`; completed request counts read
-`REPORTED`.
+`live` requires a matching request in a fresh live sample. A request waiting
+in the runtime's queue reads `queued` and its bar is hatched. Once absent or
+stale, an incomplete request reads `last seen`; completed request counts read
+`reported`.
 
 On a panel that keeps at least two rows of bars, which the Overview's does
 at 167×42, a row under the size labels shows the speed each request
@@ -1969,7 +1969,7 @@ While the selected live request is still prefilling, its output line becomes
 a progress bar:
 
 ```text
-PREFILL ▕████████░░░░░░░▏ 52% · 34,078 / 65,536 · 4m 12s left
+prefill ▕████████░░░░░░░▏ 52% · 34,078 / 65,536 · 4m 12s left
 ```
 
 The time left divides the remaining prompt tokens by the live prefill rate;
@@ -1980,22 +1980,22 @@ Age comes from the request observation or the client timestamp, not the most
 recent redraw. The last sampled output is not assumed to be a final total.
 
 Each selected prompt also shows its output count and output speed, for example
-**OUT 346 · LAST 40.0 tok/s**. `LIVE` is the active request's reported decode
-speed; `AVG` is a completed request's reported average; `LAST` is its last
+**out 346 · last 40.0 tok/s**. `live` is the active request's reported decode
+speed; `avg` is a completed request's reported average; `last` is its last
 measured rate when no final timing is available. Use Shift+↑↓ to compare speeds
-for earlier prompts. Missing request timing shows `SPEED —`; the server average,
+for earlier prompts. Missing request timing shows `speed —`; the server average,
 prefill rate and other concurrent requests are never used as substitutes.
 A later observation without timing retains the previous speed and its original
-age, labeled `LAST`. Request speed uses the existing prompt metadata rows;
+age, labeled `last`. Request speed uses the existing prompt metadata rows;
 small panels prioritize it over the clock and optional comparison details.
 
 A completed request whose runtime reported more of its timing adds it to the
 same line, each detail shown whole or not at all:
-**OUT 512 · AVG 40.0 tok/s · MODEL LOAD 3.2s · PREFILL 812 tok/s**.
-`MODEL LOAD` is how long the request waited for the model to load (Ollama's
+**out 512 · avg 40.0 tok/s · model load 3.2s · prefill 812 tok/s**.
+`model load` is how long the request waited for the model to load (Ollama's
 `load_duration`, LM Studio's `model_load_time_seconds`); a load under a second
 is not shown, since Ollama reports a few milliseconds even for a loaded model.
-`PREFILL` is how fast the prompt was read, over the tokens the runtime
+`prefill` is how fast the prompt was read, over the tokens the runtime
 computed rather than took from its cache (llama-server's `prompt_per_second`,
 Ollama's `prompt_eval_duration`); a request that computed fewer than 512 prompt
 tokens, one batch, shows none, since fixed costs dominate its time.
@@ -2011,7 +2011,7 @@ KoboldCpp supplies `last_eval_speed`. A completed Ollama usage record can supply
 `eval_count` and `eval_duration` (nanoseconds); their ratio yields output tok/s.
 Total request duration and prompt-evaluation duration are not decode timing;
 prompt-evaluation duration over the uncached prompt tokens is the request's
-`PREFILL` speed. llama.cpp's live requests come from `/slots` (see Provider
+`prefill` speed. llama.cpp's live requests come from `/slots` (see Provider
 endpoints): each answering request's own speed is its output's growth between
 samples.
 
@@ -2037,7 +2037,7 @@ readout. Labels accompany color cues.
 
 The bottom line shows the median of up to eight contiguous observations
 ending at the selection, from the same provider/model, and how many it covers
-(`MEDIAN 12,000 tokens · RECENT 7`); the bars show the range. Moving
+(`median 12,000 tokens · recent 7`); the bars show the range. Moving
 back through history excludes later requests from those statistics. These are
 prompt sizes in tokens, not health or latency assessments. The headline keeps
 the exact selected prompt size and its observation age visible.
@@ -2068,11 +2068,11 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 
 | Chart | Form | Reading |
 | --- | --- | --- |
-| memory | what RAM has left over time, in each sample's pressure colour (occupancy area without composition counters) | PRESSURE; a GPU meter (wired against the GPU limit) and a RAM meter (in use, cache, what is left) |
+| memory | what RAM has left over time on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; a GPU meter (wired against the GPU limit) and a RAM meter (in use, cache, what is left) |
 | compression | bars from zero, axis at least the warning rate | stored / compressed bytes and ratio, compressing / decompressing rates, share of RAM |
 | swap | a read lane above a write lane, each at least the warning rate | swap-in / swap-out rate, swap capacity bar |
 | file I/O | a read lane above a write lane, each at least the warning rate | file page-in / page-out rate; graded only while memory is tight |
-| generation, prefill | bars from zero | live tok/s, or a labeled `LAST` reading |
+| generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
 | GPU | area on 0–100% | utilization and load state |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
 | queue | a bar per request, its time split into waited and running, while the runtime lists them; otherwise two series on a shared count axis; `●`/`○` marks when compact | running and waiting counts; the window's most at once and longest wait |
@@ -2144,7 +2144,7 @@ existing usage JSONL envelope:
 output average. It does not change the live generation chart. The envelope may
 also carry `prompt_tokens_per_second`, the prompt's speed over the tokens the
 runtime computed, and `model_load_ms`, how long the request waited for the
-model to load; prompt load shows them as `PREFILL` and `MODEL LOAD`. A record
+model to load; prompt load shows them as `prefill` and `model load`. A record
 of any runtime may instead carry llama-server's own `timings` as the client
 received them (Splash and proxies send the same shape): `predicted_per_second`
 is read as the output speed, `prompt_per_second` as the prompt speed and
@@ -2406,7 +2406,7 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   `metrics.accepted_draft_tokens` over the passes in `scheduler.decode_batches_by_width`,
   a batch of width w being w passes, as Splash's log counts its `tok/cycle`. Fewer than
   eight passes since the last capture give none. While one request writes alone, prompt
-  load shows them beside its output (`OUT 1,200 · 7.8 tok/pass`). The memory plan gives
+  load shows them beside its output (`out 1,200 · 7.8 tok/pass`). The memory plan gives
   the [model's facts](#model-facts) (KV layers, heads and format, KV per token, the state
   each request holds, the context allowed and trained) and the KV room left: the plan's
   KV pages less those running requests hold, pages that only hold cached prefixes

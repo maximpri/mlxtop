@@ -23,9 +23,9 @@ fn slowed(cause: CorrelationCause, lead: &str) -> App {
         cause,
         lead: lead.into(),
         summary: if lead.is_empty() {
-            "GEN ↓50.0% (50.0→25.0 tok/s) · nothing else unusual".into()
+            "gen ↓50.0% (50.0→25.0 tok/s) · nothing else unusual".into()
         } else {
-            format!("GEN ↓50.0% (50.0→25.0 tok/s) · unusual: {lead}")
+            format!("gen ↓50.0% (50.0→25.0 tok/s) · unusual: {lead}")
         },
         delta_percent: Some(-50.0),
         slow: true,

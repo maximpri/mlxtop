@@ -47,7 +47,7 @@ fn slowed(mut app: App, cause: CorrelationCause, lead: &str) -> App {
         direction: ThroughputDirection::Down,
         cause,
         lead: lead.into(),
-        summary: format!("GEN ↓50.0% (50.0→25.0 tok/s) · {lead}"),
+        summary: format!("gen ↓50.0% (50.0→25.0 tok/s) · {lead}"),
         delta_percent: Some(-50.0),
         slow: true,
         unusual: if cause == CorrelationCause::Stall {

@@ -58,7 +58,7 @@ fn dense_sysinfo_preserves_state_work_and_hardware_at_supported_sizes() {
         for label in [
             "Qwen3.8-27B-oQ4e-mtp",
             "● generating · live",
-            "PROMPT 32.8k",
+            "prompt 32.8k",
         ] {
             assert!(
                 screen.contains(label),
@@ -73,7 +73,7 @@ fn dense_sysinfo_preserves_state_work_and_hardware_at_supported_sizes() {
         // What the runtime uses is on the verdict's row, beside the strip.
         assert!(!screen.contains("GPU mem"), "{screen}");
     }
-    assert!(render(&sample, &history, 180, 1).contains("OUT 256"));
+    assert!(render(&sample, &history, 180, 1).contains("out 256"));
     let usage_text: String = usage(&sample, 120)
         .spans
         .iter()
@@ -100,8 +100,8 @@ fn dense_sysinfo_preserves_state_work_and_hardware_at_supported_sizes() {
             "Qwen3.8-27B-oQ4e-mtp",
             "generating",
             "live",
-            "PROMPT 32.8k",
-            "OUT 256",
+            "prompt 32.8k",
+            "out 256",
             "Apple M4 Max",
         ] {
             assert!(
@@ -149,10 +149,10 @@ fn long_model_never_hides_unreachable_state_or_its_age() {
             assert!(screen.contains(label), "missing {label}\n{screen}");
         }
         if height == 5 {
-            assert!(screen.contains("PROMPT 32.8k"), "{screen}");
+            assert!(screen.contains("prompt 32.8k"), "{screen}");
         }
         assert!(
-            !screen.contains("LIVE"),
+            !screen.contains("live"),
             "an unreachable runtime is not live\n{screen}"
         );
         assert!(screen.contains('…'));
@@ -183,18 +183,18 @@ fn last_prompt_stays_scoped_to_runtime_and_unknown_os_values_stay_unknown() {
         observed_at: Some(SystemTime::now() - Duration::from_secs(120)),
     };
     history.observe(&[request.clone()]);
-    assert!(!render(&sample, &history, 180, 5).contains("LAST PROMPT"));
+    assert!(!render(&sample, &history, 180, 5).contains("last prompt"));
     request.model = sample.llm_model.clone();
     history.observe(&[request]);
     let screen = render(&sample, &history, 80, 5);
-    assert!(screen.contains("LAST PROMPT 12.0k"), "{screen}");
+    assert!(screen.contains("last prompt 12.0k"), "{screen}");
     assert!(screen.contains("2m old"), "{screen}");
     // Overview's strip leaves the latest request to the prompt load panel.
     let strip = render(&sample, &history, 80, 1);
-    assert!(!strip.contains("LAST PROMPT"), "{strip}");
+    assert!(!strip.contains("last prompt"), "{strip}");
     assert!(strip.contains("Qwen3.8-27B-oQ4e-mtp"), "{strip}");
     sample.llm_provider = "Ollama".into();
-    assert!(!render(&sample, &history, 180, 5).contains("LAST PROMPT"));
+    assert!(!render(&sample, &history, 180, 5).contains("last prompt"));
 
     let screen = render(&Sample::default(), &history, 100, 5);
     for label in ["RAM —", "CPU —", "LLM —"] {
@@ -225,7 +225,7 @@ fn strip_keeps_runtime_counters_only_when_they_differ_from_the_latest_request() 
     };
     history.observe(&[request.clone()]);
     // Concurrent slots: the runtime total is a different reading, so it stays.
-    assert!(render(&sample, &history, 80, 1).contains("PROMPT 32.8k"));
+    assert!(render(&sample, &history, 80, 1).contains("prompt 32.8k"));
     request.prompt = sample.llm_prompt_tokens.unwrap();
     history.observe(&[request]);
     let strip = render(&sample, &history, 80, 1);
@@ -257,7 +257,7 @@ fn the_header_colours_a_reading_that_is_unusual() {
     let (usage_line, machine_line) = (usage(&sample, 160), machine(&sample, 160));
     assert!(line_text(&usage_line).contains("CPU 380%"));
     assert_eq!(colour_of(&usage_line, "380%"), Some(Color::White));
-    assert_eq!(colour_of(&machine_line, "THERMAL heavy"), Some(YELLOW));
+    assert_eq!(colour_of(&machine_line, "thermal heavy"), Some(YELLOW));
 
     // Beside a slowdown they were unusual for: the anomaly colour, and the
     // CPU says what is usual.
@@ -282,7 +282,7 @@ fn the_header_colours_a_reading_that_is_unusual() {
         Some(Tone::Unusual.color())
     );
     assert_eq!(
-        colour_of(&machine_line, "THERMAL heavy"),
+        colour_of(&machine_line, "thermal heavy"),
         Some(Tone::Unusual.color())
     );
 
@@ -291,7 +291,7 @@ fn the_header_colours_a_reading_that_is_unusual() {
     sample.correlation.direction = ThroughputDirection::Flat;
     assert_eq!(colour_of(&usage(&sample, 160), "380%"), Some(Color::White));
     assert_eq!(
-        colour_of(&machine(&sample, 160), "THERMAL heavy"),
+        colour_of(&machine(&sample, 160), "thermal heavy"),
         Some(YELLOW)
     );
 }
@@ -322,7 +322,7 @@ fn gpu_memory_reads_against_the_limit_and_thermal_and_power_always_show() {
     sample.thermal_state.level = Some(ThermalLevel::Heavy);
     sample.thermal = sample.thermal_state.label();
     sample.system_power_mw = Some(90_000);
-    assert!(render(&sample, &history, 160, 6).contains("THERMAL heavy · 90 W"));
+    assert!(render(&sample, &history, 160, 6).contains("thermal heavy · 90 W"));
     // An Intel Mac at full CPU speed with no level read: ok, not news.
     sample.thermal_state = ThermalState {
         level: None,

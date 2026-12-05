@@ -165,7 +165,7 @@ pub(crate) fn write_static(
     )?;
     writeln!(
         out,
-        "TOKENS       PROMPT {} · OUT {}",
+        "TOKENS       prompt {} · out {}",
         optional_tokens(sample.llm_prompt_tokens),
         optional_tokens(sample.llm_output_tokens)
     )?;

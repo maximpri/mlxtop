@@ -460,11 +460,11 @@ impl Phase {
         }
     }
 
-    /// `GEN` or `PREFILL`, as a label says it.
+    /// `gen` or `prefill`, as a label says it.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Generation => "GEN",
-            Self::Prefill => "PREFILL",
+            Self::Generation => "gen",
+            Self::Prefill => "prefill",
         }
     }
 }

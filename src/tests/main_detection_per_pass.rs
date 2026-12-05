@@ -115,7 +115,7 @@ fn a_draft_that_lands_fewer_tokens_a_pass_is_the_text_not_a_slowdown() {
     assert_eq!(slowed.cause, CorrelationCause::DraftAcceptance);
     assert_eq!(
         slowed.summary,
-        "GEN ↓28.5% (123.0→88.0 tok/s) · unusual: draft acceptance 64% (usual 97%)"
+        "gen ↓28.5% (123.0→88.0 tok/s) · unusual: draft acceptance 64% (usual 97%)"
     );
     assert_eq!(slowed.usual_for, "1 request · 1.5k context");
 }
@@ -143,7 +143,7 @@ fn a_slowdown_judged_per_pass_is_never_put_down_to_the_draft() {
     // 15.8 passes a second at 5.5 tokens a pass is 86.7 tok/s.
     assert_eq!(
         slowed.summary,
-        "GEN ↓42.4% (86.7→50.0 tok/s) · nothing else unusual"
+        "gen ↓42.4% (86.7→50.0 tok/s) · nothing else unusual"
     );
 }
 
@@ -192,7 +192,7 @@ fn a_second_writer_halves_each_requests_passes_and_is_judged_in_its_own_bucket()
     assert!(slowed[2].is_material_drop(), "{}", slowed[2].summary);
     assert_eq!(
         slowed[2].summary,
-        "GEN ↓56.7% (115.6→50.0 tok/s) · nothing else unusual"
+        "gen ↓56.7% (115.6→50.0 tok/s) · nothing else unusual"
     );
     // A lone answer is still judged against lone ones.
     observe(alone(33));

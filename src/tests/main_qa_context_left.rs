@@ -163,6 +163,17 @@ fn cases() -> Vec<(Case, Option<&'static str>)> {
 }
 
 /// The memory panel's rows, as text, after drawing `app`.
+/// The history chart's top row: its scale, a plain size such as
+/// `10.0 GiB`, with nothing but the plot after it (no "left", no "to GPU
+/// limit": those are the readings above).
+fn scale_row(row: &str) -> bool {
+    row.split_once(" GiB")
+        .or_else(|| row.split_once(" MiB"))
+        .is_some_and(|(size, rest)| {
+            size.trim().parse::<f64>().is_ok() && !rest.chars().any(char::is_alphabetic)
+        })
+}
+
 fn memory_rows(app: &App, width: u16, height: u16) -> Vec<String> {
     let screen = render_app(app, width, height);
     let rows: Vec<Vec<char>> = screen.lines().map(|row| row.chars().collect()).collect();
@@ -222,12 +233,8 @@ fn context_left_passes_the_qa_judge_at_every_size() {
 
 #[test]
 fn the_forecast_takes_no_row_from_anything_else() {
-    // The history chart starts at its top label, the row above its name.
-    let chart = |rows: &[String]| {
-        rows.iter()
-            .position(|row| row.trim_start().starts_with("left"))
-            .map(|at| at - 1)
-    };
+    // The history chart starts at its top label, its scale.
+    let chart = |rows: &[String]| rows.iter().position(|row| scale_row(row));
     for (case, label) in cases() {
         let Some(label) = label else {
             continue;
@@ -294,10 +301,7 @@ fn at_80_by_24_the_forecast_fits_beside_ram_and_the_legend() {
         ],
         "{rows:#?}"
     );
-    assert!(
-        rows[3..].iter().any(|row| row.starts_with("left")),
-        "{rows:#?}"
-    );
+    assert!(rows[3..].iter().any(|row| scale_row(row)), "{rows:#?}");
 }
 
 #[test]
@@ -426,16 +430,8 @@ fn the_forecast_yields_at_every_panel_height() {
         blind.model.context_configured = None;
         blind.model.context_trained = None;
         // Where the history starts: its top label, the row above its name.
-        let chart = |rows: &[String]| {
-            rows.iter()
-                .position(|row| row.trim_start().starts_with("left"))
-                .map(|at| at - 1)
-        };
-        let charts = |rows: &[String]| {
-            rows.iter()
-                .filter(|row| row.trim_start().starts_with("left"))
-                .count()
-        };
+        let chart = |rows: &[String]| rows.iter().position(|row| scale_row(row));
+        let charts = |rows: &[String]| rows.iter().filter(|row| scale_row(row)).count();
         for width in [26, 40, 66] {
             for height in 1..=14 {
                 let mut with = panel(&sample, memory, width, height);

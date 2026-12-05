@@ -39,7 +39,7 @@ fn slowed(
         direction: ThroughputDirection::Down,
         cause,
         lead: lead.into(),
-        summary: format!("GEN ↓31.0% (58.0→40.0 tok/s) · {lead}"),
+        summary: format!("gen ↓31.0% (58.0→40.0 tok/s) · {lead}"),
         delta_percent: Some(-31.0),
         slow: true,
         unusual: reasons.clone(),
@@ -200,7 +200,7 @@ fn the_finding_against_earlier_sessions_reads_where_a_slowdown_does() {
     // word where it does not fit.
     let narrow = render_app(&below_earlier(), 80, 24);
     assert!(
-        narrow.contains("✖ Generation slowed · GEN ↓31.0% (58.0→40.0 tok/s) for 6s"),
+        narrow.contains("✖ Generation slowed · gen ↓31.0% (58.0→40.0 tok/s) for 6s"),
         "{narrow}"
     );
     assert!(

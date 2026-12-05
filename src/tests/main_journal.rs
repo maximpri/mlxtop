@@ -128,7 +128,7 @@ fn prompt_counts_are_visible_and_request_events_use_the_llm_filter() {
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
         let rendered = render_app(&app, width, height);
         assert!(
-            rendered.contains("PROMPT 32.8k"),
+            rendered.contains("prompt 32.8k"),
             "prompt missing at {width}x{height}"
         );
     }
@@ -138,7 +138,7 @@ fn prompt_counts_are_visible_and_request_events_use_the_llm_filter() {
         llm_generation_tps: Some(30.0),
         ..Sample::default()
     };
-    assert!(llm_generation_rate_label(&reported).starts_with("LAST GEN"));
+    assert!(llm_generation_rate_label(&reported).starts_with("last gen"));
     assert_eq!(chart_rate_value(&reported, ChartMetric::Generation), None);
 }
 
@@ -251,11 +251,11 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
     // The live request speed equals the generation headline, so it appears once;
     // a different per-request speed (concurrency) is still shown.
     let screen = render_app(&app, 120, 40);
-    assert_eq!(screen.matches("LIVE 35.5 tok/s").count(), 1, "{screen}");
+    assert_eq!(screen.matches("live 35.5 tok/s").count(), 1, "{screen}");
     assert!(screen.contains("Healthy · no bottleneck"), "{screen}");
-    assert!(screen.contains("PRESSURE normal"));
+    assert!(screen.contains("pressure normal"));
     app.collector.current.llm_generation_tps = Some(50.0);
-    assert!(render_app(&app, 120, 40).contains("OUT 1,200 · LIVE 35.5 tok/s"));
+    assert!(render_app(&app, 120, 40).contains("out 1,200 · live 35.5 tok/s"));
     app.collector.current.llm_generation_tps = Some(35.5);
 
     // Full view names fit at the minimum width; narrow charts keep units.
@@ -297,7 +297,7 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
     for label in [
         "Qwen3.8-27B-oQ4e-mtp",
         "Qwen3.8-27B-oQ4e-mtp",
-        "LIVE",
+        "live",
         "⚠ MEMORY BOTTLENECK",
         "a acknowledge",
     ] {

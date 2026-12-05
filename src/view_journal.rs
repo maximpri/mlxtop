@@ -12,7 +12,7 @@ use ratatui::Frame;
 
 impl App {
     pub(crate) fn draw_signal_log(&self, frame: &mut Frame, area: Rect) {
-        let mut block = panel("RECENT JOURNAL", Tone::Muted).title(
+        let mut block = panel("recent journal", Tone::Muted).title(
             Line::from(Span::styled(" 3 full journal ", Style::default().fg(CYAN)))
                 .alignment(Alignment::Right),
         );

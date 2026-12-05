@@ -858,7 +858,7 @@ fn findings_before_first_tokens_are_tallied_the_most_told_first() {
             told("OVERLAP", "overlap", 2, Some(0.4)),
         ],
         findings: vec![
-            ("09:00:00".into(), "SLOWDOWN".into(), "GEN ↓31.0%".into()),
+            ("09:00:00".into(), "SLOWDOWN".into(), "gen ↓31.0%".into()),
             ("09:00:30".into(), "RECOVERED".into(), "GEN back".into()),
         ],
         ..Replay::default()
@@ -888,7 +888,7 @@ fn findings_before_first_tokens_are_tallied_the_most_told_first() {
     // first tokens among them, the rows read as they always have.
     assert!(report.contains("FINDINGS    1\n"), "{report}");
     assert!(
-        report.ends_with("09:00:00  SLOWDOWN  GEN ↓31.0%\n09:00:30  RECOVERED GEN back\n"),
+        report.ends_with("09:00:00  SLOWDOWN  gen ↓31.0%\n09:00:30  RECOVERED GEN back\n"),
         "{report}"
     );
 }

@@ -179,29 +179,29 @@ fn selected_prompt_keeps_its_own_output_speed_live_historical_and_completed() {
     };
     for (width, height) in [(39, 6), (40, 7), (50, 8), (85, 8), (170, 30)] {
         let newest = render(&history, &sample, 0, width, height);
-        assert!(newest.contains("OUT 300 · LIVE 38.0 tok/s"), "{newest}");
+        assert!(newest.contains("out 300 · live 38.0 tok/s"), "{newest}");
         let older = render(&history, &sample, 1, width, height);
-        assert!(older.contains("OUT 160 · LIVE 24.5 tok/s"), "{older}");
+        assert!(older.contains("out 160 · live 24.5 tok/s"), "{older}");
         assert!(!older.contains("38.0 tok/s"));
         assert!(!older.contains("99.0 tok/s"));
     }
     sample.llm_requests.clear();
     sample.llm_status = "idle".into();
-    assert!(render(&history, &sample, 1, 85, 8).contains("LAST 24.5 tok/s"));
+    assert!(render(&history, &sample, 1, 85, 8).contains("last 24.5 tok/s"));
     // A completion without final timing cannot promote a sampled rate to AVG.
     first.completed = true;
     first.output_tps = None;
     first.output = Some(200);
     first.observed_at = Some(now + Duration::from_secs(2));
     history.observe(&[first.clone()]);
-    assert!(render(&history, &sample, 1, 85, 8).contains("OUT 200 · LAST 24.5 tok/s"));
+    assert!(render(&history, &sample, 1, 85, 8).contains("out 200 · last 24.5 tok/s"));
     assert_eq!(history.entries[0].output_speed.unwrap().observed_at, now);
     first.output_tps = Some(25.0);
     history.observe(&[first]);
-    assert!(render(&history, &sample, 1, 85, 8).contains("OUT 200 · AVG 25.0 tok/s"));
+    assert!(render(&history, &sample, 1, 85, 8).contains("out 200 · avg 25.0 tok/s"));
     // Missing request-specific throughput never borrows the server average.
     history.observe(&[usage("unknown", 100)]);
-    assert!(render(&history, &sample, 0, 40, 7).contains("OUT — · SPEED —"));
+    assert!(render(&history, &sample, 0, 40, 7).contains("out — · speed —"));
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn missing_speed_updates_preserve_last_measured_age_and_model_scope() {
         request.output_tps = invalid;
         history.observe(&[request.clone()]);
         let line = output_summary(&history.entries[0], true, &Sample::default(), 90).to_string();
-        assert!(line.contains("LAST 0.0 tok/s · 20s old"), "{line}");
+        assert!(line.contains("last 0.0 tok/s · 20s old"), "{line}");
     }
     request.model = "another-model".into();
     request.output_tps = None;
@@ -225,7 +225,7 @@ fn missing_speed_updates_preserve_last_measured_age_and_model_scope() {
     assert!(
         output_summary(&history.entries[1], true, &Sample::default(), 90)
             .to_string()
-            .contains("SPEED —")
+            .contains("speed —")
     );
 }
 
@@ -331,10 +331,10 @@ fn selected_prompt_identifies_previous_model_without_losing_measurements() {
     for (width, height) in [(53, 10), (120, 20)] {
         let screen = render(&history, &sample, 0, width, height);
         for label in [
-            "REQUEST oMLX · previous-model",
+            "request oMLX · previous-model",
             "12,000 tokens",
-            "REPORTED",
-            "CACHED 75%",
+            "reported",
+            "cached 75%",
             "2m old",
             "UTC",
             "12.0k▲",
@@ -349,19 +349,19 @@ fn selected_prompt_identifies_previous_model_without_losing_measurements() {
 
     // Matching SYSINFO identity needs no repeated model metadata.
     sample.llm_model = request.model.clone();
-    assert!(!render(&history, &sample, 0, 80, 6).contains("REQUEST oMLX"));
+    assert!(!render(&history, &sample, 0, 80, 6).contains("request oMLX"));
     // The provider is part of the identity, even if model names match.
     sample.llm_provider = "Ollama".into();
-    assert!(render(&history, &sample, 0, 80, 6).contains("REQUEST oMLX · previous-model"));
+    assert!(render(&history, &sample, 0, 80, 6).contains("request oMLX · previous-model"));
 
     let mut newest = usage("current-request", 20_000);
     newest.model = "current-model".into();
     history.observe(&[newest]);
     sample.llm_provider = "oMLX".into();
     sample.llm_model = "current-model".into();
-    assert!(!render(&history, &sample, 0, 80, 6).contains("REQUEST oMLX"));
+    assert!(!render(&history, &sample, 0, 80, 6).contains("request oMLX"));
     let older = render(&history, &sample, 1, 80, 6);
-    assert!(older.contains("REQUEST oMLX · previous-model"));
+    assert!(older.contains("request oMLX · previous-model"));
     assert!(older.contains("12,000 tokens"));
     assert!(older.contains("12.0k▲"));
 }
@@ -373,8 +373,8 @@ fn recent_sizes_keep_model_boundaries_and_ignore_future_requests() {
         history.observe(&[usage(&i.to_string(), prompt)]);
     }
     let summary = size_summary(&history, 3, 100).to_string();
-    assert!(summary.contains("RECENT 4"));
-    assert!(summary.contains("MEDIAN 20,278 tokens"));
+    assert!(summary.contains("recent 4"));
+    assert!(summary.contains("median 20,278 tokens"));
     assert!(
         !summary.contains("RANGE"),
         "the bars and axis show the range"
@@ -480,8 +480,8 @@ fn every_visible_bar_has_a_size_at_supported_sizes() {
         let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
         for label in [
             "31,616 tokens",
-            "REPORTED",
-            "CACHED 0%",
+            "reported",
+            "cached 0%",
             "22:23:15",
             "UTC",
             "vs previous",
@@ -529,7 +529,7 @@ fn selection_survives_a_jump_and_overflow_and_zero_stays_zero() {
     assert!(text.contains("100,000 tokens"));
     assert!(text.contains("0–150,000 tokens"));
     assert!(!text.contains("auto"));
-    assert!(text.contains("MEDIAN 12,000 tokens"));
+    assert!(text.contains("median 12,000 tokens"));
     assert!(!text.contains('!'));
 }
 
@@ -606,11 +606,11 @@ fn prompt_sizes_and_cache_render_without_growth_warnings() {
     }
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     for label in [
-        "LIVE",
+        "live",
         "vs previous",
         "40,000 tokens",
-        "CACHED 90%",
-        "MEDIAN 20,000 tokens",
+        "cached 90%",
+        "median 20,000 tokens",
         "10.0k",
         "12.0k",
         "20.0k",
@@ -619,7 +619,7 @@ fn prompt_sizes_and_cache_render_without_growth_warnings() {
     ] {
         assert!(text.contains(label), "missing prompt measurement: {label}");
     }
-    // CACHED 90% already says it; the bar's green segment shows it.
+    // cached 90% already says it; the bar's green segment shows it.
     assert!(!text.contains("uncached"), "{text}");
     assert!(!text.contains('!'));
     assert!(!text.contains("PROMPT JUMP"));
@@ -731,9 +731,9 @@ fn cached_share_uses_the_cache_chart_bands_for_large_prompts() {
             .unwrap();
         let buffer = terminal.backend().buffer();
         (0..60)
-            .find(|&x| buffer[(x, 1)].symbol() == "C")
+            .find(|&x| buffer[(x, 1)].symbol() == "c")
             .map(|x| buffer[(x, 1)].fg)
-            .expect("CACHED label")
+            .expect("cached label")
     };
     assert_eq!(color_of(40_000, 30_000), GREEN);
     assert_eq!(color_of(40_000, 12_000), YELLOW);
@@ -773,10 +773,10 @@ fn queued_requests_are_hatched_and_labelled_until_they_run() {
     };
     // Newest (the queued one) is selected first.
     let screen = render(0);
-    assert!(screen.contains("1,024 tokens · QUEUED"), "{screen}");
+    assert!(screen.contains("1,024 tokens · queued"), "{screen}");
     assert!(screen.contains('░'), "a queued bar is hatched\n{screen}");
     let running = render(1);
-    assert!(running.contains("1,024 tokens · LIVE"), "{running}");
+    assert!(running.contains("1,024 tokens · live"), "{running}");
     // Selecting the running one shows the history up to it: solid, no hatch.
     assert!(!running.contains('░'), "{running}");
 }
@@ -821,13 +821,13 @@ fn a_prefilling_request_shows_its_progress_and_the_time_left() {
     };
     // (65,536 − 34,078) tokens at 125 tok/s ≈ 4m 12s.
     let wide = render(&sample, 100);
-    assert!(wide.contains("PREFILL "), "{wide}");
+    assert!(wide.contains("prefill "), "{wide}");
     assert!(
         wide.contains("51% · 34,078 / 65,536 · 4m 12s left"),
         "{wide}"
     );
     assert!(wide.contains('█'), "a progress bar\n{wide}");
-    assert!(!wide.contains("SPEED —"), "{wide}");
+    assert!(!wide.contains("speed —"), "{wide}");
     // Narrow: counts drop before the percentage and time left.
     let narrow = render(&sample, 40);
     assert!(narrow.contains("51% · 4m 12s left"), "{narrow}");
@@ -858,7 +858,7 @@ fn a_prompt_whose_cached_share_was_never_seen_is_grey_and_says_so() {
         .unwrap();
     let buffer = terminal.backend().buffer();
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
-    assert!(text.contains("CACHED unknown"), "{text}");
+    assert!(text.contains("cached unknown"), "{text}");
     assert!(text.contains("█ unknown"), "{text}");
     // The newest bar is grey, never blue; the one before keeps its split.
     // A whole cell is its background; a part of one, its glyph.

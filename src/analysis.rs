@@ -1295,7 +1295,7 @@ impl CorrelationEngine {
         let shown = median(open.lows.iter().copied().collect());
         let percent = (shown - open.reference) / open.reference * 100.0;
         let rate_label = format!(
-            "GEN ↓{:.1}% ({:.1}→{shown:.1} tok/s)",
+            "gen ↓{:.1}% ({:.1}→{shown:.1} tok/s)",
             percent.abs(),
             open.reference
         );
@@ -1599,7 +1599,7 @@ impl CorrelationEngine {
             phase: Phase::Generation,
             direction: ThroughputDirection::Down,
             cause: CorrelationCause::Stall,
-            summary: format!("GEN stalled · {evidence}"),
+            summary: format!("gen stalled · {evidence}"),
             details: format!("{} · {evidence}", CorrelationCause::Stall.label()),
             lead: evidence,
             stall_seconds: Some(idle),

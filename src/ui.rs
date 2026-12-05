@@ -1418,9 +1418,9 @@ impl App {
             let summary = if rate_chart {
                 if area.width < 38 {
                     summary
-                        .replace(" GEN", "")
-                        .replace(" PREFILL", "")
-                        .replace("SERVER AVG", "AVG")
+                        .replace(" gen", "")
+                        .replace(" prefill", "")
+                        .replace("server avg", "avg")
                 } else {
                     summary
                 }
@@ -1667,17 +1667,17 @@ impl App {
             {
                 let value_label = chart_stat_label(metric, Some(value));
                 let mut label = if rate_chart {
-                    format!("LAST SAMPLE {value_label} tok/s")
+                    format!("last sample {value_label} tok/s")
                 } else if metric == ChartMetric::Cache {
-                    format!("LAST INTERVAL {value_label}")
+                    format!("last interval {value_label}")
                 } else {
-                    format!("LAST {value_label}")
+                    format!("last {value_label}")
                 };
                 if Line::from(label.as_str()).width() > usize::from(inner.width) {
                     label = if rate_chart {
-                        format!("LAST {value_label} tok/s")
+                        format!("last {value_label} tok/s")
                     } else {
-                        format!("LAST INT {value_label}")
+                        format!("last int {value_label}")
                     };
                 }
                 let with_age = format!("{label} · {}", telemetry_age(Some(observed_at)));

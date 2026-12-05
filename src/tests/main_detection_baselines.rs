@@ -117,7 +117,7 @@ fn a_model_that_now_runs_below_earlier_sessions_says_so_from_its_first_judged_sa
     assert_eq!(slowed.cause, CorrelationCause::EarlierSessions);
     assert_eq!(
         slowed.summary,
-        "GEN ↓31.0% (58.0→40.0 tok/s) · below earlier sessions"
+        "gen ↓31.0% (58.0→40.0 tok/s) · below earlier sessions"
     );
     assert_eq!(slowed.lead, "below earlier sessions");
     let below = slowed.earlier.as_ref().unwrap();
@@ -132,13 +132,13 @@ fn a_model_that_now_runs_below_earlier_sessions_says_so_from_its_first_judged_sa
         journal_rows(&samples, &["SLOWDOWN"]),
         vec![(
             "SLOWDOWN".to_owned(),
-            format!("GEN ↓31.0% (58.0→40.0 tok/s) · below earlier sessions → {SENTENCE}.")
+            format!("gen ↓31.0% (58.0→40.0 tok/s) · below earlier sessions → {SENTENCE}.")
         )]
     );
     // The verdict leads with it.
     let finding = crate::diagnosis::assess(&samples[3]);
     assert_eq!(finding.title, "Generation slowed");
-    assert_eq!(finding.evidence, "GEN ↓31.0% (58.0→40.0 tok/s)");
+    assert_eq!(finding.evidence, "gen ↓31.0% (58.0→40.0 tok/s)");
     assert_eq!(finding.context, "Usual from earlier sessions");
     assert_eq!(finding.next, format!("{SENTENCE}."));
 }

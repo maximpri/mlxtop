@@ -667,7 +667,7 @@ fn slowed_by_paging() -> Sample {
     sample.correlation = CorrelationInsight {
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::Paging,
-        summary: "GEN ↓50.0% (50.0→25.0 tok/s) · unusual: paging 2.0 MiB/s (usual none)".into(),
+        summary: "gen ↓50.0% (50.0→25.0 tok/s) · unusual: paging 2.0 MiB/s (usual none)".into(),
         lead: "paging 2.0 MiB/s (usual none)".into(),
         delta_percent: Some(-50.0),
         slow: true,

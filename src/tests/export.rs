@@ -205,7 +205,7 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             phase: Phase::Generation,
             direction: ThroughputDirection::Down,
             cause: CorrelationCause::Paging,
-            summary: "GEN ↓49.8% (123.0→61.8 tok/s) · unusual: paging 8.0 MiB/s (usual none)"
+            summary: "gen ↓49.8% (123.0→61.8 tok/s) · unusual: paging 8.0 MiB/s (usual none)"
                 .into(),
             details: "paging · paging 8.0 MiB/s (usual none)".into(),
             lead: "paging 8.0 MiB/s (usual none)".into(),
@@ -261,7 +261,7 @@ pub(crate) fn mac_studio_stall() -> Sample {
         phase: Phase::Generation,
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::Stall,
-        summary: "GEN stalled · no new token for 4s at 812 out · GPU idle".into(),
+        summary: "gen stalled · no new token for 4s at 812 out · GPU idle".into(),
         details: "generation stalled · no new token for 4s at 812 out · GPU idle".into(),
         lead: "no new token for 4s at 812 out · GPU idle".into(),
         stall_seconds: Some(4.0),
@@ -464,7 +464,7 @@ pub(crate) fn below_earlier_sessions() -> Sample {
         phase: Phase::Generation,
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::EarlierSessions,
-        summary: "GEN ↓31.0% (58.0→40.0 tok/s) · below earlier sessions".into(),
+        summary: "gen ↓31.0% (58.0→40.0 tok/s) · below earlier sessions".into(),
         lead: "below earlier sessions".into(),
         event_key: Some(CorrelationKey {
             direction: ThroughputDirection::Down,

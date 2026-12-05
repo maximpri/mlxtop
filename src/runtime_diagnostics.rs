@@ -381,11 +381,11 @@ impl Capability {
             return format!(
                 "{} · {}",
                 if sample.llm_source != TelemetrySource::Live {
-                    "LAST result"
+                    "last result"
                 } else if live {
-                    "LIVE"
+                    "live"
                 } else {
-                    "SERVER AVG"
+                    "server avg"
                 },
                 telemetry_age(sample.llm_observed_at)
             );
