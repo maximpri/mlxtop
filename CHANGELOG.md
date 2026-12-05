@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.6.0-rc.13 — 2026-12-04
+
+### Overview
+
+- **The queue shows your sessions.** Runtimes report no session, so mlxtop
+  infers one: a request joins the session whose context it continues (its
+  prompt is at least that session's last one; 10 minutes idle ends a
+  session). Each session has a lane on the shared time axis: waiting `░`,
+  reading its prompt `▒`, writing its answer, blank while the client works.
+  The gutter gives its letter and context; small one-off calls share an
+  `other` lane. On the oMLX server's log the rule split two concurrent agent
+  sessions cleanly.
+- **Prompt load compares within a session:** `Δ +692 vs previous in B`,
+  instead of against whichever session asked last.
+- **Memory says how much models can still use before swapping:** `3.8 GiB
+  for models before swapping` (free memory plus file cache), with `GPU limit
+  allows 6.2 GiB` beneath when the limit is further; `2.0 GiB for models ·
+  GPU limit` when the limit comes first. The Journal, `--once`, the advice
+  and the new `host.memory.model_room_bytes` / `mlxtop_memory_model_room_bytes`
+  use the same figure.
+- **GPU load is graded again** (green, orange from 75%, red from 90%), and
+  **GPU power is a chart of its own** under it, with a watts axis; `clock held
+  1204/1578 MHz` in red only while the GPU is busy below its top clock.
+- **The KV cache hit chart and the runtime's disk traffic are separate
+  charts** in the same column.
+- **Row heights:** memory, KV cache and paging take a fixed share; generation,
+  prefill and the GPU get the rest; the recent Journal is shorter.
+- **Space pauses and resumes**, and the footer says so on every view.
+
 ## 3.6.0-rc.12 — 2026-12-04
 
 ### Overview
