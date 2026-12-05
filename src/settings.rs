@@ -125,6 +125,13 @@ pub(crate) const FIELDS: &[Field] = &[
         kind: Kind::Toggle { default: true },
     },
     Field {
+        key: "compressed_processes",
+        section: "General",
+        label: "Name memory spikes",
+        help: "On macOS, read each process's compressed memory (top, every 5 seconds and while the compressor moves) so a compression or decompression spike is told with the processes whose memory it moved, and Processes shows who holds compressed memory. Off, a spike is told with its size alone. Names stay on screen and in the Journal.",
+        kind: Kind::Toggle { default: true },
+    },
+    Field {
         key: "api_key",
         section: "Inference engine",
         label: "API key",

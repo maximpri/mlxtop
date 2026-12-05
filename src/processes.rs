@@ -44,6 +44,15 @@ pub(crate) fn parse_processes(text: &str) -> ProcessSnapshot {
     snapshot(text.lines().filter_map(parse_ps_line).collect())
 }
 
+/// Each listed process's executable name by its pid: in full, where other
+/// tools cut it (`top` to 16 characters).
+pub(crate) fn process_names(text: &str) -> std::collections::HashMap<u32, String> {
+    text.lines()
+        .filter_map(parse_ps_line)
+        .map(|row| (row.pid, row.name))
+        .collect()
+}
+
 fn parse_ps_line(line: &str) -> Option<ProcessRow> {
     let fields: Vec<&str> = line.split_whitespace().collect();
     if fields.len() < 4 {

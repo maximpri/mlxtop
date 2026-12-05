@@ -135,6 +135,18 @@ impl App {
             headers.insert(at, "FOOTPRINT");
             widths.insert(at, Constraint::Length(12));
         }
+        // How much of each process's memory the OS holds compressed, where
+        // it says (macOS): after the sizes it is a part of.
+        let compressed = &self.collector.compressed;
+        let compressions = table_mode > 0 && !compressed.holders.is_empty();
+        if compressions {
+            let at = headers
+                .iter()
+                .position(|h| *h == if footprints { "FOOTPRINT" } else { "RSS" })
+                .map_or(0, |i| i + 1);
+            headers.insert(at, "COMPRESSED");
+            widths.insert(at, Constraint::Length(12));
+        }
         let table_rows = filtered
             .iter()
             .skip(start)
@@ -170,6 +182,14 @@ impl App {
                 if footprints {
                     cells.push(Cell::from(
                         process.footprint.map(bytes).unwrap_or_else(|| "—".into()),
+                    ));
+                }
+                if compressions {
+                    cells.push(Cell::from(
+                        compressed
+                            .of(process.pid)
+                            .map(bytes)
+                            .unwrap_or_else(|| "—".into()),
                     ));
                 }
                 if table_mode > 0 {
@@ -227,7 +247,33 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol("▸ ")
-            .block(panel(&title, Tone::Blue));
+            .block({
+                let block = panel(&title, Tone::Blue);
+                // Who holds compressed memory now, every program on the
+                // machine, most first: the runtime's rows above are only
+                // its own. As many as the edge has room for.
+                let room = usize::from(rows[1].width.saturating_sub(4));
+                let mut edge = String::from("compressed memory");
+                for (name, held) in compressed.largest.iter() {
+                    let next = format!(
+                        "{edge} · {} {}",
+                        crate::formatting::compact_label(name, 24),
+                        bytes(*held)
+                    );
+                    if Line::from(next.as_str()).width() > room {
+                        break;
+                    }
+                    edge = next;
+                }
+                if edge.contains(" · ") {
+                    block.title_bottom(Line::from(Span::styled(
+                        format!(" {edge} "),
+                        Style::default().fg(MUTED),
+                    )))
+                } else {
+                    block
+                }
+            });
         let mut table_state = TableState::default();
         if !filtered.is_empty() {
             table_state.select(Some(selected.saturating_sub(start)));
@@ -266,6 +312,10 @@ impl App {
                     .map(|v| format!("{v:.1}"))
                     .unwrap_or_else(|| "—".into())
             )));
+        }
+        // The narrow table has no compressed column: say it here.
+        if let Some(held) = compressed.of(process.pid).filter(|_| !compressions) {
+            detail.push(Line::from(format!("COMPRESSED {}", bytes(held))));
         }
         if sample
             .process_memory

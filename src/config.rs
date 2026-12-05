@@ -69,6 +69,11 @@ pub(crate) struct Config {
     /// `false` never asks the terminal to change the mouse pointer's shape
     /// (OSC 22) over the Overview's borders and charts. Unset changes it.
     pub(crate) pointer_shapes: Option<bool>,
+    /// `false` never reads each process's compressed memory (`top`, every
+    /// few seconds on macOS): a compressor spike is then told without the
+    /// processes it moved, and Processes has no compressed column. Unset
+    /// reads it.
+    pub(crate) compressed_processes: Option<bool>,
     pub(crate) journal: Option<JournalConfig>,
 }
 

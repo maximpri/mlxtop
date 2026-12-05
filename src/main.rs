@@ -16,6 +16,7 @@ mod chip_facts;
 mod cli;
 mod collector;
 mod completion_log;
+mod compressed_memory;
 mod config;
 mod context_left;
 mod decode_tracker;

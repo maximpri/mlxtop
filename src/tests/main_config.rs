@@ -116,6 +116,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         baselines,
         theme,
         pointer_shapes,
+        compressed_processes,
         journal,
     } = config.clone();
     let OmxConfig { host, port } = omx.expect("the fixture sets omx");
@@ -188,6 +189,10 @@ fn every_config_field_reaches_the_resolved_settings() {
     assert_eq!(
         app.charts.pointer_shapes.get(),
         pointer_shapes.expect("the fixture sets pointer_shapes")
+    );
+    assert_eq!(
+        crate::compressed_memory::Tracker::from_config(&config).enabled,
+        compressed_processes.expect("the fixture sets compressed_processes")
     );
 
     let journal = journal.expect("the fixture sets journal");

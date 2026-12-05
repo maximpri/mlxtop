@@ -219,6 +219,11 @@ pub(crate) trait Host: Send {
     fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
         None
     }
+    /// What the OS charges process `pid` for, in bytes, where this user may
+    /// read it exactly; `None` elsewhere, and for another user's process.
+    fn footprint(&self, _pid: u32) -> Option<u64> {
+        None
+    }
 
     fn command_u64(&self, program: &str, args: &[&str]) -> Option<u64> {
         self.command(program, args)?.trim().parse().ok()
@@ -284,6 +289,10 @@ impl Host for System {
     #[cfg(target_os = "macos")]
     fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
         crate::ioreport::snapshot()
+    }
+
+    fn footprint(&self, pid: u32) -> Option<u64> {
+        crate::process_memory::read(pid).map(|reading| reading.footprint)
     }
 }
 

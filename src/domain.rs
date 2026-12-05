@@ -58,7 +58,7 @@ impl EventKind {
             "QUEUE" | "FIRST TOKEN" => Self::Queue,
             "PRESSURE" | "MEMORY BOTTLENECK" | "MEMORY STRESS" => Self::Pressure,
             "PAGING" | "SWAP THRASHING" | "HEAVY PAGING" | "PAGE-IN RECOVERY" | "PAGING ACTIVE"
-            | "WATCH PAGING" => Self::Paging,
+            | "WATCH PAGING" | "COMPRESSION" => Self::Paging,
             "GPU" | "GPU BUSY" | "CPU OFFLOAD" | "VRAM FULL" | "GPU THROTTLED" => Self::Gpu,
             "THERMAL" => Self::Thermal,
             _ => Self::System,

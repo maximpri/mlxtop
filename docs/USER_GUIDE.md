@@ -132,6 +132,43 @@ ratio, compress plus decompress traffic as bars, and the compressor's share of
 RAM, with its axis never below the warning rate, drawn as a dotted orange
 line, so a trickle stays a short bar.
 
+Compression and decompression are told apart, because they mean different
+things. Pages being **compressed** at the warning rate (`compression_warn_rate`,
+64 MiB/s) are memory being squeezed: the lane turns orange and the paging
+title says `heavy compression · memory is tight`. Pages being **read back**
+at that rate, with none compressed at it, are a process that had been idle
+touching its own memory again: nothing is short, so the lane draws that
+sample blue, the state (`COMPRESSION ACTIVE`) is not raised, and the title
+says `decompression up to 64.5 MiB/s`, never "memory is tight".
+
+A spike that reaches the warning rate is **put on the processes whose memory
+it moved**. macOS counts compressor traffic for the whole machine only, so
+mlxtop reads each process's compressed memory and footprint from `top`
+every five seconds, and about once a second while the compressor moves, and
+compares the last reading from before the spike with one from after it:
+
+- **decompression:** the processes whose compressed memory fell are the ones
+  that read it back: `WindowServer read back 140.0 MiB`;
+- **compression:** the processes whose compressed memory rose were squeezed,
+  and the process whose footprint grew most in the same span is what they
+  were squeezed for: `Safari, Notes squeezed for splash`.
+
+At most two processes a side are named, every process of one name together,
+and only those that moved at least 16 MiB and a fifth of the spike's bytes;
+when none does the title says `no single process`. A process that exited
+between the readings is not named: it freed its memory, it did not read it
+back. The names go in the paging panel's title while the spike is in its
+window (on the panel's bottom edge where the title has room for the cause
+alone), and in one Journal row when the spike ends (see [Journal](#journal)).
+Two limits: `top` prints sizes to three or four digits, so a process moving
+under a mebibyte of a large total can go unseen, and a spike that begins
+before mlxtop's first reading has nothing from before it to compare. Reading
+`top` is a setting, `compressed_processes` (**Name memory spikes** in
+Settings); off, a spike is told with its size and duration alone. Only the
+dashboard reads it: `--once`, `stream`, `serve` and `doctor` have no screen
+to name a process on, and their output never carries process names, so they
+run no `top`. Its cost is under [Overhead](#overhead).
+
 **Swap** has a lane in the paging panel, with a swap capacity bar (`swap
 off` when none is allocated). File paging, the file pages the OS reads in
 and writes out, has no lane: outside tight memory it is every process's
@@ -1260,7 +1297,16 @@ The process table fills the view, with the process count and aggregate
 CPU/RSS for the current filter in its title. On macOS a **FOOTPRINT** column
 and total give what the OS charges each process for, GPU memory included: a
 runtime holding a 23 GiB model can show 7 GiB of RSS, which leaves the
-model out.
+model out. A **COMPRESSED** column beside it gives how much of each
+process's memory macOS holds compressed, from the reading that [names
+compressor spikes](#what-it-shows); the narrow table says it for the
+selected process instead. The runtime's processes are the table's rows, so
+its bottom edge names the programs holding the most compressed memory on the
+whole machine, most first, every process of one name together:
+`compressed memory · splash 557.0 MiB · python3.12 283.0 MiB · WeatherMenu
+149.0 MiB`. Those are the processes a later decompression spike is likely to
+be put on. Neither appears on Linux or Windows, or with `compressed_processes`
+off.
 Select a row to see its full command, OS state, CPU, RAM share, RSS and page-ins
 per second. OS footprint/peak/growth appear only for their measured PID.
 Provider-wide model/state telemetry is labeled **RUNTIME** in the details;
@@ -1272,7 +1318,7 @@ that a corresponding process exists on the machine running mlxtop.
 | `↑` / `↓` | Select a process |
 | `PgUp` / `PgDn` | Move by ten processes |
 | `Home` / `End` | First or last process |
-| `s` | Cycle sort: RSS, CPU, PID, name |
+| `s` | Cycle sort: RSS, CPU, PID, name, and compressed memory where there is a COMPRESSED column |
 | `f` / `/` | Enter a text filter |
 | `c` | Clear the filter |
 
@@ -1385,6 +1431,18 @@ shorter tag in the Journal, in the preview and the full view alike:
 `COMPRESSION` (compression active), `MEMORY FULL` (memory bottleneck: the
 OS reports critical pressure), `SWAP THRASH` (swap thrashing) and `PAGE-IN`
 (page-in recovery).
+
+A compression or decompression spike that reached the warning rate is one
+`COMPRESSION` row, written when it ends (three quiet seconds, or a minute at
+most): how much moved, for how long, and the
+[processes whose memory it was](#what-it-shows), such as
+`decompressed 150.0 MiB in 2s · WindowServer read back 140.0 MiB` or
+`compressed 1.2 GiB in 9s · Safari, Notes squeezed 390.0 MiB · splash grew
+2.1 GiB`. Readings that name no one say `no single process`; with
+`compressed_processes` off, or nothing read before it began, the row gives
+the size and time alone. There is no row when a spike starts and none for
+the state the machine returns to after it, and a decompression spike changes
+no state at all. The row is among the paging events in the filter.
 
 The full Journal's filter (`f`) runs through the kinds of event, then one
 filter for each session it has rows about (`session A`, `session B`), then
@@ -2056,8 +2114,9 @@ you leave out keeps its built-in default.
 | `swap_warn_rate` | integer | 1 MiB/s | Swap churn that counts as light paging |
 | `swap_critical_rate` | integer | 16 MiB/s | Swap rate that counts as thrashing (in and out); critical paging findings turn the paging chart red |
 | `swap_warn_exit` | integer | 2 MiB/s | Swap churn below which "PAGING ACTIVE" clears |
-| `compression_warn_rate` | integer | 64 MiB/s | Compression churn that raises "COMPRESSION ACTIVE" |
-| `compression_warn_exit` | integer | 32 MiB/s | Compression churn below which it clears |
+| `compression_warn_rate` | integer | 64 MiB/s | Compression (pages being compressed) that raises "COMPRESSION ACTIVE"; a compression or decompression spike that reaches it is told in the paging title and the Journal |
+| `compression_warn_exit` | integer | 32 MiB/s | Compression below which it clears |
+| `compressed_processes` | boolean | true | macOS: read each process's compressed memory from `top` (every 5 s, and about once a second while the compressor moves) to [name the processes a compressor spike moved](#what-it-shows) and fill Processes' COMPRESSED column; `false` never runs `top`, and a spike is told with its size alone |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
 | `pointer_shapes` | boolean | true | Ask the terminal to change the mouse pointer's shape over the Overview's borders and charts (OSC 22); `false` never asks. See [Arrange the Overview](#arrange-the-overview) |
 | `layout` | object | unset | The Overview's arrangement, written when you drag a border and removed by `L`: `rows` (four shares: host, requests, throughput, Journal), `columns` (three shares), `gpu_split` and `cache_split` (the upper chart's share, 0–1). Shares need not sum to 1; a malformed part is ignored. Not shown in Settings |
@@ -2124,6 +2183,13 @@ work, then `pressure=` (the memory pressure level), `thermal=`, `power_mw=`
 the last poll) and `ts=`, the sample's time as a recording gives it. A
 reading that was not taken is `na`. New fields are only ever added at the
 end.
+
+A compressor spike that was told adds an `event=compressor_spike` line when
+it ends: `kind=` (`compression` or `decompression`), `bytes=`, `peak=` (bytes
+per second), `seconds=`, `read=` (whether two `top` readings could be
+compared), `named=` (how many processes were named) and `attributed_bytes=`.
+It names no process. `event=compressed_memory_read_slow` says, once, that
+`top` took too long or failed and will be read rarely.
 
 It contains counters and model/provider names for diagnosis, but never prompts,
 model output, request bodies or provider API keys. Diagnostics are local-only
@@ -2919,10 +2985,25 @@ The cost falls with the interval: about 4–5% at `-i 2` and under 2% at
 `-i 5`. Activity Monitor shows those commands, not mlxtop, so its own row
 looks smaller than the whole.
 
+Naming the processes behind a compressor spike adds, in the dashboard only
+(`stream`, `serve` and `--once` run none), a `top` reading every five
+seconds whatever the interval (`compressed_processes`, on by default).
+Measured on an M4 Max with 745 processes, a reading took 0.12 s and the
+whole of mlxtop went from 8.8–8.9% of one core without it to 11.6–12.2%
+with it, about 3 points more. What `top` costs depends on the machine: on an
+M4 with 945 processes and 13 GiB in the compressor it took 1.3–3 s. mlxtop
+times each reading and keeps it under a twentieth of the time (a quarter
+while a spike is being followed); a reading that takes half a second or
+more, or fails, is not tried again for a minute, then two, up to ten, so on
+such a machine spikes are mostly told without names. Turn the setting off
+to run no `top` at all.
+
 ## Data sources and privacy
 
 mlxtop reads macOS counters from `sysctl`, `memory_pressure`, `vm_stat`,
-`ioreg`, `notifyutil`, `pmset` and `ps`. On Linux it reads `/proc/meminfo`, `/proc/vmstat`,
+`ioreg`, `notifyutil`, `pmset` and `ps`, and each process's compressed
+memory and footprint from `top` (`top -l 1 -stats pid,command,cmprs,mem`,
+unless `compressed_processes` is off). On Linux it reads `/proc/meminfo`, `/proc/vmstat`,
 `/proc/pressure/memory`, `/sys/class/thermal`, `nvidia-smi` (when present:
 the core counters and clock-limit reasons each poll, power, clocks and links
 every five seconds, and per-process GPU memory where described above),
@@ -2946,7 +3027,10 @@ state or send synthetic inference requests.
 `--once --json` and `mlxtop stream` write only to standard output, and
 `mlxtop serve` answers only on the loopback interface, though any local user or
 process can read what it answers; none of them holds process names, command
-lines or process ids. Besides its log, its config and recordings you ask for,
+lines or process ids. The processes a compressor spike is put on are named
+on screen and in the Journal only: the log records a spike's size, how long
+it lasted and how many processes were named, not which, and recordings and
+exports carry neither. Besides its log, its config and recordings you ask for,
 mlxtop writes one file of its own: the
 [usual speeds it keeps across sessions](#usual-speeds-across-sessions), numbers
 and model names only, readable by you only, which Settings turns off.

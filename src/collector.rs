@@ -111,6 +111,9 @@ pub(crate) struct CollectorView {
     /// File paging: page-ins at the bottom of each bar, page-outs above.
     pub(crate) file_history: VecDeque<ChartPoint>,
     pub(crate) compression_history: VecDeque<ChartPoint>,
+    /// Who holds compressed memory, and the compressor spike being followed
+    /// or last told with the processes it moved (macOS).
+    pub(crate) compressed: crate::compressed_memory::View,
     /// Which host counters exist; Linux has no compressor counters to chart.
     pub(crate) platform: Platform,
     pub(crate) gpu_history: VecDeque<ChartPoint>,
@@ -269,6 +272,10 @@ pub(crate) struct Collector {
     pub(crate) previous_soc: Option<crate::ioreport::Snapshot>,
     /// The last process listing read, and how many reads have failed since.
     pub(crate) last_processes: Option<(crate::domain::ProcessSnapshot, u32)>,
+    /// Each process's compressed memory from reading to reading, and the
+    /// compressor spike being followed: what names the processes a spike
+    /// moved.
+    pub(crate) compressed: crate::compressed_memory::Tracker,
     /// Runtime and model of the last sample that produced a rate.
     pub(crate) rate_identity: Option<(String, String)>,
     /// Host state and paging as the Journal last told them: a change is
@@ -345,6 +352,15 @@ impl Collector {
         collector
     }
 
+    /// A collector for output with no screen: `--once`, `stream`, `serve`
+    /// and `doctor`. The processes a compressor spike moved are named on
+    /// screen and in the Journal only, so here nothing reads them.
+    pub(crate) fn headless(history_limit: usize, config: Config) -> Self {
+        let mut collector = Self::new(history_limit, config);
+        collector.compressed.shown = false;
+        collector
+    }
+
     pub(crate) fn with_host(
         history_limit: usize,
         config: Config,
@@ -408,6 +424,7 @@ impl Collector {
             previous_llm_cache: None,
             cached_at_start: None,
             last_processes: None,
+            compressed: crate::compressed_memory::Tracker::from_config(&config),
             rate_identity: None,
             journal_impact: Held::default(),
             journal_paging: Held::default(),
@@ -438,6 +455,7 @@ impl Collector {
     pub(crate) fn apply_config(&mut self, config: &Config) {
         self.thresholds = Thresholds::from_config(config);
         self.journal = config.journal.clone().unwrap_or_default();
+        self.compressed.apply(config);
         // A new endpoint or key starts the client over: the old session
         // and a remembered refusal belong to what was configured before.
         if config.omx != self.omx || config.api_key != self.api_key {
@@ -598,6 +616,15 @@ impl Collector {
         }
         // `ps` always lists itself: empty output is a failed read too.
         .filter(|text| !text.trim().is_empty());
+        // Who holds compressed memory: read every few seconds, and at once
+        // while the compressor moves, so a spike can be put on the processes
+        // whose memory it moved. The listing names them in full.
+        if self.platform == Platform::MacOs {
+            let trigger = crate::compressed_memory::trigger(self.thresholds);
+            let moving =
+                sample.rate_ready && (sample.compress >= trigger || sample.decompress >= trigger);
+            self.compressed.read(host, now, moving, listing.as_deref());
+        }
         let process_snapshot = match (self.platform, listing) {
             (Platform::Windows, _) => {
                 snapshot(windows.map(|reading| reading.processes).unwrap_or_default())
@@ -1012,6 +1039,10 @@ impl Collector {
             },
             self.history_limit,
         );
+        // The lane plots all compressor traffic; its grade is what squeezes
+        // memory, pages being compressed. Pages read back at that rate with
+        // none compressed are a process waking, not memory running short:
+        // blue, as file reads are while memory is not tight.
         let compression = (sample.vm_available && sample.rate_ready)
             .then_some(sample.compress.saturating_add(sample.decompress));
         let previous_tone = self
@@ -1023,11 +1054,36 @@ impl Collector {
         push_history_with_tone(
             &mut self.view.compression_history,
             compression,
-            compression
-                .map(|churn| compression_tone(churn, previous_tone, self.thresholds))
-                .unwrap_or(Tone::Muted),
+            match compression {
+                None => Tone::Muted,
+                Some(_) => {
+                    match compression_tone(sample.compress, previous_tone, self.thresholds) {
+                        Tone::Green
+                            if sample.decompress >= self.thresholds.compression_warn_rate =>
+                        {
+                            Tone::Blue
+                        }
+                        tone => tone,
+                    }
+                }
+            },
             self.history_limit,
         );
+        // The compressor spike this sample belongs to, and what the
+        // readings say it moved. Only macOS counts compressor traffic, so
+        // elsewhere nothing ever moves.
+        if sample.vm_available && sample.rate_ready {
+            self.compressed.follow(
+                sample
+                    .ts
+                    .or_else(|| epoch_millis(SystemTime::now()))
+                    .unwrap_or_default(),
+                sample.compress,
+                sample.decompress,
+                self.thresholds,
+            );
+        }
+        self.view.compressed = self.compressed.view();
         push_history(
             &mut self.view.gpu_history,
             sample.gpu_util.map(u64::from),
@@ -1337,9 +1393,16 @@ impl Collector {
             // A state told within the last few samples is not told again.
             self.journal_impact.tick();
             self.journal_paging.tick();
+            // A compressor spike is one row, written when it ends, with what
+            // it moved (below): not a row when it starts and another, for
+            // the state it returns to, when it stops.
+            let compression = |impact: &str| impact == "COMPRESSION ACTIVE";
+            let spike_edge = compression(&sample.impact)
+                || (compression(&previous.impact) && routine(&sample.impact));
             let impact_changed = previous.impact != sample.impact
                 && sample.impact != "SAMPLING"
                 && !(serving && routine(&previous.impact) && routine(&sample.impact))
+                && !spike_edge
                 && self.journal_impact.tell(&sample.impact);
             if previous.impact != sample.impact && sample.impact != "SAMPLING" {
                 follow(
@@ -1791,6 +1854,12 @@ impl Collector {
             }
         }
 
+        // A compressor spike that ended with this sample: how much it moved,
+        // for how long, and the processes whose memory it was.
+        if let Some(spike) = self.compressed.ended.take() {
+            add("COMPRESSION", spike.journal(), spike.tone());
+        }
+
         for (state, mut summary, tone) in events {
             if saturated_with_busy && state == "GPU BUSY" {
                 summary.push_str(" · saturated");
@@ -1886,6 +1955,7 @@ impl Collector {
         self.previous_llm_cache = None;
         self.gpu_band = None;
         self.telemetry_online = None;
+        self.compressed.reset();
         self.seen_requests.clear();
         self.correlation.reset();
     }

@@ -92,6 +92,9 @@ pub(crate) enum TopSort {
     Cpu,
     Pid,
     Name,
+    /// By compressed memory: offered after `Name` where the OS gives each
+    /// process's (macOS, with `compressed_processes` on).
+    Compressed,
 }
 
 impl TopSort {
@@ -101,6 +104,7 @@ impl TopSort {
             Self::Cpu => "CPU",
             Self::Pid => "PID",
             Self::Name => "NAME",
+            Self::Compressed => "COMPRESSED",
         }
     }
 
@@ -109,7 +113,7 @@ impl TopSort {
             Self::Rss => Self::Cpu,
             Self::Cpu => Self::Pid,
             Self::Pid => Self::Name,
-            Self::Name => Self::Rss,
+            Self::Name | Self::Compressed => Self::Rss,
         }
     }
 }
@@ -628,7 +632,13 @@ impl App {
                     return;
                 }
                 KeyCode::Char('s') => {
-                    self.top_sort = self.top_sort.next();
+                    // The compressed column sorts too, where there is one.
+                    self.top_sort = match self.top_sort {
+                        TopSort::Name if !self.collector.compressed.holders.is_empty() => {
+                            TopSort::Compressed
+                        }
+                        sort => sort.next(),
+                    };
                     self.top_selected = 0;
                     return;
                 }
@@ -1163,6 +1173,15 @@ impl App {
                     .then_with(|| left.pid.cmp(&right.pid))
             }),
             TopSort::Pid => rows.sort_by_key(|process| process.pid),
+            TopSort::Compressed => {
+                let compressed = &self.collector.compressed;
+                rows.sort_by_key(|process| {
+                    (
+                        std::cmp::Reverse(compressed.of(process.pid).unwrap_or(0)),
+                        process.pid,
+                    )
+                });
+            }
             TopSort::Name => rows.sort_by(|left, right| {
                 left.name
                     .to_ascii_lowercase()

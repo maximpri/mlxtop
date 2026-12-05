@@ -141,6 +141,8 @@ struct FakeState {
     windows: VecDeque<crate::host::WindowsReading>,
     /// Apple chip counters, one a poll; the last repeats.
     soc: VecDeque<crate::ioreport::Snapshot>,
+    /// Footprints the OS gives exactly, by pid.
+    footprints: HashMap<u32, u64>,
 }
 
 fn next(queue: &mut VecDeque<String>) -> Option<String> {
@@ -220,6 +222,12 @@ impl FakeHost {
         self
     }
 
+    /// Say what the OS charges process `pid` for, exactly.
+    pub(crate) fn footprint(self, pid: u32, bytes: u64) -> Self {
+        self.state.lock().unwrap().footprints.insert(pid, bytes);
+        self
+    }
+
     /// Panic when this command runs, to exercise the sampler's isolation.
     pub(crate) fn panic_on(self, key: &str) -> Self {
         self.state.lock().unwrap().panic_on = Some(key.into());
@@ -293,6 +301,10 @@ impl Host for FakeHost {
         } else {
             queue.front().cloned()
         }
+    }
+
+    fn footprint(&self, pid: u32) -> Option<u64> {
+        self.state.lock().unwrap().footprints.get(&pid).copied()
     }
 }
 

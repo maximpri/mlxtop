@@ -374,7 +374,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         CliAction::Doctor { interval, history } => {
-            let mut collector = Collector::new(history, config);
+            let mut collector = Collector::headless(history, config);
             collector.sample();
             thread::sleep(Duration::from_secs(interval));
             let sample = collector.sample();
@@ -416,7 +416,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
             // A signal ends the stream between lines, never inside one.
             crate::terminal::stop_on_signals();
-            let mut collector = Collector::new(history, config);
+            let mut collector = Collector::headless(history, config);
             note_config_ignored(&collector);
             crate::export::stream(
                 &mut collector,
@@ -458,7 +458,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::exporter::serve(
                 listener,
                 Duration::from_secs(interval),
-                move || Collector::new(history, config),
+                move || Collector::headless(history, config),
                 &crate::terminal::stop_requested,
             )?;
             return Ok(());
@@ -489,7 +489,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if once {
-        let mut collector = Collector::new(history, config);
+        let mut collector = Collector::headless(history, config);
         if json {
             note_config_ignored(&collector);
         }

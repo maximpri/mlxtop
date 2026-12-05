@@ -399,7 +399,6 @@ pub(crate) fn threshold_with_hysteresis(
 pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, thresholds: Thresholds) {
     // Swap always counts; file paging counts while memory is tight.
     let swap_churn = sample.paging_churn();
-    let comp_churn = sample.compress.saturating_add(sample.decompress);
     let llm = llm_is_observed(sample);
     let previous_impact = previous.map(|sample| sample.impact.as_str());
     // Watch paging is below "Paging active": it must not lower the entry
@@ -417,8 +416,11 @@ pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, threshold
         PAGING_ACTIVE_ENTER_RATE,
         thresholds.swap_warn_exit,
     );
+    // Compression is memory being squeezed. Pages read back are a process
+    // waking with its memory in the compressor, not a shortage, so
+    // decompression neither raises the state nor holds it.
     let compression_active = threshold_with_hysteresis(
-        comp_churn,
+        sample.compress,
         was_compressing,
         thresholds.compression_warn_rate,
         thresholds.compression_warn_exit,

@@ -614,7 +614,8 @@ impl App {
             ));
         }
         if sample.vm_available {
-            let (verdict, tone) = self.paging_verdict(PAGING_WINDOW);
+            let paging = self.paging_verdict(PAGING_WINDOW);
+            let (verdict, tone) = (paging.text(), paging.tone);
             // The cause first; what it means for memory after it.
             for (index, part) in verdict.split(" · ").enumerate() {
                 fields.push(Field::text(

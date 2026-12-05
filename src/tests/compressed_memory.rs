@@ -1,0 +1,1094 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::collector::Collector;
+use crate::domain::Sample;
+use crate::host::Platform;
+use crate::test_support::{offline_config, FakeHost};
+
+const TOP_KEY: &str = "/usr/bin/top -l 1 -stats pid,command,cmprs,mem";
+const GIB: u64 = 1 << 30;
+
+/// What `top -l 1 -stats pid,command,cmprs,mem` prints (macOS 27): its
+/// summary lines, a blank one, the header, then a row a process.
+fn top(rows: &[(u32, &str, &str, &str)]) -> String {
+    let mut text = String::from(
+        "Processes: 935 total, 9 running, 1 stuck, 925 sleeping, 7227 threads \n\
+         2026/12/04 22:24:10\n\
+         Load Avg: 15.49, 18.99, 23.49 \n\
+         CPU usage: 38.30% user, 49.70% sys, 11.98% idle \n\
+         SharedLibs: 531M resident, 116M data, 115M linkedit.\n\
+         MemRegions: 1399446 total, 8960M resident, 137M private, 4673M shared.\n\
+         PhysMem: 31G used (4106M wired, 13G compressor), 103M unused.\n\
+         VM: 522T vsize, 57G framework vsize, 5965774(0) swapins, 8385691(0) swapouts.\n\
+         Networks: packets: 1446990459/1933G in, 773494644/573G out.\n\
+         Disks: 243780543/4896G read, 2205147009/13T written.\n\
+         \n\
+         PID    COMMAND          CMPRS MEM  \n",
+    );
+    for (pid, command, compressed, footprint) in rows {
+        text.push_str(&format!(
+            "{pid:<6} {command:<16} {compressed:<5} {footprint:<5}\n"
+        ));
+    }
+    text
+}
+
+/// A `ps` listing as the collector reads it: the names `top` cuts, in full.
+const PS: &str = "\
+  443 757760 2.0 1.5 S 9 /System/Library/ /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon\n\
+  670 78848 0.0 0.2 S 3 /Applications/Sa /Applications/Safari.app/Contents/MacOS/Safari\n\
+  669 96256 0.0 0.2 S 3 /System/Applicat /System/Applications/Notes.app/Contents/MacOS/Notes\n\
+  884 114688 0.0 0.3 S 3 /System/Library/ /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter\n\
+61295 28311552 85.0 75.0 R 120 /opt/homebrew/Ce /opt/homebrew/Cellar/splash/1.7.6/libexec/engine/splash serve-native /models/m\n";
+
+fn holder(pid: u32, name: &str, compressed_mib: u64, footprint_mib: u64) -> Holder {
+    Holder {
+        pid,
+        name: name.into(),
+        compressed: compressed_mib * MIB,
+        footprint: footprint_mib * MIB,
+    }
+}
+
+fn thresholds() -> Thresholds {
+    Thresholds::default()
+}
+
+fn reads(host: &FakeHost) -> usize {
+    host.calls().iter().filter(|call| *call == TOP_KEY).count()
+}
+
+#[test]
+fn a_size_is_read_as_top_prints_it() {
+    assert_eq!(parse_size("557M"), Some(557 * MIB));
+    assert_eq!(parse_size("9968K"), Some(9968 * 1024));
+    assert_eq!(parse_size("27G"), Some(27 * GIB));
+    assert_eq!(parse_size("0B"), Some(0));
+    assert_eq!(parse_size("1.5G"), Some(GIB + GIB / 2));
+    // A change mark from top's own last sample is not part of the size.
+    assert_eq!(parse_size("149M+"), Some(149 * MIB));
+    assert_eq!(parse_size("193M-"), Some(193 * MIB));
+    for not_a_size in ["", "N/A", "M", "12", "-5M", "12Q", "é"] {
+        assert_eq!(parse_size(not_a_size), None, "{not_a_size}");
+    }
+}
+
+#[test]
+fn tops_rows_are_read_under_its_header_whatever_the_command_holds() {
+    let text = top(&[
+        (61295, "splash", "557M", "27G"),
+        (99818, "Google Chrome He", "333M", "351M"),
+        (724, "Siri AI", "61M+", "64M-"),
+        (1, "launchd", "0B", "18M"),
+    ]);
+    assert_eq!(
+        parse_top(&text),
+        [
+            holder(61295, "splash", 557, 27 * 1024),
+            // A name with spaces, cut by top to 16 characters.
+            holder(99818, "Google Chrome He", 333, 351),
+            holder(724, "Siri AI", 61, 64),
+            holder(1, "launchd", 0, 18),
+        ]
+    );
+    // The summary above the header is not a process, nor is a short row.
+    assert!(parse_top("Processes: 935 total\nPhysMem: 31G used\n").is_empty());
+    assert!(parse_top("PID COMMAND CMPRS MEM\n12 zsh 4M\nabc zsh 4M 5M\n").is_empty());
+}
+
+#[test]
+fn a_reading_names_processes_in_full_and_takes_the_exact_footprint_where_it_can() {
+    let host = FakeHost::default()
+        .command(
+            TOP_KEY,
+            &top(&[
+                (884, "NotificationCent", "111M", "112M"),
+                (61295, "splash", "557M", "27G"),
+                (77, "notlisted", "5M", "9M"),
+            ]),
+        )
+        // top rounds 27 GiB to a whole number; the OS gives it exactly.
+        .footprint(61295, 27 * GIB + 400 * MIB);
+    let holders = read(&host, Some(PS)).unwrap();
+    assert_eq!(
+        holders,
+        [
+            // Largest compressed first.
+            Holder {
+                pid: 61295,
+                name: "splash".into(),
+                compressed: 557 * MIB,
+                footprint: 27 * GIB + 400 * MIB,
+            },
+            // The listing has the name top cut.
+            holder(884, "NotificationCenter", 111, 112),
+            // A pid the listing lacks keeps top's name and footprint.
+            holder(77, "notlisted", 5, 9),
+        ]
+    );
+    // Nothing from top is no reading.
+    assert_eq!(read(&FakeHost::default(), Some(PS)), None);
+    assert_eq!(
+        read(&FakeHost::default().command(TOP_KEY, "PID COMMAND\n"), None),
+        None
+    );
+}
+
+#[test]
+fn decompression_names_the_processes_whose_compressed_memory_fell() {
+    let before = [
+        holder(443, "WindowServer", 242, 740),
+        holder(670, "Safari", 73, 77),
+        holder(669, "Notes", 91, 94),
+        holder(900, "Exited", 500, 600),
+    ];
+    let after = [
+        holder(443, "WindowServer", 102, 740),
+        holder(670, "Safari", 70, 77),
+        holder(669, "Notes", 91, 94),
+    ];
+    assert_eq!(
+        attribute(Kind::Decompression, 150 * MIB, &before, &after),
+        Attribution::Named {
+            // Safari's 3 MiB is under the least worth naming; a process
+            // that exited freed its memory, it did not read it back.
+            movers: vec![("WindowServer".into(), 140 * MIB)],
+            grower: None,
+        }
+    );
+    // Many small readers, none a fifth of it: no single process.
+    let scattered: Vec<Holder> = (0..20)
+        .map(|n| holder(n, &format!("p{n}"), 20, 30))
+        .collect();
+    let drained: Vec<Holder> = (0..20)
+        .map(|n| holder(n, &format!("p{n}"), 1, 30))
+        .collect();
+    assert_eq!(
+        attribute(Kind::Decompression, 380 * MIB, &scattered, &drained),
+        Attribution::NoSingleProcess
+    );
+    // A pid another program took over between readings is not compared.
+    assert_eq!(
+        attribute(
+            Kind::Decompression,
+            150 * MIB,
+            &[holder(443, "WindowServer", 242, 740)],
+            &[holder(443, "zsh", 0, 2)]
+        ),
+        Attribution::NoSingleProcess
+    );
+}
+
+#[test]
+fn compression_names_who_was_squeezed_and_what_grew() {
+    let before = [
+        holder(670, "Safari", 73, 300),
+        holder(669, "Notes", 91, 250),
+        holder(1, "helper", 10, 40),
+        holder(2, "helper", 10, 40),
+        holder(3, "helper", 10, 40),
+        holder(61295, "splash", 557, 25 * 1024),
+    ];
+    let after = [
+        holder(670, "Safari", 333, 300),
+        holder(669, "Notes", 301, 250),
+        // Every process of one name counts together: 3 × 80 MiB.
+        holder(1, "helper", 90, 40),
+        holder(2, "helper", 90, 40),
+        holder(3, "helper", 90, 40),
+        holder(61295, "splash", 557, 25 * 1024 + 2150),
+    ];
+    assert_eq!(
+        attribute(Kind::Compression, GIB, &before, &after),
+        Attribution::Named {
+            // Two at most, the most squeezed first; `helper` is the third.
+            movers: vec![("Safari".into(), 260 * MIB), ("helper".into(), 240 * MIB)],
+            grower: Some(("splash".into(), 2150 * MIB)),
+        }
+    );
+    // Squeezed with nothing growing enough to name: the squeezed alone.
+    let steady: Vec<Holder> = after
+        .iter()
+        .map(|now| Holder {
+            footprint: before.iter().find(|b| b.pid == now.pid).unwrap().footprint,
+            ..now.clone()
+        })
+        .collect();
+    assert!(matches!(
+        attribute(Kind::Compression, GIB, &before, &steady),
+        Attribution::Named { grower: None, .. }
+    ));
+    // Nothing squeezed enough, but one process grew: it alone.
+    assert_eq!(
+        attribute(
+            Kind::Compression,
+            GIB,
+            &[holder(61295, "splash", 557, 25 * 1024)],
+            &[holder(61295, "splash", 560, 25 * 1024 + 900)]
+        ),
+        Attribution::Named {
+            movers: Vec::new(),
+            grower: Some(("splash".into(), 900 * MIB)),
+        }
+    );
+}
+
+fn report(kind: Kind, attribution: Attribution) -> Report {
+    Report {
+        kind,
+        started_ms: 1_000_000,
+        ended_ms: 1_002_000,
+        bytes: 150 * MIB,
+        peak: 67 * MIB,
+        open: false,
+        attribution,
+    }
+}
+
+#[test]
+fn a_spike_is_told_in_the_journals_and_the_titles_words() {
+    let read_back = report(
+        Kind::Decompression,
+        Attribution::Named {
+            movers: vec![("WindowServer".into(), 140 * MIB)],
+            grower: None,
+        },
+    );
+    assert_eq!(
+        read_back.journal(),
+        "decompressed 150.0 MiB in 2s · WindowServer read back 140.0 MiB"
+    );
+    assert_eq!(read_back.cause(), "decompression up to 67.0 MiB/s");
+    assert_eq!(
+        read_back.who().as_deref(),
+        Some("WindowServer read back 140.0 MiB")
+    );
+    // A reading, not a shortage: never a warning colour.
+    assert_eq!(read_back.tone(), Tone::Blue);
+
+    let squeezed = Report {
+        bytes: GIB + GIB / 5,
+        ended_ms: 1_009_000,
+        ..report(
+            Kind::Compression,
+            Attribution::Named {
+                movers: vec![("Safari".into(), 250 * MIB), ("Notes".into(), 140 * MIB)],
+                grower: Some(("splash".into(), 2150 * MIB)),
+            },
+        )
+    };
+    assert_eq!(
+        squeezed.journal(),
+        "compressed 1.2 GiB in 9s · Safari, Notes squeezed 390.0 MiB · splash grew 2.1 GiB"
+    );
+    assert_eq!(squeezed.cause(), "heavy compression");
+    assert_eq!(
+        squeezed.who().as_deref(),
+        Some("Safari, Notes squeezed for splash")
+    );
+    assert_eq!(squeezed.tone(), Tone::Yellow);
+
+    // Readings that name no one say so; no readings say nothing of who.
+    let nobody = report(Kind::Decompression, Attribution::NoSingleProcess);
+    assert_eq!(
+        nobody.journal(),
+        "decompressed 150.0 MiB in 2s · no single process"
+    );
+    assert_eq!(nobody.who().as_deref(), Some("no single process"));
+    let unread = report(Kind::Decompression, Attribution::Unread);
+    assert_eq!(unread.journal(), "decompressed 150.0 MiB in 2s");
+    assert_eq!(unread.who(), None);
+    // A long name is cut, not left to fill the row.
+    let long = report(
+        Kind::Decompression,
+        Attribution::Named {
+            movers: vec![("Google Chrome Helper (Renderer)".into(), 140 * MIB)],
+            grower: None,
+        },
+    );
+    assert_eq!(
+        long.who().as_deref(),
+        Some("Google Chrome Helper (R… read back 140.0 MiB")
+    );
+}
+
+#[test]
+fn a_reading_is_taken_every_five_seconds_and_about_every_second_in_a_spike() {
+    let host = FakeHost::default().command(TOP_KEY, &top(&[(1, "launchd", "0B", "18M")]));
+    let mut tracker = Tracker::default();
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    tracker.read(&host, at(0), false, None);
+    assert_eq!(reads(&host), 1);
+    tracker.read(&host, at(1_000), false, None);
+    tracker.read(&host, at(4_900), false, None);
+    assert_eq!(reads(&host), 1, "quiet: not before five seconds");
+    tracker.read(&host, at(5_000), false, None);
+    assert_eq!(reads(&host), 2);
+    // The compressor moves: at once, since the last is a second old.
+    tracker.read(&host, at(5_500), true, None);
+    assert_eq!(reads(&host), 2, "not within a second of the last");
+    tracker.read(&host, at(6_000), true, None);
+    assert_eq!(reads(&host), 3);
+    // While a spike is open the spacing holds though this sample is quiet.
+    tracker.follow(1_000, 0, 70 * MIB, thresholds());
+    tracker.read(&host, at(7_000), false, None);
+    assert_eq!(reads(&host), 4);
+    // Switched off, top is not run at all, and what was read is dropped.
+    let config = Config {
+        compressed_processes: Some(false),
+        ..Config::default()
+    };
+    tracker.apply(&config);
+    tracker.read(&host, at(60_000), true, None);
+    assert_eq!(reads(&host), 4);
+    assert!(tracker.view().holders.is_empty());
+    assert!(!Tracker::from_config(&config).enabled);
+    assert!(Tracker::from_config(&Config::default()).enabled);
+    // Output with no screen (`--once`, `stream`, `serve`) has nowhere to
+    // name a process, so it reads nothing either.
+    let mut headless = Tracker {
+        shown: false,
+        ..Tracker::default()
+    };
+    headless.read(&host, at(0), true, None);
+    assert_eq!(reads(&host), 4);
+}
+
+#[test]
+fn a_reading_that_fails_is_tried_again_rarely() {
+    // No top on this host: each try costs a process and tells nothing.
+    let host = FakeHost::default();
+    let mut tracker = Tracker::default();
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    for second in 0..60 {
+        tracker.read(&host, at(second), second % 2 == 0, None);
+    }
+    assert_eq!(reads(&host), 1, "a minute before the next try");
+    tracker.read(&host, at(60), false, None);
+    assert_eq!(reads(&host), 2);
+    // Twice as long after each failure in a row.
+    tracker.read(&host, at(60 + 119), true, None);
+    assert_eq!(reads(&host), 2);
+    tracker.read(&host, at(60 + 120), true, None);
+    assert_eq!(reads(&host), 3);
+    assert!(tracker.view().holders.is_empty());
+}
+
+/// One time base for every reading these tests take.
+fn base() -> Instant {
+    static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *BASE.get_or_init(Instant::now)
+}
+
+/// Follow `traffic` (compressed, decompressed, in MiB/s), a sample a
+/// second from second 1, taking readings as the collector does.
+fn follow(tracker: &mut Tracker, host: &FakeHost, traffic: &[(u64, u64)]) {
+    follow_on(tracker, host, 0, traffic);
+}
+
+/// The owner's spike of 2026-12-04 22:12:43: nothing compressed, 59 and
+/// 67 MiB/s read back for two samples, then a tail.
+const READ_BACK: [(u64, u64); 6] = [(0, 0), (0, 59), (0, 67), (0, 15), (0, 9), (0, 0)];
+
+fn window_server_host() -> FakeHost {
+    FakeHost::default()
+        .command(
+            TOP_KEY,
+            &top(&[
+                (443, "WindowServer", "242M", "740M"),
+                (670, "Safari", "73M", "77M"),
+                (61295, "splash", "557M", "27G"),
+            ]),
+        )
+        .command(
+            TOP_KEY,
+            &top(&[
+                (443, "WindowServer", "102M", "740M"),
+                (670, "Safari", "73M", "77M"),
+                (61295, "splash", "557M", "27G"),
+            ]),
+        )
+}
+
+#[test]
+fn a_decompression_spike_is_put_on_the_process_that_read_its_memory_back() {
+    let host = window_server_host();
+    let mut tracker = Tracker::default();
+    follow(&mut tracker, &host, &READ_BACK[..3]);
+    // Still moving: on screen already, not yet for the Journal.
+    let open = tracker.view().spike.expect("told once it reached the rate");
+    assert!(open.open);
+    assert_eq!(open.kind, Kind::Decompression);
+    assert_eq!(tracker.ended, None);
+    follow_on(&mut tracker, &host, 3, &READ_BACK[3..5]);
+    assert_eq!(tracker.ended, None, "quiet for two seconds: not over");
+    follow_on(&mut tracker, &host, 5, &READ_BACK[5..]);
+    let ended = tracker.ended.clone().expect("three quiet seconds end it");
+    assert_eq!(
+        ended.journal(),
+        "decompressed 150.0 MiB in 2s · WindowServer read back 140.0 MiB"
+    );
+    assert_eq!(ended.cause(), "decompression up to 67.0 MiB/s");
+    assert!(!ended.open);
+    assert_eq!(tracker.view().spike, Some(ended));
+    // The next sample has nothing to tell; the screen keeps the last told.
+    follow_on(&mut tracker, &host, 6, &[(0, 0)]);
+    assert_eq!(tracker.ended, None);
+    assert!(tracker.view().spike.is_some());
+}
+
+/// `follow`, continuing after `second` seconds.
+fn follow_on(tracker: &mut Tracker, host: &FakeHost, second: u64, traffic: &[(u64, u64)]) {
+    let start = base();
+    let trigger = trigger(thresholds());
+    for (offset, (compress, decompress)) in traffic.iter().enumerate() {
+        let second = second + offset as u64 + 1;
+        let (compress, decompress) = (compress * MIB, decompress * MIB);
+        tracker.read(
+            host,
+            start + Duration::from_secs(second),
+            compress >= trigger || decompress >= trigger,
+            Some(PS),
+        );
+        tracker.follow(
+            1_800_000_000_000 + second * 1_000,
+            compress,
+            decompress,
+            thresholds(),
+        );
+    }
+}
+
+#[test]
+fn a_compression_spike_names_the_squeezed_and_what_they_were_squeezed_for() {
+    let host = FakeHost::default()
+        .command(
+            TOP_KEY,
+            &top(&[
+                (670, "Safari", "73M", "300M"),
+                (669, "Notes", "91M", "250M"),
+                (61295, "splash", "557M", "25G"),
+            ]),
+        )
+        .command(
+            TOP_KEY,
+            &top(&[
+                (670, "Safari", "333M", "300M"),
+                (669, "Notes", "301M", "250M"),
+                (61295, "splash", "557M", "27G"),
+            ]),
+        )
+        .footprint(61295, 25 * GIB);
+    let mut tracker = Tracker::default();
+    // A quiet second, then 1 GiB compressed in five (with some read back).
+    follow(&mut tracker, &host, &[(0, 0)]);
+    // The model grew while the others were squeezed.
+    let host = host.footprint(61295, 25 * GIB + 2150 * MIB);
+    let mut traffic = vec![(205, 20); 5];
+    traffic.extend([(0, 0); 3]);
+    follow_on(&mut tracker, &host, 1, &traffic);
+    let ended = tracker.ended.clone().expect("ended");
+    assert_eq!(ended.kind, Kind::Compression);
+    assert_eq!(
+        ended.journal(),
+        "compressed 1.0 GiB in 5s · Safari, Notes squeezed 470.0 MiB · splash grew 2.1 GiB"
+    );
+    assert_eq!(
+        ended.who().as_deref(),
+        Some("Safari, Notes squeezed for splash")
+    );
+    assert_eq!(ended.tone(), Tone::Yellow);
+}
+
+#[test]
+fn a_spike_under_the_warning_rate_is_not_told() {
+    let host = window_server_host();
+    let mut tracker = Tracker::default();
+    // 40 MiB/s moves the bookkeeping, but is no spike worth a row.
+    follow(
+        &mut tracker,
+        &host,
+        &[(0, 0), (0, 40), (0, 40), (0, 0), (0, 0), (0, 0), (0, 0)],
+    );
+    assert_eq!(tracker.ended, None);
+    assert_eq!(tracker.view().spike, None);
+}
+
+#[test]
+fn a_spike_without_readings_to_compare_is_told_without_names() {
+    // Reading switched off: the size and the time alone.
+    let host = window_server_host();
+    let mut off = Tracker {
+        enabled: false,
+        ..Tracker::default()
+    };
+    follow(&mut off, &host, &READ_BACK);
+    assert_eq!(reads(&host), 0, "top is not run");
+    let ended = off.ended.clone().expect("still followed and told");
+    assert_eq!(ended.attribution, Attribution::Unread);
+    assert_eq!(ended.journal(), "decompressed 150.0 MiB in 2s");
+
+    // A spike before the first reading has nothing from before it.
+    let host = window_server_host();
+    let mut early = Tracker::default();
+    follow(&mut early, &host, &READ_BACK[1..]);
+    assert_eq!(
+        early.ended.clone().expect("ended").attribution,
+        Attribution::Unread
+    );
+
+    // A reading from before its last moving sample has not seen all of
+    // it, so it is not compared.
+    let host = window_server_host();
+    let mut stale = Tracker::default();
+    stale.read(&host, Instant::now(), false, Some(PS));
+    for (second, (compress, decompress)) in READ_BACK.iter().enumerate() {
+        stale.follow(
+            1_800_000_000_000 + second as u64 * 1_000,
+            compress * MIB,
+            decompress * MIB,
+            thresholds(),
+        );
+    }
+    assert_eq!(
+        stale.ended.clone().expect("ended").attribution,
+        Attribution::Unread
+    );
+}
+
+#[test]
+fn a_name_does_not_come_and_go_between_readings() {
+    let host = window_server_host();
+    let mut tracker = Tracker::default();
+    follow(&mut tracker, &host, &[(0, 0), (0, 70)]);
+    let named = tracker.view().spike.expect("told").attribution;
+    assert!(matches!(named, Attribution::Named { .. }));
+    // The next sample still moves, and no reading was due for it: what the
+    // last reading said of this spike stands.
+    tracker.follow(1_800_000_000_000 + 3_000, 0, 70 * MIB, thresholds());
+    let still = tracker.view().spike.expect("told");
+    assert_eq!(still.attribution, named);
+    assert_eq!(still.bytes, 140 * MIB);
+    // And when it ends with no newer reading, the row still names it.
+    for second in 4..=6 {
+        tracker.follow(1_800_000_000_000 + second * 1_000, 0, 0, thresholds());
+    }
+    assert_eq!(
+        tracker.ended.clone().expect("ended").journal(),
+        "decompressed 140.0 MiB in 2s · WindowServer read back 140.0 MiB"
+    );
+}
+
+#[test]
+fn a_spike_that_never_rests_is_told_after_a_minute() {
+    let host = window_server_host();
+    let mut tracker = Tracker::default();
+    follow(&mut tracker, &host, &[(0, 0)]);
+    follow_on(&mut tracker, &host, 1, &[(0, 70); 59]);
+    assert_eq!(tracker.ended, None);
+    follow_on(&mut tracker, &host, 60, &[(0, 70)]);
+    let ended = tracker.ended.clone().expect("told at a minute");
+    assert_eq!(ended.bytes, 60 * 70 * MIB);
+    // What follows is a spike of its own.
+    follow_on(&mut tracker, &host, 61, &[(0, 70)]);
+    assert!(tracker.view().spike.is_some_and(|spike| spike.open));
+}
+
+#[test]
+fn the_view_tells_a_spike_only_beside_a_window_that_holds_it() {
+    let told = report(Kind::Decompression, Attribution::Unread);
+    let view = View {
+        spike: Some(told.clone()),
+        ..View::default()
+    };
+    assert_eq!(view.spike_since(told.ended_ms), Some(&told));
+    assert_eq!(view.spike_since(told.ended_ms + 1), None);
+    // One still moving is in every window.
+    let open = View {
+        spike: Some(Report { open: true, ..told }),
+        ..View::default()
+    };
+    assert!(open.spike_since(u64::MAX).is_some());
+}
+
+#[test]
+fn the_programs_holding_the_most_compressed_memory_count_by_name() {
+    let holders = [
+        holder(1, "Google Chrome Helper", 300, 320),
+        holder(2, "Google Chrome Helper", 250, 260),
+        holder(61295, "splash", 557, 27 * 1024),
+        holder(9, "idle", 0, 4),
+    ];
+    assert_eq!(
+        largest(&holders),
+        [
+            ("splash".to_owned(), 557 * MIB),
+            ("Google Chrome Helper".to_owned(), 550 * MIB),
+        ]
+    );
+}
+
+/// A Mac serving a model, a second after `second` seconds, as the
+/// collector concludes it.
+fn sample(second: u64, compress: u64, decompress: u64) -> Sample {
+    Sample {
+        ts: Some(1_800_000_000_000 + second * 1_000),
+        updated: format!("12:00:{second:02}"),
+        rate_ready: true,
+        vm_available: true,
+        swap_available: true,
+        total_memory: 36 * GIB,
+        availability: Some(40),
+        pressure: "GREEN".into(),
+        llm_count: 1,
+        compress: compress * MIB,
+        decompress: decompress * MIB,
+        ..Sample::default()
+    }
+}
+
+fn conclude(collector: &mut Collector, host: &FakeHost, traffic: &[(u64, u64)]) {
+    let start = Instant::now();
+    let trigger = trigger(thresholds());
+    for (second, (compress, decompress)) in traffic.iter().enumerate() {
+        let second = second as u64 + 1;
+        collector.compressed.read(
+            host,
+            start + Duration::from_secs(second),
+            compress * MIB >= trigger || decompress * MIB >= trigger,
+            Some(PS),
+        );
+        collector.conclude(sample(second, *compress, *decompress), Instant::now());
+    }
+}
+
+fn rows(collector: &Collector) -> Vec<String> {
+    collector
+        .signals
+        .iter()
+        .map(|event| format!("{} {}", event.state, event.summary))
+        .collect()
+}
+
+#[test]
+fn a_decompression_blip_is_one_neutral_journal_row_and_changes_no_state() {
+    let host = window_server_host();
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(host.clone()),
+        Platform::MacOs,
+        None,
+    );
+    conclude(&mut collector, &host, &READ_BACK);
+    // Memory read back is not memory running short: the state never left
+    // LLM READY, so there is no COMPRESSION ACTIVE row and no LLM READY row
+    // for coming back from one.
+    assert!(collector
+        .signals
+        .iter()
+        .all(|event| event.state != "COMPRESSION ACTIVE" && event.state != "LLM READY"));
+    assert_eq!(collector.current.impact, "LLM READY");
+    let spike: Vec<_> = collector
+        .signals
+        .iter()
+        .filter(|event| event.state == "COMPRESSION")
+        .collect();
+    assert_eq!(spike.len(), 1, "{:?}", rows(&collector));
+    assert_eq!(
+        spike[0].summary,
+        "decompressed 150.0 MiB in 2s · WindowServer read back 140.0 MiB"
+    );
+    assert_eq!(spike[0].tone, Tone::Blue);
+    assert_eq!(spike[0].kind, crate::domain::EventKind::Paging);
+    assert!(spike[0].preview);
+    // The lane: the sample at the warning rate is blue, none is graded.
+    let tones: Vec<Tone> = collector
+        .compression_history
+        .iter()
+        .map(|point| point.tone)
+        .collect();
+    assert_eq!(
+        tones,
+        [
+            Tone::Green,
+            Tone::Green,
+            Tone::Blue,
+            Tone::Green,
+            Tone::Green,
+            Tone::Green
+        ]
+    );
+    // What the interface is handed: the spike and who holds what now.
+    let view = &collector.view.compressed;
+    assert_eq!(
+        view.spike.as_ref().map(|spike| spike.kind),
+        Some(Kind::Decompression)
+    );
+    assert_eq!(view.of(443), Some(102 * MIB));
+    assert_eq!(
+        view.largest.first().map(|(name, _)| name.as_str()),
+        Some("splash")
+    );
+}
+
+#[test]
+fn a_compression_spike_is_one_row_when_it_ends_not_a_state_row_at_each_edge() {
+    let host = FakeHost::default()
+        .command(
+            TOP_KEY,
+            &top(&[
+                (670, "Safari", "73M", "300M"),
+                (61295, "splash", "557M", "25G"),
+            ]),
+        )
+        .command(
+            TOP_KEY,
+            &top(&[
+                (670, "Safari", "373M", "300M"),
+                (61295, "splash", "557M", "25G"),
+            ]),
+        );
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(host.clone()),
+        Platform::MacOs,
+        None,
+    );
+    let mut traffic = vec![(0, 0)];
+    traffic.extend([(100, 0); 3]);
+    traffic.extend([(0, 0); 4]);
+    conclude(&mut collector, &host, &traffic);
+    let told: Vec<String> = rows(&collector)
+        .into_iter()
+        .filter(|row| row.contains("COMPRESSION") || row.starts_with("LLM READY"))
+        .collect();
+    assert_eq!(
+        told,
+        ["COMPRESSION compressed 300.0 MiB in 3s · Safari squeezed 300.0 MiB"],
+        "{:?}",
+        rows(&collector)
+    );
+    // Pages compressed at the warning rate are still graded in the lane,
+    // and were the state while they lasted.
+    assert!(collector
+        .compression_history
+        .iter()
+        .any(|point| point.tone == Tone::Yellow));
+    assert_eq!(
+        collector
+            .signals
+            .iter()
+            .find(|event| event.state == "COMPRESSION")
+            .map(|event| event.tone),
+        Some(Tone::Yellow)
+    );
+}
+
+#[test]
+fn only_a_mac_reads_top_and_only_while_it_is_switched_on() {
+    let listing = "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,comm=,args=";
+    let host = window_server_host().command(listing, PS);
+    let mut mac = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(host.clone()),
+        Platform::MacOs,
+        None,
+    );
+    mac.sample();
+    assert_eq!(reads(&host), 1);
+    assert_eq!(mac.view.compressed.of(443), Some(242 * MIB));
+    // Named from the collector's own process listing.
+    assert!(mac
+        .view
+        .compressed
+        .holders
+        .iter()
+        .any(|holder| holder.name == "WindowServer"));
+
+    let host = window_server_host();
+    let mut linux = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(host.clone()),
+        Platform::Linux,
+        None,
+    );
+    linux.sample();
+    assert_eq!(reads(&host), 0);
+    assert!(linux.view.compressed.holders.is_empty());
+
+    let host = window_server_host();
+    let mut off = Collector::with_host(
+        60,
+        Config {
+            compressed_processes: Some(false),
+            ..offline_config()
+        },
+        Box::new(host.clone()),
+        Platform::MacOs,
+        None,
+    );
+    off.sample();
+    assert_eq!(reads(&host), 0);
+}
+
+/// The Overview at `width`, as rows of text and the buffer behind them.
+fn overview(app: &crate::app::App, width: u16) -> (Vec<String>, ratatui::buffer::Buffer) {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 50)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let rows = (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect()
+        })
+        .collect();
+    (rows, buffer)
+}
+
+/// An Overview whose paging panel has nothing but this compressor lane.
+fn app_with_lane(lane: &[(u64, Tone)]) -> crate::app::App {
+    let mut app = crate::tests::test_app(0);
+    crate::tests::populate_dashboard_fixture(&mut app);
+    let quiet = |history: &mut std::collections::VecDeque<crate::domain::ChartPoint>, tone| {
+        history.clear();
+        for _ in 0..lane.len() {
+            crate::history::push_history_with_tone(history, Some(0), tone, 300);
+        }
+    };
+    quiet(&mut app.collector.swap_history, Tone::Green);
+    quiet(&mut app.collector.file_history, Tone::Blue);
+    app.collector.compression_history.clear();
+    for (value, tone) in lane {
+        crate::history::push_history_with_tone(
+            &mut app.collector.compression_history,
+            Some(*value),
+            *tone,
+            300,
+        );
+    }
+    app
+}
+
+fn told_now(kind: Kind, attribution: Attribution) -> Report {
+    let now = crate::collector::epoch_millis(std::time::SystemTime::now()).unwrap();
+    Report {
+        started_ms: now - 2_000,
+        ended_ms: now,
+        ..report(kind, attribution)
+    }
+}
+
+#[test]
+fn the_paging_title_names_who_read_memory_back_and_never_calls_that_tight() {
+    let mut app = app_with_lane(&[
+        (0, Tone::Green),
+        (67 * MIB, Tone::Blue),
+        (9 * MIB, Tone::Green),
+    ]);
+    app.collector.compressed.spike = Some(told_now(
+        Kind::Decompression,
+        Attribution::Named {
+            movers: vec![("WindowServer".into(), 140 * MIB)],
+            grower: None,
+        },
+    ));
+    // The usual width: the title has room for the cause, so the process
+    // goes on the panel's bottom edge.
+    let (rows, buffer) = overview(&app, 180);
+    let screen = rows.join("\n");
+    assert!(
+        screen.contains(" decompression up to 67.0 MiB/s ┐"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("└ WindowServer read back 140.0 MiB ─"),
+        "{screen}"
+    );
+    assert!(!screen.contains("memory is tight"), "{screen}");
+    assert!(!screen.contains("heavy compression"), "{screen}");
+    // Neutral: the blue of a reading, not a warning colour.
+    let (y, row) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row.contains("decompression up to"))
+        .unwrap();
+    let x = row[..row.find("decompression up to").unwrap()]
+        .chars()
+        .count();
+    assert_eq!(buffer[(x as u16, y as u16)].fg, Tone::Blue.color());
+    // With room, cause and process share the title and nothing repeats.
+    let wide = overview(&app, 260).0.join("\n");
+    assert!(
+        wide.contains(" decompression up to 67.0 MiB/s · WindowServer read back 140.0 MiB ┐"),
+        "{wide}"
+    );
+    assert_eq!(wide.matches("WindowServer read back").count(), 1, "{wide}");
+    // For a look at it: MLXTOP_SPIKE_RENDER_OUT=FILE writes this screen.
+    if let Some(path) = std::env::var_os("MLXTOP_SPIKE_RENDER_OUT") {
+        std::fs::write(path, crate::tests::render_app(&app, 180, 43)).unwrap();
+    }
+
+    // Readings that name no one, and no readings at all.
+    app.collector.compressed.spike =
+        Some(told_now(Kind::Decompression, Attribution::NoSingleProcess));
+    let screen = overview(&app, 180).0.join("\n");
+    assert!(screen.contains("└ no single process ─"), "{screen}");
+    app.collector.compressed.spike = Some(told_now(Kind::Decompression, Attribution::Unread));
+    let screen = overview(&app, 180).0.join("\n");
+    assert!(
+        screen.contains(" decompression up to 67.0 MiB/s ┐"),
+        "{screen}"
+    );
+    assert!(!screen.contains("no single process"), "{screen}");
+
+    // A spike that ended before the window began is not this window's.
+    let mut old = told_now(Kind::Decompression, Attribution::Unread);
+    old.ended_ms -= 3_600_000;
+    old.started_ms -= 3_600_000;
+    app.collector.compressed.spike = Some(old);
+    let screen = overview(&app, 180).0.join("\n");
+    assert!(screen.contains(" memory not tight ┐"), "{screen}");
+}
+
+#[test]
+fn the_paging_title_names_who_was_squeezed_for_what_under_heavy_compression() {
+    let mut app = app_with_lane(&[
+        (0, Tone::Green),
+        (200 * MIB, Tone::Yellow),
+        (200 * MIB, Tone::Yellow),
+    ]);
+    // No readings: memory is tight, as before.
+    let screen = overview(&app, 180).0.join("\n");
+    assert!(
+        screen.contains(" heavy compression · memory is tight ┐"),
+        "{screen}"
+    );
+    app.collector.compressed.spike = Some(told_now(
+        Kind::Compression,
+        Attribution::Named {
+            movers: vec![("Safari".into(), 260 * MIB), ("Notes".into(), 210 * MIB)],
+            grower: Some(("splash".into(), 2150 * MIB)),
+        },
+    ));
+    let (rows, buffer) = overview(&app, 180);
+    let screen = rows.join("\n");
+    assert!(screen.contains(" heavy compression ┐"), "{screen}");
+    assert!(
+        screen.contains("└ Safari, Notes squeezed for splash ─"),
+        "{screen}"
+    );
+    // Graded, as the lane is.
+    let (y, row) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row.contains("heavy compression"))
+        .unwrap();
+    let x = row[..row.find("heavy compression").unwrap()]
+        .chars()
+        .count();
+    assert_eq!(buffer[(x as u16, y as u16)].fg, Tone::Yellow.color());
+    let wide = overview(&app, 260).0.join("\n");
+    assert!(
+        wide.contains(" heavy compression · Safari, Notes squeezed for splash ┐"),
+        "{wide}"
+    );
+    // Readings that name no one leave the old words.
+    app.collector.compressed.spike =
+        Some(told_now(Kind::Compression, Attribution::NoSingleProcess));
+    let screen = overview(&app, 180).0.join("\n");
+    assert!(
+        screen.contains(" heavy compression · memory is tight ┐"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn processes_shows_who_holds_compressed_memory_and_sorts_by_it() {
+    use crate::app::TopSort;
+    use crate::domain::LlmProcess;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let process = |pid: u32, name: &str, rss_mib: u64| LlmProcess {
+        pid,
+        name: name.into(),
+        command: format!("/opt/{name}"),
+        rss: rss_mib * MIB,
+        cpu: 1.0,
+        memory_percent: Some(1.0),
+        state: "S".into(),
+        pageins: None,
+        pagein_rate: None,
+        footprint: None,
+    };
+    let mut app = crate::tests::test_app(1);
+    app.collector.current.llm_processes = vec![
+        process(60678, "omlx-server", 421),
+        process(61295, "splash", 300),
+    ];
+    // Without a reading (another OS, or switched off): no column.
+    let plain = crate::tests::render_app(&app, 130, 30);
+    assert!(!plain.contains("COMPRESSED"), "{plain}");
+    assert!(!plain.contains("compressed memory"), "{plain}");
+    let press = |app: &mut crate::app::App| {
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    };
+    for _ in 0..4 {
+        press(&mut app);
+    }
+    assert_eq!(app.top_sort, TopSort::Rss, "no compressed order to offer");
+
+    let holders = vec![
+        holder(61295, "splash", 557, 27 * 1024),
+        holder(60678, "omlx-server", 283, 421),
+        holder(964, "WeatherMenu", 149, 193),
+        holder(443, "WindowServer", 102, 740),
+    ];
+    app.collector.compressed = View {
+        largest: Arc::new(largest(&holders)),
+        holders: Arc::new(holders),
+        spike: None,
+    };
+    let screen = crate::tests::render_app(&app, 130, 30);
+    assert!(screen.contains("COMPRESSED"), "{screen}");
+    let row = |name: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains(name) && line.contains("MiB"))
+            .unwrap_or_else(|| panic!("{name}\n{screen}"))
+            .to_owned()
+    };
+    assert!(row(" omlx-server ").contains("283.0 MiB"), "{screen}");
+    assert!(row(" splash ").contains("557.0 MiB"), "{screen}");
+    // Every program on the machine, most first, on the table's edge.
+    assert!(
+        screen.contains(
+            "compressed memory · splash 557.0 MiB · omlx-server 283.0 MiB · WeatherMenu 149.0 MiB"
+        ),
+        "{screen}"
+    );
+    // RSS → CPU → PID → NAME → COMPRESSED → RSS.
+    for _ in 0..4 {
+        press(&mut app);
+    }
+    assert_eq!(app.top_sort, TopSort::Compressed);
+    let sorted: Vec<u32> = app
+        .filtered_llm_processes()
+        .iter()
+        .map(|process| process.pid)
+        .collect();
+    assert_eq!(sorted, [61295, 60678], "most compressed first");
+    assert!(crate::tests::render_app(&app, 130, 30).contains("sort COMPRESSED"));
+    press(&mut app);
+    assert_eq!(app.top_sort, TopSort::Rss);
+    // The narrow table has no room for the column: the selected process
+    // says it.
+    let narrow = crate::tests::render_app(&app, 80, 30);
+    assert!(narrow.contains("COMPRESSED 283.0 MiB"), "{narrow}");
+}

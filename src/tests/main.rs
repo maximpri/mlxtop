@@ -68,6 +68,7 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "baselines": false,
     "theme": "light",
     "pointer_shapes": false,
+    "compressed_processes": false,
     "journal": {
         "prompts": false, "llm": false, "queue": false, "memory": false,
         "paging": false, "gpu": false, "thermal": false

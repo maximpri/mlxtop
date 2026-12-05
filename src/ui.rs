@@ -227,6 +227,25 @@ fn draw_bars(
     }
 }
 
+/// The paging panel's verdict: what moved, what it means or whose memory it
+/// was, its grade, and whether the second part names processes.
+pub(crate) struct PagingVerdict {
+    pub(crate) cause: String,
+    pub(crate) meaning: Option<String>,
+    pub(crate) tone: Tone,
+    pub(crate) named: bool,
+}
+
+impl PagingVerdict {
+    /// `cause · meaning`, as the panel's title says it with room.
+    pub(crate) fn text(&self) -> String {
+        match &self.meaning {
+            Some(meaning) => format!("{} · {meaning}", self.cause),
+            None => self.cause.clone(),
+        }
+    }
+}
+
 impl App {
     /// Draws a frame, then recolours it in the chosen theme.
     pub(crate) fn draw(&self, frame: &mut Frame) {
@@ -975,8 +994,10 @@ impl App {
     /// worst first, in words and in its grade: the paging panel's title,
     /// and the digest's on a terminal too small for the panel. File paging
     /// has no lane, so its verdict carries its own reading: the most it
-    /// reached in the window while memory was tight.
-    pub(crate) fn paging_verdict(&self, visible: usize) -> (String, Tone) {
+    /// reached in the window while memory was tight. A compressor spike in
+    /// the window is put on the processes whose memory the readings say it
+    /// moved; pages read back alone are a process waking, not a shortage.
+    pub(crate) fn paging_verdict(&self, visible: usize) -> PagingVerdict {
         let shown = |history: &VecDeque<ChartPoint>| {
             history
                 .iter()
@@ -986,6 +1007,7 @@ impl App {
                 .map(|point| point.tone)
                 .collect::<Vec<_>>()
         };
+        // What the window says, worst first.
         let swapped = shown(&self.collector.swap_history);
         let counted: Vec<Tone> = shown(&self.collector.file_history)
             .into_iter()
@@ -1017,25 +1039,73 @@ impl App {
             .filter_map(|point| point.value)
             .max()
             .unwrap_or(0);
-        if graded(&swapped) {
-            ("swapping · memory is short".into(), worst(&swapped))
-        } else if !swapped.is_empty() && counted.is_empty() && compressing.is_empty() {
-            ("light swapping · memory not tight".into(), Tone::Green)
-        } else if !counted.is_empty() {
-            (
-                format!(
-                    "file paging up to {} · memory is tight",
-                    crate::formatting::rate(file_peak)
-                ),
-                worst(&counted),
-            )
-        } else if !compressing.is_empty() {
-            (
-                "heavy compression · memory is tight".into(),
-                worst(&compressing),
-            )
-        } else {
-            ("memory not tight".into(), Tone::Green)
+        // The compressor spike in the window, and the processes whose memory
+        // the readings say it moved.
+        let spike = self
+            .collector
+            .compression_history
+            .iter()
+            .rev()
+            .take(visible)
+            .next_back()
+            .and_then(|oldest| crate::collector::epoch_millis(oldest.observed_at))
+            .and_then(|since| self.collector.compressed.spike_since(since))
+            .filter(|_| self.shows_compression());
+        // What moved, then what it means or whose memory it was; `named`
+        // where that second part names processes, which is worth a place
+        // of its own when the title has no room for it.
+        let (cause, meaning, tone, named): (String, Option<String>, Tone, bool) =
+            if graded(&swapped) {
+                (
+                    "swapping".into(),
+                    Some("memory is short".into()),
+                    worst(&swapped),
+                    false,
+                )
+            } else if !swapped.is_empty() && counted.is_empty() && compressing.is_empty() {
+                (
+                    "light swapping".into(),
+                    Some("memory not tight".into()),
+                    Tone::Green,
+                    false,
+                )
+            } else if !counted.is_empty() {
+                (
+                    format!("file paging up to {}", crate::formatting::rate(file_peak)),
+                    Some("memory is tight".into()),
+                    worst(&counted),
+                    false,
+                )
+            } else if !compressing.is_empty() {
+                // Pages being compressed at the warning rate: memory is
+                // tight, and where the readings name them, whose was
+                // squeezed and for what.
+                let who = spike
+                    .filter(|spike| spike.kind == crate::compressed_memory::Kind::Compression)
+                    .and_then(|spike| spike.who())
+                    .filter(|who| who != "no single process");
+                let named = who.is_some();
+                (
+                    "heavy compression".into(),
+                    Some(who.unwrap_or_else(|| "memory is tight".into())),
+                    worst(&compressing),
+                    named,
+                )
+            } else if let Some(spike) =
+                spike.filter(|spike| spike.kind == crate::compressed_memory::Kind::Decompression)
+            {
+                // Pages read back alone: a process waking, not a shortage.
+                let who = spike.who();
+                let named = who.is_some();
+                (spike.cause(), who, spike.tone(), named)
+            } else {
+                ("memory not tight".into(), None, Tone::Green, false)
+            };
+        PagingVerdict {
+            cause,
+            meaning,
+            tone,
+            named,
         }
     }
 
@@ -1073,9 +1143,20 @@ impl App {
                 .map(|point| point.tone)
                 .collect::<Vec<_>>()
         };
-        let (verdict, tone) = self.paging_verdict(visible);
-        let verdict = verdict.as_str();
-        let block = Block::default()
+        let PagingVerdict {
+            cause,
+            meaning,
+            tone,
+            named,
+        } = self.paging_verdict(visible);
+        let verdict = match &meaning {
+            Some(meaning) => format!("{cause} · {meaning}"),
+            None => cause.clone(),
+        };
+        // Short of room, the cause alone; then the processes go on the
+        // bottom edge, which nothing else of this panel uses.
+        let whole = verdict.chars().count() + 14 <= usize::from(area.width);
+        let mut block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(DIM))
             .style(Style::default().bg(PANEL))
@@ -1085,19 +1166,20 @@ impl App {
             ))
             .title(
                 Line::from(Span::styled(
-                    // Short of room, the cause alone.
-                    format!(
-                        " {} ",
-                        if verdict.chars().count() + 14 <= usize::from(area.width) {
-                            verdict
-                        } else {
-                            verdict.split(" · ").next().unwrap_or(verdict)
-                        }
-                    ),
+                    format!(" {} ", if whole { &verdict } else { &cause }),
                     Style::default().fg(tone.color()),
                 ))
                 .right_aligned(),
             );
+        if let Some(who) = meaning
+            .filter(|_| named && !whole)
+            .filter(|who| who.chars().count() + 4 <= usize::from(area.width))
+        {
+            block = block.title_bottom(Line::from(Span::styled(
+                format!(" {who} "),
+                Style::default().fg(tone.color()),
+            )));
+        }
         let inner = block.inner(area);
         frame.render_widget(block, area);
         self.mark_if_linked(frame, area, Chart::Paging);

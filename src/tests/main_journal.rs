@@ -953,11 +953,11 @@ fn a_status_or_gpu_load_that_flips_back_within_half_a_minute_stays_out_of_the_pr
 
 /// A host state at a second, as the Journal is handed it.
 fn host_at(impact: &str, second: u64) -> Sample {
-    let compressing = impact == "COMPRESSION ACTIVE";
+    let compressing = impact == "MEMORY STRESS";
     Sample {
         impact: impact.into(),
         impact_tone: match impact {
-            "COMPRESSION ACTIVE" => Tone::Yellow,
+            "MEMORY STRESS" => Tone::Yellow,
             "HEAVY PAGING" => Tone::Red,
             _ => Tone::Green,
         },
@@ -997,19 +997,19 @@ fn previews(collector: &Collector) -> Vec<String> {
 #[test]
 fn a_host_state_that_goes_back_within_half_a_minute_stays_out_of_the_preview() {
     // The owner's server: a second of compression between two ready
-    // samples wrote COMPRESSION and LLM READY rows into the preview.
+    // samples wrote a state row and an LLM READY row into the preview.
     let mut collector = journal_collector();
     let samples = [
         host_at("LLM READY", 0),
-        host_at("COMPRESSION ACTIVE", 1),
+        host_at("MEMORY STRESS", 1),
         host_at("LLM READY", 2),
     ];
     collector.record_journal_events(Some(&samples[0]), &samples[1]);
-    assert_eq!(previews(&collector), ["COMPRESSION ACTIVE shown"]);
+    assert_eq!(previews(&collector), ["MEMORY STRESS shown"]);
     collector.record_journal_events(Some(&samples[1]), &samples[2]);
     assert_eq!(
         previews(&collector),
-        ["COMPRESSION ACTIVE hidden", "LLM READY hidden"],
+        ["MEMORY STRESS hidden", "LLM READY hidden"],
         "the full Journal keeps both"
     );
 }
@@ -1026,7 +1026,7 @@ fn a_return_without_a_row_of_its_own_still_takes_the_excursion_out() {
         collector.record_journal_events(Some(&previous), &sample);
         previous = sample;
     };
-    feed(&mut collector, "COMPRESSION ACTIVE", 1);
+    feed(&mut collector, "MEMORY STRESS", 1);
     feed(&mut collector, "LLM READY", 2);
     // Minutes later, two samples on: a second at the thermal limit.
     feed(&mut collector, "THERMAL LIMIT", 300);
@@ -1039,7 +1039,7 @@ fn a_return_without_a_row_of_its_own_still_takes_the_excursion_out() {
     assert_eq!(
         previews(&collector),
         [
-            "COMPRESSION ACTIVE hidden",
+            "MEMORY STRESS hidden",
             "LLM READY hidden",
             "THERMAL LIMIT hidden"
         ],
@@ -1056,38 +1056,34 @@ fn a_state_that_flip_flops_and_then_holds_is_told_after_all() {
         collector.record_journal_events(Some(&previous), &sample);
         previous = sample;
     };
-    feed(&mut collector, "COMPRESSION ACTIVE", 1);
+    feed(&mut collector, "MEMORY STRESS", 1);
     feed(&mut collector, "LLM READY", 2);
-    feed(&mut collector, "COMPRESSION ACTIVE", 3);
+    feed(&mut collector, "MEMORY STRESS", 3);
     assert_eq!(
         previews(&collector),
-        ["COMPRESSION ACTIVE hidden", "LLM READY hidden"]
+        ["MEMORY STRESS hidden", "LLM READY hidden"]
     );
     // It stays: until half a minute is up it could still go back.
     for second in (6..=30).step_by(3) {
-        feed(&mut collector, "COMPRESSION ACTIVE", second);
+        feed(&mut collector, "MEMORY STRESS", second);
     }
     assert_eq!(
         previews(&collector),
-        ["COMPRESSION ACTIVE hidden", "LLM READY hidden"]
+        ["MEMORY STRESS hidden", "LLM READY hidden"]
     );
     // Then the compression is news after all.
     for second in (33..=45).step_by(3) {
-        feed(&mut collector, "COMPRESSION ACTIVE", second);
+        feed(&mut collector, "MEMORY STRESS", second);
     }
     assert_eq!(
         previews(&collector),
-        ["COMPRESSION ACTIVE shown", "LLM READY hidden"]
+        ["MEMORY STRESS shown", "LLM READY hidden"]
     );
     // And when it ends after holding, that is told too.
     feed(&mut collector, "LLM READY", 120);
     assert_eq!(
         previews(&collector),
-        [
-            "COMPRESSION ACTIVE shown",
-            "LLM READY hidden",
-            "LLM READY shown"
-        ]
+        ["MEMORY STRESS shown", "LLM READY hidden", "LLM READY shown"]
     );
 }
 
@@ -1097,15 +1093,12 @@ fn a_state_that_holds_and_one_told_in_red_always_show() {
     let mut held = journal_collector();
     let samples = [
         host_at("LLM READY", 0),
-        host_at("COMPRESSION ACTIVE", 1),
+        host_at("MEMORY STRESS", 1),
         host_at("LLM READY", 61),
     ];
     held.record_journal_events(Some(&samples[0]), &samples[1]);
     held.record_journal_events(Some(&samples[1]), &samples[2]);
-    assert_eq!(
-        previews(&held),
-        ["COMPRESSION ACTIVE shown", "LLM READY shown"]
-    );
+    assert_eq!(previews(&held), ["MEMORY STRESS shown", "LLM READY shown"]);
     // Two seconds of heavy paging are news however brief.
     let mut red = journal_collector();
     let samples = [
@@ -1388,16 +1381,15 @@ fn five_sessions_read_cleanly_on_the_overview() {
     if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
         std::fs::write(path, &screen).unwrap();
     }
-    // The Journal kept the second of compression and the return from it;
-    // the preview shows neither.
+    // A second of compression writes no state row and no return from it:
+    // a compressor spike is told once, when it ends, with what it moved.
     let flip_flop: Vec<&SignalEvent> = app
         .collector
         .signals
         .iter()
         .filter(|event| matches!(event.state.as_str(), "COMPRESSION ACTIVE" | "LLM READY"))
         .collect();
-    assert_eq!(flip_flop.len(), 2, "{screen}");
-    assert!(flip_flop.iter().all(|event| !event.preview));
+    assert!(flip_flop.is_empty(), "{screen}");
     assert!(
         !screen.contains("COMPRESSION") && !screen.contains("LLM READY"),
         "{screen}"
