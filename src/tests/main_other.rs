@@ -144,7 +144,7 @@ fn operator_grid_shows_available_metrics_and_conditionally_shows_latency() {
         for label in [
             "prompt load",
             "memory",
-            "queue",
+            "sessions",
             "generation",
             "prefill",
             "paging",

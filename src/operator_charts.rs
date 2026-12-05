@@ -4,6 +4,7 @@ use crate::chart_scale;
 use crate::domain::Tone;
 use crate::formatting::{compact_tokens, count, progress_percent, telemetry_age};
 use crate::operator_history::{History, Phase, Running};
+use crate::sessions::Lane;
 use crate::theme::{panel, BLUE, CYAN, DIM, EDGE, MUTED, PANEL, YELLOW};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -341,6 +342,9 @@ fn request_list(frame: &mut Frame, area: Rect, history: &History, counts: bool) 
 
 pub(super) fn queue_plot_width(history: &History, width: u16) -> u16 {
     let inner = width.saturating_sub(2);
+    if lists_requests(history) {
+        return inner.saturating_sub(LANE_GUTTER).max(1);
+    }
     let (gutter, _, _) = queue_axis(history, inner, 1, None);
     inner.saturating_sub(gutter)
 }
@@ -353,8 +357,8 @@ pub(super) fn queue(
     zoom: u16,
     window: Option<usize>,
 ) {
-    // When the runtime lists its requests, the panel is a bar for each.
-    // Enlarged, the requests in the server now are listed above them.
+    // When the runtime lists its requests, the panel is the client sessions'
+    // lanes. Enlarged, the requests in the server now are listed above them.
     if area.height > 5 && window.is_none() && !history.running.is_empty() && area.height >= 12 {
         let rows = (history.running.len() as u16 + 2).min(area.height / 2);
         request_list(
@@ -364,104 +368,172 @@ pub(super) fn queue(
             false,
         );
         let below = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
-        if !request_bars(frame, below, history, interval) {
+        if !session_lanes(frame, below, history, interval, zoom, window) {
             queue_history(frame, below, history, interval, zoom, window);
         }
         return;
     }
-    if area.height > 5 && request_bars(frame, area, history, interval) {
+    if area.height > 3 && session_lanes(frame, area, history, interval, zoom, window) {
         return;
     }
     queue_history(frame, area, history, interval, zoom, window);
 }
 
-/// One request as the queue saw it: its name and the samples it spent
-/// waiting and running (reading its prompt or writing its answer: a poll a
-/// second apart often misses a short prompt, so the queue does not split
-/// them; the Journal row says where a request's time went).
-struct Seen<'a> {
-    id: &'a str,
-    name: &'a str,
-    waited: usize,
-    running: usize,
-}
+/// A session lane's gutter: its letter and its context now, `AA 67.2k`.
+const LANE_GUTTER: u16 = 10;
 
-impl Seen<'_> {
-    fn samples(&self) -> usize {
-        self.waited + self.running
-    }
-
-    /// A wait worth a look: 2 s or more, and at least a quarter of the
-    /// request's time.
-    fn waited_long(&self, step: f64) -> bool {
-        self.waited as f64 * step >= 2.0 && self.waited * 4 >= self.samples()
-    }
-}
-
-/// Columns each request takes: a bar four wide and its name under it.
-const SLOT: u16 = 7;
-
-/// The requests as bars in the order they arrived, newest at the right, as
-/// prompt load draws their prompts: a bar's height is the request's time,
-/// waited (`░`, yellow when the wait was long) under running (cyan), its
-/// number and total under it. Nothing scrolls: a bar moves only when a newer
-/// request arrives. Returns false, drawing nothing, where the runtime lists
-/// no requests.
-fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Duration) -> bool {
-    if !history
+/// Whether the runtime has listed its requests in the history: then the
+/// panel is the sessions' lanes.
+fn lists_requests(history: &History) -> bool {
+    history
         .points
         .iter()
         .any(|point| !point.requests.is_empty())
-    {
+}
+
+/// What a lane's session was doing in one sample, the busiest last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Doing {
+    Waiting,
+    Prompt,
+    Answer,
+}
+
+impl Doing {
+    fn of(phase: Phase) -> Self {
+        match phase {
+            Phase::Queued => Self::Waiting,
+            Phase::Prefill(_) => Self::Prompt,
+            Phase::Generate => Self::Answer,
+        }
+    }
+}
+
+/// One lane: a session with its own letter, or every side call together.
+struct LaneRow {
+    lane: Lane,
+    /// The session's context now; none for `other`.
+    context: Option<u64>,
+    /// Orders lanes by when their session started, `other` last.
+    order: u64,
+    /// The newest visible column it was busy in, to keep the most recently
+    /// active lanes when not all fit.
+    last_column: usize,
+    running_now: bool,
+}
+
+/// The client sessions on the time axis every chart shares, a lane each,
+/// newest at the right: `░` waiting (yellow once a wait reaches 2 s), `▒`
+/// reading its prompt (blue), `█` writing its answer (cyan), blank while the
+/// client works between requests. Sessions are inferred (see `sessions`);
+/// side calls share the `other` lane. Returns false, drawing nothing, where
+/// the runtime lists no requests.
+fn session_lanes(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    interval: Duration,
+    zoom: u16,
+    window: Option<usize>,
+) -> bool {
+    if !lists_requests(history) {
         return false;
     }
-    let mut seen: Vec<Seen> = Vec::new();
+    let sessions = &history.sessions;
+    let step = interval.as_secs_f64();
+    let plot_width = area.width.saturating_sub(2 + LANE_GUTTER).max(1);
+    let visible = window
+        .unwrap_or(usize::from(plot_width))
+        .div_ceil(usize::from(zoom.max(1)))
+        .max(1);
+    let len = history.points.len();
+    let indices: Vec<Option<usize>> = (0..usize::from(plot_width))
+        .map(|column| len.checked_sub(visible - column * visible / usize::from(plot_width)))
+        .collect();
+    let lane_of = |session: Option<u64>| sessions.lane(session);
+    // How long each request waited, over the whole history.
+    let mut waits: Vec<(&str, usize)> = Vec::new();
     for point in &history.points {
-        for request in &point.requests {
-            let entry = match seen.iter_mut().position(|s| s.id == request.id) {
-                Some(index) => &mut seen[index],
-                None => {
-                    seen.push(Seen {
-                        id: &request.id,
-                        name: &request.name,
-                        waited: 0,
-                        running: 0,
-                    });
-                    seen.last_mut().unwrap()
-                }
-            };
-            entry.name = &request.name;
-            match request.phase {
-                Phase::Queued => entry.waited += 1,
-                Phase::Prefill(_) | Phase::Generate => entry.running += 1,
+        for request in point.requests.iter().filter(|r| r.phase == Phase::Queued) {
+            match waits.iter_mut().find(|(id, _)| *id == request.id) {
+                Some(wait) => wait.1 += 1,
+                None => waits.push((&request.id, 1)),
             }
         }
     }
-    let now: Vec<&str> = history
-        .points
-        .back()
-        .map(|point| point.requests.iter().map(|r| r.id.as_str()).collect())
-        .unwrap_or_default();
-    let peak = history
-        .points
+    let waited = |id: &str| waits.iter().find(|w| w.0 == id).map_or(0, |w| w.1);
+    let long_wait = |id: &str| waited(id) as f64 * step >= 2.0;
+    let now = history.points.back();
+    // The lanes the window shows.
+    let mut lanes: Vec<LaneRow> = Vec::new();
+    for (column, index) in indices.iter().enumerate() {
+        let Some(point) = index.map(|i| &history.points[i]) else {
+            continue;
+        };
+        for request in &point.requests {
+            let lane = lane_of(request.session);
+            let row = match lanes.iter().position(|row| row.lane == lane) {
+                Some(position) => &mut lanes[position],
+                None => {
+                    let session = request.session.and_then(|id| sessions.get(id));
+                    lanes.push(LaneRow {
+                        order: match lane {
+                            Lane::Own(_) => session.map_or(u64::MAX - 1, |s| s.id),
+                            Lane::Other => u64::MAX,
+                        },
+                        context: match lane {
+                            Lane::Own(_) => session.map(|s| s.last_prompt),
+                            Lane::Other => None,
+                        },
+                        lane: lane.clone(),
+                        last_column: column,
+                        running_now: false,
+                    });
+                    lanes.last_mut().unwrap()
+                }
+            };
+            row.last_column = column;
+        }
+    }
+    if let Some(point) = now {
+        for request in point.requests.iter().filter(|r| r.phase != Phase::Queued) {
+            let lane = lane_of(request.session);
+            if let Some(row) = lanes.iter_mut().find(|row| row.lane == lane) {
+                row.running_now = true;
+            }
+        }
+    }
+    // The most sessions running together in the window, and the longest wait.
+    let running_sessions = |point: &crate::operator_history::Point| {
+        let mut running: Vec<String> = point
+            .requests
+            .iter()
+            .filter(|r| r.phase != Phase::Queued)
+            .map(|r| r.session.map_or_else(|| r.id.clone(), |s| s.to_string()))
+            .collect();
+        running.sort_unstable();
+        running.dedup();
+        running.len()
+    };
+    let peak = indices
         .iter()
-        .map(|point| {
-            point
-                .requests
-                .iter()
-                .filter(|request| request.phase != Phase::Queued)
-                .count()
-        })
+        .flatten()
+        .map(|i| running_sessions(&history.points[*i]))
         .max()
         .unwrap_or(0);
-    let step = interval.as_secs_f64();
-    let seconds = |samples: usize| crate::formatting::phase_seconds(samples as f64 * step);
-    let longest_wait = seen.iter().map(|s| s.waited).max().unwrap_or(0);
-    let any_long_wait = seen.iter().any(|s| s.waited_long(step));
+    let shown_waits: Vec<&str> = indices
+        .iter()
+        .flatten()
+        .flat_map(|i| history.points[*i].requests.iter())
+        .filter(|r| r.phase == Phase::Queued)
+        .map(|r| r.id.as_str())
+        .collect();
+    let longest_wait = shown_waits.iter().map(|id| waited(id)).max().unwrap_or(0);
+    let any_long_wait = shown_waits.iter().any(|id| long_wait(id));
 
-    let last = history.points.back();
-    let active = last.and_then(|p| p.active);
-    let waiting = last.and_then(|p| p.waiting);
+    // Title: sessions with a request running now, and the runtime's queue.
+    let active = now.map_or(0, running_sessions);
+    let waiting = now.and_then(|p| p.waiting);
     let waiting_color = if waiting.is_some_and(|n| n > 0) {
         YELLOW
     } else {
@@ -469,7 +541,7 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
     };
     let mut counts = Line::from(vec![
         Span::styled(
-            format!(" {} active", count(active)),
+            format!(" {active} active"),
             Style::default().fg(Color::White),
         ),
         Span::styled(" · ", Style::default().fg(MUTED)),
@@ -478,37 +550,41 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
             Style::default().fg(waiting_color),
         ),
     ]);
-    // Marks stand in for words when the border is short.
-    if counts.width() + "queue".len() + 6 > usize::from(area.width) {
+    if counts.width() + "sessions".len() + 6 > usize::from(area.width) {
         counts = Line::from(vec![
-            Span::styled(format!(" ●{}", count(active)), Style::default().fg(CYAN)),
+            Span::styled(format!(" ●{active}"), Style::default().fg(CYAN)),
             Span::styled(
                 format!(" ○{} ", count(waiting)),
                 Style::default().fg(waiting_color),
             ),
         ]);
     }
-    let mut block = panel("queue", Tone::Cyan).title(counts.right_aligned());
-    // The bottom edge: what the parts mean, then the worst seen.
+    let mut block = panel("sessions", Tone::Cyan).title(counts.right_aligned());
+    // The bottom edge: the key, then the worst seen; the worst outranks the
+    // key when both don't fit.
     let inner_width = usize::from(area.width.saturating_sub(4));
     let mut legend = Line::from(vec![
         Span::styled("░", Style::default().fg(MUTED)),
-        Span::styled(" waited ", Style::default().fg(MUTED)),
-        Span::styled("▌", Style::default().fg(CYAN)),
-        Span::styled(" running ", Style::default().fg(MUTED)),
+        Span::styled(" waiting ", Style::default().fg(MUTED)),
+        Span::styled("▒", Style::default().fg(BLUE)),
+        Span::styled(" prompt ", Style::default().fg(MUTED)),
+        Span::styled("█", Style::default().fg(CYAN)),
+        Span::styled(" answer ", Style::default().fg(MUTED)),
     ]);
     let mut worst = Vec::new();
     if peak > 1 {
         worst.push(format!("{peak} at once"));
     }
     if longest_wait > 0 {
-        worst.push(format!("longest wait {}", seconds(longest_wait)));
+        worst.push(format!(
+            "longest wait {}",
+            crate::formatting::phase_seconds(longest_wait as f64 * step)
+        ));
     }
     let worst = Span::styled(
         format!(" {} ", worst.join(" · ")),
         Style::default().fg(if any_long_wait { YELLOW } else { MUTED }),
     );
-    // The worst outranks the key to the parts when both don't fit.
     let worst_width = if worst.width() > 2 {
         worst.width() + 1
     } else {
@@ -523,83 +599,44 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    // Under each bar its number, then its time when there is a row for it.
-    let footer: u16 = if inner.height >= 6 { 2 } else { 1 };
-    if inner.height < footer + 2 {
+    if inner.height == 0 || inner.width <= LANE_GUTTER {
         return true;
     }
-    let slots = |gutter: u16| usize::from(inner.width.saturating_sub(gutter) / SLOT);
-    // The scale fits the bars shown, the axis label its widest tick.
-    let mut gutter = 3;
-    let (shown, ceiling) = loop {
-        let shown = &seen[seen.len().saturating_sub(slots(gutter))..];
-        let top = shown.iter().map(Seen::samples).max().unwrap_or(0) as f64 * step;
-        let ceiling = chart_scale::ceiling(top.ceil() as u64, 1);
-        let width = format!("{ceiling}s").len() as u16 + 1;
-        if width <= gutter {
-            break (shown, ceiling);
-        }
-        gutter = width;
-    };
-    let plot = Rect::new(
-        inner.x + gutter,
-        inner.y,
-        inner.width.saturating_sub(gutter),
-        inner.height - footer,
-    );
-    for (y, label) in [
-        (plot.y, format!("{ceiling}s")),
-        (plot.bottom() - 1, "0".into()),
-    ] {
-        frame.render_widget(
-            Paragraph::new(label).style(Style::default().fg(MUTED)),
-            Rect::new(inner.x, y, gutter - 1, 1),
-        );
+    // Lanes by when their session started, `other` last. When not all fit,
+    // the most recently active stay and one row says how many did not.
+    lanes.sort_by_key(|row| row.order);
+    let rows = usize::from(inner.height);
+    let mut hidden = 0;
+    if lanes.len() > rows {
+        let keep = rows.saturating_sub(1).max(1);
+        let mut recent: Vec<(usize, u64)> = lanes
+            .iter()
+            .map(|row| (row.last_column, row.order))
+            .collect();
+        recent.sort_by_key(|key| std::cmp::Reverse(*key));
+        recent.truncate(keep);
+        hidden = lanes.len() - keep;
+        lanes.retain(|row| recent.contains(&(row.last_column, row.order)));
     }
-    let blocks = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-    let rows = u64::from(plot.height);
-    let eighths = |samples: usize| {
-        ((samples as f64 * step / ceiling as f64) * (rows * 8) as f64).round() as u64
-    };
-    let first_x = plot.right() - shown.len() as u16 * SLOT;
-    for (index, request) in shown.iter().enumerate() {
-        let x = first_x + index as u16 * SLOT;
-        // Waited, then running, stacked from the bottom.
-        let tops = {
-            let waited = eighths(request.waited);
-            [waited, eighths(request.samples()).max(waited)]
-        };
-        let wait_color = if request.waited_long(step) {
-            YELLOW
-        } else {
-            MUTED
-        };
-        let part = |level: u64| tops.iter().position(|top| level < *top);
-        let color = |part: usize| [wait_color, CYAN][part];
-        for row in 0..rows {
-            let low = row * 8;
-            let Some(bottom) = part(low) else { break };
-            let filled = (tops[bottom].min(low + 8) - low) as usize;
-            let above = part(low + filled as u64).filter(|p| *p != bottom);
-            let cell = (plot.bottom() - 1 - row as u16, color(bottom));
-            for column in 1..SLOT - 2 {
-                let target = &mut frame.buffer_mut()[(x + column, cell.0)];
-                if bottom == 0 && filled == 8 {
-                    target.set_symbol("░").set_fg(wait_color).set_bg(PANEL);
-                } else if filled == 8 {
-                    // Full cells are filled backgrounds: terminals leave a
-                    // gap between rows of block glyphs.
-                    target.set_symbol(" ").set_fg(cell.1).set_bg(cell.1);
-                } else {
-                    target
-                        .set_symbol(blocks[filled])
-                        .set_fg(cell.1)
-                        .set_bg(above.map_or(PANEL, color));
-                }
-            }
+    let reserved = usize::from(hidden > 0);
+    let height =
+        ((rows - reserved) / lanes.len().max(1)).clamp(1, if window.is_some() { 2 } else { 3 });
+    // A lane of two rows or more leaves its last row as space between lanes.
+    let drawn = if height >= 2 { height - 1 } else { 1 } as u16;
+    let plot_x = inner.x + LANE_GUTTER;
+    for (number, row) in lanes.iter().enumerate() {
+        let y = inner.y + (number * height) as u16;
+        if y >= inner.bottom() - reserved as u16 {
+            break;
         }
-        let live = now.contains(&request.id);
-        let style = if live {
+        let (name, context) = match &row.lane {
+            Lane::Own(letter) => (
+                format!("{letter:<3}"),
+                row.context.map(compact_tokens).unwrap_or_default(),
+            ),
+            Lane::Other => ("other".to_owned(), String::new()),
+        };
+        let name_style = if row.running_now {
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD)
@@ -607,19 +644,59 @@ fn request_bars(frame: &mut Frame, area: Rect, history: &History, interval: Dura
             Style::default().fg(MUTED)
         };
         frame.render_widget(
-            Paragraph::new(request.name.to_string())
-                .alignment(ratatui::layout::Alignment::Center)
-                .style(style),
-            Rect::new(x, plot.bottom(), SLOT, 1),
+            Paragraph::new(Line::from(vec![
+                Span::styled(name, name_style),
+                Span::styled(context, Style::default().fg(MUTED)),
+            ])),
+            Rect::new(inner.x, y, LANE_GUTTER - 1, 1),
         );
-        if footer > 1 {
-            frame.render_widget(
-                Paragraph::new(seconds(request.samples()))
-                    .alignment(ratatui::layout::Alignment::Center)
-                    .style(Style::default().fg(MUTED)),
-                Rect::new(x, plot.bottom() + 1, SLOT, 1),
-            );
+        for (column, index) in indices.iter().enumerate() {
+            let Some(point) = index.map(|i| &history.points[i]) else {
+                continue;
+            };
+            let mine: Vec<_> = point
+                .requests
+                .iter()
+                .filter(|r| lane_of(r.session) == row.lane)
+                .collect();
+            let Some(doing) = mine.iter().map(|r| Doing::of(r.phase)).max() else {
+                continue;
+            };
+            let unusual = point.unusual.then(|| Tone::Unusual.color());
+            let x = plot_x + column as u16;
+            for line in 0..drawn {
+                let cell_y = y + line;
+                if cell_y >= inner.bottom() {
+                    break;
+                }
+                let cell = &mut frame.buffer_mut()[(x, cell_y)];
+                match doing {
+                    Doing::Waiting => {
+                        let color = if mine.iter().any(|r| long_wait(&r.id)) {
+                            YELLOW
+                        } else {
+                            MUTED
+                        };
+                        cell.set_symbol("░").set_fg(unusual.unwrap_or(color));
+                    }
+                    Doing::Prompt => {
+                        cell.set_symbol("▒").set_fg(unusual.unwrap_or(BLUE));
+                    }
+                    Doing::Answer => {
+                        // A filled background: block glyphs leave gaps
+                        // between rows in many terminals.
+                        let color = unusual.unwrap_or(CYAN);
+                        cell.set_symbol(" ").set_fg(color).set_bg(color);
+                    }
+                }
+            }
         }
+    }
+    if hidden > 0 {
+        frame.render_widget(
+            Paragraph::new(format!("+{hidden} more")).style(Style::default().fg(MUTED)),
+            Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+        );
     }
     true
 }

@@ -115,7 +115,7 @@ dashboard: it lists what your engine reports and how to turn on the rest.
 
 | View | What it shows |
 | --- | --- |
-| **1 · Overview** | The verdict, memory, compression, paging, prompt load, generation, prefill, GPU, cache, queue and recent events |
+| **1 · Overview** | The verdict, memory, compression, paging, prompt load, generation, prefill, GPU, cache, client sessions (or the queue) and recent events |
 | **2 · Processes** | Model processes and the CPU, memory and page-ins each one uses |
 | **3 · Journal** | Requests and resource changes during the session |
 | **4 · Settings** | Every config option, edited in place and applied without a restart |

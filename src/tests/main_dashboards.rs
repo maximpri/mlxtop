@@ -4100,3 +4100,74 @@ fn the_memory_panel_says_how_much_models_can_use_before_swapping() {
         .memory_use_label()
         .ends_with("· 3.8 GiB before swapping"));
 }
+
+/// Two agent sessions working at once, as the owner runs them, and a side
+/// call: the Overview's queue panel draws a lane for each session, through
+/// the collector as a live server would feed it.
+#[test]
+fn the_overview_queue_draws_a_lane_for_each_client_session() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.request_history = Default::default();
+    app.collector.operator_history = Default::default();
+    let mut base = app.collector.current.clone();
+    base.llm_status = "generating".into();
+    base.llm_waiting_requests = Some(0);
+    let request = |id: &str, prompt: u64, prefilling: bool| RequestUsage {
+        provider: base.llm_provider.clone(),
+        model: base.llm_model.clone(),
+        id: id.into(),
+        prompt,
+        output: (!prefilling).then_some(120),
+        prefilled: prefilling.then_some(prompt / 2),
+        ..RequestUsage::default()
+    };
+    // Session A's turns grow from 62.5k; B's from 8.4k; t1 is a side call.
+    let mut steps: Vec<Vec<RequestUsage>> = Vec::new();
+    steps.extend((0..8).map(|_| vec![request("a1", 62_500, false)]));
+    steps.extend((0..2).map(|_| vec![request("a1", 62_500, false), request("b1", 8_400, true)]));
+    steps.extend((0..10).map(|_| vec![request("b1", 8_400, false)]));
+    steps.extend((0..3).map(|_| vec![request("b1", 8_400, false), request("t1", 626, false)]));
+    steps.extend((0..2).map(|_| vec![request("a2", 63_947, true), request("b1", 8_400, false)]));
+    steps.extend((0..12).map(|_| vec![request("a2", 63_947, false), request("b2", 9_092, false)]));
+    let mut collector = crate::collector::Collector::with_host(
+        600,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let start = SystemTime::now() - Duration::from_secs(steps.len() as u64);
+    let mut previous: Option<Sample> = None;
+    for (second, requests) in steps.into_iter().enumerate() {
+        let mut sample = base.clone();
+        let at = start + Duration::from_secs(second as u64);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(requests.len() as u64);
+        sample.llm_requests = requests
+            .into_iter()
+            .map(|mut request| {
+                request.observed_at = Some(at);
+                request
+            })
+            .collect();
+        collector.record_journal_events(previous.as_ref(), &sample);
+        previous = Some(sample);
+    }
+    // The fixture's machine readings, with the requests as the collector
+    // saw them.
+    app.collector.request_history = collector.view.request_history.clone();
+    app.collector.operator_history = collector.view.operator_history.clone();
+    app.collector.current = previous.unwrap();
+    let screen = render_app(&app, 180, 42);
+    if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    let lane = |label: &str| screen.lines().position(|line| line.contains(label));
+    let (a, b, other) = (lane("│A  63.9k"), lane("│B  9.1k"), lane("│other"));
+    assert!(a.is_some() && b.is_some() && other.is_some(), "{screen}");
+    assert!(a < b && b < other, "{screen}");
+    assert!(screen.contains("2 active · 0 waiting"), "{screen}");
+    // Prompt load compares the newest request with its own session's.
+    assert!(screen.contains("vs previous in B"), "{screen}");
+}

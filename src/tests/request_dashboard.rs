@@ -250,18 +250,18 @@ fn comparison_is_explicit_and_handles_zero_and_provider_changes() {
     let mut history = History::default();
     history.observe(&[usage("previous", 22710)]);
     assert_eq!(
-        compact_comparison(&usage("latest", 20055), history.entries.back()),
+        compact_comparison(&usage("latest", 20055), history.entries.back(), None),
         "Δ −2,655 (−11.7%) vs previous"
     );
     // A different runtime is not comparable, and the first request has nothing
     // before it: no line rather than a placeholder.
     let mut other = usage("other", 20055);
     other.model = "different".into();
-    assert_eq!(compact_comparison(&other, history.entries.back()), "");
-    assert_eq!(compact_comparison(&other, None), "");
+    assert_eq!(compact_comparison(&other, history.entries.back(), None), "");
+    assert_eq!(compact_comparison(&other, None, None), "");
     history.observe(&[usage("zero", 0)]);
     assert_eq!(
-        compact_comparison(&usage("new", 10), history.entries.back()),
+        compact_comparison(&usage("new", 10), history.entries.back(), None),
         "Δ +10 vs previous"
     );
 }
@@ -883,4 +883,39 @@ fn a_prompt_whose_cached_share_was_never_seen_is_grey_and_says_so() {
     joined.cached = None;
     history.observe(&[joined]);
     assert_eq!(history.entries[1].usage.cached, Some(51_000));
+}
+
+#[test]
+fn the_change_is_against_the_previous_request_in_the_same_session() {
+    // Two agent sessions interleaved: the latest request continues the
+    // smaller one, not the 63.9k request just before it.
+    let start = SystemTime::now();
+    let mut history = History::default();
+    for (second, (id, prompt)) in [("a", 62_500), ("b", 8_400), ("c", 63_947), ("d", 9_092)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut request = usage(id, prompt);
+        request.output = Some(100);
+        request.observed_at = Some(start + Duration::from_secs(second as u64));
+        history.observe(&[request]);
+    }
+    let latest = history.entries.back().unwrap().usage.clone();
+    let sample = Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "model".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: "generating".into(),
+        llm_observed_at: latest.observed_at,
+        llm_requests: vec![latest],
+        ..Sample::default()
+    };
+    let screen = crate::tests::render_view(120, 13, |frame| {
+        draw(frame, frame.area(), &history, &sample, 0, 1)
+    });
+    assert!(
+        screen.contains("Δ +692 (+8.2%) vs previous in B"),
+        "{screen}"
+    );
+    assert!(!screen.contains("54,855"), "{screen}");
 }

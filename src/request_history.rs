@@ -17,6 +17,9 @@ pub(crate) struct Entry {
     pub(crate) timing: Timing,
     pub(crate) from_arrival: bool,
     pub(crate) finished_at: Option<SystemTime>,
+    /// The client session it belongs to, as `sessions` infers it once its
+    /// prompt size is known.
+    pub(crate) session: Option<u64>,
 }
 
 /// Seconds a request spent waiting in the queue, reading its prompt and
@@ -78,6 +81,8 @@ pub(crate) fn observed_output_speed(
 pub(super) struct History {
     pub(crate) entries: VecDeque<Entry>,
     pub(crate) next_number: u64,
+    /// The client sessions the requests were inferred to belong to.
+    pub(crate) sessions: crate::sessions::Tracker,
 }
 
 pub(crate) fn same_request(a: &domain::RequestUsage, b: &domain::RequestUsage) -> bool {
@@ -146,6 +151,15 @@ impl History {
             .rev()
             .find(|entry| entry.usage.id == id)
             .map_or_else(|| "#?".into(), |entry| format!("#{}", entry.number))
+    }
+
+    /// The session of the request known by the runtime id `id`.
+    pub(crate) fn session_of_id(&self, id: &str) -> Option<u64> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.usage.id == id)
+            .and_then(|entry| entry.session)
     }
 
     pub(crate) fn entry_for(&self, request: &domain::RequestUsage) -> Option<&Entry> {
@@ -284,6 +298,15 @@ impl History {
             if entry.usage.ttft_ms.is_none() {
                 entry.usage.ttft_ms = ttft;
             }
+            // A request joins its session once its size is known, and keeps
+            // the session active while it is in the server.
+            match entry.session {
+                Some(session) => self.sessions.touch(session, seen),
+                None if entry.usage.prompt > 0 => {
+                    entry.session = Some(self.sessions.join(entry.usage.prompt, seen));
+                }
+                None => {}
+            }
         } else {
             self.next_number = self.next_number.saturating_add(1);
             let last_seen = usage.observed_at.unwrap_or_else(SystemTime::now);
@@ -295,6 +318,7 @@ impl History {
                 timing: Timing::default(),
                 from_arrival: false,
                 finished_at: usage.completed.then_some(last_seen),
+                session: (usage.prompt > 0).then(|| self.sessions.join(usage.prompt, last_seen)),
             });
             while self.entries.len() > HISTORY_LIMIT {
                 self.entries.pop_front();

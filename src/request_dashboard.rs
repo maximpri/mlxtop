@@ -39,8 +39,13 @@ fn pending_size(usage: &domain::RequestUsage) -> bool {
     !usage.completed && usage.prefilled.is_some() && usage.prompt == 0
 }
 
-/// The change from the request before, when there is one to compare with.
-fn compact_comparison(current: &domain::RequestUsage, previous: Option<&Entry>) -> String {
+/// The change from the request before in its session (`letter`), when there
+/// is one to compare with.
+fn compact_comparison(
+    current: &domain::RequestUsage,
+    previous: Option<&Entry>,
+    letter: Option<&str>,
+) -> String {
     let Some(previous) = previous else {
         return String::new();
     };
@@ -64,7 +69,10 @@ fn compact_comparison(current: &domain::RequestUsage, previous: Option<&Entry>) 
     } else {
         String::new()
     };
-    format!("Δ {sign}{}{percent} vs previous", exact(amount))
+    let within = letter
+        .map(|letter| format!(" in {letter}"))
+        .unwrap_or_default();
+    format!("Δ {sign}{}{percent} vs previous{within}", exact(amount))
 }
 
 fn history_window(history: &History, index: usize, width: u16, zoom: u16) -> (usize, usize, u16) {
@@ -534,7 +542,21 @@ pub(super) fn draw(
         return;
     };
     let entry = &history.entries[index];
-    let previous = index.checked_sub(1).and_then(|i| history.entries.get(i));
+    // The request before it in its own session: interleaved sessions would
+    // otherwise compare one conversation's context with another's.
+    let previous = match entry.session {
+        Some(session) => history
+            .entries
+            .iter()
+            .take(index)
+            .rev()
+            .find(|earlier| earlier.session == Some(session)),
+        None => index.checked_sub(1).and_then(|i| history.entries.get(i)),
+    };
+    let session_letter = match history.sessions.lane(entry.session) {
+        crate::sessions::Lane::Own(letter) if entry.session.is_some() => Some(letter),
+        _ => None,
+    };
     let color = if live { CYAN } else { BLUE };
     let state = if live && entry.usage.queued {
         "queued"
@@ -626,7 +648,7 @@ pub(super) fn draw(
     // away from its size labels. Exact count, cache and age retain priority.
     let other_runtime =
         entry.usage.provider != sample.llm_provider || entry.usage.model != sample.llm_model;
-    let comparison = compact_comparison(&entry.usage, previous);
+    let comparison = compact_comparison(&entry.usage, previous, session_letter.as_deref());
     let mut details = if other_runtime {
         let cache_width = if cache_in_header {
             0

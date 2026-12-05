@@ -1206,10 +1206,10 @@ its number, its prompt, the share the cache held and what it wrote, then,
 in a column of its own, where its time went, such as
 `#9    32.8k prompt · 98% cached · 1.4k out   prompt 5s → answer 25s`.
 mlxtop numbers requests as they arrive, `#1` onwards, and every panel names
-a request by that number: prompt load's headline, the queue's bars, the
-generation lanes and Journal. The engine's own id stays in exports.
+a request by that number: prompt load's headline, the enlarged sessions
+panel's list, the generation lanes and Journal. The engine's own id stays in exports.
 A long prompt or answer stands out by its place. Requests are not written
-as they start: prompt load and the queue show them while they run.
+as they start: prompt load and the sessions panel show them while they run.
 Slowdowns, memory pressure, paging and engine changes keep rows of their own.
 
 The Overview's recent Journal is for what changed. It shows every change,
@@ -2098,7 +2098,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; the SSD tier's activity |
-| queue | a bar per request, its time split into waited and running, while the runtime lists them; otherwise two series on a shared count axis; `●`/`○` marks when compact | running and waiting counts; the window's most at once and longest wait |
+| sessions / queue | a lane per inferred client session on the shared time axis (`░` waiting, `▒` prompt, `█` answer) while the runtime lists its requests; otherwise two series on a shared count axis; `●`/`○` marks when compact | sessions running and requests waiting; the window's most at once and longest wait |
 | prompt load, first token | one bar per request | the selected request |
 
 All time-series panels share a visible sample window and zoom in Overview. The
@@ -2122,33 +2122,47 @@ maximum. Idle zeros are valid; stale, missing and client-reported values
 produce gaps. Queue length is a demand signal, not a latency measurement.
 
 When the runtime lists its requests (oMLX, mlx-serve, llama.cpp slots and
-others), the queue draws a bar for each, in the order they arrived with the
-newest at the right, as prompt load draws their prompts: prompt load says
-how many tokens each had, the queue how long each took. A bar's height is
-the request's time, stacked as it went: what it waited (`░`) under what it
-ran (cyan), reading its prompt and writing its answer alike. A poll a second
-apart often misses a short or cached prompt, so the queue doesn't split
-them; the Journal row says where a request's time went. A wait of 2 s or
-more that is at least a quarter of the request's time is yellow; a shorter
-one stays muted. Under each bar are its number and its total time:
+others), the panel is **sessions**: a lane for each client session on the
+time axis every chart shares, newest at the right, so two agents working at
+once are two lanes and their overlap is plain to see. Each column of a lane
+shows what that session's request was doing then: `░` waiting for a slot
+(muted, yellow once a wait reaches 2 s), `▒` reading its prompt (blue), `█`
+writing its answer (cyan), and nothing while the client works between
+requests (running a tool, or a person reading). The gutter gives the
+session's letter and the context it has now:
 
 ```text
-40s            ██                    ██
-         ██    ██    ██        ██    ██
-         ██    ██    ██        ██    ██    ██
-         ██    ██    ██        ██    ██    ██
-  0      ░░          ░░
-        #9    #10   #11       #12   #13   #14
-        21s   34s   19s       22s   30s   12s
+┌ sessions ──────────────────── 2 active · 0 waiting ┐
+│A  67.2k  ▒▒██████   ▒█████████      ▒▒████       │
+│B  45.7k      ▒█████ ▒░░█████   ▒███    ▒███      │
+│other        ▒█                  ▒█               │
+└ ░ waiting ▒ prompt █ answer · 2 at once ─────────┘
 ```
 
-Nothing scrolls: a bar moves only when a newer request arrives. The bottom
-edge keys the parts, `░ waited ▌ running`, and gives the worst seen,
-`2 at once · longest wait 3s`, yellow when a wait was long; when both do not
-fit, the worst stays. With a runtime that lists no
-requests, the queue shows the active and waiting counts over time as above.
+Runtimes report requests, never the conversation they belong to, so mlxtop
+infers sessions. An agent resends its whole context each turn, so a
+conversation's prompts only grow: a request joins the session whose context
+it continues, the one active in the last 10 minutes with the largest last
+prompt no larger than this one, and otherwise starts a new session. A side
+call, a session of one request under 2,000 tokens (a title, a summary), is
+continued only by another small request and shares the `other` lane until it
+has a second request. Sessions get letters, `A` onwards, in the order they
+started, never reused while mlxtop runs. The rule is a reading, not the
+runtime's record: a client that compacts its context starts a new session,
+and one conversation overtaking another's size can be joined to it.
 
-Enlarged, the queue lists the requests in the server now above the bars,
+Lanes are in the order their sessions started, `other` last; when not all
+fit, the most recently active stay and a row says how many more there are.
+The title gives the sessions with a request running now and the runtime's
+waiting count. The bottom edge keys the marks and gives the worst seen,
+`2 at once · longest wait 3s`, yellow when a wait reached 2 s; when both do
+not fit, the worst stays. Prompt load compares a request with the one before
+it in its own session (`Δ +692 (+8.2%) vs previous in B`), so interleaved
+sessions do not read as a prompt that shrank. With a runtime that lists no
+requests, the panel is the queue: the active and waiting counts over time,
+as above.
+
+Enlarged, the panel lists the requests in the server now above the lanes,
 one per line: its number, the tokens it has generated and its own
 speed, such as `● GEN     #11   1.7k out    41.0 tok/s`. Compare a row with
 what that request's client measures; the generation panel reports the whole

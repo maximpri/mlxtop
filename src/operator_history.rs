@@ -25,6 +25,9 @@ pub(crate) struct InFlight {
     pub(crate) name: String,
     pub(crate) prompt: u64,
     pub(crate) phase: Phase,
+    /// The client session it belongs to, once the request history has
+    /// inferred it.
+    pub(crate) session: Option<u64>,
 }
 
 /// Where a request is in the server: reading its prompt, writing its answer,
@@ -62,6 +65,9 @@ pub(super) struct History {
     /// requests stay listed while one has none, as Splash does with two
     /// running, so the queue doesn't switch views between samples.
     speeds_from: Option<String>,
+    /// The request history's sessions as of the latest sample: their lanes,
+    /// letters and context sizes.
+    pub(crate) sessions: crate::sessions::Tracker,
 }
 
 impl History {
@@ -76,6 +82,22 @@ impl History {
         for request in &mut self.running {
             request.name = name(&request.id);
         }
+    }
+
+    /// Ties the latest sample's requests to their sessions, and takes the
+    /// sessions as the request history has them now. Earlier samples keep
+    /// what they were given: a request's session never changes.
+    pub fn mark_sessions(
+        &mut self,
+        session: impl Fn(&str) -> Option<u64>,
+        sessions: &crate::sessions::Tracker,
+    ) {
+        if let Some(point) = self.points.back_mut() {
+            for request in &mut point.requests {
+                request.session = session(&request.id);
+            }
+        }
+        self.sessions = sessions.clone();
     }
 
     pub fn observe(&mut self, sample: &Sample, limit: usize) {
@@ -99,6 +121,7 @@ impl History {
                     name: "#?".into(),
                     prompt: request.prompt,
                     phase: phase(request),
+                    session: None,
                 })
                 .collect(),
         });

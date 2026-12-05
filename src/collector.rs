@@ -1217,6 +1217,9 @@ impl Collector {
         self.view
             .operator_history
             .name_requests(|id| names.name_of_id(id));
+        self.view
+            .operator_history
+            .mark_sessions(|id| names.session_of_id(id), &names.sessions);
         // What requests lost before their first tokens: cache misses, model
         // loads, overlap that bought nothing, a full KV cache. Told after
         // the requests' own rows; none of it colours anything.
