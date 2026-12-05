@@ -53,11 +53,12 @@ pub(crate) enum Verdict {
 /// that make it worth changing: advice a person can act on, not a category.
 pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
     let lead = &sample.correlation.lead;
-    // What RAM has left, when the OS reports it: ` (4.3 GiB of RAM left)`.
+    // What RAM can still take before swapping, when the OS reports it:
+    // ` (4.3 GiB before swapping)`.
     let headroom = crate::memory_composition::segments(sample)
         .map(|sizes| {
             format!(
-                " ({} of RAM left)",
+                " ({} before swapping)",
                 bytes(crate::memory_headroom::left(sizes))
             )
         })

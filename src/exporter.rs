@@ -633,8 +633,13 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         |s| whole(s.host.memory.ram.used_bytes),
     ),
     gauge(
+        "mlxtop_memory_model_room_bytes",
+        "What models can still use before swapping: free memory and file cache, or the room under the GPU limit where that is less",
+        |s| whole(s.host.memory.model_room_bytes),
+    ),
+    gauge(
         "mlxtop_ram_left_bytes",
-        "Free memory and file cache: what a model can still grow into",
+        "Free memory and file cache: what RAM can still take before swapping",
         |s| whole(s.host.memory.ram.left_bytes),
     ),
     gauge(

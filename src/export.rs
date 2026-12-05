@@ -321,6 +321,10 @@ pub(crate) struct Memory {
     pub(crate) tight: Option<bool>,
     /// The share of RAM the operating system reports available.
     pub(crate) available_ratio: Option<f64>,
+    /// What models can still use before macOS pages or swaps, as the memory
+    /// panel's headline: free memory and file cache, or the room under the
+    /// GPU limit where that is less; 0 once over the limit.
+    pub(crate) model_room_bytes: Option<u64>,
     pub(crate) ram: Ram,
     /// The GPU's part of RAM, on unified memory.
     pub(crate) gpu: Option<GpuShare>,
@@ -350,6 +354,11 @@ impl Memory {
             tight: (pressure.is_some() || sample.availability.is_some())
                 .then(|| sample.memory_tight()),
             available_ratio: sample.availability.map(percent_ratio),
+            model_room_bytes: crate::memory_headroom::left_for(
+                sample,
+                gpu_memory(sample, platform),
+            )
+            .map(crate::memory_headroom::Left::bytes),
             ram: Ram::of(sample, platform),
             gpu: GpuShare::of(sample, platform),
             vram: Vram::of(sample, platform),
@@ -366,7 +375,8 @@ impl Memory {
 pub(crate) struct Ram {
     /// Wired, app and compressed memory: what the RAM meter fills.
     pub(crate) used_bytes: Option<u64>,
-    /// Free memory and file cache: what a model can still grow into.
+    /// Free memory and file cache: what RAM can still take before macOS
+    /// pages or swaps.
     pub(crate) left_bytes: Option<u64>,
     /// Memory that cannot be paged out; on Linux, the kernel's and other
     /// memory that cannot be reclaimed.

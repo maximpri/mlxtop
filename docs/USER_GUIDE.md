@@ -79,20 +79,29 @@ bar:
   its model's size, that part splits into the model and `KV cache & other`.
   The rest of wired RAM follows as `wired`. Near the GPU limit the
   GPU's part turns orange from 90% and red from 97%.
-- Under the bar, on the right: what is left for a model to grow into. That
-  is free memory plus the cache, which the OS gives back on demand, or the
-  room under the GPU limit where that is less (`2.0 GiB to GPU limit`). How
-  near GPU memory is to its limit is the header's GPU meter. On Linux the
+- Under the bar, on the right: how much RAM models can still use before
+  macOS has to page or swap. That is free memory plus the file cache, which
+  the OS drops on demand (`3.8 GiB for models before swapping`), or the room
+  under the GPU limit where that is less (`2.0 GiB for models · GPU limit`);
+  past the limit it says so in red (`over GPU limit by 1.0 GiB`). Where RAM
+  is the cap and a GPU limit is known, a muted line under it gives the
+  limit's larger room (`GPU limit allows 6.2 GiB`): a model can still grow
+  that far, but past free memory and cache only by macOS compressing and
+  swapping other apps. How near GPU memory is to its limit is the header's
+  GPU meter. On Linux the
   GPU's part is what an AMD APU holds (its BIOS carve-out and GTT), or what
   the processes on an integrated NVIDIA GPU hold (`nvidia-smi
   --query-compute-apps`).
-- Under what is left, how much more context fits: the tokens each request
+- Under it, how much more context that room holds: the tokens each request
   in flight can still add, or with none in flight the next request
-  (`≈37k tokens at 2 requests`). It is an estimate, in muted text, never a
-  warning colour, and the first row to go: it is drawn only where every
-  other row keeps its own. Diagnostics (`d`) gives the arithmetic.
-- Then **what is left over time**, on its own plain scale (`5.0 GiB` at the
-  top, `0` at the bottom), so a margin shrinking shows: a model load or a growing KV cache is the bars falling.
+  (`≈95k more tokens of context`, `≈37k more tokens of context each · 2
+  requests`; `of context` gives way on a narrow panel). It is an estimate,
+  in muted text, never a warning colour, and the first row to go: it is
+  drawn only where every other row keeps its own. Diagnostics (`d`) gives
+  the arithmetic.
+- Then **the room before swapping over time**, on its own plain scale
+  (`5.0 GiB` at the top, `0` at the bottom), so a margin shrinking shows: a
+  model load or a growing KV cache is the bars falling.
   Each column is in its sample's pressure grade, and samples marked as part
   of a slowdown are marked here too.
 - Each part's size, with its unit, is on the panel's bottom edge, the most
@@ -1434,7 +1443,8 @@ Every field follows the same rules:
 | `host.memory.tight` | Pressure is raised or little memory is free, so file paging counts against the machine |
 | `host.memory.available_ratio` | The share of RAM the operating system reports available |
 | `host.memory.ram.used_bytes` | Wired, app and compressed memory: what the RAM meter fills |
-| `host.memory.ram.left_bytes` | Free memory and file cache: what a model can still grow into |
+| `host.memory.model_room_bytes` | What models can still use before macOS pages or swaps, as the memory panel's headline: free memory and file cache, or the room under the GPU limit where that is less; 0 once over the limit |
+| `host.memory.ram.left_bytes` | Free memory and file cache: what RAM can still take before macOS pages or swaps |
 | `host.memory.ram.wired_bytes` | Memory that cannot be paged out (on Linux, the kernel's and other memory that cannot be reclaimed) |
 | `host.memory.ram.app_bytes` | Apps' memory |
 | `host.memory.ram.compressed_bytes` | What the compressor holds (macOS) |
@@ -1697,7 +1707,8 @@ the model it was measured for, join the info metric:
 | `mlxtop_memory_pressure_level` | gauge | The operating system's memory pressure: 0 normal, 1 warning, 2 critical |
 | `mlxtop_memory_tight` | gauge | 1 while pressure is raised or little memory is free, so file paging counts against the machine |
 | `mlxtop_ram_used_bytes` | gauge | Wired, app and compressed memory: what the RAM meter fills |
-| `mlxtop_ram_left_bytes` | gauge | Free memory and file cache: what a model can still grow into |
+| `mlxtop_memory_model_room_bytes` | gauge | What models can still use before swapping: free memory and file cache, or the room under the GPU limit where that is less |
+| `mlxtop_ram_left_bytes` | gauge | Free memory and file cache: what RAM can still take before swapping |
 | `mlxtop_ram_wired_bytes` | gauge | Memory that cannot be paged out |
 | `mlxtop_ram_app_bytes` | gauge | Apps' memory |
 | `mlxtop_ram_compressed_bytes` | gauge | What the memory compressor holds (macOS) |
@@ -2079,7 +2090,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 
 | Chart | Form | Reading |
 | --- | --- | --- |
-| memory | what RAM has left over time on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; a GPU meter (wired against the GPU limit) and a RAM meter (in use, cache, what is left) |
+| memory | the room models have before swapping, over time, on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; a GPU meter (wired against the GPU limit) and a RAM meter (in use, cache, the room before swapping) |
 | compression | bars from zero, axis at least the warning rate | stored / compressed bytes and ratio, compressing / decompressing rates, share of RAM |
 | swap | a read lane above a write lane, each at least the warning rate | swap-in / swap-out rate, swap capacity bar |
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |

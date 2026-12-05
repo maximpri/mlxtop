@@ -237,7 +237,7 @@ fn compact_resource_panels_use_capacity_bars_without_false_axes() {
         )
     });
     // One pool: RAM's reading, and the room under the GPU limit.
-    for label in ["17.2 / 36.0 GiB", "to GPU limit"] {
+    for label in ["17.2 / 36.0 GiB", "GPU limit"] {
         assert!(screen.contains(label), "missing {label}\n{screen}");
     }
     assert!(!screen.contains("│GPU  "), "no second meter\n{screen}");
@@ -1888,7 +1888,7 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
         "wired 3.2",
         "cache 3.3 GiB",
         // The GPU limit is nearer than what RAM has left.
-        "9.0 GiB to GPU limit",
+        "9.0 GiB for models · GPU limit",
     ] {
         assert!(screen.contains(label), "missing {label}\n{screen}");
     }
@@ -2323,7 +2323,7 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         // One pool: all of RAM in one bar, and what is left of it.
         "│RAM ",
         "28.0 / 36.0 GiB",
-        "8.0 GiB left",
+        "8.0 GiB for models before swapping",
         // The legend is the breakdown, on the bottom edge: each kind with
         // its size, every one in its unit.
         "█wired 20.0 GiB █app 6.0 GiB █comp 2.0 GiB █cache 4.0 GiB",
@@ -2382,7 +2382,10 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "the model's part of the bar: {wired_cells}"
     );
     // The same RAM, so the bar's parts are the pool's: nothing counted twice.
-    assert!(text.matches("GiB left").count() == 1, "{text}");
+    assert!(text.matches("before swapping").count() == 1, "{text}");
+    // RAM is the cap; the GPU limit would let the model grow further, at
+    // the cost of the other apps.
+    assert!(text.contains("GPU limit allows 13.0 GiB"), "{text}");
 
     // The GPU limit nearer than what RAM has left: that is the headroom.
     app.collector.current.wired = 31 * gib;
@@ -2391,13 +2394,15 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.compressor = 0;
     app.collector.current.file_backed = 3 * gib;
     let (buffer, text) = render(&app);
-    assert!(text.contains("2.0 GiB to GPU limit"), "{text}");
+    assert!(text.contains("2.0 GiB for models · GPU limit"), "{text}");
+    // The limit is the cap: no second line.
+    assert!(!text.contains("allows"), "{text}");
     assert_eq!(buffer[(6, 1)].bg, YELLOW, "94% of the limit");
     // Past the limit says so, in red.
     app.collector.current.wired = 33 * gib;
     app.collector.current.gpu_in_use = Some(33 * gib);
     let (buffer, text) = render(&app);
-    assert!(text.contains("over the GPU limit"), "{text}");
+    assert!(text.contains("over GPU limit by 1.0 GiB"), "{text}");
     assert_eq!(buffer[(6, 1)].bg, RED);
     // A count above wired RAM is not a part of it: the kinds stay whole.
     app.collector.current.wired = 20 * gib;
@@ -2460,7 +2465,7 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "4.0 GiB left",
         "RAM ",
         "28.0 / 36.0 GiB",
-        "8.0 GiB left",
+        "8.0 GiB for models before swapping",
         // What the card has left over time, the model's pool, on its own
         // plain scale.
         "25.0 GiB  ",
@@ -2477,7 +2482,9 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.metal.resource_limit = None;
     app.collector.current.mlx.recommended_working_set = None;
     let text = pools(&app, crate::gpu::memory(&app.collector.current.gpus));
-    assert!(text.contains("28.0 / 36.0 GiB") && text.contains("8.0 GiB left"));
+    assert!(
+        text.contains("28.0 / 36.0 GiB") && text.contains("8.0 GiB for models before swapping")
+    );
     assert!(!text.contains("VRAM"), "{text}");
     app.collector.current.gpus.clear();
 
@@ -4047,4 +4054,49 @@ fn the_gpu_power_chart_has_four_rows_or_more_under_the_load_at_42_rows() {
         region(Chart::Generation).bottom(),
         "{screen}"
     );
+}
+
+#[test]
+fn the_memory_panel_says_how_much_models_can_use_before_swapping() {
+    // The owner's Mac Studio: 36 GiB, the GPU at 25.8 of a 32.0 GiB limit,
+    // other wired 1.6, app 2.6, compressed 2.2, file cache 2.3, free 1.5.
+    let gib = |tenths: u64| tenths * (1 << 30) / 10;
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let sample = &mut app.collector.current;
+    sample.total_memory = gib(360);
+    sample.wired = gib(258) + gib(16);
+    sample.gpu_in_use = Some(gib(258));
+    sample.anonymous = gib(26);
+    sample.compressor = gib(22);
+    sample.file_backed = gib(23);
+    sample.metal.resource_limit = Some(gib(320));
+    let screen = render_app(&app, 180, 42);
+    if let Ok(path) = std::env::var("MLXTOP_RENDER_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    // RAM is the cap: free plus cache, said as what it means.
+    assert!(
+        screen.contains("3.8 GiB for models before swapping"),
+        "{screen}"
+    );
+    // The limit would let the model grow further, at other apps' cost.
+    assert!(screen.contains("GPU limit allows 6.2 GiB"), "{screen}");
+    assert!(!screen.contains("GiB left"), "{screen}");
+    // Without a known limit, free plus cache alone, and no second line.
+    app.collector.current.metal.resource_limit = None;
+    app.collector.current.mlx.recommended_working_set = None;
+    let screen = render_app(&app, 180, 42);
+    assert!(
+        screen.contains("3.8 GiB for models before swapping"),
+        "{screen}"
+    );
+    assert!(!screen.contains("GPU limit allows"), "{screen}");
+    // The Journal, the report and the assessment use the same figure.
+    app.collector.current.metal.resource_limit = Some(gib(320));
+    assert!(app
+        .collector
+        .current
+        .memory_use_label()
+        .ends_with("· 3.8 GiB before swapping"));
 }

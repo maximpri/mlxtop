@@ -2,7 +2,7 @@ mlxtop · static report (1s sample)
 
 SIGNAL       PAGING ACTIVE · CONSTRAINED
 PRESSURE     normal
-MEMORY       27.0 / 36.0 GiB · 9.0 GiB left (free and file cache)
+MEMORY       27.0 / 36.0 GiB · 9.0 GiB before swapping
 PAGING       1.5 GiB / 2.0 GiB · 75% used · in 6.5 MiB/s · out 2.0 MiB/s · file in 512.0 KiB/s · out 0 B/s · memory not tight
 METAL        Apple M4 Max · 32 cores · 410 GB/s · GPU 96% · renderer 96% · tiler 41%
 RUNTIME      thermal nominal · LLM 1 · footprint — · Metal limit 27.3 GiB
@@ -18,4 +18,4 @@ UNUSUAL       paging · paging 8.0 MiB/s (usual none)
 USUAL SPEED   123.0 tok/s for 1 request · 41.0k context · slow below 98.4
 DIAGNOSIS    Generation slowed
 EVIDENCE     gen ↓49.8% (123.0→61.8 tok/s) for 12s · WITH paging 8.0 MiB/s (usual none)
-CHECK         The model no longer fits in RAM (9.0 GiB of RAM left): close other apps or models, or use a smaller quant.
+CHECK         The model no longer fits in RAM (9.0 GiB before swapping): close other apps or models, or use a smaller quant.

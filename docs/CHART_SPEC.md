@@ -43,7 +43,7 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | runtime card | Provider, engine and model; status badge (spinner while working, prefill %); source age once 3 s old; on the bottom edge device, GPU cores, the chip's peak memory bandwidth (muted, first to drop), GPU memory meter (orange from 90%, red from 97%), runtime memory and CPU; thermal only when not normal |
 | generation / prefill | Separate tok/s bar histories with independent axes; no outer throughput box |
 | prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; generated tokens under the sizes when the panel keeps four bar rows |
-| memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it what is left (free plus cache, or the room under the GPU limit) and how much more context fits (muted, the first row to drop); then what is left over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom; the word "left" is the reading's alone), each column in its sample's grade; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
+| memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it the room models have before macOS pages or swaps (free plus file cache: `3.8 GiB for models before swapping`; or the room under the GPU limit where that is less: `2.0 GiB for models · GPU limit`; `over GPU limit by 1.0 GiB` in red past it), where RAM is the cap and a limit is known a muted `GPU limit allows 6.2 GiB` (growth past free and cache costs other apps compression and swap), and how much more context that room holds (`≈95k more tokens of context`, muted, the first row to drop); then that room over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom), each column in its sample's grade; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
 | compression | macOS compress + decompress traffic bars (B/s, axis at least `compression_warn_rate`), stored/compressor bytes and ratio, compressing/decompressing rates and the compressor's share of RAM; orange from `compression_warn_rate`, never red |
 | GPU | Utilization line in the load's grade and the load state; on the bottom edge, while it has room, a lone card's memory activity (the cards' power against their caps when there is no GPU power chart); hardware belongs in the runtime card |
 | GPU power | Under the GPU chart while there is a power reading (the Apple GPU's own, or the cards' board power summed) and four rows for each: bars in one colour on a watts axis from 0 to a round number at or above the window's peak, at least 5 W; the newest reading (`45 W`) in the title; the cards' cap on the bottom edge. The clock is not drawn: while the Apple GPU is at least 90% busy below 90% of its highest clock, the edge says `clock held 1204/1578 MHz` in red and those bars are red |
@@ -173,12 +173,13 @@ green. The compact paging label uses the finding's words: `Light paging`,
 RAM percentage and bytes still measure physical occupancy including file cache.
 The memory chart's reading slot shows the `pressure` label in its severity color.
 Its meters read wired memory against the GPU limit and RAM in use against
-the total, each with what is left. The history is what was left (free plus
-file cache), and each sample keeps the pressure severity captured with it,
+the total, each with what is left. The history is the room before
+swapping (free plus file cache, or the room under the GPU limit where that
+is less), and each sample keeps the pressure severity captured with it,
 so a full but healthy RAM stays green. Without composition counters the
 history is an occupancy area graded the same way. Short panels keep the
-meters and drop the history. How much more context fits (`≈37k tokens at 2
-requests`) is an estimate in plain muted text, never graded: it takes a row
+meters and drop the history. How much more context fits (`≈37k more tokens of
+context each · 2 requests`) is an estimate in plain muted text, never graded: it takes a row
 only where every other row keeps its own.
 Missing occupancy remains muted.
 

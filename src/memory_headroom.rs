@@ -3,10 +3,14 @@
 //! memory of its own (Apple Silicon, NVIDIA's integrated GPUs) there is one
 //! pool: what the GPU uses is RAM, so it is drawn as a part of the one RAM
 //! bar, never as a second meter. Where cards have their own memory there
-//! are two pools and two meters, VRAM and RAM. What is left of RAM is free
-//! memory plus the file cache the OS gives back on demand, or the room
-//! under the GPU limit where that is less. A share of RAM "resident" reads as an alarm on a machine whose
-//! cache is full and whose pressure is normal; what is left does not.
+//! are two pools and two meters, VRAM and RAM. The panel's headline is how
+//! much RAM models can still use before macOS has to page or swap: free
+//! memory plus the file cache the OS drops on demand, or the room under the
+//! GPU limit where that is less. Past free memory and cache a model can still
+//! grow up to the GPU limit, but only by macOS compressing and swapping
+//! other apps, so that room is said apart (`GPU limit allows 6.2 GiB`). A
+//! share of RAM "resident" reads as an alarm on a machine whose cache is
+//! full and whose pressure is normal; the room before swapping does not.
 use crate::domain::{Sample, Tone};
 use crate::formatting::bytes;
 use crate::memory_composition::{draw_composition, gpu_limit, kind_colors, segments};
@@ -30,20 +34,52 @@ pub(crate) fn of_total(used: u64, total: u64) -> String {
     }
 }
 
-/// What RAM is left for a model to grow into: free, plus file cache.
+/// What RAM can still take before macOS pages or swaps: free memory, plus
+/// the file cache it drops on demand.
 pub(crate) fn left(sizes: [u64; 5]) -> u64 {
     sizes[3].saturating_add(sizes[4])
 }
 
-/// What one pool has left for a model to grow into, as the panel says it.
+/// What models can still use on one pool before macOS pages or swaps, as
+/// the panel's headline says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Left {
-    /// Free RAM and the file cache the OS gives back on demand.
+    /// Free RAM and the file cache the OS gives back on demand: RAM is the
+    /// cap, or no GPU limit is known.
     Ram(u64),
-    /// The room under the GPU limit, where that is less.
+    /// The room under the GPU limit, where that is less than free RAM and
+    /// cache: the limit is the cap.
     ToLimit(u64),
-    /// GPU memory is past its limit.
-    OverLimit,
+    /// GPU memory is past its limit, by this much.
+    OverLimit(u64),
+}
+
+impl Left {
+    /// The headline figure in bytes: nothing once over the limit.
+    pub(crate) fn bytes(self) -> u64 {
+        match self {
+            Left::Ram(bytes) | Left::ToLimit(bytes) => bytes,
+            Left::OverLimit(_) => 0,
+        }
+    }
+
+    /// The figure in a few words, for the Journal, the report and the
+    /// assessment: `3.8 GiB before swapping`, `2.0 GiB to GPU limit` or
+    /// `over GPU limit by 1.0 GiB`.
+    pub(crate) fn short_label(self) -> String {
+        match self {
+            Left::Ram(room) => format!("{} before swapping", bytes(room)),
+            Left::ToLimit(room) => format!("{} to GPU limit", bytes(room)),
+            Left::OverLimit(over) => format!("over GPU limit by {}", bytes(over)),
+        }
+    }
+}
+
+/// The room under the GPU limit on one pool, when a limit is known and GPU
+/// memory is under it.
+pub(crate) fn limit_room(sample: &Sample, memory: crate::gpu::Memory) -> Option<u64> {
+    let limit = gpu_limit(sample).filter(|_| memory == crate::gpu::Memory::Shared)?;
+    limit.checked_sub(sample.gpu_in_use.unwrap_or(sample.wired))
 }
 
 /// What is left on a machine whose GPU memory is `memory`: free RAM and
@@ -60,7 +96,7 @@ fn left_of(sample: &Sample, sizes: [u64; 5], memory: crate::gpu::Memory) -> Left
     let limit = gpu_limit(sample).filter(|_| memory == crate::gpu::Memory::Shared);
     let limited = sample.gpu_in_use.unwrap_or(sample.wired);
     match limit {
-        Some(limit) if limited > limit => Left::OverLimit,
+        Some(limit) if limited > limit => Left::OverLimit(limited - limit),
         Some(limit) if limit - limited < ram => Left::ToLimit(limit - limited),
         _ => Left::Ram(ram),
     }
@@ -468,32 +504,76 @@ pub(crate) fn draw_for(
             Rect::new(area.x, at + offset as u16, area.width, 1),
         );
     }
-    // What is left now, on the right; how much more context that holds, on
-    // the left where it fits. The GPU's share of its limit is the header's.
+    // What models can still use before macOS pages or swaps, on the right;
+    // under it, where RAM is the cap, the GPU limit's larger room; then how
+    // much more context the headline holds. The GPU's share of its limit is
+    // the header's.
     if detailed && y < bottom {
-        let headroom = match left_of(sample, sizes, memory) {
-            Left::OverLimit => Span::styled("over the GPU limit", Style::default().fg(RED)),
-            Left::ToLimit(room) => Span::styled(
-                format!("{} to GPU limit", bytes(room)),
-                Style::default().fg(warning.unwrap_or(tone)),
-            ),
-            Left::Ram(room) => {
-                Span::styled(format!("{} left", bytes(room)), Style::default().fg(tone))
-            }
+        let headroom = left_of(sample, sizes, memory);
+        let wordings: Vec<(String, Color)> = match headroom {
+            Left::OverLimit(over) => vec![(format!("over GPU limit by {}", bytes(over)), RED)],
+            Left::ToLimit(room) => vec![
+                (
+                    format!("{} for models · GPU limit", bytes(room)),
+                    warning.unwrap_or(tone),
+                ),
+                (
+                    format!("{} to GPU limit", bytes(room)),
+                    warning.unwrap_or(tone),
+                ),
+            ],
+            Left::Ram(room) => vec![
+                (format!("{} for models before swapping", bytes(room)), tone),
+                (format!("{} before swapping", bytes(room)), tone),
+            ],
         };
-        text(frame, row(y), vec![vec![]], headroom);
+        let (wording, color) = wordings
+            .iter()
+            .find(|(wording, _)| Line::from(wording.as_str()).width() <= room)
+            .or(wordings.last())
+            .cloned()
+            .unwrap_or((String::new(), tone));
+        text(
+            frame,
+            row(y),
+            vec![vec![]],
+            Span::styled(wording, Style::default().fg(color)),
+        );
         y += 1;
-        // How much more context that holds, under it: the first row to go,
-        // shown only where the history keeps its rows (or there is none).
         let chart_rows = |y: u16| bottom.saturating_sub(y);
-        let keeps_chart = match &points {
+        let keeps_chart = |y: u16| match &points {
             Some(_) => chart_rows(y + 1) >= 2,
             None => y < bottom,
         };
+        // Past free memory and cache a model can still grow to the GPU
+        // limit, but only by macOS compressing and swapping other apps.
+        if let (Left::Ram(ram), Some(allowed)) = (headroom, limit_room(sample, memory)) {
+            let line = format!("GPU limit allows {}", bytes(allowed));
+            if allowed > ram
+                && y < bottom
+                && keeps_chart(y)
+                && Line::from(line.as_str()).width() <= room
+            {
+                text(
+                    frame,
+                    row(y),
+                    vec![vec![]],
+                    Span::styled(line, Style::default().fg(MUTED)),
+                );
+                y += 1;
+            }
+        }
+        // How much more context the headline holds, under it: the first row
+        // to go, shown only where the history keeps its rows (or there is
+        // none).
         let forecast = crate::context_left::forecast_for(sample, memory)
-            .map(|forecast| forecast.label())
-            .filter(|label| Line::from(label.as_str()).width() <= room)
-            .filter(|_| y < bottom && keeps_chart && (points.is_none() || chart_rows(y) > 2));
+            .and_then(|forecast| {
+                forecast
+                    .labels()
+                    .into_iter()
+                    .find(|label| Line::from(label.as_str()).width() <= room)
+            })
+            .filter(|_| y < bottom && keeps_chart(y) && (points.is_none() || chart_rows(y) > 2));
         if let Some(label) = forecast {
             text(
                 frame,
@@ -504,10 +584,10 @@ pub(crate) fn draw_for(
             y += 1;
         }
     }
-    // What is left over time, on its own scale, so a margin shrinking
-    // shows: free RAM and file cache, or the room under the GPU limit where
-    // that is less, or a card's own memory left. Each column in its sample's
-    // grade.
+    // The headline over time, on its own scale, so a margin shrinking
+    // shows: what models can use before swapping (free RAM and file cache,
+    // or the room under the GPU limit where that is less), or a card's own
+    // memory left. Each column in its sample's grade.
     let rows = bottom.saturating_sub(y);
     let Some(points) = points.filter(|_| rows >= 2) else {
         return true;

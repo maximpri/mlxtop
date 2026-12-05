@@ -47,7 +47,10 @@ mlxtop_memory_tight 0
 # HELP mlxtop_ram_used_bytes Wired, app and compressed memory: what the RAM meter fills
 # TYPE mlxtop_ram_used_bytes gauge
 mlxtop_ram_used_bytes 28991029248
-# HELP mlxtop_ram_left_bytes Free memory and file cache: what a model can still grow into
+# HELP mlxtop_memory_model_room_bytes What models can still use before swapping: free memory and file cache, or the room under the GPU limit where that is less
+# TYPE mlxtop_memory_model_room_bytes gauge
+mlxtop_memory_model_room_bytes 9663676416
+# HELP mlxtop_ram_left_bytes Free memory and file cache: what RAM can still take before swapping
 # TYPE mlxtop_ram_left_bytes gauge
 mlxtop_ram_left_bytes 9663676416
 # HELP mlxtop_ram_wired_bytes Memory that cannot be paged out

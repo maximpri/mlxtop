@@ -937,15 +937,21 @@ impl Sample {
             .max(self.llm_rss)
     }
 
-    /// RAM in use against all of RAM, and what is left, as the memory panel
-    /// says it; the resident figure only where the OS gives no breakdown.
+    /// RAM in use against all of RAM, and what models can still use before
+    /// swapping, as the memory panel's headline says it; the resident figure
+    /// only where the OS gives no breakdown.
     pub(crate) fn memory_use_label(&self) -> String {
         use crate::formatting::bytes;
         match crate::memory_composition::segments(self) {
             Some(sizes) => format!(
-                "RAM {} · {} left",
+                "RAM {} · {}",
                 crate::memory_headroom::of_total(sizes[0] + sizes[1] + sizes[2], self.total_memory),
-                bytes(crate::memory_headroom::left(sizes))
+                crate::memory_headroom::left_for(self, self.gpu_memory())
+                    .map(crate::memory_headroom::Left::short_label)
+                    .unwrap_or_else(|| format!(
+                        "{} before swapping",
+                        bytes(crate::memory_headroom::left(sizes))
+                    ))
             ),
             None => format!(
                 "RAM resident {}",

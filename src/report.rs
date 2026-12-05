@@ -23,12 +23,13 @@ pub(crate) fn write_static(
     writeln!(out, "mlxtop · static report ({interval}s sample)\n")?;
     writeln!(out, "SIGNAL       {} · {}", sample.impact, sample.grade)?;
     writeln!(out, "PRESSURE     {}", pressure_state_label(sample))?;
-    // In use and what is left, as the dashboard says it; the resident
-    // figure only where the OS gives no breakdown by kind.
+    // In use and what models can use before swapping, as the dashboard
+    // says it; the resident figure only where the OS gives no breakdown by
+    // kind.
     match crate::memory_composition::segments(sample) {
         Some(_) => writeln!(
             out,
-            "MEMORY       {} (free and file cache)",
+            "MEMORY       {}",
             sample.memory_use_label().trim_start_matches("RAM ")
         )?,
         None => writeln!(

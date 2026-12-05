@@ -266,7 +266,7 @@ fn advice_carries_the_readings_that_make_it_worth_acting_on() {
         sample.correlation.cause = cause;
         slowdown_next_step(sample)
     };
-    assert!(next(&mut sample, CorrelationCause::Paging).contains("(2.0 GiB of RAM left)"));
+    assert!(next(&mut sample, CorrelationCause::Paging).contains("(2.0 GiB before swapping)"));
     assert!(next(&mut sample, CorrelationCause::MetalMemory)
         .contains("Wired memory is 31.0 GiB of the 32.0 GiB GPU limit"));
     assert!(next(&mut sample, CorrelationCause::Thermal).contains("at 92 W"));
