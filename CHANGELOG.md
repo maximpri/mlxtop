@@ -1,5 +1,39 @@
 # Changelog
 
+## 3.6.0-rc.11 — 2026-12-04
+
+### Overview
+
+- **The Apple GPU as three lanes.** On Apple silicon the GPU panel draws
+  busy, power and clock as lanes, the way the paging panel draws its own:
+  a clock held below its top shows as a dip in its lane. The changing
+  `GPU 33 W 1577 MHz` text is gone from the header and the chart's edge.
+- **The queue splits each request into waited and running.** One-second polls
+  cannot see a short prompt being read, so the old prompt/answer split
+  mostly showed a whole request as answer. A wait of 2 s or more, and at
+  least a quarter of the request's time, is yellow.
+- **The recent Journal shows what changed.** Slowdowns, pressure, paging and
+  engine changes always show. A finished request shows only when it stands
+  out: it ended without an answer, waited 2 s or more, took twice the
+  recent median, or ended during a slowdown. The full Journal (`3`) keeps
+  every request.
+- **A busy GPU is not an alarm.** GPU load is drawn in the chart's own
+  colour at every level; red comes only from a slowdown linked to the GPU.
+- **Labels are lowercase** (`live`, `last`, `median`, `cached`, `out`,
+  `pressure`, `recent journal`). The Journal's event tags stay in capitals.
+- **Memory:** the history chart's axis is a plain scale (`5.0 GiB`), and
+  every part in the legend has its unit.
+- **Generation lanes** name the request alone; the scale is given once on
+  the bottom edge.
+
+### Fixes
+
+- The Journal and the queue now give a request the same time: the Journal
+  counted only the gaps between sightings and missed the poll a request
+  ended in.
+- The recent Journal kept a finished request's time in its own column only
+  in the full view; the Overview's preview rewrapped the row and lost it.
+
 ## 3.6.0-rc.10 — 2026-12-04
 
 ### Apple silicon
