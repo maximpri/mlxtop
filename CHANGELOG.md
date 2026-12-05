@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.6.0-rc.12 — 2026-12-04
+
+### Overview
+
+- **The Apple GPU is one chart again.** The rc.11 lanes ran together. The
+  busy area keeps its 0/50/100% axis, and the GPU's power is a second line of
+  white dots on its own scale; the title reads `100% · 44 W` and the bottom
+  edge keys both, `━ busy · • power 0–50 W`. The clock is not drawn: while
+  the GPU is at least 90% busy below 90% of its top clock, the edge leads with
+  `clock held 1204/1578 MHz` in red and the power dots turn red.
+- **Paging has no file I/O lane.** Outside tight memory it showed every
+  process's ordinary file reads; the KV cache panel's `weights` row shows the
+  runtime's own reads from disk. Heavy file paging while memory is tight
+  still names the panel's title, `file paging · memory is tight`.
+
 ## 3.6.0-rc.11 — 2026-12-04
 
 ### Overview

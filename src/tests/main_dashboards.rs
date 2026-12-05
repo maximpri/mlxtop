@@ -3658,7 +3658,10 @@ fn paging_is_one_panel_whose_title_says_whether_it_can_slow_the_model() {
     // still says so.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
-    assert!(screen.contains("file paging · memory is tight ┐"), "{screen}");
+    assert!(
+        screen.contains("file paging · memory is tight ┐"),
+        "{screen}"
+    );
     // Swapping too: the title names the worst in its grade, and swap's
     // lane opens.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
