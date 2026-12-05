@@ -8,31 +8,37 @@ Detailed controls, runtime setup, and explanations of the dashboard readings.
 
 | View | Question answered | Key information |
 | --- | --- | --- |
-| Overview | Is memory or paging limiting inference? | Memory pressure and composition, compression, paging, prompt history, throughput, GPU, cache, queue and recent events |
-| Processes | Which process owns the workload? | PID, command, CPU, memory %, RSS, page-ins, OS state and selected runtime details |
-| Journal | What changed during this session? | Request lifecycle, provider/model changes, paging, pressure, compression, GPU, thermal and recovery events |
+| Overview | What is the model doing, and what on the machine slows it? | The verdict, memory, the KV cache and the runtime's disk, paging, prompt load, client sessions, generation, prefill, GPU load and power, recent events |
+| Processes | Which process owns the workload? | PID, command, CPU, memory %, RSS, footprint, compressed memory, page-ins, OS state and selected runtime details |
+| Journal | What changed during this session? | Requests as they end, slowdowns, memory episodes, paging, compression, GPU, thermal, provider/model changes and recovery |
 | Settings | How is mlxtop configured? | Every `config.json` option with its current value and default, editable in place |
 
-The **top bar** holds the views, a heartbeat spinner that turns with every
-sample, the refresh interval and the time window every Overview chart shares,
-for example `every 1s · window 46s`. When no sample has arrived for three
-intervals it reads `NO SAMPLE 12s` in red instead of the spinner, and
-`STOPPED` when sampling has ended (the assessment then says `Sampling
-stopped`; the log has the reason).
+What limits the server over the session, and what to change, is a key away
+from every view: `b` (see [What limits this server](#what-limits-this-server)).
 
-Overview starts with two plain rows, no box. The **runtime strip** names the
-provider, engine and model with their state, for example `● idle · live`:
-a dot in the state's colour, the spinner while work is under way, and where
-the reading comes from. Only an unreachable runtime gets a filled badge,
-since that one needs attention. The machine sits at the right edge: device,
-GPU cores, the chip's peak memory bandwidth, and thermal state with the power
-drawn. The Apple GPU's own power and clock are charted in the GPU panel, not
-repeated here. Runtime prompt counters follow the state only when they differ from
-the request shown in prompt load, and they outrank the machine for room. With
-more than one request in the server the strip gives nobody's counts and names
-no session: one request's prompt and output would describe only one of them,
-the [sessions panel](#operator-charts) says who is doing what, and the machine
-keeps its place at the right.
+The Overview is drawn top to bottom in the order below. Every panel keeps its
+place when requests arrive or the model goes idle. Select a chart with the
+arrows or the mouse and press Enter for its full view; drag the borders to
+[arrange the panels](#arrange-the-overview).
+
+### Header and verdict
+
+The **top bar** holds the views and a heartbeat spinner that turns with every
+sample. When no sample has arrived for three intervals it reads `NO SAMPLE
+12s` in red instead, `STOPPED` when sampling has ended (the assessment then
+says `Sampling stopped`; the log has the reason), and `PAUSED` while paused.
+
+The **runtime strip**, one row with no box, names the provider, engine and
+model with their state, for example `● idle · live`: a dot in the state's
+colour, the spinner while work is under way, and where the reading comes
+from. Only an unreachable runtime gets a filled badge, since that one needs
+attention. With exactly one request in the server the strip adds its prompt,
+output and context; with more it names no request and no session, since one
+request's counts would describe only one of them (the
+[sessions panel](#prompt-load-and-sessions) says who is doing what). The
+machine sits at the right edge: device, GPU cores, the chip's peak memory
+bandwidth, the thermal state (`thermal ok`) and the power the whole machine
+draws (`23 W`).
 
 The bandwidth, for example `410 GB/s`, is the peak the chip's maker
 publishes, and it bounds generation, which reads every weight for each token.
@@ -44,33 +50,25 @@ whose bin those readings cannot tell, shows no figure. When the edge runs
 short a normal thermal reading goes first, then the bandwidth; `--once` prints
 it on the `METAL` line.
 
-Below it, a one-line **assessment** leads with an icon: ✓ for
-`Healthy · no bottleneck`, ▲ for a condition to inspect, ✖ for a critical one.
-What the runtime uses sits at the right of that row: a GPU memory meter
-graded at 90% and 97%, the runtime's memory and its CPU. Evidence follows
-only when something is wrong, and the second line holds advice only
-for a suggested check (→) or a missing reading worth knowing about, or, while
-a healthy model decodes near the best this machine has reached with it, to say
-that only the model's side can make it faster (see
-[Decode efficiency](#decode-efficiency)).
+Below it, the **verdict** takes two rows and leads with an icon: ✓ for
+`Healthy · no bottleneck`, ● for a calm state worth knowing (a prompt being
+read, sessions sharing the model), ▲ for a condition to inspect, ✖ for a
+critical one. What the runtime uses sits at the right of its first row: a GPU
+memory meter graded at 90% and 97%, the runtime's memory (`LLM 26.1 GiB`) and
+its CPU. Evidence follows only when something is wrong. The second row holds
+the step the measurements support (→), a missing reading worth knowing about,
+or, under a healthy verdict, the biggest [limit](#what-limits-this-server)
+the session has measured (`Biggest limit this session: … · b for all`). How
+the verdict decides is under [Slowdowns](#slowdowns); its rarer findings are
+under [Decode efficiency](#decode-efficiency) and
+[GPU findings](#gpu-findings). On Linux and Windows with GPU cards, a compact
+table of the cards sits under the verdict.
 
-The **host row** is compact, about three tenths of the height: **memory**,
-the **KV cache**, and **paging** (swap and, on macOS, compression), on macOS
-(memory spans two columns on Linux and Windows). While the runtime reports
-its own disk traffic, the KV cache column holds two charts: the cache's hit
-rate above, and **runtime disk** under it, the weights read while decoding
-and the runtime's reads and writes. **Prompt load** spans two columns of the
-next row, with the **queue** in the third. **Generation**, **prefill** and
-**GPU** take the height left, since they move with every request; while the
-GPU has a power reading its column holds two charts, the load above and
-**GPU power** under it. The bottom **recent Journal** shows timestamped
-changes, newest first, with the finished requests that stand out (the full
-Journal has them all). Select a chart and press Enter for its full view. Each
-panel keeps its place when requests arrive or the model becomes idle; an
-empty prompt load is one line, and the host charts get its rows.
+### Memory
 
 **Memory** says what holds memory and how close it is to a limit, with the
-OS **pressure** label in the reading slot. It is laid out as the hardware is.
+OS's **pressure** level (`pressure normal`, `pressure watch`, `pressure
+critical`) in the reading slot. It is laid out as the hardware is.
 
 Where the GPU has no memory of its own (Apple Silicon, NVIDIA's integrated
 GPUs such as DGX Spark and Jetson, which report no device memory, and AMD
@@ -92,10 +90,9 @@ bar:
   limit's larger room (`GPU limit allows 6.2 GiB`): a model can still grow
   that far, but past free memory and cache only by macOS compressing and
   swapping other apps. How near GPU memory is to its limit is the header's
-  GPU meter. On Linux the
-  GPU's part is what an AMD APU holds (its BIOS carve-out and GTT), or what
-  the processes on an integrated NVIDIA GPU hold (`nvidia-smi
-  --query-compute-apps`).
+  GPU meter. On Linux the GPU's part is what an AMD APU holds (its BIOS
+  carve-out and GTT), or what the processes on an integrated NVIDIA GPU hold
+  (`nvidia-smi --query-compute-apps`).
 - Under it, how much more context that room holds: the tokens each request
   in flight can still add, or with none in flight the next request
   (`≈95k more tokens of context`, `≈37k more tokens of context each · 2
@@ -105,52 +102,104 @@ bar:
   the arithmetic.
 - Then **the room before swapping over time**, on its own plain scale
   (`5.0 GiB` at the top, `0` at the bottom), so a margin shrinking shows: a
-  model load or a growing KV cache is the bars falling.
-  Each column is in its sample's pressure grade, and samples marked as part
-  of a slowdown are marked here too.
+  model load or a growing KV cache is the bars falling. Each column is in
+  its sample's pressure grade, and samples marked as part of a slowdown are
+  marked here too.
 - Each part's size, with its unit, is on the panel's bottom edge, the most
   detailed split that fits (`█GPU 23.8 GiB █wired 2.1 GiB █app 4.4 GiB …`). A
   panel too narrow for the sizes on one row puts them on its last two rows
-  instead; names alone are the last resort, never a size without its unit. Which app holds the memory is in
-  Processes; the header's `LLM` figure is the runtime's footprint.
+  instead; names alone are the last resort, never a size without its unit.
+  Which app holds the memory is in Processes; the header's `LLM` figure is
+  the runtime's footprint.
 
 Where cards have memory of their own there are two pools, so **VRAM** and
 **RAM** each get a meter with what is left, and the chart is what the card
-has left.
+has left. Without composition counters the history is an area of occupancy.
 
-Without composition counters the history is an area of occupancy.
+Linux derives pressure from unavailable memory (`MemTotal - MemAvailable`)
+and full PSI stalls; `memory_warn_load` and `memory_critical_load` configure
+those Linux bands. macOS uses its native pressure level rather than
+percentage thresholds. macOS `memory_pressure -Q` includes pageable
+application pages in its reported percentage and is not used as RAM usage.
 
-Linux derives pressure from
-unavailable memory (`MemTotal - MemAvailable`) and full PSI stalls;
-`memory_warn_load` and `memory_critical_load` configure those Linux bands.
-macOS uses native pressure rather than percentage thresholds. macOS
-`memory_pressure -Q` includes pageable application pages in its reported
-percentage and is not used as RAM usage.
+### KV cache and runtime disk
 
-**Compression** (macOS) shows the compressor's stored and compressed bytes and
-ratio, compress plus decompress traffic as bars, and the compressor's share of
-RAM, with its axis never below the warning rate, drawn as a dotted orange
-line, so a trickle stays a short bar.
+The **KV cache** chart draws the share of each interval's prompt tokens the
+runtime's cache served, as bars on 0–100%, graded green from 50%, orange from
+20% and red below. Its title gives the latest interval (`last 96%` or `hit
+64%`). Its bottom edge says, with an SSD tier, where the hits came from, the
+prefill time they saved and the SSD's activity (`RAM 55% · SSD 39% · ≈5m 11s
+saved · disk busy`); without one, reuse since start and the prefix hit rate.
+A conversation's first prompt is new to the cache, so an interval in which
+only such prompts were read is drawn cyan, never graded; prompt load says
+`cached 5% · new conversation` for it.
 
-Compression and decompression are told apart, because they mean different
-things. Pages being **compressed** are memory being squeezed, once it is
-**heavy**: at the warning rate (`compression_warn_rate`, 64 MiB/s) for three
-seconds or more, or a gibibyte compressed in one spike. Then the lane turns
-orange (the bars of that spike drawn before it counted included), the state
-is `COMPRESSION ACTIVE`, the paging title says `compressing 865.6 MiB/s`
-and the Journal tells it. A second of compression, however fast, is a
-**blip**: it keeps the lane's own green, raises no state and writes
-nothing. Pages being **read back** at the warning rate, with no heavy
-compression, are a process that had been idle touching its own memory
-again: nothing is short, so the lane draws that sample blue, no state is
-raised, and the title says `decompressing 64.5 MiB/s`, in blue.
+While the runtime reports its own disk traffic, the column holds a second
+chart under it, **runtime disk**, each with five rows at least: a `weights`
+row first while decoding reads the model's weights from disk (`43% · 124 vs
+166 tok/s`: the share of decoding samples that read weights, and the median
+speed with and without those reads), then the runtime's reads above its
+writes, each a lane on its own baseline with its scale. The title gives the
+read rate (`read 37.4 MiB/s`), the bottom edge what the disk is doing
+(`streaming weights from disk`, `disk busy`, `disk idle`). Without room for
+both charts the KV cache chart draws the weights row and lanes itself. A
+model read from disk while it answers is a verdict of its own (see
+[Slowdowns](#slowdowns)).
+
+### Paging
+
+The **paging** panel has a lane each for **swap** and, on macOS,
+**compression**, on the time axis every chart shares: the lane's name and
+its reading in a 12-column gutter, its history beside them, scaled to its own
+peak. A lane with nothing in the window keeps two rows (swap's baseline says
+what it holds, `163.6 MiB of 1.0 GiB held`); busy lanes share the rest.
+
+**A bar is coloured by its own rate.** A swap bar is green under the swap
+warning rate (`swap_warn_rate`, 1 MiB/s), orange from it and red from the
+critical rate (`swap_critical_rate`, 16 MiB/s), whatever state the machine is
+in: a trickle of swap beside heavy file paging is still a trickle, and is
+drawn as one.
+
+**The title says what memory is doing now**: the last ten seconds, not the
+worst of the window. The lanes keep the history. With the OS's pressure
+level normal and nothing moving it reads `memory not tight`. Otherwise it
+leads with the OS's level where that is not normal (`pressure watch`,
+`pressure critical`, the words the memory panel uses), then names what moves,
+the worst first, with the most it reached in those seconds: `swapping 12.0
+MiB/s` (swap at its warning rate), `compressing 865.6 MiB/s` (heavy
+compression), `file paging 8.0 MiB/s` (while memory is tight). Under
+pressure lighter traffic is named too, since the pressure is why: `pressure
+watch · swapping 614.4 KiB/s`. Its colour is the worst of what it names. A
+storm that ended a minute ago is in the lanes, not the title.
+
+**File paging** (the file pages the OS reads in and writes out) has no lane:
+outside tight memory it is every process's ordinary file reading, and the
+runtime disk chart's `weights` row shows the runtime's own reads. It counts
+only while memory is tight. Memory is tight when the OS's pressure level is
+watch or critical; with pressure normal, when 5% or less of memory is free,
+or 10% or less while file paging is heavy (16 MiB/s), which is pages evicted
+and read straight back. A Mac serving a model that fills most of its RAM runs
+at 10% free with pressure normal; that alone is not tight.
+
+**Compression and decompression are told apart**, because they mean
+different things. Pages being **compressed** are memory being squeezed, once
+it is **heavy**: at the warning rate (`compression_warn_rate`, 64 MiB/s) for
+three seconds or more, or a gibibyte compressed in one spike. Then the lane
+turns orange (the bars of that spike drawn before it counted included), the
+host state is `COMPRESSION ACTIVE`, the title says `compressing 865.6 MiB/s`
+and the [Journal](#journal) tells it as part of a memory episode. A second of
+compression, however fast, is a **blip**: it keeps the lane's own green,
+raises no state and writes nothing. Pages being **read back** at the warning
+rate, with no heavy compression, are a process that had been idle touching
+its own memory again: nothing is short, so the lane draws that sample blue,
+no state is raised, and the title says `decompressing 64.5 MiB/s`, in blue.
 
 A spike that is worth telling (heavy compression, or decompression at the
 warning rate) is **put on the processes whose memory it moved**. macOS
-counts compressor traffic for the whole machine only, so
-mlxtop reads each process's compressed memory and footprint from `top`
-every five seconds, and about once a second while the compressor moves, and
-compares the last reading from before the spike with one from after it:
+counts compressor traffic for the whole machine only, so mlxtop reads each
+process's compressed memory and footprint from `top` every five seconds,
+and about once a second while the compressor moves, and compares the last
+reading from before the spike with one from after it:
 
 - **decompression:** the processes whose compressed memory fell are the ones
   that read it back: `WindowServer read back 140.0 MiB`;
@@ -166,8 +215,7 @@ and only those that moved at least 16 MiB and a fifth of the spike's bytes;
 when none does nothing is named. A process that exited between the readings
 is not named: it freed its memory, it did not read it back. The names go on
 the paging panel's bottom edge while the spike moves and for half a minute
-after it (the title is for what moves now), and in the Journal (see
-[Journal](#journal)).
+after it (the title is for what moves now), and in the [Journal](#journal).
 Two limits: `top` prints sizes to three or four digits, so a process moving
 under a mebibyte of a large total can go unseen, and a spike that begins
 before mlxtop's first reading has nothing from before it to compare. Reading
@@ -177,68 +225,94 @@ dashboard reads it: `--once`, `stream`, `serve` and `doctor` have no screen
 to name a process on, and their output never carries process names, so they
 run no `top`. Its cost is under [Overhead](#overhead).
 
-**Swap** has a lane in the paging panel, with a swap capacity bar (`swap
-off` when none is allocated). File paging, the file pages the OS reads in
-and writes out, has no lane: outside tight memory it is every process's
-ordinary file reading, and the runtime disk chart's `weights` row shows the
-runtime's own reads from disk. It still counts in the paging panel's title,
-which says `file paging 8.0 MiB/s` while it runs at the warning rate and
-memory is tight. Swap draws a chart while anything is swapped in the window.
+### Prompt load and sessions
 
-**The paging panel's title says what memory is doing now**: the last ten
-seconds, not the worst of the window. The lanes keep the history. With the
-OS's pressure level normal and nothing moving it reads `memory not tight`.
-Otherwise it leads with the OS's level where that is not normal (`pressure
-watch`, `pressure critical`, the words the memory panel uses), then names
-what moves, the worst first, with the most it reached in those seconds:
-`swapping 12.0 MiB/s` (swap at its warning rate), `compressing 865.6 MiB/s`
-(heavy compression), `file paging 8.0 MiB/s` (while memory is tight). Under
-pressure lighter traffic is named too, since the pressure is why:
-`pressure watch · swapping 614.4 KiB/s`. Its colour is the worst of what it
-names. A storm that ended a minute ago is in the lanes, not the title: an
-idle machine with normal pressure reads `memory not tight` whatever the
-window still shows.
+**Prompt load** spans two columns: one bar per request, its height the
+prompt's size in tokens, the cached part in green where the runtime reports
+it, the selected request's exact count, change against the previous request
+of its session and output above the bars. While the selected request is
+still being read, a progress bar replaces its output line. One huge prompt
+does not set the scale: a prompt above three times the median of those shown
+is drawn to the top with `↑` (`prompt load · 0–60,000 tokens · ↑ above
+scale`). The details are under
+[Request-token telemetry](#request-token-telemetry).
 
-**A bar is coloured by its own rate.** A swap bar is green under the swap
-warning rate, orange from it and red from the critical rate, whatever state
-the machine is in: a trickle of swap beside heavy file paging is still a
-trickle, and is drawn as one.
-Otherwise each says its state on one row, such as `no swapping · 0 B swap
-used`, and compression takes the rows; the queue has the slot beside prompt
-load to itself. That row describes the panel's whole window rather than the
-last poll, so traffic that comes and goes does not flip the words; a small
-history beside them shows how it came and went.
-Each, like the runtime disk chart, draws two lanes: `read` above
-`write`, each a bar chart on its own baseline with its name and scale at its
-left. A lane with nothing in the window keeps one line, `write · none`, and
-the other takes the rows. Without swap,
-macOS drops file-backed pages, model weights included, and reads them back
-from disk. Swap is graded against the warning rates always, by its own
-rate alone; file paging only
-while memory is tight (warning pressure; with pressure normal, 5% free or less, or 10% free or less while file paging is heavy, 16 MiB/s), and is blue
-otherwise, as while a model loads (`file paging · memory not tight`).
-Each lane's axis tops out at no less than the warning rate. A panel with no
-traffic in the window keeps one line, such as `no swapping`, and the other
-takes its rows. Missing samples remain gaps.
+The third column is **sessions** while the runtime lists its requests: a row
+per client session of the last ten minutes, saying what it is doing now
+(`answering 110 tok/s`, `reading prompt 86%`, `waiting 36s`, `idle 4m`) and
+its last ten minutes on a timeline beside it, with the first-token wait on
+the bottom edge. Runtimes report requests, never the conversation they
+belong to, so sessions are inferred. With a runtime that lists no requests
+the column is the **queue**: active and waiting counts over time. Both are
+under [Operator charts](#operator-charts).
 
-Only percentage charts use a 0–100 axis. Numeric charts automatically fit the
-visible observations in their actual units: tok/s, tokens, bytes, bytes/s,
+### Generation, prefill and GPU
+
+These take the height the other rows leave, since they move with every
+request.
+
+**Generation** and **prefill** are the runtime's own tokens per second, bars
+from zero on independent axes. The title gives the reading (`live 104.4
+tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
+Generation's bottom edge says the usual speed it is judged against, for the
+work being done (`tok/s · ┄ usual 152.4 for 1 request · 44.1k context`), and
+a grey dashed line marks it on the chart (see [Slowdowns](#slowdowns)).
+When more than one request writes at once, generation draws a lane per
+request, or per session where sessions are known, all on one scale.
+
+**GPU** is the GPU's busy share as a line on 0–100%, in its load's grade:
+green below `gpu_warn_load` (75%), orange from it, red from
+`gpu_critical_load` (90%). These are load bands, not a fault: a model server
+runs its GPU flat out, and a busy GPU alone never becomes a finding. On Linux
+and Windows with several cards the chart is the busiest (`GPU max`), and its
+bottom edge gives a lone card's memory activity and, without a power chart,
+the cards' power against their caps.
+
+While the GPU has a power reading (the Apple GPU's own, read without sudo,
+or the cards' board power summed) and the column has eight rows, **GPU
+power** sits under the load: bars in one colour on a watts axis from zero to
+a round number at or above the window's peak (5 W at least), the newest
+reading in the title (`45 W`). Power has no bands: its use is to line up with
+the speeds. While the Apple GPU is at least 90% busy below 90% of its highest
+clock, the bottom edge says `clock held 1204/1578 MHz` in red and those bars
+are red. Over a slowdown put on the GPU (heat, a held clock, a GPU left idle)
+the bars take the slowdown's colour.
+
+### Recent journal and footer
+
+The **recent journal** shows what changed, newest first: slowdowns, memory
+episodes, paging and compression, engine changes, and the finished requests
+that stand out. A state that flips back within half a minute stays out of it.
+The bottom edge counts the events and the rows left to the full Journal
+(`6 events · 14 requests in full journal`); `3` opens it. The rules are under
+[Journal](#journal).
+
+The **footer** names the selected chart and its zoom (`prompt load · 1×`,
+`sessions · 10m`) and the keys that act on it. Over a border it says what a
+drag does there (`drag ↕ to resize rows · double-click resets`); while the
+panels are arranged by hand it shows `L reset layout`.
+
+### How charts are drawn
+
+Only percentage charts use a 0–100 axis. Numeric charts fit the visible
+observations in their own units: tok/s, tokens, bytes, bytes/s, watts,
 requests or milliseconds. Generation and prefill have independent ranges, so
-a model running at 35 tok/s is not forced onto a 100 tok/s ceiling. Zooming the
-history recalculates these ranges. The current axis is labeled; its limits are
-display ranges, not hardware or model limits. See the
-[chart specification](CHART_SPEC.md) for the rules shared by every chart.
+a model running at 35 tok/s is not forced onto a 100 tok/s ceiling. Zooming
+the history recalculates these ranges. An axis's limits are display ranges,
+not hardware or model limits. See the [chart specification](CHART_SPEC.md)
+for the rules every chart shares.
 
-Each chart's form follows its data. Memory without composition is an
-area: a graded line over a neutral fill. GPU busy is the graded line alone,
-since a busy GPU's fill would read as a grey background. Bursty
-per-sample rates (generation, prefill, compression, paging) and the cache
-interval are bars from zero, one per sample as measured; a measured zero is a
-coloured tick on the baseline, while a missing sample leaves the column empty.
-Rate panels too short for axes, and the row under compact gauges, draw a
-sparkline of recent samples. Newest samples are at the right, and every
-Overview time series uses the same trailing window. Wider plots widen those
-same observations; no samples are dropped. Expanded charts show more history.
+Each chart's form follows its data. Memory without composition is an area: a
+graded line over a neutral fill. GPU busy is the graded line alone, since a
+busy GPU's fill would read as a grey background. Bursty per-sample rates
+(generation, prefill, paging lanes, GPU power) and the cache interval are bars
+from zero, one per sample as measured; a measured zero is a coloured tick on
+the baseline, while a missing sample leaves the column empty. Rate panels too
+short for axes draw a sparkline of recent samples. Newest samples are at the
+right, and every Overview time series shares one trailing window of samples
+and one zoom; wider plots widen the same observations, and no samples are
+dropped. An enlarged chart shows more history and names its window (`window
+3m · 1×`). The sessions panel keeps its own ten minutes.
 
 A chart with nothing in its window says so in one line: `No samples in this
 window` where older samples exist, `No rate samples yet` or `No cache
@@ -265,27 +339,112 @@ Rate charts contain only active-request telemetry. Server averages and
 retained results stay explicitly labeled `avg` or `last`; they are never
 plotted as live samples. Missing, stale, idle and completion-log-only rate
 samples leave gaps. A provider/model change starts a new throughput history.
-When recent samples are missing, the chart labels the last visible reading and
-its age. An expanded chart's `avg` and `peak` summarize the visible captured samples; `server avg` in
-expanded views is the separate provider average, which may predate mlxtop.
-Cache labels interval samples independently from its cumulative reuse since
-start and prefix hit rate; it never switches to a cumulative gauge. oMLX's
-initial prefill speed placeholder leaves a gap until a measured rate is
-available. A short prefill can finish between polls without producing a live
-rate sample; its server average remains available in the expanded chart.
-Compact Queue panels show the counts with a mark per request (`●` running,
-`○` waiting); Enter expands their history with a readable request scale.
+When recent samples are missing, the chart labels the last visible reading
+and its age. An enlarged chart's `avg` and `peak` summarize the visible
+captured samples; `server avg` in enlarged views is the separate provider
+average, which may predate mlxtop. The KV cache chart labels interval samples
+apart from its cumulative reuse since start and prefix hit rate; it never
+switches to a cumulative gauge. oMLX's initial prefill speed placeholder
+leaves a gap until a measured rate is available. A short prefill can finish
+between polls without producing a live rate sample; its server average
+remains available in the enlarged chart.
 
-Each sample keeps the severity colour recorded with it, so a later refresh
-cannot recolor history. An area's line uses a causal deadband derived from
-the chart's row resolution: movement of at most a quarter-row is held at the
-prior plotted level, while larger changes pass through immediately, using only
-earlier samples. Bars show raw values. Headlines and statistics always use raw
-values. Colour is a secondary cue: labels use states such as `normal`,
-`watch`, `critical`, `busy` and `saturated`, and verdicts carry an icon. On
-narrower terminals, panels keep numeric readings when a secondary trace
-cannot fit. Journal records transitions rather than duplicating the live
-process table.
+Each sample keeps the colour recorded with it, so a later refresh cannot
+recolor history. An area's line uses a causal deadband derived from the
+chart's row resolution: movement of at most a quarter-row is held at the
+prior plotted level, while larger changes pass through immediately, using
+only earlier samples. Bars show raw values. Headlines and statistics always
+use raw values. Colour is a secondary cue: labels use states such as
+`normal`, `watch` and `critical`, and verdicts carry an icon. On narrower
+terminals, panels keep numeric readings when a secondary trace cannot fit.
+The Journal records transitions rather than duplicating the live process
+table.
+
+## What limits this server
+
+The verdict says what is happening now. `b` answers the other question:
+over this session, what held the server back most, and what would change
+it. It lists the session's own measurements, each as one finding:
+
+- what was measured, with its numbers and how much of the session it
+  covers;
+- what it cost, in seconds;
+- the one step the measurement supports;
+- how it was measured.
+
+Nothing is guessed. A finding appears only once it has enough samples, and
+it names no cause mlxtop did not see.
+
+| Finding | Its rule | Its cost | The step |
+| --- | --- | --- | --- |
+| Weights are read from disk while it answers | The runtime read the model's weights from disk in at least a tenth of the seconds it answered (thirty or more watched, ten of them with reads), and answered at least 10% slower in them | The answering seconds lost: the seconds with reads, times how much slower they were | A model or quantisation that fits in memory, with the size that fits here: what the model holds now plus what is [left for models](#memory) |
+| Requests wait for the model | Five or more finished requests spent at least a tenth of their time, and 30 s in all, in the runtime's queue or in the prompt phase with [no token read](#operator-charts) | The seconds they waited | Fewer sessions at once, said when a first token took at least twice as long with more requests in the server; a faster disk for the runtime's cache when the runtime read from disk while they waited and nothing was read or written |
+| Memory ran short | The OS reported memory pressure above normal for 10 s or more. It says how long, in how many episodes, what was compressed and swapped, the largest prompt in the server, and how much GPU memory grew in the five minutes before | The seconds a [slowdown](#slowdowns) was put on memory (paging, compression, pressure), where there was one | A smaller context or a smaller model, with what is left for models now |
+| Prompts lost their cache | Long prompts were read in full right after cached ones for 5 s or more, or the runtime recomputed requests because its KV cache was full (see [time lost before the first token](#time-lost-before-the-first-token)) | The reading time repeated | More memory for the KV cache, or fewer sessions sharing it |
+| Heat held the machine back | The OS held the machine back for heat, or the GPU's clock was held below its top speed while busy, for 10 s or more | The seconds a slowdown was put on heat | Airflow |
+| Answers share the model | With 20 s of each: what the server writes with two or more answers at once, against one | None: it is a trade, not a fault, and is listed last | Nothing to fix |
+
+Findings with a measured cost come first, the most seconds first; those
+whose cost was not measured follow in the table's order. On a server where
+five agent sessions shared a model too large for its memory, the list read:
+
+```text
+1. Requests wait for the model · 16m 40s waited
+   Requests waited for the model for 82% of their time: a first token took a
+   median 44s (worst 1m 52s) over 25 requests. With 5 requests in the server
+   it took a median 44s; with 2, 1.6s. In 67% of the waiting nothing was read
+   or written: the GPU was idle and the runtime read a median 36.1 MiB/s
+   from disk.
+   → Fewer sessions at once shortens the wait. The runtime reads from disk
+     while they wait: a faster disk for its cache shortens it too.
+   measured from 25 finished requests: their time in the runtime's queue and
+            in the prompt phase with no token read
+
+2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s
+   While it answers, the runtime reads the model's weights from disk in 75%
+   of the seconds, at a median 118 tok/s against 172 without (31% slower).
+   The model's files are 42.3 GiB on 36.0 GiB of memory.
+   → A model or quantisation that fits in memory answers at the faster
+     speed: about 29.6 GiB or less here (27.0 GiB held now + 2.6 GiB left
+     for models).
+   measured from 213 answering seconds, by whether the runtime read weights
+            from disk in each
+
+3. Memory ran short
+   Memory pressure was above normal for 1m 45s: 1.6 GiB was compressed. A
+   261.9k-token prompt was in the server. GPU memory grew 1.2 GiB to
+   27.8 GiB before it.
+   → 2.6 GiB is left for models now: a smaller context or a smaller model
+     keeps the OS from compressing and swapping.
+   measured from the OS's memory pressure level and its compression and swap
+            counters
+```
+
+A model too large for memory needs nothing measured: where the size of the
+model's weight files is known (Ollama reports it; for a local oMLX, mlxtop
+sizes the weight files in the model's folder), `The model's files are
+42.3 GiB on 36.0 GiB of memory` is said from the first sample, and the speeds
+join it once thirty answering seconds have been watched.
+
+Where it shows:
+
+- **Overview.** Under a calm verdict (`✓ Healthy`) the second line names
+  the first finding that is something to change, and the key: `Biggest
+  limit this session: weights read from disk while answering, 31% slower in
+  75% of the time · b for all`. A warning, a fault, a wait for a first
+  token or a prompt being read keeps its own line. The
+  [digest](#small-terminals) shows the same line where it has a row for it.
+- **`b`.** The whole list, each finding with its cost, what was measured,
+  the step and how it was measured.
+- **The session summary (`u`)** carries the list under its first line.
+- **`mlxtop --once`** prints, under `WHAT LIMITS THIS SERVER`, what one pass
+  can know of it: a model whose files are larger than the machine's memory.
+- **`stream` and `serve`** carry it as [`limits`](#fields).
+
+`r` resets the findings with the session. What mlxtop does not see is
+which disk a runtime keeps its cache on and how that disk is connected: a
+finding says the runtime read from disk while requests waited, and at what
+rate, not which disk it was.
 
 ## Slowdowns
 
@@ -341,8 +500,9 @@ sample in which a request started or ended is not judged: its tokens are
 divided over an interval it worked for only part of. The reason given is
 whatever else is unusual at the same time: thermal limiting, memory pressure,
 paging, requests the runtime recomputed because its KV cache was full, the
-runtime's disk work, a prompt prefilling beside the answer, compression, the
-queue, model or Metal memory, the runtime's CPU, or a GPU left idle. Request
+runtime's disk work, a prompt prefilling beside the answer, compression,
+requests waiting in the runtime's queue, model or Metal memory, the runtime's
+CPU, or a GPU left idle. Request
 count and prompt size are never the reason: the usual speed already allows
 for them. A signal at its usual level is never the reason, however high that
 level is.
@@ -439,15 +599,15 @@ written; a warning, a fault, a wait for a first token or sessions sharing
 the model keep the line.
 
 A reading that stays unusual for 30 seconds while generation keeps its usual
-speed becomes the usual value. Requests, prompts and the queue are not marked
+speed becomes the usual value. Requests, prompts and sessions are not marked
 on their own; they are what you asked the runtime to do.
 
 During a slowdown the same colour ties the panels together:
 
 - the usual-speed line turns yellow and the reason is named under the bars;
-- the border of the panel that shows the reason is tagged `▲ with GEN drop ↓50%`;
-- the queue's active count and history are marked when the reason is how many
-  requests waited.
+- the border of the panel that shows the reason is tagged `▲ with gen drop ↓50%`;
+- the sessions panel (or the queue chart) is tagged when the reason is how
+  many requests waited.
 
 An expanded generation chart (`Enter`) and Diagnostics (`d`) show what a
 slowdown is judged against, for example `usual 50.0 · slow below 40.0`;
@@ -546,92 +706,6 @@ update, the old version's speeds judge the new one until it has its own,
 which are kept as they are learned. `r` asks before it resets the session;
 `f` at its prompt also forgets the usual speeds kept for this machine.
 
-## What limits this server
-
-The verdict says what is happening now. `b` answers the other question:
-over this session, what held the server back most, and what would change
-it. It lists the session's own measurements, each as one finding:
-
-- what was measured, with its numbers and how much of the session it
-  covers;
-- what it cost, in seconds;
-- the one step the measurement supports;
-- how it was measured.
-
-Nothing is guessed. A finding appears only once it has enough samples, and
-it names no cause mlxtop did not see.
-
-| Finding | Its rule | Its cost | The step |
-| --- | --- | --- | --- |
-| Weights are read from disk while it answers | The runtime read the model's weights from disk in at least a tenth of the seconds it answered (thirty or more watched, ten of them with reads), and answered at least 10% slower in them | The answering seconds lost: the seconds with reads, times how much slower they were | A model or quantisation that fits in memory, with the size that fits here: what the model holds now plus what is [left for models](#what-it-shows) |
-| Requests wait for the model | Five or more finished requests spent at least a tenth of their time, and 30 s in all, in the runtime's queue or in the prompt phase with [no token read](#operator-charts) | The seconds they waited | Fewer sessions at once, said when a first token took at least twice as long with more requests in the server; a faster disk for the runtime's cache when the runtime read from disk while they waited and nothing was read or written |
-| Memory ran short | The OS reported memory pressure above normal for 10 s or more. It says how long, in how many episodes, what was compressed and swapped, the largest prompt in the server, and how much GPU memory grew in the five minutes before | The seconds a [slowdown](#slowdowns) was put on memory (paging, compression, pressure), where there was one | A smaller context or a smaller model, with what is left for models now |
-| Prompts lost their cache | Long prompts were read in full right after cached ones for 5 s or more, or the runtime recomputed requests because its KV cache was full (see [time lost before the first token](#time-lost-before-the-first-token)) | The reading time repeated | More memory for the KV cache, or fewer sessions sharing it |
-| Heat held the machine back | The OS held the machine back for heat, or the GPU's clock was held below its top speed while busy, for 10 s or more | The seconds a slowdown was put on heat | Airflow |
-| Answers share the model | With 20 s of each: what the server writes with two or more answers at once, against one | None: it is a trade, not a fault, and is listed last | Nothing to fix |
-
-Findings with a measured cost come first, the most seconds first; those
-whose cost was not measured follow in the table's order. On a server where
-five agent sessions shared a model too large for its memory, the list read:
-
-```text
-1. Requests wait for the model · 16m 40s waited
-   Requests waited for the model for 82% of their time: a first token took a
-   median 44s (worst 1m 52s) over 25 requests. With 5 requests in the server
-   it took a median 44s; with 2, 1.6s. In 67% of the waiting nothing was read
-   or written: the GPU was idle and the runtime read a median 36.1 MiB/s
-   from disk.
-   → Fewer sessions at once shortens the wait. The runtime reads from disk
-     while they wait: a faster disk for its cache shortens it too.
-   measured from 25 finished requests: their time in the runtime's queue and
-            in the prompt phase with no token read
-
-2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s
-   While it answers, the runtime reads the model's weights from disk in 75%
-   of the seconds, at a median 118 tok/s against 172 without (31% slower).
-   The model's files are 42.3 GiB on 36.0 GiB of memory.
-   → A model or quantisation that fits in memory answers at the faster
-     speed: about 29.6 GiB or less here (27.0 GiB held now + 2.6 GiB left
-     for models).
-   measured from 213 answering seconds, by whether the runtime read weights
-            from disk in each
-
-3. Memory ran short
-   Memory pressure was above normal for 1m 45s: 1.6 GiB was compressed. A
-   261.9k-token prompt was in the server. GPU memory grew 1.2 GiB to
-   27.8 GiB before it.
-   → 2.6 GiB is left for models now: a smaller context or a smaller model
-     keeps the OS from compressing and swapping.
-   measured from the OS's memory pressure level and its compression and swap
-            counters
-```
-
-A model too large for memory needs nothing measured: where the size of the
-model's weight files is known (Ollama reports it; for a local oMLX, mlxtop
-sizes the weight files in the model's folder), `The model's files are
-42.3 GiB on 36.0 GiB of memory` is said from the first sample, and the speeds
-join it once thirty answering seconds have been watched.
-
-Where it shows:
-
-- **Overview.** Under a calm verdict (`✓ Healthy`) the second line names
-  the first finding that is something to change, and the key: `Biggest
-  limit this session: weights read from disk while answering, 31% slower in
-  75% of the time · b for all`. A warning, a fault, a wait for a first
-  token or a prompt being read keeps its own line. The
-  [digest](#small-terminals) shows the same line where it has a row for it.
-- **`b`.** The whole list, each finding with its cost, what was measured,
-  the step and how it was measured.
-- **The session summary (`u`)** carries the list under its first line.
-- **`mlxtop --once`** prints, under `WHAT LIMITS THIS SERVER`, what one pass
-  can know of it: a model whose files are larger than the machine's memory.
-- **`stream` and `serve`** carry it as [`limits`](#fields).
-
-`r` resets the findings with the session. What mlxtop does not see is
-which disk a runtime keeps its cache on and how that disk is connected: a
-finding says the runtime read from disk while requests waited, and at what
-rate, not which disk it was.
-
 ## Time lost before the first token
 
 Some costs never show as slower generation: they make the first token late.
@@ -704,7 +778,7 @@ slowdowns (see [Command-line options](#command-line-options)).
 
 Writing an answer reads the model's weights for every forward pass, so the
 chip's memory bandwidth bounds generation. mlxtop estimates how much of the
-chip's published peak (the figure on the runtime card) decode reads, counted
+chip's published peak (the figure on the runtime strip) decode reads, counted
 per **verify pass**:
 
 - **Passes per second** are the generation speed divided by the tokens a pass
@@ -834,7 +908,7 @@ oMLX 0.7.1 can serve a model through [Splash](https://github.com/incoai/splash)
 as an external engine: it starts `splash serve` on a private loopback port and
 keeps reporting the model, requests and cache through its own admin API. mlxtop
 stays on oMLX in that setup, even when the Splash engine sorts first in the
-process list, and names the engine in the runtime card and report
+process list, and names the engine in the runtime strip and report
 (`oMLX · Splash · <model>`). oMLX's own MLX memory readings (active, cache,
 peak, footprint) are dropped, because the model does not live in oMLX's MLX
 runtime; device facts stay.
@@ -958,7 +1032,7 @@ and operating-system metrics; it does not patch or restart serving runtimes.
 The thermal state on macOS is macOS's own thermal pressure level, read every
 five seconds with `notifyutil -g com.apple.system.thermalpressurelevel`:
 `nominal`, `moderate`, `heavy`, `trapping` or `sleeping`. From `moderate` up,
-macOS is holding the Mac back for heat: the runtime card reads
+macOS is holding the Mac back for heat: the runtime strip reads
 `thermal heavy`, the assessment `Thermal limit`, and a slowdown at the same
 time is put down to heat (`thermal pressure heavy`) unless the level was
 already that high while speed was usual. `pmset -g therm` reports no CPU speed
@@ -976,7 +1050,8 @@ calls, not Apple's private IOReport library. The power is the GPU's alone, an
 average since the last sample. The clock is the average while the GPU worked,
 recorded once it worked a fifth of the time.
 
-With these readings the GPU column holds two charts:
+With these readings, and eight rows in the column, the GPU column holds two
+charts:
 
 - **GPU:** the busy share on 0–100%, in its load's colour, as on any Mac.
 - **GPU power:** its watts as bars on an axis of their own: 0 to a round
@@ -1033,8 +1108,9 @@ when a card reports its reading, and a card without it shows `—`. Use `[` /
 card scrolls into view and the footer shows the visible range. At 80×24,
 status, throughput, prompt sizes, GPU readings and prompt history remain
 visible; historical charts return with more space. The **GPU** panel's
-bottom edge adds what the cards draw together against their caps, and a
-lone card's memory activity, while the edge has room.
+bottom edge adds a lone card's memory activity, and what the cards draw
+together against their caps where the column has no GPU power chart, while
+the edge has room.
 
 Power, clocks, memory activity and the link come from an `nvidia-smi
 --query-gpu` call of their own, apart from the core counters and the
@@ -1106,7 +1182,7 @@ answers a question (above), and MIG instances are not broken down. Renderer/tile
 and core counts are Apple-only and stay unavailable. Thermals come from
 `/sys/class/thermal` (plus the NVIDIA or AMD card temperature when available).
 
-With one card, the runtime card's bottom edge gives its peak memory bandwidth
+With one card, the runtime strip gives its peak memory bandwidth
 when the card's name settles it. A name several cards share needs the card's
 memory to tell them apart: amdgpu's `Radeon RX 9070/9070 XT/9070 GRE` is
 640 GB/s with 16 GB and 432 GB/s with 12 GB, and an RTX 3080 has a figure
@@ -1129,6 +1205,8 @@ none; neither do several cards.
 | `r` | Reset rates, charts, the Journal and session totals, after asking: `y` or `Enter` resets, `f` also forgets the [usual speeds kept across sessions](#usual-speeds-across-sessions) for this machine, any other key keeps everything |
 | `{` / `}` | Change refresh interval (1–60 seconds) |
 | `a` | Acknowledge the current critical system alarm |
+| `d` | [Diagnostics](#diagnostics-and-runtime-setup): the full assessment, what else was unusual, and the runtime connection |
+| `u` | The [session summary](#session-summary) |
 | `b` | [What limits this server](#what-limits-this-server): the session's findings ranked by what they cost, each with the step that would change it. The arrows scroll; any other key closes |
 | `?` / `h` | Help |
 | `q` / `Ctrl-C` | Quit |
@@ -1237,7 +1315,7 @@ The two-at-once line appears once the evidence is enough to judge, whether
 or not two at once paid.
 
 Use arrows, Page Up/Down, Home/End, or the mouse wheel to scroll. `d` or Esc closes
-the panel. Tab/Shift-Tab and 1/2/3 close it and switch views. `p` pauses sampling,
+the panel. Tab/Shift-Tab and 1/2/3 close it and switch views. Space or `p` pauses sampling,
 `a` acknowledges a critical alarm, and `q` or Ctrl-C quits. Opening the panel does
 not make additional API requests or edit configuration.
 
@@ -1324,7 +1402,7 @@ key from the file.
 Time-series charts share zoom. Prompt and latency bars retain their own zoom. Zoom widens captured observations and shows a
 shorter history range; it does not change the sampling interval or the values.
 Expanded charts keep sampling, and Enter/Esc restores the dashboard. Hold the
-terminal's selection modifier (usually Shift) to select text with the mouse.
+terminal's selection modifier (Shift in most terminals, Option in iTerm2 and Terminal) to select text with the mouse.
 
 ### Small terminals
 
@@ -1339,12 +1417,12 @@ column with the most important first, as many lines as the terminal has
 rows:
 
 ```text
- ● Reading prompt + generating · ≥11s observed
-   2,200 prompt tokens left · no requests waiting
+ ▲ Waiting for first token · C 11s
+ → Fewer sessions at once shortens the wait.
  gen live 113.8 tok/s · B 56 · D 57 · prefill last 227.0 tok/s
  A 91.2k idle 23s
  B 52.0k answering 56 tok/s
- C 43.9k reading prompt 94% · 11s
+ C 43.9k waiting · 11s
  D 40.3k answering 57 tok/s
  E 34.2k idle 20s
  memory 3.8 GiB for models before swapping · pressure normal
@@ -1376,7 +1454,7 @@ for a terminal the charts fit in, since what they change could not be seen.
 
 Critical memory pressure, heavy paging, swap thrashing and page-in recovery
 ring the terminal bell once and display a banner. In Overview the banner takes
-the place of the assessment, so the runtime card's model, state and data age
+the place of the assessment, so the runtime strip's model, state and data age
 stay visible. Enable the audible bell in
 your terminal settings to hear it. `a` dismisses the banner for the rest of
 that episode; a confirmed recovery re-arms the alarm. Missing system counters
@@ -1449,7 +1527,7 @@ and total give what the OS charges each process for, GPU memory included: a
 runtime holding a 23 GiB model can show 7 GiB of RSS, which leaves the
 model out. A **COMPRESSED** column beside it gives how much of each
 process's memory macOS holds compressed, from the reading that [names
-compressor spikes](#what-it-shows); the narrow table says it for the
+compressor spikes](#paging); the narrow table says it for the
 selected process instead. The runtime's processes are the table's rows, so
 its bottom edge names the programs holding the most compressed memory on the
 whole machine, most first, every process of one name together:
@@ -1585,9 +1663,8 @@ OS reports critical pressure), `SWAP THRASH` (swap thrashing) and `PAGE-IN`
 
 **A stretch of tight memory is one story.** When memory runs short the OS
 raises its pressure level, the compressor works, swap moves, and the host's
-state changes and changes back: told a row each, that was seven rows for
-one event, in an order that hid what came first. It is one **memory
-episode** now. It begins in the sample where the OS's pressure level leaves
+state changes and changes back. The Journal tells all of it as one **memory
+episode**. It begins in the sample where the OS's pressure level leaves
 normal, compression turns heavy, or swap reaches its warning rate, and it
 is over once none of those has held for half a minute. The Journal writes
 one `MEMORY` row when it begins, with what is measured then:
@@ -1620,7 +1697,7 @@ pressure events in the filter.
 A compression or decompression spike worth telling is one `COMPRESSION`
 row, written when it ends (three quiet seconds, or a minute at most): how
 much moved, for how long, and the
-[processes whose memory it was](#what-it-shows), such as
+[processes whose memory it was](#paging), such as
 `decompressed 150.0 MiB in 2s · WindowServer read back 140.0 MiB` or
 `compressed 1.2 GiB in 9s · Safari, Notes squeezed 390.0 MiB · splash grew
 2.1 GiB`. Heavy compression is a memory episode, so its row is one of that
@@ -1679,6 +1756,14 @@ Space steps to the next; it is `"theme"` in `config.json`.
 across sessions (see [Usual speeds across sessions](#usual-speeds-across-sessions));
 off, the file is neither read nor written, and what was learned and not yet
 saved is dropped.
+
+**Pointer shapes** (`pointer_shapes`) asks the terminal to change the mouse
+pointer over the Overview's borders and charts (see
+[Arrange the Overview](#arrange-the-overview)); turn it off if your terminal
+prints stray characters. **Name memory spikes** (`compressed_processes`,
+macOS) reads each process's compressed memory to name the processes a
+compressor spike moved (see [Paging](#paging)). The panel layout you drag is
+saved too (`layout`), but is not a row here: `L` on the Overview resets it.
 
 A saved change takes effect at once and is written to `config.json`, so the
 next start uses it too. Keys the view doesn't know are kept. A file that
@@ -2313,7 +2398,7 @@ you leave out keeps its built-in default.
 | `swap_warn_exit` | integer | 2 MiB/s | Swap churn below which "PAGING ACTIVE" clears |
 | `compression_warn_rate` | integer | 64 MiB/s | Compression (pages being compressed) that is heavy, and raises "COMPRESSION ACTIVE", once it has held for three seconds (or a spike has compressed 1 GiB); decompression that reaches it is told in the paging title and the Journal |
 | `compression_warn_exit` | integer | 32 MiB/s | Compression below which it clears |
-| `compressed_processes` | boolean | true | macOS: read each process's compressed memory from `top` (every 5 s, and about once a second while the compressor moves) to [name the processes a compressor spike moved](#what-it-shows) and fill Processes' COMPRESSED column; `false` never runs `top`, and a spike is told with its size alone |
+| `compressed_processes` | boolean | true | macOS: read each process's compressed memory from `top` (every 5 s, and about once a second while the compressor moves) to [name the processes a compressor spike moved](#paging) and fill Processes' COMPRESSED column; `false` never runs `top`, and a spike is told with its size alone |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
 | `pointer_shapes` | boolean | true | Ask the terminal to change the mouse pointer's shape over the Overview's borders and charts (OSC 22); `false` never asks. See [Arrange the Overview](#arrange-the-overview) |
 | `layout` | object | unset | The Overview's arrangement, written when you drag a border and removed by `L`: `rows` (four shares: host, requests, throughput, Journal), `columns` (three shares), `gpu_split` and `cache_split` (the upper chart's share, 0–1). Shares need not sum to 1; a malformed part is ignored. Not shown in Settings |
@@ -2403,11 +2488,11 @@ request's size.
 
 The summary also shows the change from the previous observed request, for
 example `Δ +12,768 (+63.8%) vs previous`, when there is one. Prompt load spans
-two of the three columns, beside Cache and Queue. It is nine to thirteen rows
-high, or seven on short macOS terminals and six with a compact NVIDIA device
-table; with no requests yet it is a single line (`No requests yet`, `waiting
-for the prompt size`, or `busy outside oMLX`). Enter expands it for a larger
-view.
+two of the three columns, beside the sessions panel. Its row is about 28% of
+the chart height, nine to sixteen rows (seven on terminals under 32 rows, six
+with a compact table of GPU cards); with no requests yet the panel is a single
+line (`No requests yet`, `waiting for the prompt size`, or `busy outside
+oMLX`) and the row keeps fewer. Enter expands it for a larger view.
 Newest requests stay at the right with fixed spacing, including a single bar.
 Every visible bar has a size label beneath it,
 such as `12.0k` for 12,000 tokens (`k` means thousands, `M` means millions;
@@ -2518,14 +2603,14 @@ history). Without a cache count the bar is grey, `unknown` in the legend:
 it does not mean zero reuse. The headline says `cached unknown this
 request` only where the runtime lists running requests with their cached
 counts: there a request without one is a gap. A runtime that lists none
-(Splash; oMLX no longer does) leaves the grey bar and the legend to say it
-once. A blue bar with no green is a prompt the cache
-held none of. oMLX no longer lists a request's cached count while it runs;
-mlxtop takes it from oMLX's totals as the request ends, which works whenever
+(Splash, oMLX) leaves the grey bar and the legend to say it once. A blue bar
+with no green is a prompt the cache held none of. oMLX lists no cached count
+beside a running request; mlxtop takes it from oMLX's totals as the request
+ends, which works whenever
 one request ends between two polls. Two ending within one poll leave theirs
 unknown. A request still running therefore has no count until it ends, every
 time, and the headline does not say so on each one. The headline names the
-selected request by its number (`#14`), as the queue and Journal do. Changes
+selected request by its number (`#14`), as the sessions panel and Journal do. Changes
 in prompt size remain numeric comparisons, without warning marks above bars.
 Bar heights use eighth-cell precision and do not change with cache availability.
 Where a partial cell cannot show both segments and empty space, it uses the
@@ -2578,21 +2663,23 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 
 | Chart | Form | Reading |
 | --- | --- | --- |
-| memory | the room models have before swapping, over time, on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; a GPU meter (wired against the GPU limit) and a RAM meter (in use, cache, the room before swapping) |
-| compression | bars from zero, axis at least the warning rate | stored / compressed bytes and ratio, compressing / decompressing rates, share of RAM |
-| swap | a read lane above a write lane, each at least the warning rate | swap-in / swap-out rate, swap capacity bar |
+| memory | the room models have before swapping, over time, on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
+| KV cache | bars on 0–100% | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
+| runtime disk | a `weights` row, then a read lane above a write lane | the read rate; what the disk is doing |
+| paging | a lane each for swap and (macOS) compression, bars from zero, each lane on its own peak | what memory is doing now: the pressure level and what moves |
+| prompt load | one bar per request | the selected request |
+| sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
+| queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact | active and waiting counts |
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
 | GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
-| cache | bars on 0–100% | interval hit %, reuse since start and prefix hit |
-| runtime disk | a `weights` row, then a read lane above a write lane | the read rate; the SSD tier's activity |
-| sessions / queue | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; otherwise two series on a shared count axis; `●`/`○` marks when compact | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
-| prompt load, first token | one bar per request | the selected request |
+| first token | one bar per request | the latest reported first-token time |
 
-All time-series panels share a visible sample window and zoom in Overview. The
-window in the top bar, such as `window 46s`, is the rolling history span, not
-elapsed runtime. The span stays fixed while new samples enter on the right.
-Resize the terminal, expand a chart or change zoom to change the visible span.
+All time-series panels share a visible sample window and zoom in Overview;
+an enlarged chart names it (`window 46s · 1×`). The window is the rolling
+history span, not elapsed runtime, and stays fixed while new samples enter on
+the right. Resize the terminal, enlarge a chart or change zoom to change it.
+The sessions panel keeps its own ten minutes.
 
 GPU and paging samples retain green/orange/red value bands.
 GPU defaults are green below 75%, orange from 75% and red from 90%; these are
@@ -2602,14 +2689,6 @@ slowdown put on the GPU (heat, a held clock, an idle GPU), so a drop in watts
 lines up with the slow samples. Configured thresholds apply consistently
 to numeric readings, traces and device meters. Percentage axes stay at 0–100;
 all other axes use the real measured unit and fit the visible data.
-
-**Queue** plots active requests in cyan and waiting requests in orange on one
-shared, labeled zero baseline. A compact queue keeps its counts and adds a
-mark per request: `●` running, `○` waiting, `+` when they do not fit. A white `═` marks equal measured counts. Overlapping connectors merge into continuous muted lines and junctions.
-Muted `≈` marks unequal values that coincide at terminal resolution. Exact
-counts remain visible in the panel. Both series share an automatic request-count scale based on their visible
-maximum. Idle zeros are valid; stale, missing and client-reported values
-produce gaps. Queue length is a demand signal, not a latency measurement.
 
 When the runtime lists its requests (oMLX, mlx-serve, llama.cpp slots and
 others), the panel is **sessions**: each client session of the last ten
@@ -2683,10 +2762,10 @@ its prompt is at most twice that prompt plus 16,000 tokens; otherwise it
 starts a session of its own. The bound is what keeps a one-off request from
 taking over a session: a test prompt at the model's whole context (261.9k
 tokens) sent while an agent session stood at 53.2k is its own session, and
-the agent's next request (54.6k) still joins the agent's. Without it the
-test prompt was filed under the agent's letter, and the agent's own next
-requests, now smaller than "its" last prompt, under another session's. On
-two days of one server's requests (1,249) the bound changed four, all of
+the agent's next request (54.6k) still joins the agent's. Without the
+bound, the test prompt would take the agent's letter, and the agent's own
+next requests, smaller than "its" last prompt, would go to another session.
+On two days of one server's requests (1,249) the bound changed four, all of
 that kind, and broke no conversation.
 
 A side call, a session of one request under 2,000 tokens (a title, a
@@ -2732,8 +2811,7 @@ more. The notes drop from the right as room runs out, so the first-token
 wait is the last to go. Prompt load compares a request with the one before
 it in its own session (`Δ +692 (+8.2%) vs previous in B`), so interleaved
 sessions do not read as a prompt that shrank. With a runtime that lists no
-requests, the panel is the queue: the active and waiting counts over time,
-as above.
+requests, the panel is the queue, below.
 
 Enlarged, the panel lists the requests in the server now above the sessions,
 one per line: its number, the tokens it has generated and its own
@@ -2741,6 +2819,15 @@ speed, such as `● GEN     #11   1.7k out    41.0 tok/s`. Compare a row with
 what that request's client measures; the generation panel reports the whole
 server. A request without a speed yet, or one the runtime can't measure on
 its own (Splash with two requests running), shows `—` and keeps its row.
+
+**The queue chart**, for a runtime that lists no requests, plots active
+requests in cyan and waiting requests in orange on one
+shared, labeled zero baseline. A compact queue keeps its counts and adds a
+mark per request: `●` running, `○` waiting, `+` when they do not fit. A white `═` marks equal measured counts. Overlapping connectors merge into continuous muted lines and junctions.
+Muted `≈` marks unequal values that coincide at terminal resolution. Exact
+counts remain visible in the panel. Both series share an automatic request-count scale based on their visible
+maximum. Idle zeros are valid; stale, missing and client-reported values
+produce gaps. Queue length is a demand signal, not a latency measurement.
 
 **First token** appears only after an explicit client timing is supplied in the
 existing usage JSONL envelope:
@@ -2774,13 +2861,10 @@ wide, its chart sits beside the recent Journal. The Journal keeps 70% of that
 row, and remains available in full through its tab. Without measured timing,
 the preview uses the full row and no empty latency panel consumes space.
 
-
-Overview shows `PROMPT` for the selected request, alongside the provider and
-telemetry source. The static report includes prompt/output counts and individual
-request observations. Journal records newly observed request IDs and prompt
-counts across oMLX models, including concurrent requests. Equal-sized requests
-remain separate; repeated polls of the same request/count do not create entries.
-The journal retains a bounded deduplication window of 512 observations.
+The static report (`--once`) includes prompt/output counts and individual
+request observations. The Journal writes a request's row once, when it ends
+(see [Journal](#journal)), concurrent requests included; equal-sized requests
+remain separate, and repeated polls of the same request do not add rows.
 
 `observed` means a sampled active request. `reported` means a completed request
 reported by a provider or client. Cached tokens are shown only when supplied for
