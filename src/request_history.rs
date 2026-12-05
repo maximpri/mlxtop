@@ -130,6 +130,12 @@ pub(super) struct History {
     /// live prefill speed: that prompt is being read, whatever its counter
     /// says (some runtimes move it a chunk at a time).
     lone_reader: bool,
+    /// The runtime has listed a running request with its cached count. Where
+    /// it never does, a count is only known once a request has ended (from
+    /// the runtime's totals, or a usage record), so a request without one
+    /// is the rule; only where running requests carry theirs is one without
+    /// it a gap worth words in prompt load.
+    pub(crate) cache_reported: bool,
 }
 
 pub(crate) fn same_request(a: &domain::RequestUsage, b: &domain::RequestUsage) -> bool {
@@ -492,6 +498,7 @@ impl History {
 
     fn observe_one(&mut self, usage: &domain::RequestUsage, consecutive: bool) {
         let lone_reader = self.lone_reader;
+        self.cache_reported |= usage.cached.is_some() && !usage.completed;
         if let Some(entry) = self
             .entries
             .iter_mut()

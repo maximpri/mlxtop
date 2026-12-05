@@ -1849,9 +1849,19 @@ impl App {
             return;
         }
         if visible_missing {
+            // While a prompt is in hand the panel says so: "no prompts
+            // read" or "no samples" beside a prompt that has been read for
+            // minutes contradicts the rest of the screen.
+            let in_hand = request_dashboard::prompt_phase(&self.collector.request_history, sample)
+                .and_then(|phase| match metric {
+                    ChartMetric::Cache => Some(phase.cache_words(inner.width)),
+                    ChartMetric::Generation => phase.generation_words(inner.width),
+                    ChartMetric::Prefill => Some(phase.prefill_words(inner.width)),
+                    _ => None,
+                });
             // One vocabulary for absent data: "in this window" when older
             // samples exist, "yet" when none have been captured.
-            let message = match metric {
+            let idle = match metric {
                 // Hit rate needs prompt tokens read in the window.
                 ChartMetric::Cache
                     if history.iter().any(|point| point.value.is_some()) && inner.width >= 30 =>
@@ -1883,6 +1893,7 @@ impl App {
                 ChartMetric::Generation | ChartMetric::Prefill => "No rate samples yet",
                 _ => "No samples yet",
             };
+            let message = in_hand.unwrap_or_else(|| idle.to_owned());
             frame.render_widget(
                 Paragraph::new(message)
                     .alignment(Alignment::Center)

@@ -651,7 +651,16 @@ fn every_visible_bar_has_a_size_at_supported_sizes() {
             "UTC",
             "vs previous",
         ] {
-            assert!(text.contains(label), "missing {label} at {width}x{height}");
+            assert!(
+                text.contains(label),
+                "missing {label} at {width}x{height}\n{}",
+                text.chars()
+                    .collect::<Vec<_>>()
+                    .chunks(usize::from(width))
+                    .map(|row| row.iter().collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
         }
         terminal
             .draw(|f| draw(f, f.area(), &history, &Sample::default(), usize::MAX, 1))
@@ -809,13 +818,13 @@ fn sparse_requests_stay_at_the_right_edge_with_fixed_spacing() {
                     .draw(|frame| draw(frame, frame.area(), &history, &Sample::default(), 0, zoom))
                     .unwrap();
                 let buffer = terminal.backend().buffer();
-                // Sizes sit above the rows kept for generation speed and
-                // generated tokens, which stay blank while no request has
-                // generated any.
-                let labels: String = (1..width - 1).map(|x| buffer[(x, 8)].symbol()).collect();
+                // Sizes sit above the row kept for generated tokens, which
+                // stays blank while no request has generated any. None of
+                // these finished requests has a speed, so the speed row has
+                // given its place to the bars.
+                let labels: String = (1..width - 1).map(|x| buffer[(x, 9)].symbol()).collect();
                 assert!(labels.trim_end().ends_with("2.9k▲"));
-                assert!((1..width - 1)
-                    .all(|x| buffer[(x, 9)].symbol() == " " && buffer[(x, 10)].symbol() == " "));
+                assert!((1..width - 1).all(|x| buffer[(x, 10)].symbol() == " "));
                 // The newest body and label stay in the last slot even
                 // with a single request, at every supported zoom/width.
                 let last_bar = (1..width - 1)
@@ -1035,8 +1044,10 @@ fn a_prefilling_request_shows_its_progress_and_the_time_left() {
 #[test]
 fn a_prompt_whose_cached_share_was_never_seen_is_grey_and_says_so() {
     let mut history = History::default();
+    // The runtime lists a running request with its cached count.
     let mut seen = usage("seen", 40_000);
     seen.cached = Some(16_000);
+    history.observe(std::slice::from_ref(&seen));
     seen.completed = true;
     let mut joined = usage("joined", 56_533);
     joined.completed = true;
@@ -1107,4 +1118,617 @@ fn the_change_is_against_the_previous_request_in_the_same_session() {
         "{screen}"
     );
     assert!(!screen.contains("54,855"), "{screen}");
+}
+
+/// A second since a fixed start, for requests that follow one another.
+fn at(second: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + second)
+}
+
+/// The owner's max-size test: an agent session near 53k tokens, two small
+/// ones, then one prompt of 261,889 tokens, 86% read. Only the request
+/// before it has a speed.
+fn max_prompt_event() -> (History, Sample) {
+    let mut history = History::default();
+    let finished = [
+        ("a0", 49_000, None),
+        ("b1", 11_300, None),
+        ("a1", 51_100, None),
+        ("a2", 53_000, None),
+        ("c1", 11_100, None),
+        ("a3", 53_200, Some(134.0)),
+    ];
+    for (index, (id, prompt, speed)) in finished.into_iter().enumerate() {
+        let mut request = usage(id, prompt);
+        request.output = Some(300);
+        request.output_tps = speed;
+        request.observed_at = Some(at(index as u64 * 20));
+        history.observe(&[request]);
+    }
+    let mut big = usage("max", 261_889);
+    big.prefilled = Some(225_280);
+    big.observed_at = Some(at(200));
+    history.observe(std::slice::from_ref(&big));
+    let sample = Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "model".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: "prefilling".into(),
+        llm_observed_at: Some(at(200)),
+        llm_requests: vec![big],
+        llm_prefill_tps: Some(1233.5),
+        llm_prefill_tps_live: true,
+        llm_active_requests: Some(1),
+        llm_waiting_requests: Some(0),
+        ..Sample::default()
+    };
+    (history, sample)
+}
+
+/// The panel drawn into a buffer, to read cells and their colours.
+fn drawn(history: &History, sample: &Sample, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| draw(frame, frame.area(), history, sample, 0, 1))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+/// The buffer's rows as text.
+fn rows_of(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect()
+        })
+        .collect()
+}
+
+/// Rows of the plot a bar reaches in column `x`: a filled cell or a part.
+fn bar_rows(buffer: &ratatui::buffer::Buffer, x: u16, plot: std::ops::Range<u16>) -> usize {
+    plot.filter(|y| {
+        let cell = &buffer[(x, *y)];
+        cell.bg != PANEL || "▁▂▃▄▅▆▇█↑".contains(cell.symbol())
+    })
+    .count()
+}
+
+/// The column in the middle of the bar labelled `size` on row `labels`.
+fn bar_column(buffer: &ratatui::buffer::Buffer, labels: u16, size: &str) -> u16 {
+    let row = &rows_of(buffer)[usize::from(labels)];
+    let start = row[..row
+        .find(size)
+        .unwrap_or_else(|| panic!("no {size} in {row}"))]
+        .chars()
+        .count();
+    (start + size.chars().count() / 2) as u16
+}
+
+#[test]
+fn the_scale_covers_prompts_up_to_three_times_their_median() {
+    // No outlier: the largest prompt sets the scale.
+    assert_eq!(scale_peak([10_000, 12_000, 20_000].into_iter()), 20_000);
+    // One prompt five times the others does not.
+    assert_eq!(
+        scale_peak([10_000, 10_000, 10_000, 50_000].into_iter()),
+        10_000
+    );
+    // The owner's event: the session's 53.2k, not the 261.9k test prompt.
+    assert_eq!(
+        scale_peak([49_000, 11_300, 51_100, 53_000, 11_100, 53_200, 261_889].into_iter()),
+        53_200
+    );
+    // Exactly three times the median still counts; a token more does not.
+    assert_eq!(scale_peak([10_000, 10_000, 30_000].into_iter()), 30_000);
+    assert_eq!(scale_peak([10_000, 10_000, 30_001].into_iter()), 10_000);
+    // Two prompts have their mean for a median, one has itself, and a
+    // prompt whose size is not known yet is not a prompt of zero tokens.
+    assert_eq!(scale_peak([53_000, 262_000].into_iter()), 262_000);
+    assert_eq!(scale_peak([262_000].into_iter()), 262_000);
+    assert_eq!(scale_peak([0, 0, 8_000].into_iter()), 8_000);
+    assert_eq!(scale_peak([0, 0].into_iter()), 0);
+}
+
+#[test]
+fn one_huge_prompt_is_cut_at_the_top_and_the_others_keep_their_heights() {
+    let (history, sample) = max_prompt_event();
+    let buffer = drawn(&history, &sample, 110, 12);
+    let rows = rows_of(&buffer);
+    let screen = rows.join("\n");
+    // The scale is the session's, said in the title with what is cut.
+    assert_eq!(chart_scale::ceiling(53_200, 1), 60_000);
+    assert!(
+        rows[0].contains("prompt load · 0–60,000 tokens · ↑ above scale"),
+        "{screen}"
+    );
+    assert!(!screen.contains("300,000"), "{screen}");
+    // Six plot rows (3 to 8), the sizes under them.
+    let labels = rows.iter().position(|row| row.contains("261.9k")).unwrap() as u16;
+    assert_eq!(labels, 9, "{screen}");
+    let plot = 3..labels;
+    // The test prompt, live and selected: full height, an arrow cut out of
+    // its top cell, its own size under it.
+    let big = bar_column(&buffer, labels, "261.9k");
+    assert_eq!(bar_rows(&buffer, big, plot.clone()), 6, "{screen}");
+    let top = &buffer[(big, 3)];
+    assert_eq!(top.symbol(), "↑", "{screen}");
+    assert_eq!((top.fg, top.bg), (PANEL, CYAN));
+    assert!(rows[usize::from(labels)].contains("261.9k▲"), "{screen}");
+    // The session's prompts stand nearly as tall, not a sliver each: 53.2k
+    // of 60,000 is more than five rows of six. The small ones stay small.
+    for (size, height) in [("53.2k", 6), ("51.1k", 6), ("11.3k", 2)] {
+        assert_eq!(
+            bar_rows(&buffer, bar_column(&buffer, labels, size), plot.clone()),
+            height,
+            "{size}\n{screen}"
+        );
+    }
+    // Only the cut bar carries the mark: its columns, and the title's key.
+    let marked: Vec<u16> = (0..110)
+        .filter(|x| buffer[(*x, 3)].symbol() == "↑")
+        .collect();
+    assert!(marked.contains(&big) && marked.len() <= 12, "{screen}");
+    assert!((4..labels).all(|y| (0..110).all(|x| buffer[(x, y)].symbol() != "↑")));
+
+    // Without an outlier the largest prompt sets the scale and nothing is
+    // marked or said.
+    let mut plain = History::default();
+    for (index, prompt) in [10_000, 12_000, 20_000].into_iter().enumerate() {
+        let mut request = usage(&index.to_string(), prompt);
+        request.observed_at = Some(at(index as u64));
+        plain.observe(&[request]);
+    }
+    let screen = rows_of(&drawn(&plain, &Sample::default(), 110, 12)).join("\n");
+    assert!(screen.contains("0–25,000 tokens"), "{screen}");
+    assert!(!screen.contains('↑'), "{screen}");
+}
+
+#[test]
+fn a_queued_prompt_above_the_scale_keeps_its_hatching_and_its_mark() {
+    let mut history = History::default();
+    for (index, prompt) in [10_000, 10_000, 10_000].into_iter().enumerate() {
+        let mut request = usage(&index.to_string(), prompt);
+        request.observed_at = Some(at(index as u64));
+        history.observe(&[request]);
+    }
+    let mut queued = usage("big", 90_000);
+    queued.queued = true;
+    queued.observed_at = Some(at(10));
+    history.observe(std::slice::from_ref(&queued));
+    let sample = Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "model".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: "generating".into(),
+        llm_observed_at: Some(at(10)),
+        llm_requests: vec![queued],
+        ..Sample::default()
+    };
+    let buffer = drawn(&history, &sample, 110, 12);
+    let rows = rows_of(&buffer);
+    let labels = rows.iter().position(|row| row.contains("90.0k")).unwrap() as u16;
+    let column = bar_column(&buffer, labels, "90.0k");
+    // Hatched to the top, the arrow in the bar's own colour on the panel.
+    let top = (3..labels)
+        .find(|y| buffer[(column, *y)].symbol() == "↑")
+        .unwrap();
+    assert_eq!(top, 3, "{}", rows.join("\n"));
+    assert_eq!(buffer[(column, top)].bg, PANEL);
+    assert_ne!(buffer[(column, top)].fg, PANEL);
+    assert_eq!(buffer[(column, top + 1)].symbol(), "░");
+}
+
+#[test]
+fn a_speed_row_of_mostly_blanks_gives_its_row_to_the_bars() {
+    // One finished request in six has a speed: no row for one number.
+    let (history, sample) = max_prompt_event();
+    let rows = rows_of(&drawn(&history, &sample, 110, 12));
+    let screen = rows.join("\n");
+    assert!(!screen.contains("134.0"), "{screen}");
+    assert!(!screen.contains("tok/s"), "{screen}");
+    let sparse_labels = rows.iter().position(|row| row.contains("261.9k")).unwrap();
+
+    // Half of them or more: the row is back, named, under the sizes.
+    let mut history = history;
+    for (id, tps) in [("a1", 120.0), ("a2", 126.5)] {
+        let entry = history
+            .entries
+            .iter_mut()
+            .find(|entry| entry.usage.id == id)
+            .unwrap();
+        entry.output_speed = Some(crate::request_history::OutputSpeed {
+            tps,
+            observed_at: at(100),
+            completed: false,
+        });
+    }
+    let rows = rows_of(&drawn(&history, &sample, 110, 12));
+    let screen = rows.join("\n");
+    let labels = rows.iter().position(|row| row.contains("261.9k")).unwrap();
+    assert_eq!(
+        labels + 1,
+        sparse_labels,
+        "the bars give the row back\n{screen}"
+    );
+    assert!(rows[labels + 1].starts_with("│tok/s"), "{screen}");
+    for speed in ["120.0", "126.5", "134.0"] {
+        assert!(rows[labels + 1].contains(speed), "{screen}");
+    }
+
+    // A request still running has no speed yet and counts neither way: one
+    // finished request with a speed and one live without keep the row, so
+    // it does not come and go as an answer starts.
+    let mut history = History::default();
+    let mut done = usage("done", 20_000);
+    done.output = Some(200);
+    done.output_tps = Some(98.0);
+    done.observed_at = Some(at(0));
+    history.observe(&[done]);
+    let mut live = usage("live", 21_000);
+    live.prefilled = Some(100);
+    live.observed_at = Some(at(30));
+    history.observe(std::slice::from_ref(&live));
+    let sample = Sample {
+        llm_requests: vec![live],
+        llm_observed_at: Some(at(30)),
+        ..sample
+    };
+    let screen = rows_of(&drawn(&history, &sample, 110, 12)).join("\n");
+    assert!(screen.contains("98.0"), "{screen}");
+}
+
+#[test]
+fn a_count_settled_from_totals_does_not_make_the_next_requests_gap_news() {
+    // Splash under oMLX: no request comes with its cached count; mlxtop
+    // settles a finished one from the runtime's totals. The request now
+    // running has none until it ends, every time.
+    let (mut history, sample) = max_prompt_event();
+    for (id, cached) in [("a1", 49_000), ("a2", 51_000)] {
+        history
+            .entries
+            .iter_mut()
+            .find(|entry| entry.usage.id == id)
+            .unwrap()
+            .usage
+            .cached = Some(cached);
+    }
+    assert!(!history.cache_reported);
+    let screen = rows_of(&drawn(&history, &sample, 110, 12)).join("\n");
+    assert!(!screen.contains("cached unknown"), "{screen}");
+    // The grey bars and the legend's key still say which are unknown.
+    assert!(screen.contains("█ unknown"), "{screen}");
+
+    // A runtime that lists each request's count: one without it is a gap.
+    let mut listed = usage("listed", 54_000);
+    listed.cached = Some(53_000);
+    listed.observed_at = Some(at(210));
+    history.observe(&[listed]);
+    assert!(history.cache_reported);
+    let mut missing = usage("missing", 54_500);
+    missing.observed_at = Some(at(220));
+    history.observe(&[missing]);
+    let screen = rows_of(&drawn(&history, &Sample::default(), 110, 12)).join("\n");
+    assert!(screen.contains("cached unknown this request"), "{screen}");
+    // A request whose size is not known yet has no share to miss.
+    let mut unsized_yet = usage("unsized", 0);
+    unsized_yet.prefilled = Some(0);
+    unsized_yet.observed_at = Some(at(230));
+    history.observe(std::slice::from_ref(&unsized_yet));
+    let sample = Sample {
+        llm_requests: vec![unsized_yet],
+        llm_observed_at: Some(at(230)),
+        ..sample
+    };
+    let screen = rows_of(&drawn(&history, &sample, 110, 12)).join("\n");
+    assert!(screen.contains("Awaiting prompt size"), "{screen}");
+    assert!(!screen.contains("cached unknown"), "{screen}");
+}
+
+#[test]
+fn a_wide_panel_puts_the_change_and_the_progress_on_one_row() {
+    let (history, sample) = max_prompt_event();
+    // Wide: the progress leads, the change after it, and the plot starts a
+    // row higher.
+    let wide = rows_of(&drawn(&history, &sample, 110, 12));
+    assert!(wide[2].contains("prefill "), "{}", wide.join("\n"));
+    assert!(
+        wide[2].contains("86% · 225,280 / 261,889 · 30s left · Δ +208,689 (+392.3%) vs previous"),
+        "{}",
+        wide.join("\n")
+    );
+    // Narrower: a row each, as before.
+    let narrow = rows_of(&drawn(&history, &sample, 90, 12));
+    assert!(narrow[2].contains("vs previous"), "{}", narrow.join("\n"));
+    assert!(!narrow[2].contains("prefill"), "{}", narrow.join("\n"));
+    assert!(narrow[3].contains("prefill "), "{}", narrow.join("\n"));
+    // The width alone decides: the same request writing its answer keeps
+    // the same rows, so the bars do not move when the prompt is read.
+    let mut history = history;
+    let mut answering = history.entries.back().unwrap().usage.clone();
+    answering.prefilled = None;
+    answering.output = Some(40);
+    answering.observed_at = Some(at(240));
+    history.observe(std::slice::from_ref(&answering));
+    let sample = Sample {
+        llm_status: "generating".into(),
+        llm_requests: vec![answering],
+        llm_observed_at: Some(at(240)),
+        ..sample
+    };
+    let later = rows_of(&drawn(&history, &sample, 110, 12));
+    assert!(later[2].contains("out 40"), "{}", later.join("\n"));
+    assert!(later[2].contains("vs previous"), "{}", later.join("\n"));
+    let labels = |rows: &[String]| rows.iter().position(|row| row.contains("261.9k"));
+    assert_eq!(labels(&wide), labels(&later));
+}
+
+#[test]
+fn a_prompt_in_hand_is_what_an_empty_chart_says() {
+    // One prompt being read, with a live speed: its size, and when the
+    // first token is due.
+    let (history, sample) = max_prompt_event();
+    let phase = prompt_phase(&history, &sample).unwrap();
+    assert_eq!(
+        phase,
+        PromptPhase {
+            prompts: 1,
+            reading: true,
+            answering: 0,
+            size: Some(261_889),
+            left: phase.left,
+        }
+    );
+    // (261,889 − 225,280) tokens at 1,233.5 tok/s.
+    assert!((phase.left.unwrap() - 29.68).abs() < 0.01);
+    assert_eq!(
+        phase.cache_words(80),
+        "a 261.9k prompt is being read · its cache hit is counted when it ends"
+    );
+    // Narrower, fewer words, the count still explained while it fits.
+    assert_eq!(
+        phase.cache_words(64),
+        "reading a 261.9k prompt · its cache hit is counted when it ends"
+    );
+    assert_eq!(
+        phase.cache_words(54),
+        "reading a 261.9k prompt · hit counted when it ends"
+    );
+    assert_eq!(phase.cache_words(40), "a 261.9k prompt is being read");
+    assert_eq!(phase.cache_words(24), "a prompt is being read");
+    assert_eq!(phase.cache_words(18), "reading a prompt");
+    assert_eq!(
+        phase.generation_words(60).unwrap(),
+        "no answer yet · first token in about 30s"
+    );
+    assert_eq!(
+        phase.generation_words(30).unwrap(),
+        "first token in about 30s"
+    );
+    assert_eq!(phase.generation_words(20).unwrap(), "no answer yet");
+    assert_eq!(
+        phase.prefill_words(80),
+        "a 261.9k prompt is being read · the runtime reports no speed for it"
+    );
+
+    // No live prefill speed: no time to promise.
+    let slow = Sample {
+        llm_prefill_tps_live: false,
+        ..sample.clone()
+    };
+    let phase = prompt_phase(&history, &slow).unwrap();
+    assert_eq!(phase.left, None);
+    assert_eq!(
+        phase.generation_words(60).unwrap(),
+        "no answer yet · a prompt is being read"
+    );
+    // Almost read.
+    let nearly = PromptPhase {
+        left: Some(0.4),
+        ..phase
+    };
+    assert_eq!(
+        nearly.generation_words(60).unwrap(),
+        "no answer yet · first token in a moment"
+    );
+
+    // A prompt that waits for the model is not being read.
+    let mut waiting = history.clone();
+    let entry = waiting.entries.back_mut().unwrap();
+    entry.still = 30.0;
+    entry.timing.stalled = 30.0;
+    let phase = prompt_phase(&waiting, &slow).unwrap();
+    assert!(!phase.reading);
+    assert_eq!(
+        phase.cache_words(80),
+        "a 261.9k prompt is waiting to be read · its cache hit is counted when it ends"
+    );
+    assert_eq!(
+        phase.generation_words(60).unwrap(),
+        "no answer yet · a prompt is waiting to be read"
+    );
+    assert_eq!(
+        phase.prefill_words(80),
+        "a 261.9k prompt is waiting to be read"
+    );
+
+    // Two prompts, and an answer beside them: the generation chart keeps
+    // its own words, since an answer is being written.
+    let mut second = usage("second", 9_000);
+    second.prefilled = Some(10);
+    second.observed_at = Some(at(200));
+    let mut writer = usage("writer", 30_000);
+    writer.output = Some(12);
+    writer.observed_at = Some(at(200));
+    let mut history = history;
+    history.observe(&[second.clone(), writer.clone()]);
+    let mut busy = sample.clone();
+    busy.llm_requests.extend([second, writer]);
+    let phase = prompt_phase(&history, &busy).unwrap();
+    assert_eq!((phase.prompts, phase.answering, phase.size), (2, 1, None));
+    assert_eq!(phase.left, None);
+    assert_eq!(
+        phase.cache_words(80),
+        "2 prompts are being read · their cache hits are counted when they end"
+    );
+    assert_eq!(phase.generation_words(60), None);
+    assert_eq!(
+        phase.prefill_words(80),
+        "2 prompts are being read · the runtime reports no speed for them"
+    );
+
+    // Nothing in the prompt phase, a queued request aside, or a stale
+    // sample: the charts keep their idle words.
+    let mut queued = usage("queued", 5_000);
+    queued.queued = true;
+    queued.prefilled = Some(0);
+    let idle = Sample {
+        llm_requests: vec![queued],
+        ..sample.clone()
+    };
+    assert_eq!(prompt_phase(&history, &idle), None);
+    let stale = Sample {
+        llm_status: "stale".into(),
+        ..sample
+    };
+    assert_eq!(prompt_phase(&history, &stale), None);
+}
+
+/// A chart sample, measured or absent.
+fn point(value: Option<u64>) -> domain::ChartPoint {
+    domain::ChartPoint {
+        value,
+        tone: if value.is_some() {
+            domain::Tone::Green
+        } else {
+            domain::Tone::Muted
+        },
+        observed_at: SystemTime::now(),
+        split: None,
+    }
+}
+
+/// The owner's event on the Overview at their terminal's size, at two
+/// moments: while the 261.9k prompt is read, and two requests later. With
+/// `MLXTOP_RENDER_DIR` set, both screens are written there.
+#[test]
+fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
+    use crate::tests::{populate_dashboard_fixture, render_app, test_app};
+    let keep = |name: &str, screen: &str| {
+        if let Some(dir) = std::env::var_os("MLXTOP_RENDER_DIR") {
+            std::fs::write(std::path::Path::new(&dir).join(name), screen).unwrap();
+        }
+    };
+    let (history, sample) = max_prompt_event();
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    // The prompt has been read for minutes: the charts' windows hold no
+    // answer and no cache count, only older ones.
+    for (chart, value) in [
+        (&mut app.collector.generation_history, 1_340),
+        (&mut app.collector.cache_history, 96),
+    ] {
+        chart.clear();
+        chart.push_back(point(Some(value)));
+        chart.extend(std::iter::repeat_n(point(None), 300));
+    }
+    app.collector.generation_requests.clear();
+    app.collector.prefill_history.clear();
+    app.collector
+        .prefill_history
+        .extend(std::iter::repeat_n(point(Some(12_335)), 200));
+    app.collector.request_history = history.clone();
+    let current = &mut app.collector.current;
+    current.correlation = Default::default();
+    current.llm_provider = sample.llm_provider.clone();
+    current.llm_model = sample.llm_model.clone();
+    current.llm_status = sample.llm_status.clone();
+    current.llm_observed_at = sample.llm_observed_at;
+    current.llm_requests = sample.llm_requests.clone();
+    current.llm_prefill_tps = sample.llm_prefill_tps;
+    current.llm_prefill_tps_live = true;
+    current.llm_generation_tps_live = false;
+    current.llm_active_requests = Some(1);
+    current.llm_waiting_requests = Some(0);
+    let screen = render_app(&app, 166, 42);
+    keep("prompt_load_reading_166x42.txt", &screen);
+    // Prompt load: the session's scale, the test prompt cut at the top.
+    assert!(
+        screen.contains("prompt load · 0–60,000 tokens · ↑ above scale"),
+        "{screen}"
+    );
+    assert!(!screen.contains("300,000"), "{screen}");
+    assert!(screen.contains("261.9k▲"), "{screen}");
+    assert!(
+        screen.contains("86% · 225,280 / 261,889 · 30s left · Δ +208,689 (+392.3%) vs previous"),
+        "{screen}"
+    );
+    assert!(!screen.contains("cached unknown"), "{screen}");
+    // The KV cache and generation charts say what is in hand, not that
+    // nothing was read or sampled.
+    assert!(
+        screen.contains("reading a 261.9k prompt · hit counted when it ends"),
+        "{screen}"
+    );
+    assert!(!screen.contains("No prompts read"), "{screen}");
+    assert!(
+        screen.contains("no answer yet · first token in about 30s"),
+        "{screen}"
+    );
+    let generation = screen
+        .lines()
+        .position(|line| line.contains("┌ generation"))
+        .unwrap();
+    assert!(
+        !screen
+            .lines()
+            .skip(generation)
+            .take(8)
+            .any(|line| line.contains("No samples in this window")),
+        "{screen}"
+    );
+
+    // Two requests later: the session went on at 54.6k and 55.1k; the test
+    // prompt is still among the bars, still cut, and the scale is still
+    // the session's (55.1k rounds up to the next round top).
+    let mut history = history;
+    let mut big = sample.llm_requests[0].clone();
+    big.prefilled = None;
+    big.output = Some(304);
+    big.observed_at = Some(at(240));
+    history.observe(&[big]);
+    let mut next = usage("a4", 54_564);
+    next.output = Some(304);
+    next.output_tps = Some(109.7);
+    next.observed_at = Some(at(260));
+    history.observe(&[next]);
+    let mut latest = usage("a5", 55_145);
+    latest.output = Some(120);
+    latest.output_tps = Some(113.7);
+    latest.observed_at = Some(at(300));
+    history.observe(std::slice::from_ref(&latest));
+    app.collector.request_history = history;
+    app.collector
+        .generation_history
+        .extend(std::iter::repeat_n(point(Some(1_137)), 20));
+    app.collector.cache_history.push_back(point(Some(99)));
+    let current = &mut app.collector.current;
+    current.llm_status = "generating".into();
+    current.llm_observed_at = Some(at(300));
+    current.llm_requests = vec![latest];
+    current.llm_generation_tps = Some(113.7);
+    current.llm_generation_tps_live = true;
+    current.llm_prefill_tps_live = false;
+    let screen = render_app(&app, 166, 42);
+    keep("prompt_load_after_166x42.txt", &screen);
+    assert!(
+        screen.contains("prompt load · 0–80,000 tokens · ↑ above scale"),
+        "{screen}"
+    );
+    assert!(!screen.contains("300,000"), "{screen}");
+    for size in ["53.2k", "261.9k", "54.6k", "55.1k▲"] {
+        assert!(screen.contains(size), "missing {size}\n{screen}");
+    }
+    assert!(!screen.contains("is being read"), "{screen}");
+    assert!(!screen.contains("no answer yet"), "{screen}");
 }

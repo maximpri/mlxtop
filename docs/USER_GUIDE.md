@@ -212,6 +212,27 @@ sparkline of recent samples. Newest samples are at the right, and every
 Overview time series uses the same trailing window. Wider plots widen those
 same observations; no samples are dropped. Expanded charts show more history.
 
+A chart with nothing in its window says so in one line: `No samples in this
+window` where older samples exist, `No rate samples yet` or `No cache
+samples yet` where none were captured. While a prompt is in hand, three
+charts say that instead, so no panel claims nothing is happening beside a
+prompt that has been read for minutes:
+
+- **KV cache:** `a 261.9k prompt is being read · its cache hit is counted
+  when it ends` (a hit rate is counted when a prompt has been read), in
+  fewer words on a narrower panel: `reading a 261.9k prompt · hit counted
+  when it ends`, then `a 261.9k prompt is being read`.
+- **generation:** `no answer yet · first token in about 30s`, where the
+  prompt's progress and the live prefill speed give a time left; otherwise
+  `no answer yet · a prompt is being read`. While another request is
+  writing an answer the chart keeps its own words.
+- **prefill:** `a 261.9k prompt is being read · the runtime reports no
+  speed for it`.
+
+A prompt that [waits for the model](#operator-charts) is said to wait (`a
+43.9k prompt is waiting to be read`), and several prompts are counted (`2
+prompts are being read`).
+
 Rate charts contain only active-request telemetry. Server averages and
 retained results stay explicitly labeled `avg` or `last`; they are never
 plotted as live samples. Missing, stale, idle and completion-log-only rate
@@ -2246,8 +2267,20 @@ generated at, so prompts can be compared by what they cost; a request that
 has generated nothing yet shows none. On a panel that keeps four rows of
 bars besides, the tokens each request has generated go under that, so the
 count needs no subtraction. At 80×24 the panel is too short for either;
-Enter expands it. Both rows depend on the panel's height alone, so the bars
-don't shrink when a request first generates output.
+Enter expands it. Both rows are kept by the panel's height, so the bars
+don't shrink when a request first generates output. One exception keeps a
+row of mostly blanks off the panel: the speed row is there only while at
+least half of the finished requests shown have a speed, and otherwise gives
+its row to the bars (a request still running has no speed yet and counts
+neither way, so the row does not come and go as answers start).
+
+Under the headline go the change against the request before and the output
+(or the prefill progress). A panel at least 96 columns wide inside, as the
+Overview's is from about 150 columns, puts both on one row, the output
+first (`prefill ████ 86% · 225,280 / 261,889 · 30s left · Δ +208,689
+(+392.3%) vs previous`), which leaves the bars a row more; a narrower panel
+gives each its row. The width alone decides, so the bars do not move as a
+request goes from its prompt to its answer.
 
 The rows under the bars are named at the plot's left edge: `prompt` (each
 request's size), `tok/s` (the speed its answer was written at) and `out`
@@ -2321,13 +2354,16 @@ remains visible during jumps and overflow. When request-specific cache counts ar
 green cached tokens below uncached tokens (cyan for live requests, blue for
 history). Without a cache count the bar is grey, `unknown` in the legend:
 it does not mean zero reuse. The headline says `cached unknown this
-request` only where other requests' counts are known; a runtime that never
-reports them (Splash) leaves the legend to say it once. A blue bar with no green is a prompt the cache
+request` only where the runtime lists running requests with their cached
+counts: there a request without one is a gap. A runtime that lists none
+(Splash; oMLX no longer does) leaves the grey bar and the legend to say it
+once. A blue bar with no green is a prompt the cache
 held none of. oMLX no longer lists a request's cached count while it runs;
 mlxtop takes it from oMLX's totals as the request ends, which works whenever
 one request ends between two polls. Two ending within one poll leave theirs
-unknown. The headline names the selected request by its number (`#14`), as
-the queue and Journal do. `↑` marks a prompt above the display scale. Changes
+unknown. A request still running therefore has no count until it ends, every
+time, and the headline does not say so on each one. The headline names the
+selected request by its number (`#14`), as the queue and Journal do. Changes
 in prompt size remain numeric comparisons, without warning marks above bars.
 Bar heights use eighth-cell precision and do not change with cache availability.
 Where a partial cell cannot show both segments and empty space, it uses the
@@ -2354,11 +2390,21 @@ requests. A history of roughly 800-token prompts therefore fills a useful
 range near 1,000 tokens. Larger prompts and history zoom update that range;
 the headline always gives the selected request's exact count. This is a display
 range, not a context limit or pressure threshold.
+
+**One huge prompt does not set the scale.** The scale covers every prompt
+shown up to three times their median, rounded up to a round number. A
+larger prompt is drawn to the top of the plot with `↑` cut out of its top
+cells and its own size under it, and the title says so beside the range:
+`prompt load · 0–60,000 tokens · ↑ above scale`. A session of 53k-token
+requests with one 262k-token request among them keeps its bars at their
+heights, where a scale of 0–300,000 would flatten each to a sliver until
+the large one scrolled out; the large one still reads as the tallest.
 Cache counts appear only when reported for the selected request. Aggregate cache
 statistics and prefill rates are never substituted for request-specific data.
 
-Comparisons are with the previous observed request (`vs previous`), and are
-suppressed across changes of provider or model. They do not establish conversation membership or explain
+Comparisons are with the previous observed request (`vs previous`), within
+the request's own session, which is named once there are several (`vs
+previous in B`), and are suppressed across changes of provider or model. They do not establish conversation membership or explain
 latency on their own. Request identifiers and sampled output counts remain in
 Journal instead of occupying an Overview table.
 

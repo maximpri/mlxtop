@@ -133,6 +133,41 @@ fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
     line
 }
 
+/// A prompt more than this many times the median of the prompts shown does
+/// not set the scale: it is drawn full height with a break mark, so one
+/// huge prompt does not flatten every other bar until it scrolls out.
+const OUTLIER_FACTOR: u64 = 3;
+
+/// The largest prompt the scale covers: every prompt shown up to three
+/// times their median. A prompt above that is an outlier, cut at the top.
+/// Prompts whose size is not known yet (zero) are not counted.
+pub(crate) fn scale_peak(prompts: impl Iterator<Item = u64>) -> u64 {
+    let mut sizes: Vec<u64> = prompts.filter(|prompt| *prompt > 0).collect();
+    if sizes.is_empty() {
+        return 0;
+    }
+    sizes.sort_unstable();
+    let middle = sizes.len() / 2;
+    let sum = u128::from(sizes[middle]) + u128::from(sizes[(sizes.len() - 1) / 2]);
+    let median = u64::try_from(sum.div_ceil(2)).unwrap_or(u64::MAX);
+    let limit = median.saturating_mul(OUTLIER_FACTOR);
+    sizes
+        .into_iter()
+        .rev()
+        .find(|size| *size <= limit)
+        .unwrap_or(0)
+}
+
+/// The inside width from which the change against the previous request and
+/// the output (or prefill progress) share one row, leaving the plot a row
+/// more. Decided by the width alone, so the bars never move as a request
+/// goes from its prompt to its answer.
+const ONE_ROW_DETAILS_WIDTH: u16 = 96;
+
+/// Columns the output or prefill progress keeps on that shared row: room
+/// for `prefill`, a short bar, the percentage and the time left.
+const SHARED_ROW_OUTPUT: u16 = 30;
+
 /// Plot rows the bars keep before a row of generated tokens goes under them.
 const OUTPUT_ROW_MIN_PLOT: u16 = 4;
 
@@ -221,6 +256,198 @@ fn repeats_generation_rate(entry: &Entry, sample: &Sample) -> bool {
             .is_some_and(|(speed, rate)| (speed.tps - rate).abs() < 0.05)
 }
 
+/// Seconds until a prefilling request's prompt is read, at the live prefill
+/// rate. A prefill reads only what the prefix cache does not hold, so the
+/// time is over the new tokens. `None` without a live rate.
+fn prefill_left(usage: &domain::RequestUsage, sample: &Sample) -> Option<f64> {
+    let done = usage.prefilled.filter(|done| *done < usage.prompt)?;
+    let cached = usage.cached.unwrap_or(0).min(done);
+    let (done, prompt) = (done - cached, (usage.prompt - cached).max(1));
+    sample
+        .llm_prefill_tps_live
+        .then_some(sample.llm_prefill_tps)
+        .flatten()
+        .filter(|rate| *rate > 0.0)
+        .map(|rate| (prompt - done) as f64 / rate)
+}
+
+/// What is in the prompt phase now, for a chart with nothing of its own in
+/// its window meanwhile: saying "no prompts read" or "no samples" beside a
+/// prompt that has been read for minutes contradicts the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PromptPhase {
+    /// Requests in the prompt phase, the runtime's queue aside.
+    pub(crate) prompts: usize,
+    /// Whether any of them is being read; the others wait for the model.
+    pub(crate) reading: bool,
+    /// Requests writing an answer now.
+    pub(crate) answering: usize,
+    /// The one prompt's size, where there is one and the runtime said it.
+    pub(crate) size: Option<u64>,
+    /// Seconds until that prompt is read, at the live prefill rate.
+    pub(crate) left: Option<f64>,
+}
+
+/// The prompt phase of `sample`, with `history` telling a prompt that is
+/// read from one that waits; `None` while no request is in it.
+pub(crate) fn prompt_phase(history: &History, sample: &Sample) -> Option<PromptPhase> {
+    if !sample.llm_fresh() {
+        return None;
+    }
+    let running = || {
+        sample
+            .llm_requests
+            .iter()
+            .filter(|request| !request.completed && !request.queued)
+    };
+    let prompts: Vec<&domain::RequestUsage> = running()
+        .filter(|request| request.prefilled.is_some())
+        .collect();
+    if prompts.is_empty() {
+        return None;
+    }
+    let waiting = |request: &domain::RequestUsage| {
+        history
+            .entry_for(request)
+            .is_some_and(|entry| entry.waiting())
+    };
+    let reading = prompts.iter().any(|request| !waiting(request));
+    let one = (prompts.len() == 1).then(|| prompts[0]);
+    Some(PromptPhase {
+        prompts: prompts.len(),
+        reading,
+        answering: running()
+            .filter(|request| request.prefilled.is_none() && request.output.is_some())
+            .count(),
+        size: one.map(|request| request.prompt).filter(|size| *size > 0),
+        left: one
+            .filter(|_| reading)
+            .and_then(|request| prefill_left(request, sample)),
+    })
+}
+
+/// The fullest of `wordings` that fits `width` columns; the last one
+/// regardless, so a panel is never left blank.
+fn fitting(wordings: Vec<String>, width: u16) -> String {
+    let last = wordings.last().cloned().unwrap_or_default();
+    wordings
+        .into_iter()
+        .find(|text| Line::from(text.as_str()).width() <= usize::from(width))
+        .unwrap_or(last)
+}
+
+impl PromptPhase {
+    /// `a 261.9k prompt is being read`, `3 prompts are waiting to be read`.
+    fn what(&self, sized: bool) -> String {
+        let state = match (self.prompts, self.reading) {
+            (1, true) => "is being read",
+            (1, false) => "is waiting to be read",
+            (_, true) => "are being read",
+            (_, false) => "are waiting to be read",
+        };
+        match (self.prompts, self.size.filter(|_| sized)) {
+            (1, Some(size)) => format!("a {} prompt {state}", compact_tokens(size)),
+            (1, None) => format!("a prompt {state}"),
+            (prompts, _) => format!("{prompts} prompts {state}"),
+        }
+    }
+
+    /// The same in fewer words: `reading a 261.9k prompt`, `2 prompts wait`.
+    fn brief(&self) -> String {
+        let prompts = match (self.prompts, self.size) {
+            (1, Some(size)) => format!("a {} prompt", compact_tokens(size)),
+            (1, None) => "a prompt".to_owned(),
+            (prompts, _) => format!("{prompts} prompts"),
+        };
+        match (self.reading, self.prompts) {
+            (true, _) => format!("reading {prompts}"),
+            (false, 1) => format!("{prompts} waits"),
+            (false, _) => format!("{prompts} wait"),
+        }
+    }
+
+    /// For the KV cache chart with no sample in its window: a hit rate is
+    /// counted when a prompt has been read, and one is in hand.
+    pub(crate) fn cache_words(&self, width: u16) -> String {
+        let (counted, short) = if self.prompts == 1 {
+            (
+                "its cache hit is counted when it ends",
+                "hit counted when it ends",
+            )
+        } else {
+            (
+                "their cache hits are counted when they end",
+                "hits counted when they end",
+            )
+        };
+        fitting(
+            vec![
+                format!("{} · {counted}", self.what(true)),
+                format!("{} · {counted}", self.brief()),
+                format!("{} · {short}", self.brief()),
+                self.what(true),
+                self.what(false),
+                if self.reading {
+                    "reading a prompt".into()
+                } else {
+                    "a prompt is waiting".into()
+                },
+            ],
+            width,
+        )
+    }
+
+    /// For the generation chart with no sample in its window: no answer is
+    /// being written yet, and when the first token is due where the prefill
+    /// says. `None` while an answer is being written, which the chart's own
+    /// words cover.
+    pub(crate) fn generation_words(&self, width: u16) -> Option<String> {
+        if self.answering > 0 {
+            return None;
+        }
+        let then = match self.left {
+            Some(left) if left < 1.0 => "first token in a moment".to_owned(),
+            Some(left) => format!("first token in about {}", time_left_label(left)),
+            None => self.what(false),
+        };
+        Some(fitting(
+            vec![
+                format!("no answer yet · {then}"),
+                then,
+                "no answer yet".into(),
+            ],
+            width,
+        ))
+    }
+
+    /// For the prefill chart with no sample in its window: the runtime
+    /// gives no speed for the prompt in hand.
+    pub(crate) fn prefill_words(&self, width: u16) -> String {
+        // A prompt that waits has no speed to report: saying it waits is all.
+        let full = match (self.reading, self.prompts) {
+            (true, 1) => format!("{} · the runtime reports no speed for it", self.what(true)),
+            (true, _) => format!(
+                "{} · the runtime reports no speed for them",
+                self.what(true)
+            ),
+            (false, _) => self.what(true),
+        };
+        fitting(
+            vec![
+                full,
+                self.what(true),
+                self.what(false),
+                if self.reading {
+                    "reading a prompt".into()
+                } else {
+                    "a prompt is waiting".into()
+                },
+            ],
+            width,
+        )
+    }
+}
+
 /// A live request still prefilling: how far its prompt has got as a bar,
 /// with the time left at the current prefill rate. Other requests show their
 /// output instead.
@@ -241,12 +468,7 @@ fn progress_or_output(entry: &Entry, live: bool, sample: &Sample, width: u16) ->
     let cached = usage.cached.unwrap_or(0).min(done);
     let (done, prompt) = (done - cached, (usage.prompt - cached).max(1));
     let percent = progress_percent(done, prompt);
-    let left = sample
-        .llm_prefill_tps_live
-        .then_some(sample.llm_prefill_tps)
-        .flatten()
-        .filter(|rate| *rate > 0.0)
-        .map(|rate| time_left_label((prompt - done) as f64 / rate));
+    let left = prefill_left(usage, sample).map(time_left_label);
     let left = left
         .map(|left| format!(" · {left} left"))
         .unwrap_or_default();
@@ -440,10 +662,13 @@ fn draw_bar(
             .set_fg(fg)
             .set_bg(bg);
     }
+    // Above the scale: the bar is cut at the top of the plot, and says so
+    // with an arrow cut out of its top cell (in the bar's colour where that
+    // cell is not filled, as on a queued request's hatching).
     if usage.prompt > ceiling {
-        frame.buffer_mut()[(area.x, area.y)]
-            .set_symbol("↑")
-            .set_fg(color);
+        let cell = &mut frame.buffer_mut()[(area.x, area.y)];
+        let arrow = if cell.bg == PANEL { color } else { PANEL };
+        cell.set_symbol("↑").set_fg(arrow);
     }
 }
 
@@ -471,21 +696,20 @@ pub(super) fn draw(
             whole
         }
     });
-    let ceiling = chart_scale::ceiling(
-        window
-            .map(|(start, visible, _)| {
-                history
-                    .entries
-                    .iter()
-                    .skip(start)
-                    .take(visible)
-                    .map(|entry| entry.usage.prompt)
-                    .max()
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0),
-        1,
-    );
+    // The scale covers the prompts shown up to three times their median: one
+    // huge prompt is cut at the top instead of flattening the others.
+    let shown_prompts = || {
+        window.into_iter().flat_map(|(start, visible, _)| {
+            history
+                .entries
+                .iter()
+                .skip(start)
+                .take(visible)
+                .map(|entry| entry.usage.prompt)
+        })
+    };
+    let ceiling = chart_scale::ceiling(scale_peak(shown_prompts()), 1);
+    let above_scale = shown_prompts().any(|prompt| prompt > ceiling);
     let live = selected.is_some_and(|i| is_live(&history.entries[i], sample));
     let cached = selected.and_then(|i| {
         let usage = &history.entries[i].usage;
@@ -509,6 +733,15 @@ pub(super) fn draw(
     ]);
     // The range's trailing space; an empty title already ends in one.
     if selected.is_some() {
+        // A prompt cut at the top of the plot: the range is not all of it.
+        let note = "· ↑ above scale";
+        if above_scale
+            && title.width() + 1 + Line::from(note).width() + 3 <= usize::from(area.width)
+        {
+            title
+                .spans
+                .push(Span::styled(format!(" {note}"), Style::default().fg(MUTED)));
+        }
         title.spans.push(Span::raw(" "));
         // What a bar's two colours are: the prompt the cache already held,
         // under what the model had to compute.
@@ -583,10 +816,9 @@ pub(super) fn draw(
             .find(|earlier| earlier.session == Some(session)),
         None => index.checked_sub(1).and_then(|i| history.entries.get(i)),
     };
-    let session_letter = match history.sessions.lane(entry.session) {
-        crate::sessions::Lane::Own(letter) if entry.session.is_some() => Some(letter),
-        _ => None,
-    };
+    // Named only once there are several sessions, as the headline names the
+    // request: with one conversation `vs previous in A` says nothing.
+    let session_letter = history.sessions.named(entry.session).map(str::to_owned);
     let color = if live { CYAN } else { BLUE };
     let state = if live && entry.usage.queued {
         "queued"
@@ -615,12 +847,14 @@ pub(super) fn draw(
         })
         // A runtime that never says what its requests reused (Splash) gets
         // no words on each request: the legend's `unknown` key and the grey
-        // bar say it. Where others are known, this one's gap is news.
+        // bar say it. That holds when a count is only known once a request
+        // has ended (settled from the runtime's totals, or given by a usage
+        // record): a running request then has none until it ends, every
+        // time, which is no news. Only where the runtime lists running
+        // requests with their counts is this one's gap worth words.
+        // A request whose size is not known yet has no share to miss.
         .or_else(|| {
-            history
-                .entries
-                .iter()
-                .any(|entry| entry.usage.cached.is_some())
+            (history.cache_reported && !pending_size(&entry.usage))
                 .then(|| "cached unknown this request".to_owned())
         })
         .unwrap_or_default();
@@ -714,6 +948,18 @@ pub(super) fn draw(
     // away from its size labels. Exact count, cache and age retain priority.
     let other_runtime =
         entry.usage.provider != sample.llm_provider || entry.usage.model != sample.llm_model;
+    // Under the headline go the change against the request before and the
+    // output (or prefill progress). A wide panel puts both on one row, so
+    // the plot keeps a row more; a narrower one gives each its row. Which it
+    // is depends on the width alone, so the bars never move while a request
+    // goes from its prompt to its answer.
+    let tall = inner.height >= 5;
+    let one_row = tall && inner.width >= ONE_ROW_DETAILS_WIDTH;
+    let details_room = if one_row {
+        inner.width - SHARED_ROW_OUTPUT - 3
+    } else {
+        inner.width
+    };
     let comparison = compact_comparison(&entry.usage, previous, session_letter.as_deref());
     let mut details = if other_runtime {
         let cache_width = if cache_in_header {
@@ -724,7 +970,7 @@ pub(super) fn draw(
         Line::from(Span::styled(
             compact_label(
                 &format!("request {} · {}", entry.usage.provider, entry.usage.model),
-                usize::from(inner.width).saturating_sub(cache_width),
+                usize::from(details_room).saturating_sub(cache_width),
             ),
             Style::default().fg(color),
         ))
@@ -736,11 +982,11 @@ pub(super) fn draw(
             &mut details,
             cache_span.content.into_owned(),
             cache_color,
-            inner.width,
+            details_room,
         );
     }
     if other_runtime {
-        append_detail(&mut details, comparison, MUTED, inner.width);
+        append_detail(&mut details, comparison, MUTED, details_room);
     }
     // Position in the history only matters while browsing older requests.
     if index + 1 < history.len() {
@@ -748,27 +994,45 @@ pub(super) fn draw(
             &mut details,
             format!("of {}", history.next_number),
             MUTED,
-            inner.width,
+            details_room,
         );
     }
-    frame.render_widget(
-        Paragraph::new(if inner.height >= 5 {
-            details
-        } else {
-            let mut output = progress_or_output(entry, live, sample, inner.width);
-            if other_runtime {
-                append_detail(
-                    &mut output,
-                    format!("request {} · {}", entry.usage.provider, entry.usage.model),
-                    color,
-                    inner.width,
-                );
+    let metadata_height = if one_row {
+        // The output leads: it is what moves while the request runs. It
+        // keeps the row's width less what the details after it take.
+        let taken = match details.width() {
+            0 => 0,
+            width => width as u16 + 3,
+        };
+        let room = inner.width - taken;
+        let mut output = progress_or_output(entry, live, sample, room);
+        if !clock_in_header {
+            append_detail(&mut output, timestamp, MUTED, room);
+            append_detail(
+                &mut output,
+                telemetry_age(Some(entry.last_seen)),
+                MUTED,
+                room,
+            );
+        }
+        if details.width() > 0 {
+            if output.width() > 0 {
+                output
+                    .spans
+                    .push(Span::styled(" · ", Style::default().fg(MUTED)));
             }
-            output
-        }),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
-    );
-    let metadata_height = if inner.height >= 5 {
+            output.spans.extend(details.spans);
+        }
+        frame.render_widget(
+            Paragraph::new(output),
+            Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        );
+        2
+    } else if tall {
+        frame.render_widget(
+            Paragraph::new(details),
+            Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        );
         let mut output = progress_or_output(entry, live, sample, inner.width);
         if !clock_in_header {
             append_detail(&mut output, timestamp, MUTED, inner.width);
@@ -785,29 +1049,22 @@ pub(super) fn draw(
         );
         3
     } else {
+        let mut output = progress_or_output(entry, live, sample, inner.width);
+        if other_runtime {
+            append_detail(
+                &mut output,
+                format!("request {} · {}", entry.usage.provider, entry.usage.model),
+                color,
+                inner.width,
+            );
+        }
+        frame.render_widget(
+            Paragraph::new(output),
+            Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        );
         2
     };
     let (start, visible, slot_width) = window.unwrap();
-    // The prompt size sets the bar's height and is named under it. Under
-    // that go the speed each request generated at, then the tokens it
-    // generated, each when the plot keeps enough rows without it. That
-    // depends on the panel's height alone, so the bars never shrink when
-    // output first arrives. Size labels outrank both, speed outranks counts.
-    let show_speeds = inner.height >= metadata_height + 2 + SPEED_ROW_MIN_PLOT;
-    let show_outputs = inner.height >= metadata_height + 3 + OUTPUT_ROW_MIN_PLOT;
-    let footer = 1 + u16::from(show_speeds) + u16::from(show_outputs);
-    if inner.height < metadata_height + footer + 1 {
-        return;
-    }
-    // Reserve enough horizontal space for every bar's size, including the
-    // selection marker. History remains ordinal, with new requests at right.
-    let plot = Rect::new(
-        inner.x,
-        inner.y + metadata_height,
-        inner.width,
-        inner.height - metadata_height - footer,
-    );
-    let first_x = plot.right() - visible as u16 * slot_width;
     let shown: Vec<(usize, &Entry)> = history
         .entries
         .iter()
@@ -828,26 +1085,71 @@ pub(super) fn draw(
         .into_iter()
         .filter(|(position, _)| !(collapsed && awaiting.contains(position)))
         .collect();
+    // The prompt size sets the bar's height and is named under it. Under
+    // that go the speed each request generated at, then the tokens it
+    // generated, each when the plot keeps enough rows without it. That
+    // depends on the panel's height, so the bars never shrink when output
+    // first arrives. Size labels outrank both, speed outranks counts.
+    //
+    // A speed row that is mostly blanks gives its row to the bars: it is
+    // kept only while at least half of the finished requests shown have a
+    // speed. A running request's speed is still to come, so it does not
+    // count either way, and the row does not come and go as answers start.
+    let finished: Vec<&Entry> = sized
+        .iter()
+        .map(|(_, entry)| *entry)
+        .filter(|entry| !is_live(entry, sample))
+        .collect();
+    let with_speed = finished
+        .iter()
+        .filter(|entry| entry.output_speed.is_some_and(|speed| speed.tps > 0.0))
+        .count();
+    let speeds_sparse = !finished.is_empty() && with_speed * 2 < finished.len();
+    let show_speeds = !speeds_sparse && inner.height >= metadata_height + 2 + SPEED_ROW_MIN_PLOT;
+    let show_outputs =
+        inner.height >= metadata_height + 2 + u16::from(show_speeds) + OUTPUT_ROW_MIN_PLOT;
+    let footer = 1 + u16::from(show_speeds) + u16::from(show_outputs);
+    if inner.height < metadata_height + footer + 1 {
+        return;
+    }
+    // Reserve enough horizontal space for every bar's size, including the
+    // selection marker. History remains ordinal, with new requests at right.
+    let plot = Rect::new(
+        inner.x,
+        inner.y + metadata_height,
+        inner.width,
+        inner.height - metadata_height - footer,
+    );
+    // The rows under the size labels, in order: speeds, then tokens out.
+    let speed_row = plot.bottom() + 1;
+    let output_row = plot.bottom() + 1 + u16::from(show_speeds);
+    let first_x = plot.right() - visible as u16 * slot_width;
     // What the rows under the bars are, at the plot's left edge, where the
     // bars leave it clear: the prompt's size, the speed its answer was
     // written at, the tokens out. A row with nothing in it has no name.
     let labelled = first_x >= inner.x + ROW_LABEL_GUTTER;
     if labelled {
         let rows = [
-            true,
-            show_speeds
-                && sized
-                    .iter()
-                    .any(|(_, entry)| !speed_label(entry, slot_width, true).is_empty()),
-            show_outputs
-                && sized
-                    .iter()
-                    .any(|(_, entry)| !output_label(&entry.usage, slot_width).is_empty()),
+            (true, plot.bottom()),
+            (
+                show_speeds
+                    && sized
+                        .iter()
+                        .any(|(_, entry)| !speed_label(entry, slot_width, true).is_empty()),
+                speed_row,
+            ),
+            (
+                show_outputs
+                    && sized
+                        .iter()
+                        .any(|(_, entry)| !output_label(&entry.usage, slot_width).is_empty()),
+                output_row,
+            ),
         ];
-        for (row, name) in ROW_LABELS.iter().enumerate().filter(|(row, _)| rows[*row]) {
+        for (name, (_, y)) in ROW_LABELS.iter().zip(rows).filter(|(_, (shown, _))| *shown) {
             frame.render_widget(
                 Paragraph::new(*name).style(Style::default().fg(DIM)),
-                Rect::new(inner.x, plot.bottom() + row as u16, ROW_LABEL_GUTTER - 1, 1),
+                Rect::new(inner.x, y, ROW_LABEL_GUTTER - 1, 1),
             );
         }
     }
@@ -940,7 +1242,7 @@ pub(super) fn draw(
                     } else {
                         Style::default().fg(MUTED)
                     }),
-                Rect::new(x, plot.bottom() + 1, slot_width, 1),
+                Rect::new(x, speed_row, slot_width, 1),
             );
         }
         if show_outputs {
@@ -948,7 +1250,7 @@ pub(super) fn draw(
                 Paragraph::new(output_label(&old.usage, slot_width))
                     .alignment(Alignment::Center)
                     .style(Style::default().fg(MUTED)),
-                Rect::new(x, plot.bottom() + 2, slot_width, 1),
+                Rect::new(x, output_row, slot_width, 1),
             );
         }
     }
