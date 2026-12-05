@@ -47,6 +47,15 @@ pub(crate) fn linked(insight: &CorrelationInsight) -> Option<Chart> {
     }
 }
 
+/// The Overview panel that draws `chart`: compression and file paging are
+/// shown inside the paging panel, so a slowdown put on either tags it.
+pub(crate) fn panel_of(chart: Chart) -> Chart {
+    match chart {
+        Chart::Compression | Chart::FileIo => Chart::Paging,
+        chart => chart,
+    }
+}
+
 /// What the linked panel is tagged with: that this signal is what slowed
 /// generation, and by how much, in the widest form that fits `room` cells.
 pub(crate) fn tag(insight: &CorrelationInsight, room: usize) -> String {

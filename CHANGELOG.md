@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.6.0-rc.23 — 2026-12-05
+
+- **A slowdown put on compression tags the paging panel.** Compression is a
+  lane of the paging panel; the tag went to a standalone compression chart
+  the Overview no longer draws, so nothing was tagged.
+- **Docs:** the user guide walks the Overview in the order it is drawn, with
+  "What limits this server" right after it; stale descriptions (a standalone
+  compression panel, swap and file I/O panels, the queue as the requests
+  panel, the header's window) are gone. The README's "New in 3.6" leads with
+  what limits the server.
+
 ## 3.6.0-rc.22 — 2026-12-05
 
 ### What limits this server

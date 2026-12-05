@@ -2648,3 +2648,12 @@ fn a_prompt_beside_the_answers_is_the_reason_even_where_one_is_usually_there() {
     assert_eq!(slowed.cause, CorrelationCause::Paging);
     assert!(!slowed.is_sharing());
 }
+
+#[test]
+fn a_slowdown_put_on_compression_tags_the_paging_panel_that_draws_it() {
+    use crate::drop_marks::panel_of;
+    assert_eq!(panel_of(Chart::Compression), Chart::Paging);
+    assert_eq!(panel_of(Chart::FileIo), Chart::Paging);
+    assert_eq!(panel_of(Chart::Memory), Chart::Memory);
+    assert_eq!(panel_of(Chart::Paging), Chart::Paging);
+}

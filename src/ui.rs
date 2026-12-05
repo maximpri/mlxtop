@@ -649,7 +649,9 @@ impl App {
     /// Tags the panel a slowdown is attributed to, in the slowdown's colour.
     pub(crate) fn mark_if_linked(&self, frame: &mut Frame, area: Rect, chart: Chart) {
         let insight = &self.collector.current.correlation;
-        if drop_marks::linked(insight) == Some(chart) {
+        // The panel that draws the linked chart is tagged: compression is a
+        // lane of the paging panel.
+        if drop_marks::linked(insight).map(drop_marks::panel_of) == Some(chart) {
             drop_marks::mark(frame, area, insight);
         }
     }
