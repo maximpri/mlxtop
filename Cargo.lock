@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "mlxtop"
-version = "3.6.0-rc.9"
+version = "3.6.0-rc.10"
 dependencies = [
  "crossterm",
  "jiff",

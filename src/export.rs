@@ -221,7 +221,43 @@ pub(crate) struct Host {
     pub(crate) thermal: Thermal,
     /// What the whole machine draws, where macOS reports it.
     pub(crate) system_power_w: Option<f64>,
+    /// The Apple chip's CPU clusters, efficiency first: how busy each kind
+    /// was since the last sample and its average clock while busy.
+    pub(crate) cpu_clusters: Vec<CpuCluster>,
     pub(crate) runtime_process: RuntimeProcess,
+}
+
+/// One kind of CPU cluster on an Apple chip, every cluster of that kind
+/// together.
+#[derive(Serialize)]
+pub(crate) struct CpuCluster {
+    /// `efficiency` or `performance`.
+    pub(crate) kind: &'static str,
+    pub(crate) busy_ratio: f64,
+    pub(crate) clock_mhz: Option<u32>,
+    pub(crate) clock_max_mhz: Option<u32>,
+}
+
+impl CpuCluster {
+    fn all(sample: &Sample) -> Vec<Self> {
+        let Some(soc) = sample.soc else {
+            return Vec::new();
+        };
+        [
+            ("efficiency", soc.efficiency),
+            ("performance", soc.performance),
+        ]
+        .into_iter()
+        .filter_map(|(kind, activity)| {
+            activity.map(|activity| Self {
+                kind,
+                busy_ratio: percent_ratio(activity.busy),
+                clock_mhz: activity.mhz,
+                clock_max_mhz: activity.max_mhz,
+            })
+        })
+        .collect()
+    }
 }
 
 impl Host {
@@ -247,6 +283,7 @@ impl Host {
             system_power_w: sample
                 .system_power_mw
                 .map(|milliwatts| round(milliwatts as f64 / 1000.0, 3)),
+            cpu_clusters: CpuCluster::all(sample),
             runtime_process: RuntimeProcess::of(sample),
         }
     }
@@ -501,6 +538,13 @@ pub(crate) struct Gpu {
     pub(crate) memory_used_bytes: Option<u64>,
     pub(crate) memory_total_bytes: Option<u64>,
     pub(crate) temperature_celsius: Option<u64>,
+    /// What the GPU draws: the Apple GPU's own power since the last sample,
+    /// or a card's board power.
+    pub(crate) power_w: Option<f64>,
+    /// The GPU's clock and its highest: the Apple GPU's average while busy,
+    /// or a card's graphics clock now.
+    pub(crate) clock_mhz: Option<u32>,
+    pub(crate) clock_max_mhz: Option<u32>,
     /// Why the driver holds clocks down: `thermal`, `power_brake`,
     /// `hardware_slowdown`, `power_cap`, or `none`.
     pub(crate) throttle: Option<&'static str>,
@@ -511,6 +555,7 @@ impl Gpu {
         if platform != Platform::MacOs {
             return sample.gpus.iter().map(Self::card).collect();
         }
+        let clock = sample.soc.and_then(|soc| soc.gpu_clock());
         vec![Self {
             index: 0,
             vendor: "apple",
@@ -521,6 +566,9 @@ impl Gpu {
             memory_used_bytes: None,
             memory_total_bytes: None,
             temperature_celsius: None,
+            power_w: sample.soc.and_then(|soc| soc.gpu_mw).map(watts),
+            clock_mhz: clock.map(|(mhz, _)| mhz),
+            clock_max_mhz: clock.and_then(|(_, max)| max),
             throttle: None,
         }]
     }
@@ -540,6 +588,9 @@ impl Gpu {
             memory_used_bytes: card.used,
             memory_total_bytes: card.total,
             temperature_celsius: card.temperature,
+            power_w: card.limits.power_mw.map(watts),
+            clock_mhz: card.limits.clock_mhz,
+            clock_max_mhz: card.limits.clock_max_mhz,
             throttle: card.throttle_reasons.map(|_| match card.throttle() {
                 Some(Throttle::Thermal) => "thermal",
                 Some(Throttle::PowerBrake) => "power_brake",
@@ -1318,6 +1369,10 @@ fn gpu_memory(sample: &Sample, platform: Platform) -> crate::gpu::Memory {
 /// A size the operating system gave, where 0 means it gave none.
 fn known(value: u64) -> Option<u64> {
     (value > 0).then_some(value)
+}
+
+fn watts(milliwatts: u64) -> f64 {
+    round(milliwatts as f64 / 1000.0, 3)
 }
 
 fn percent_ratio(percent: u8) -> f64 {

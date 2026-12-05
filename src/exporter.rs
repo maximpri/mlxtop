@@ -18,17 +18,17 @@
 //! value needs one: the runtime and model in `mlxtop_llm_model_info`, the
 //! runtime versions an update went between in
 //! `mlxtop_llm_runtime_update_info`, the verdict's state in
-//! `mlxtop_bottleneck`, a GPU's index. Request ids and
+//! `mlxtop_bottleneck`, a GPU's index, a CPU cluster's kind. Request ids and
 //! process names never appear. A reading that is unknown is left out, never
 //! written as 0. Each value comes from the `Snapshot` the JSON is written
 //! from; names, like the JSON schema, are experimental through 3.4.
 //!
-//! To add a metric, add a row to `READINGS` (or `GPU_READINGS`), then add it
+//! To add a metric, add a row to `READINGS` (or `GPU_READINGS`, `CPU_CLUSTER_READINGS`), then add it
 //! to `tests/fixtures/metrics_v1.prom` and to the metric list in
 //! docs/USER_GUIDE.md: the tests hold the output to both.
 use crate::collector::Collector;
 use crate::diagnosis::Verdict;
-use crate::export::{Gpu, Snapshot};
+use crate::export::{CpuCluster, Gpu, Snapshot};
 use crate::logging::{diagnostics_log, log_field};
 use crate::sampler::Sampler;
 use std::fmt::Write as _;
@@ -1155,6 +1155,15 @@ pub(crate) const GPU_READINGS: &[Metric<Gpu>] = &[
         "A card's temperature",
         |g| whole(g.temperature_celsius),
     ),
+    gauge("mlxtop_gpu_power_watts", "What a GPU draws", |g| g.power_w),
+    gauge(
+        "mlxtop_gpu_clock_hertz",
+        "A GPU's clock: the Apple GPU's average while busy, a card's now",
+        |g| g.clock_mhz.map(|mhz| f64::from(mhz) * 1e6),
+    ),
+    gauge("mlxtop_gpu_clock_max_hertz", "A GPU's highest clock", |g| {
+        g.clock_max_mhz.map(|mhz| f64::from(mhz) * 1e6)
+    }),
     gauge(
         "mlxtop_gpu_throttled",
         "1 while the driver holds a card's clocks down: heat, power brake, hardware slowdown or power cap",
@@ -1323,7 +1332,38 @@ fn readings(text: &mut Text, snapshot: &Snapshot) {
             .collect();
         text.family(metric.name, metric.kind, metric.help, &samples);
     }
+    for metric in CPU_CLUSTER_READINGS {
+        let samples: Vec<(String, f64)> = snapshot
+            .host
+            .cpu_clusters
+            .iter()
+            .filter_map(|cluster| {
+                (metric.value)(cluster)
+                    .map(|value| (format!("{{cluster=\"{}\"}}", cluster.kind), value))
+            })
+            .collect();
+        text.family(metric.name, metric.kind, metric.help, &samples);
+    }
 }
+
+/// Every reading of one kind of Apple CPU cluster, labelled with its kind.
+pub(crate) const CPU_CLUSTER_READINGS: &[Metric<CpuCluster>] = &[
+    gauge(
+        "mlxtop_cpu_cluster_busy_ratio",
+        "How busy an Apple chip's efficiency or performance cores were",
+        |c| Some(c.busy_ratio),
+    ),
+    gauge(
+        "mlxtop_cpu_cluster_clock_hertz",
+        "Their average clock while busy",
+        |c| c.clock_mhz.map(|mhz| f64::from(mhz) * 1e6),
+    ),
+    gauge(
+        "mlxtop_cpu_cluster_clock_max_hertz",
+        "Their highest clock",
+        |c| c.clock_max_mhz.map(|mhz| f64::from(mhz) * 1e6),
+    ),
+];
 
 #[cfg(test)]
 #[path = "tests/exporter.rs"]

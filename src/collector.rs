@@ -261,6 +261,9 @@ pub(crate) struct Collector {
     pub(crate) cached_at_start: Option<(String, u64)>,
     /// When thermal state and power were last read.
     pub(crate) slow_read_at: Option<Instant>,
+    /// The Apple chip's counters at the last poll, which the next is
+    /// compared with.
+    pub(crate) previous_soc: Option<crate::ioreport::Snapshot>,
     /// The last process listing read, and how many reads have failed since.
     pub(crate) last_processes: Option<(crate::domain::ProcessSnapshot, u32)>,
     /// Runtime and model of the last sample that produced a rate.
@@ -404,6 +407,7 @@ impl Collector {
             runtime_logged: None,
             config_ignored: None,
             slow_read_at: None,
+            previous_soc: None,
             view: CollectorView {
                 platform,
                 ..CollectorView::default()
@@ -548,6 +552,14 @@ impl Collector {
                     .slow_read_at
                     .is_none_or(|at| now.duration_since(at) >= SLOW_READ_INTERVAL);
                 sample_macos_gpu_thermal(host, &mut sample, slow);
+                // GPU power and clocks: one IOKit call a poll, compared with
+                // the counters of the poll before.
+                let soc = host.apple_soc();
+                sample.soc = soc
+                    .as_ref()
+                    .zip(self.previous_soc.as_ref())
+                    .and_then(|(current, previous)| crate::ioreport::reading(previous, current));
+                self.previous_soc = soc;
                 if slow {
                     self.slow_read_at = Some(now);
                 } else {
@@ -1837,7 +1849,7 @@ pub(crate) fn sample_log_details(sample: &Sample, duration_ms: u128) -> String {
         }
     };
     format!(
-        "duration_ms={} status={} provider={} model={} source={} gen_live={} gen_tps={} prefill_live={} prefill_tps={} cache={} active={} waiting={} gpu={} renderer={} tiler={} ram_resident_percent={} vm_availability={} paging_in={} paging_out={} compress={} decompress={} generating={} context={} writers={} disk_read={} disk_write={} disk_weights={} ssd_loads={} ssd_saves={} pressure={} thermal={} power_mw={} draft={} ts={}",
+        "duration_ms={} status={} provider={} model={} source={} gen_live={} gen_tps={} prefill_live={} prefill_tps={} cache={} active={} waiting={} gpu={} renderer={} tiler={} ram_resident_percent={} vm_availability={} paging_in={} paging_out={} compress={} decompress={} generating={} context={} writers={} disk_read={} disk_write={} disk_weights={} ssd_loads={} ssd_saves={} pressure={} thermal={} power_mw={} draft={} ts={} gpu_mw={} gpu_mhz={} gpu_active={}",
         duration_ms,
         log_field(&sample.llm_status),
         log_field(&sample.llm_provider),
@@ -1878,6 +1890,16 @@ pub(crate) fn sample_log_details(sample: &Sample, duration_ms: u128) -> String {
         // runtime reports about speculative decoding.
         log_optional_f64(sample.llm_draft_acceptance),
         log_optional_u64(sample.ts),
+        // The Apple GPU's own power, its clock while it works, and the
+        // share of the poll it worked.
+        log_optional_u64(sample.soc.and_then(|soc| soc.gpu_mw)),
+        log_optional_u64(
+            sample
+                .soc
+                .and_then(|soc| soc.gpu_clock())
+                .map(|(mhz, _)| u64::from(mhz))
+        ),
+        log_optional_u8(sample.soc.and_then(|soc| soc.gpu).map(|gpu| gpu.busy)),
     )
 }
 

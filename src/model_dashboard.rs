@@ -158,8 +158,19 @@ fn thermal_reading(sample: &Sample) -> Option<String> {
     })
 }
 
+/// The Apple GPU's own power, and its clock while it works: `GPU 8.5 W 1578 MHz`.
+fn apple_gpu_reading(sample: &Sample) -> Option<String> {
+    let soc = sample.soc?;
+    let power = crate::ioreport::watts_label(soc.gpu_mw?);
+    Some(match soc.gpu_clock() {
+        Some((mhz, _)) => format!("GPU {power} {mhz} MHz"),
+        None => format!("GPU {power}"),
+    })
+}
+
 fn thermal_parts(sample: &Sample) -> Vec<String> {
     let mut parts: Vec<String> = thermal_reading(sample).into_iter().collect();
+    parts.extend(apple_gpu_reading(sample));
     if let Some(renderer) = sample.metal.renderer_util {
         parts.push(format!("R {renderer}%"));
     }
@@ -264,6 +275,9 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
         };
         Span::styled(thermal, Style::default().fg(color))
     });
+    // The Apple GPU's own power and clock: the first to go when room runs
+    // short, since the GPU chart's edge repeats it.
+    let gpu = apple_gpu_reading(sample).map(|gpu| Span::styled(gpu, Style::default().fg(MUTED)));
     let join = |fields: &[&Option<Span<'static>>]| {
         let mut line = Line::default();
         for field in fields.iter().filter_map(|field| field.as_ref()) {
@@ -281,12 +295,14 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
     let none = None;
     let candidates: Vec<Vec<&Option<Span<'static>>>> = if news {
         vec![
+            vec![&chip, &bandwidth, &thermal, &gpu],
             vec![&chip, &bandwidth, &thermal],
             vec![&chip, &thermal],
             vec![&thermal],
         ]
     } else {
         vec![
+            vec![&chip, &bandwidth, &thermal, &gpu],
             vec![&chip, &bandwidth, &thermal],
             vec![&chip, &bandwidth],
             vec![&chip],
