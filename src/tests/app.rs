@@ -480,6 +480,7 @@ fn static_report_lists_memory_paging_runtime_and_diagnosis() {
             idle_for: None,
             ttft_ms: Some(150),
             observed_at: None,
+            tools: None,
         }],
         process_memory: Some(process_memory::Reading {
             pid: 42,

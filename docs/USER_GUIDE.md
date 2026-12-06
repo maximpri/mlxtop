@@ -249,6 +249,26 @@ belong to, so sessions are inferred. With a runtime that lists no requests
 the column is the **queue**: active and waiting counts over time. Both are
 under [Operator charts](#operator-charts).
 
+**How a session is found.** A request continues the session whose last
+prompt is the largest one not above it, if it is at most twice that prompt
+plus 16,000 tokens: an agent resends its whole context each turn, so its
+prompts only grow, an answer and a tool result at a time. Anything else
+starts a new session with the next letter. Letters are not reused in a run,
+so after a while the rows read `G`, `L`, `M`. The count in the title is the
+sessions with a request in the last ten minutes, not what runs now.
+
+**Agents and subagents.** With Splash on this machine, mlxtop also reads
+Splash's log (`~/Library/Logs/splash-*/splash.stdout.log`), which names each
+finished request's tool set: `tools 34·9569e382`, how many tools and a
+fingerprint. A coding agent sends its full set; the subagents it starts for a
+task send a smaller one (Claude Code: 34 tools against 8); a title or summary
+call sends none. The session with the largest set in the window is an
+**agent**, one with half that many tools or fewer a **subagent**. The rows
+then say which is which, agents first, the title counts them (`1 agent · 4
+subagents`), and the rows that do not fit are counted by kind (`+3 more · 3
+subagents`). With no tool set known the panel reads as before, `5 sessions`.
+The JSON's `sessions[]` gives each one's `kind` and `tools`.
+
 ### Generation, prefill and GPU
 
 These take the height the other rows leave, since they move with every
@@ -2199,6 +2219,8 @@ Every field follows the same rules:
 | `sessions[].context_tokens` | Its latest prompt: the context the conversation has now |
 | `sessions[].state` | `waiting` (in the runtime's queue, or in the prompt phase with no token read for five seconds), `reading_prompt`, `answering`, or `client_turn` while none of its requests is in the server |
 | `sessions[].waited_s` | Seconds its requests spent waiting: in the runtime's queue, and in the prompt phase while no token was read |
+| `sessions[].kind` | `agent`, `subagent` or `session`, by its client's tool set, as the sessions panel says; absent where no tool set is known (only Splash's log gives them) |
+| `sessions[].tools` | The tool set its latest request named, `34·9569e382`; absent where unknown |
 | `limits` | What limited this server this session, ranked by what it cost, as [`b` lists it](#what-limits-this-server); `[]` while nothing has. Only from `stream` and `serve`; `null` from `--once --json` |
 | `limits[].source` | `estimate` |
 | `limits[].id` | `weights_from_disk`, `first_token_wait`, `memory_pressure`, `lost_cache`, `heat` or `sharing` |

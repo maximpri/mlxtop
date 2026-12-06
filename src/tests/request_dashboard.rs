@@ -19,6 +19,7 @@ fn usage(id: &str, prompt: u64) -> domain::RequestUsage {
         ttft_ms: None,
         output_tps: None,
         observed_at: None,
+        tools: None,
     }
 }
 

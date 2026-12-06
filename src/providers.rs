@@ -359,6 +359,7 @@ pub(super) fn omlx_requests(stats: &Value) -> Vec<RequestUsage> {
                         .and_then(|age| now.checked_sub(age))
                         .unwrap_or(now),
                 ),
+                tools: None,
             });
         }
     }
@@ -403,6 +404,9 @@ pub(super) struct Adapter {
     endpoint: native::Endpoint,
     metrics: native::MetricsHistory,
     splash: splash::SplashHistory,
+    /// Each finished Splash request's tool set, from the log of a Splash on
+    /// this machine.
+    splash_tools: crate::splash_log::ToolLog,
     diagnostics: RefCell<RuntimeReport>,
     config_error: Option<ProbeIssue>,
 }
@@ -427,6 +431,9 @@ impl Adapter {
             endpoint: native::Endpoint::from_env(api_key),
             metrics: native::MetricsHistory::default(),
             splash: splash::SplashHistory::default(),
+            splash_tools: crate::splash_log::ToolLog::in_folder(
+                crate::config::home_dir().map(|home| home.join("Library/Logs")),
+            ),
             diagnostics: RefCell::default(),
             config_error: env::var("MLXTOP_PROVIDER_PORT").ok().and_then(|s| {
                 if s.parse::<u16>().is_ok_and(|p| p > 0) {
@@ -546,8 +553,22 @@ impl Adapter {
                 Some("mlx-serve") => self.poll_mlx_serve(now),
                 Some("Splash") => {
                     let port = self.splash_port();
-                    self.get_json(port, "/status")
-                        .and_then(|value| self.splash.observe(&value, now))
+                    let mut telemetry = self
+                        .get_json(port, "/status")
+                        .and_then(|value| self.splash.observe(&value, now));
+                    // A finished request's tool set, from the log of a
+                    // Splash on this machine: what tells an agent from its
+                    // subagents.
+                    if let Some(telemetry) =
+                        telemetry.as_mut().filter(|_| !self.endpoint.is_remote())
+                    {
+                        self.splash_tools.read(now);
+                        for request in telemetry.requests.iter_mut().filter(|r| r.completed) {
+                            request.tools =
+                                self.splash_tools.tools_of(&request.id).map(str::to_owned);
+                        }
+                    }
+                    telemetry
                 }
                 Some("Ollama") => self
                     .get_json(11434, "/api/ps")
@@ -865,6 +886,7 @@ fn parse_kobold(perf: &Value) -> Option<LlmTelemetry> {
             idle_for: None,
             ttft_ms: None,
             observed_at: None,
+            tools: None,
         })
         .into_iter()
         .collect();
@@ -1043,6 +1065,7 @@ fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
                     .flatten()
             }),
             observed_at: Some(observed_at),
+            tools: None,
         }],
         ..LlmTelemetry::default()
     })

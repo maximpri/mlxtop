@@ -1885,6 +1885,7 @@ pub(super) fn apply_mlx_serve_sessions(
                 idle_for: None,
                 ttft_ms: None,
                 observed_at: Some(now),
+                tools: None,
             })
         })
         .collect();

@@ -474,6 +474,7 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
         ttft_ms: Some(310),
         output_tps: Some(41.2),
         observed_at: None,
+        tools: None,
     };
     assert_eq!(
         finished.journal_line(),
@@ -558,6 +559,7 @@ fn a_prefill_too_short_for_a_live_rate_is_charted_when_it_ends() {
         ttft_ms: None,
         idle_for: None,
         observed_at: Some(start + Duration::from_secs(at)),
+        tools: None,
     };
     // oMLX's own picture: the cache restored 68,416 tokens, 182 were left,
     // and its speed stayed at the zero sentinel.
@@ -604,6 +606,7 @@ fn a_finished_requests_time_lines_up_in_a_column_of_its_own() {
         ttft_ms: None,
         idle_for: None,
         observed_at: None,
+        tools: None,
     };
     let timing = |prefill, decode| crate::request_history::Timing {
         queued: 0.0,

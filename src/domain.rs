@@ -1238,6 +1238,11 @@ pub(crate) struct RequestUsage {
     /// runtime reports it. A generating request that stops is stalled.
     pub idle_for: Option<Duration>,
     pub observed_at: Option<SystemTime>,
+    /// The client's tool set, where the runtime's log names it: how many
+    /// tools and a fingerprint of them, `34·9569e382` (Splash's `Done` line).
+    /// An agent and its subagents send different sets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<String>,
 }
 
 /// What a finished request's runtime reported of its timing beyond its

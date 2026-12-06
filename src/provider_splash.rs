@@ -707,6 +707,7 @@ impl SplashHistory {
                         age.and_then(|age| observed.checked_sub(age))
                             .unwrap_or(observed),
                     ),
+                    tools: None,
                 };
                 Some((usage, decoding))
             })

@@ -95,6 +95,7 @@ fn usage_file_supplements_live_slots_and_filters_other_providers() {
         endpoint: native::Endpoint::default(),
         metrics: native::MetricsHistory::default(),
         splash: splash::SplashHistory::default(),
+        splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
     };
@@ -141,6 +142,7 @@ fn llama_http_polls_metrics_even_when_slots_are_disabled() {
         endpoint: native::Endpoint::default(),
         metrics: native::MetricsHistory::default(),
         splash: splash::SplashHistory::default(),
+        splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
     };
@@ -525,6 +527,7 @@ fn kobold_restart_does_not_reuse_request_identity() {
         endpoint: native::Endpoint::default(),
         metrics: native::MetricsHistory::default(),
         splash: splash::SplashHistory::default(),
+        splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
     };
@@ -606,6 +609,7 @@ fn provider_switch_drops_cached_counts() {
         endpoint: native::Endpoint::default(),
         metrics: native::MetricsHistory::default(),
         splash: splash::SplashHistory::default(),
+        splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
     };
@@ -660,6 +664,7 @@ fn native_poll_uses_get_and_preserves_last_result_age() {
         endpoint: native::Endpoint::default(),
         metrics: native::MetricsHistory::default(),
         splash: splash::SplashHistory::default(),
+        splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
     };
@@ -689,6 +694,7 @@ fn request_summaries_label_sampled_and_final_output_speeds() {
         idle_for: None,
         ttft_ms: None,
         observed_at: None,
+        tools: None,
     };
     assert_eq!(
         request.summary(),
@@ -896,6 +902,7 @@ fn every_new_adapter_polls_its_native_read_only_endpoint() {
             endpoint: native::Endpoint::default(),
             metrics: native::MetricsHistory::default(),
             splash: splash::SplashHistory::default(),
+            splash_tools: crate::splash_log::ToolLog::in_folder(None),
             diagnostics: Default::default(),
             config_error: None,
         };
@@ -954,6 +961,7 @@ fn diagnostic_adapter(provider: &str, port: u16) -> Adapter {
         endpoint: native::Endpoint::default(),
         metrics: native::MetricsHistory::default(),
         splash: splash::SplashHistory::default(),
+        splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
     }
@@ -1114,6 +1122,7 @@ fn mlx_serve_stops_asking_for_metrics_json_after_a_404_until_restart() {
         endpoint: native::Endpoint::default(),
         metrics: native::MetricsHistory::default(),
         splash: splash::SplashHistory::default(),
+        splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
     };
@@ -1325,6 +1334,7 @@ fn hung_runtime_costs_one_sample_at_most_the_poll_budget() {
         endpoint: native::Endpoint::default(),
         metrics: native::MetricsHistory::default(),
         splash: splash::SplashHistory::default(),
+        splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
     };

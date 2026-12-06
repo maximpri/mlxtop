@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.6.1-rc.2 — 2026-12-06
+
+- **Sessions say which is the agent.** With Splash on this machine, mlxtop
+  reads each finished request's tool set from Splash's log (`tools
+  34·9569e382`). The session with the largest set is the **agent**; one
+  with half as many tools or fewer is a **subagent** it started. Agents lead
+  the panel, the title counts them (`1 agent · 4 subagents`, where 3.6.0 said
+  `7 sessions`), and the rows that do not fit are counted by kind (`+3 more
+  · 3 subagents`). `sessions[]` gains `kind` and `tools`. Without tool sets
+  the panel reads as before. The user guide now says how sessions are found.
+- **A run whose terminal hung up ends.** crossterm reads a hung-up terminal
+  in a loop that never returns, so a run whose SSH session dropped held a
+  core at 100% and ignored SIGTERM and SIGHUP. Two such runs on the owner's
+  server had done so for 11 and 20 days. A watchdog now ends the run 3 s
+  after one terminal poll stops returning.
+
 ## 3.6.1-rc.1 — 2026-12-06
 
 Fixes from watching 3.6.0 on a busy Splash server: five agent sessions,

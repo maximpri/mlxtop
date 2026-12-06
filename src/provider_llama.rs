@@ -714,6 +714,7 @@ impl LlamaRate {
                     idle_for: None,
                     ttft_ms: None,
                     observed_at: Some(observed),
+                    tools: None,
                 })
             })
             .collect()

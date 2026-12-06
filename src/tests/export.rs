@@ -186,6 +186,7 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             ttft_ms: Some(1_840),
             idle_for: None,
             observed_at: Some(at(TS - 250)),
+            tools: None,
         }],
         llm_cache_efficiency: Some(91.5),
         llm_total_prompt_tokens: Some(195_000_000),

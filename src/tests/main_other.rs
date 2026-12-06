@@ -131,6 +131,7 @@ fn operator_grid_shows_available_metrics_and_conditionally_shows_latency() {
             idle_for: None,
             ttft_ms: None,
             output_tps: None,
+            tools: None,
         }];
         app.collector
             .request_history

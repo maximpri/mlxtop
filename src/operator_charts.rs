@@ -432,6 +432,10 @@ const ANSWER_MARK: &str = "▄";
 /// One conversation as the panel lists it.
 struct ConversationRow<'a> {
     lane: Lane,
+    /// What it is by its client's tool set, where the runtime's log gives
+    /// tool sets; `None` for the shared rows, and for every row when no
+    /// tool set is known.
+    kind: Option<crate::conversations::Kind>,
     /// The latest moment it had a request in the server.
     latest: std::time::SystemTime,
     stretches: Vec<&'a crate::conversations::Stretch>,
@@ -632,23 +636,52 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
             }
             None => rows.push(ConversationRow {
                 lane,
+                kind: None,
                 latest,
                 stretches: vec![stretch],
             }),
         }
     }
+    // What each conversation is, by its client's tool set: the largest set
+    // in the window is an agent's, one half its size or smaller a
+    // subagent's. Only where some tool set is known (Splash's log).
+    let tools_of = |row: &ConversationRow| {
+        conversations
+            .get(row.conversation())
+            .and_then(|conversation| conversation.tools.clone())
+    };
+    let most = rows
+        .iter()
+        .filter(|row| matches!(row.lane, Lane::Own(_)))
+        .filter_map(|row| {
+            tools_of(row)
+                .as_deref()
+                .and_then(crate::splash_log::tool_count)
+        })
+        .max();
+    if most.is_some() {
+        for row in rows
+            .iter_mut()
+            .filter(|row| matches!(row.lane, Lane::Own(_)))
+        {
+            row.kind = Some(crate::conversations::kind(tools_of(row).as_deref(), most));
+        }
+    }
     // What the server works on first: conversations with a request in it, in a
     // steady order; the requests no conversation can be named for yet; then the
     // idle conversations, the most recently active first; one-off calls last.
+    // Where tool sets tell them apart, the agents lead, busy or not: the
+    // subagents they started are theirs.
     rows.sort_by(|a, b| {
         let group = |row: &ConversationRow| match row.lane {
-            Lane::Own(_) if row.running() => 0,
-            Lane::Unsized => 1,
-            Lane::Own(_) => 2,
-            Lane::Other => 3,
+            Lane::Own(_) if row.kind == Some(crate::conversations::Kind::Agent) => 0,
+            Lane::Own(_) if row.running() => 1,
+            Lane::Unsized => 2,
+            Lane::Own(_) => 3,
+            Lane::Other => 4,
         };
         group(a).cmp(&group(b)).then_with(|| match group(a) {
-            0 => a.conversation().cmp(&b.conversation()),
+            0 | 1 => a.conversation().cmp(&b.conversation()),
             _ => b
                 .latest
                 .cmp(&a.latest)
@@ -682,8 +715,26 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
         .iter()
         .filter(|row| matches!(row.lane, Lane::Own(_)))
         .count();
+    // `1 agent · 4 subagents` where tool sets tell them apart, else
+    // `5 sessions`.
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    let by_kind = |rows: &mut dyn Iterator<Item = &ConversationRow>| -> Vec<String> {
+        use crate::conversations::Kind;
+        let kinds: Vec<Kind> = rows.filter_map(|row| row.kind).collect();
+        [Kind::Agent, Kind::Subagent, Kind::Session]
+            .into_iter()
+            .map(|kind| (kind, kinds.iter().filter(|k| **k == kind).count()))
+            .filter(|(_, n)| *n > 0)
+            .map(|(kind, n)| plural(n, kind.word()))
+            .collect()
+    };
+    let kinds = by_kind(&mut rows.iter());
     let mut title = vec![Span::styled(
-        format!(" {total} session{}", if total == 1 { "" } else { "s" }),
+        if kinds.is_empty() {
+            format!(" {}", plural(total, "session"))
+        } else {
+            format!(" {}", kinds.join(" · "))
+        },
         Style::default().fg(Color::White),
     )];
     for (n, word, color) in [
@@ -777,10 +828,12 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
     if shown.len() > available {
         shown.retain(|(row, _)| row.lane != Lane::Other);
     }
+    let mut hidden_kinds = Vec::new();
     if shown.len() > available {
         // One row is the `+N more` line.
         let keep = available.saturating_sub(1);
         hidden = shown.len() - keep;
+        hidden_kinds = by_kind(&mut shown[keep..].iter().map(|(row, _)| row));
         shown.truncate(keep);
     }
     // Each row's words, in columns: the letter, the context, the state.
@@ -795,6 +848,12 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
         .filter(|(row, _)| matches!(row.lane, Lane::Own(_)))
         .filter_map(|(row, _)| context_of(row))
         .map(|context| context.chars().count())
+        .max()
+        .unwrap_or(0);
+    let kind_width = shown
+        .iter()
+        .filter_map(|(row, _)| row.kind)
+        .map(|kind| kind.word().len())
         .max()
         .unwrap_or(0);
     let words_of = |row: &ConversationRow, doing: &Doing| -> Line<'static> {
@@ -813,8 +872,18 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
                         .add_modifier(Modifier::BOLD)
                 };
                 let context = context_of(row).unwrap_or_default();
+                // What it is, where tool sets say: `agent`, `subagent`.
+                let kind = match row.kind {
+                    Some(kind) if kind_width > 0 => format!("{:<kind_width$}  ", kind.word()),
+                    _ if kind_width > 0 => " ".repeat(kind_width + 2),
+                    _ => String::new(),
+                };
                 Line::from(vec![
                     Span::styled(format!("{letter:<3}"), letter_style),
+                    Span::styled(
+                        kind,
+                        Style::default().fg(if quiet { DIM } else { Color::White }),
+                    ),
                     Span::styled(
                         format!("{context:<context_width$}  "),
                         Style::default().fg(if quiet { DIM } else { MUTED }),
@@ -917,8 +986,16 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
         y += 1;
     }
     if hidden > 0 && y < inner.bottom() - 1 {
+        // What the rows not shown are, where tool sets say: `+4 more · 3
+        // subagents · 1 session`.
+        let full = format!("+{hidden} more · {}", hidden_kinds.join(" · "));
+        let text = if !hidden_kinds.is_empty() && full.chars().count() <= usize::from(inner.width) {
+            full
+        } else {
+            format!("+{hidden} more")
+        };
         frame.render_widget(
-            Paragraph::new(format!("+{hidden} more")).style(Style::default().fg(MUTED)),
+            Paragraph::new(text).style(Style::default().fg(MUTED)),
             Rect::new(inner.x, y, inner.width, 1),
         );
     }
