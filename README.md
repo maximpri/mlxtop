@@ -56,6 +56,37 @@ which one changed when the model slowed, and what to change.
 
 ### New in 3.6
 
+- **What limits this server, and what to change.** mlxtop ranks what held
+  the session back by the time it cost — requests waiting for a first token,
+  a model read from disk while it answers, memory running short, lost cache,
+  heat — and gives the one step each measurement supports. The biggest shows
+  under the verdict; `b` lists them all. Verdicts name the cost:
+  `Waiting for first token · C 1m 8s`, and `Weights read from disk while
+  answering · 118 vs 172 tok/s` when the model does not fit in memory.
+- **Sessions, told apart.** No runtime reports a session, so mlxtop infers
+  one from how each conversation's context grows: a one-off request starts
+  its own, and each row says what it is doing now (answering, reading its
+  prompt, waiting, idle), its context size and its last ten minutes. Waiting
+  for a first token is told apart from reading one, and a conversation's
+  first prompt is not graded against its own. The queue stays under them —
+  `N active · M waiting` and the window's shape — so the reading that says
+  whether work is piling up never leaves the screen. Two sessions sharing the
+  model is said calmly, not as a fault.
+- **The Apple GPU's own power and clock, without sudo.** Read from IOReport
+  over public IOKit, with no private libraries and no Apple code to sign: the
+  GPU's watts on a chart under its load, and `clock held` when it is busy
+  below its top speed. A slowdown put on the GPU marks its power samples too.
+- **The Overview is yours.** Drag any border between panels; the layout is
+  saved as proportions and scales to any window. `x` hides the dashboard you
+  are on, `X` shows them all, and pointing at a panel puts an `X` in its
+  corner to close it. `L` puts the whole layout back. A window too small for
+  the panels gets a digest instead of a refusal.
+- **Memory in the model's terms.** `3.8 GiB for models before swapping`, and
+  a verdict that says what is measured. One Journal story per memory episode:
+  when it began, what grew, the prompt being read, and how long until it was
+  normal again. A compression or decompression spike is put on the processes
+  behind it (`Safari, Notes squeezed · splash grew 2.1 GiB`), and
+  decompression alone is not tight memory.
 - **Splash, read all the way down.** 3.6 adds no new engine; it goes deeper
   into the ones it reads. Splash on a port of its own is found from the
   launcher's lock files rather than a hardcoded 8000, so `splash serve --port
@@ -65,37 +96,10 @@ which one changed when the model slowed, and what to change.
   and prompt bars split cached tokens from computed, from Splash's running
   totals, since Splash reports no per-request cached count. oMLX serving
   through Splash is followed the same way.
-- **What limits this server, and what to change.** mlxtop ranks what held
-  the session back by the time it cost (requests waiting for a first token,
-  a model read from disk while it answers, memory running short, lost
-  cache, heat) and gives the one step each measurement supports. The
-  biggest shows under the verdict; `b` lists them all.
-- **Several sessions at once.** Concurrent agent sessions are told apart:
-  each has a row with what it is doing now (answering, reading its prompt,
-  waiting, idle), its context size and its last ten minutes on a timeline.
-  Two sessions sharing the model is said calmly, not as a fault. The queue
-  stays under them — `N active · M waiting` and the window's shape — so the
-  reading that says whether work is piling up is always on screen.
-- **Hide the dashboards you don't watch.** `x` hides the one you are on, `X`
-  shows them all, and pointing at a panel puts an `X` in its corner to close
-  it. The row lays out without what is hidden and a row with none left takes
-  no rows; Settings lists the nine under **Overview**, and the choice is kept
-  in `config.json`.
-- **Verdicts that name the cost.** `Waiting for first token · C 1m 8s`, with
-  what the machine did meanwhile; `Weights read from disk while answering ·
-  118 vs 172 tok/s` when the model does not fit in memory.
-- **Memory in the model's terms:** `3.8 GiB for models before swapping`, and
-  one Journal story per memory episode: when it began, what grew, the prompt
-  being read, and how long until it was normal again.
-- **What caused a memory spike** (macOS): a compression or decompression
-  spike is put on the processes behind it (`Safari, Notes squeezed · splash
-  grew 2.1 GiB`).
-- **Apple GPU power and clock, without sudo:** the GPU's own watts on a chart
-  under its load, and `clock held` when it is busy below its top speed.
-- **Arrange the Overview:** drag the borders between panels; the layout is
-  saved as proportions and scales to any window, and `L` resets it — the
-  borders and the dashboards you hid. A small window gets a digest instead of
-  a refusal.
+- **Prompt load that reads honestly.** One huge prompt does not set the scale
+  and stand half the bars cut: at most two are cut at the top, and more than
+  that means two conversations of different sizes rather than outliers, so
+  the largest sets it. One arrow per cut bar, in the middle column.
 
 [All changes →](CHANGELOG.md)
 
