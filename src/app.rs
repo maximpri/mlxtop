@@ -837,6 +837,13 @@ impl App {
                 self.end_drag();
                 return;
             }
+            // A dashboard's close mark hides it, before the press selects
+            // the chart under it.
+            MouseEventKind::Down(MouseButton::Left)
+                if self.press_close(mouse.column, mouse.row) =>
+            {
+                return;
+            }
             MouseEventKind::Down(MouseButton::Left)
                 if self.press_border(mouse.column, mouse.row) =>
             {
@@ -1059,34 +1066,53 @@ impl App {
     /// with none left takes no rows. The last dashboard stays, since an
     /// empty Overview tells nothing.
     pub(crate) fn toggle_dashboard(&mut self, show: bool) {
-        use crate::panels::{Dashboard, Selection, ALL};
-        let mut selection = self.panels();
+        use crate::panels::Dashboard;
         if show {
-            if selection.is_default() {
-                return;
-            }
-            selection = Selection::default();
+            self.show_every_dashboard();
         } else {
-            let dashboard = Dashboard::of(self.charts.focused);
-            if !selection.shown(dashboard) {
-                return;
-            }
-            selection.toggle(dashboard.id());
-            if ALL.iter().filter(|shown| selection.shown(**shown)).count() < 2 {
-                return;
-            }
-            // Enlarged, the chart being hidden is the one on screen: back
-            // to the Overview, which has somewhere else to look.
-            self.charts.expanded = false;
+            self.hide_dashboard(Dashboard::of(self.charts.focused));
         }
+    }
+
+    /// Hide `dashboard`, as its close mark or `x` does. Whether it hid: the
+    /// last dashboard stays, since an empty Overview tells nothing.
+    fn hide_dashboard(&mut self, dashboard: crate::panels::Dashboard) -> bool {
+        use crate::panels::ALL;
+        let mut selection = self.panels();
+        if !selection.shown(dashboard) {
+            return false;
+        }
+        selection.toggle(dashboard.id());
+        if ALL.iter().filter(|shown| selection.shown(**shown)).count() < 2 {
+            return false;
+        }
+        // Enlarged, the chart being hidden is the one on screen: back to the
+        // Overview, which has somewhere else to look.
+        self.charts.expanded = false;
+        self.save_panels(selection)
+    }
+
+    /// Show every dashboard again, as `X` does. Whether anything changed.
+    fn show_every_dashboard(&mut self) -> bool {
+        use crate::panels::Selection;
+        if self.panels().is_default() {
+            return false;
+        }
+        self.save_panels(Selection::default())
+    }
+
+    /// Keep `selection` in the config file's `panels`, as Settings writes
+    /// it: the file is re-read first, so nothing else in it is lost. With
+    /// every dashboard on the key is removed, and no file written for it.
+    fn save_panels(&mut self, selection: crate::panels::Selection) -> bool {
         self.settings.reload();
         let value = selection.to_value();
         if value.is_none() && !self.settings.doc.contains_key("panels") {
-            return;
+            return false;
         }
         if let Err(message) = self.settings.store_key("panels", value) {
             diagnostics_log("WARN", "panels_not_saved", log_field(&message));
-            return;
+            return false;
         }
         let off: Vec<&str> = selection
             .hidden()
@@ -1095,6 +1121,31 @@ impl App {
             .collect();
         diagnostics_log("INFO", "panels_changed", format!("off={}", off.join(",")));
         self.focus_a_shown_chart();
+        true
+    }
+
+    /// The dashboard whose close mark is at (`x`, `y`): the top-right cell
+    /// of one of the dashboards drawn on the last frame.
+    fn close_at(&self, x: u16, y: u16) -> Option<crate::panels::Dashboard> {
+        self.charts
+            .close
+            .borrow()
+            .iter()
+            .find_map(|(dashboard, area)| {
+                (crate::ui::close_cell(*area) == Some((x, y))).then_some(*dashboard)
+            })
+    }
+
+    /// A press on a dashboard's close mark hides it, instead of selecting
+    /// the chart under it. Returns whether the press was on one.
+    fn press_close(&mut self, x: u16, y: u16) -> bool {
+        if self.charts.expanded {
+            return false;
+        }
+        match self.close_at(x, y) {
+            Some(dashboard) => self.hide_dashboard(dashboard),
+            None => false,
+        }
     }
 
     /// The selection off a chart whose dashboard is turned off, so the

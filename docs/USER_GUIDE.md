@@ -290,7 +290,8 @@ The bottom edge counts the events and the rows left to the full Journal
 The **footer** names the selected chart and its zoom (`prompt load · 1×`,
 `sessions · 10m`) and the keys that act on it. Over a border it says what a
 drag does there (`drag ↕ to resize rows · double-click resets`); while the
-panels are arranged by hand it shows `L reset layout`.
+panels are arranged by hand it shows `L reset layout`, and while a dashboard
+is hidden it shows `X show all`.
 
 ### How charts are drawn
 
@@ -1385,6 +1386,7 @@ space. The complete Journal remains accessible with `3`.
 | `Ctrl` or `Alt` + arrow | Widen (→), narrow (←), heighten (↓) or shorten (↑) the selected chart by one cell |
 | `L` or `l` | Reset the whole layout to the default; shown on the footer (`L reset layout`) while the panels are arranged by hand |
 | `x` | Hide the dashboard the selected chart is in; `X` shows every dashboard again |
+| Point at a dashboard, press its `X` | Hide that dashboard; the `X` is in the panel's top-right corner while the pointer is over it |
 
 #### Arrange the Overview
 
@@ -1425,10 +1427,15 @@ key from the file.
 #### Show or hide a dashboard
 
 Every dashboard is on: memory, KV cache, paging, prompt load, sessions,
-generation, prefill, GPU and the recent Journal. `x` hides the one the
-selected chart is in and `X` shows them all again; Settings lists them under
-**Overview** (`panels` in `config.json`, one key per dashboard, `false` to
-hide it).
+generation, prefill, GPU and the recent Journal. Point at one and an `X`
+appears in its top-right corner; press it and that dashboard goes. The keys
+do the same: `x` hides the one the selected chart is in and `X` shows them
+all again. Settings lists them under **Overview** (`panels` in `config.json`,
+one key per dashboard, `false` to hide it).
+
+The `X` is drawn only under the pointer, because a mark always there would
+sit against the panel titles that run to the corner and read as part of
+them.
 
 A row lays out without what is hidden: the dashboards left share its
 columns, prompt load's two becoming the row's whole width when the sessions

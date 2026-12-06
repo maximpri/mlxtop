@@ -80,6 +80,9 @@ pub(super) struct Navigation {
     pub arrangement: Cell<crate::overview_layout::Arrangement>,
     /// Where the Overview's movable borders were on the last frame.
     pub geometry: Cell<crate::overview_layout::Geometry>,
+    /// Each shown dashboard's panel on the last frame, for the close mark
+    /// in its top-right corner and the press that hides it.
+    pub close: RefCell<Vec<(crate::panels::Dashboard, Rect)>>,
     /// The border being dragged, if any.
     pub drag: RefCell<Option<crate::overview_layout::Drag>>,
     /// The last press on a border, to recognise a double click there.
@@ -108,6 +111,7 @@ impl Default for Navigation {
             gpu_power_split: Cell::new(false),
             arrangement: Cell::new(Default::default()),
             geometry: Cell::new(Default::default()),
+            close: RefCell::new(Vec::new()),
             drag: RefCell::new(None),
             border_click: Cell::new(None),
             hover: Cell::new(crate::overview_layout::Target::Elsewhere),

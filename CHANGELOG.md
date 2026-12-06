@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.6.0-rc.29 — 2026-12-05
+
+- **A dashboard can be closed from its corner.** Point at one and an `X`
+  appears in its top-right corner; press it and the dashboard goes. The mark
+  is drawn only under the pointer, since a mark always there would sit against
+  the panel titles that run to the corner and read as part of them.
+- **`L reset layout` is back in the help, on its own line**, and the footer
+  now shows `X show all` while a dashboard is hidden. The help popup is a row
+  taller on a short terminal so every key line fits.
+- The rc.28 commit was missing `src/panels.rs` and `src/tests/panels.rs`, so
+  it did not build from a clean checkout; both are committed here.
+
+
 ## 3.6.0-rc.28 — 2026-12-05
 
 - **The queue no longer disappears.** The sessions panel keeps the queue

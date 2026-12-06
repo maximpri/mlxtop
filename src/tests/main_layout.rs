@@ -540,6 +540,62 @@ fn x_hides_the_selected_dashboards_panel_and_capital_x_shows_them_all() {
     assert!(saved(&dir).get("panels").is_none());
 }
 
+/// A dashboard's close mark: an `X` in its top-right corner while the
+/// pointer is over it, and a press on it hides that dashboard.
+#[test]
+fn pointing_at_a_dashboard_shows_its_close_mark_and_pressing_it_hides_it() {
+    let dir = TempDir::new("panels-close");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 160, 42);
+    // Nothing marked at rest: a mark always there would sit against the
+    // titles that run to the corner. One `X` is already on screen, in the
+    // provider's name.
+    let at_rest = render_app(&app, 160, 42).matches('X').count();
+
+    let panels = app.charts.close.borrow().clone();
+    let (_, sessions) = panels
+        .iter()
+        .find(|(dashboard, _)| *dashboard == crate::panels::Dashboard::Sessions)
+        .expect("the sessions panel");
+    let mark = (sessions.right() - 2, sessions.y);
+    mouse(&mut app, MouseEventKind::Moved, mark.0, mark.1);
+    let screen = render_app(&app, 160, 42);
+    // That dashboard's corner only, and not its neighbours'.
+    assert_eq!(screen.matches('X').count(), at_rest + 1, "{screen}");
+
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        mark.0,
+        mark.1,
+    );
+    let screen = render_app(&app, 160, 42);
+    assert!(!screen.contains("┌ queue"), "{screen}");
+    assert!(!app.panels().shown(crate::panels::Dashboard::Sessions));
+    assert_eq!(
+        saved(&dir)["panels"],
+        serde_json::json!({"sessions": false})
+    );
+
+    // A press inside a panel but off its corner selects the chart under it
+    // and hides nothing.
+    let (_, memory) = panels
+        .iter()
+        .find(|(dashboard, _)| *dashboard == crate::panels::Dashboard::Memory)
+        .expect("the memory panel");
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        memory.x + 3,
+        memory.y + 3,
+    );
+    assert!(app.panels().shown(crate::panels::Dashboard::Memory));
+    assert_eq!(
+        saved(&dir)["panels"],
+        serde_json::json!({"sessions": false})
+    );
+}
+
 #[test]
 fn a_row_with_no_dashboard_left_takes_no_rows_and_the_rest_grow() {
     let mut app = test_app(0);

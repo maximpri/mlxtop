@@ -114,6 +114,14 @@ pub(crate) fn default_rows(
     [host, request, rates, journal]
 }
 
+/// The cell a dashboard's close mark is drawn in: the top border's last
+/// cell before the corner, where a panel is wide enough to have one.
+pub(crate) fn close_cell(area: Rect) -> Option<(u16, u16)> {
+    (area.width >= 4 && area.height >= 1)
+        .then(|| (area.right() - 2, area.y))
+        .filter(|(x, _)| *x >= area.x)
+}
+
 /// The last `visible` samples of a per-sample history spread over `width`
 /// plot columns, right-aligned, as every Overview chart's window is.
 fn window_columns<T: Copy>(
@@ -279,6 +287,7 @@ impl App {
         let area = frame.area();
         self.charts.regions.borrow_mut().clear();
         self.charts.geometry.set(Default::default());
+        self.charts.close.borrow_mut().clear();
         self.charts.overview_samples.set(None);
         self.compact.set(self.too_small_for_charts(area));
         if self.compact.get() {
@@ -331,6 +340,7 @@ impl App {
                 self.charts.decorate(frame);
             }
             self.highlight_dragged_border(frame);
+            self.draw_close_marks(frame);
         }
         if self.alert.is_some() {
             if self.alert_uses_assessment_strip() {
@@ -869,11 +879,16 @@ impl App {
         geometry.rows = (!compact).then_some([rows[3], rows[4], rows[5], rows[6]]);
         geometry.columns = Some(self.grid(area));
         self.charts.geometry.set(geometry);
-        self.draw_resource_charts(frame, rows[3], &panels.row(0));
-        self.draw_supporting_charts(frame, rows[4], &panels.row(1));
-        self.draw_workload_charts(frame, rows[5], &panels.row(2));
-        if rows[6].height > 0 && shown[3] {
-            if self.collector.operator_history.has_latency() && area.width >= 120 {
+        let host_row = panels.row(0);
+        let request_row = panels.row(1);
+        let workload_row = panels.row(2);
+        self.draw_resource_charts(frame, rows[3], &host_row);
+        self.draw_supporting_charts(frame, rows[4], &request_row);
+        self.draw_workload_charts(frame, rows[5], &workload_row);
+        let journal = rows[6].height > 0 && shown[3];
+        let latency = self.collector.operator_history.has_latency() && area.width >= 120;
+        if journal {
+            if latency {
                 let columns =
                     Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
                         .split(rows[6]);
@@ -882,6 +897,72 @@ impl App {
             } else {
                 self.draw_signal_log(frame, rows[6]);
             }
+        }
+        // Each dashboard's own panel, for the close mark in its corner.
+        let mut close = Vec::new();
+        for (row, area, dashboards) in [
+            (0, rows[3], &host_row),
+            (1, rows[4], &request_row),
+            (2, rows[5], &workload_row),
+        ] {
+            let _ = row;
+            let columns = crate::panels::row_columns(self.grid(area), dashboards);
+            close.extend(
+                columns
+                    .iter()
+                    .zip(dashboards)
+                    .map(|(column, dashboard)| (*dashboard, *column)),
+            );
+        }
+        if journal {
+            let panel = if latency {
+                Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
+                    .split(rows[6])[0]
+            } else {
+                rows[6]
+            };
+            close.push((crate::panels::Dashboard::Journal, panel));
+        }
+        *self.charts.close.borrow_mut() = close;
+    }
+
+    /// The close mark in a dashboard's top-right corner: an `X` that hides
+    /// the dashboard when pressed. Drawn while the pointer is over that
+    /// dashboard, and not before.
+    ///
+    /// Only under the pointer, because a mark always there would sit against
+    /// the titles that run to the corner — `memory not tight ┐` — and read as
+    /// part of them. Point at a dashboard and its `X` appears; press it and
+    /// the dashboard goes, its row laying out without it.
+    fn draw_close_marks(&self, frame: &mut Frame) {
+        if self.charts.expanded {
+            return;
+        }
+        let pointer = self.charts.pointer.get();
+        let shown: Vec<(u16, u16)> = self
+            .charts
+            .close
+            .borrow()
+            .iter()
+            .filter(|(_, panel)| {
+                pointer.is_some_and(|(x, y)| {
+                    x >= panel.x && x < panel.right() && y >= panel.y && y < panel.bottom()
+                })
+            })
+            .filter_map(|(_, panel)| close_cell(*panel))
+            .collect();
+        for (x, y) in shown {
+            // A title that reaches the corner keeps its last word.
+            let symbol = frame.buffer_mut()[(x, y)].symbol().to_owned();
+            if !matches!(symbol.as_str(), "─" | " ") {
+                continue;
+            }
+            let cell = &mut frame.buffer_mut()[(x, y)];
+            let mut style = cell.style();
+            style.fg = Some(Color::White);
+            style.add_modifier = Modifier::BOLD;
+            cell.set_style(style);
+            cell.set_symbol("X");
         }
     }
 

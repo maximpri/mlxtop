@@ -149,6 +149,13 @@ impl App {
                     } else {
                         ("", "")
                     },
+                    // Empty unless a dashboard is hidden: the key that
+                    // brings them all back.
+                    if self.panels().is_default() {
+                        ("", "")
+                    } else {
+                        ("X", "show all")
+                    },
                     ("↑↓←→", "chart"),
                     ("+/−", "zoom"),
                     ("Tab", "view"),
@@ -334,7 +341,9 @@ impl App {
     }
     pub(crate) fn draw_help(&self, frame: &mut Frame, area: Rect) {
         let popup = if area.width < 120 || area.height < 36 {
-            centered_rect(94, 88, area)
+            // A short terminal keeps every key line: the layout keys and the
+            // dashboard keys are all of them.
+            centered_rect(94, 96, area)
         } else {
             centered_rect(60, 58, area)
         };
@@ -365,7 +374,8 @@ impl App {
                 Line::from("Mouse click     select chart; double / right-click enlarge"),
                 Line::from("Drag a border   resize panels; double-click it resets"),
                 Line::from("Ctrl/Alt-arrows widen, narrow, heighten, shorten the chart"),
-                Line::from("L / x / X       reset layout · hide this dashboard · show all"),
+                Line::from("L               reset the panels' layout to the default"),
+                Line::from("x / X           hide this dashboard / show all"),
                 Line::from("Shift-↑↓        newer / older prompt"),
                 Line::from("Home / End      newest / oldest prompt"),
                 Line::from("PgUp / PgDn     move by ten requests"),
