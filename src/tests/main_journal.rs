@@ -335,6 +335,56 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
 }
 
 #[test]
+fn a_request_reported_again_as_it_finishes_gets_one_row_by_its_name() {
+    // Splash lists a request while it runs, then reports it once more,
+    // finished, in the poll after it leaves the engine. The owner's journal
+    // read `PROMPT 967 · 119.9k prompt · 390 out` and then
+    // `DONE H·500 119.9k prompt · 390 out`: one request, twice, the first
+    // under the runtime's id.
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let idle = Sample {
+        impact: "LLM READY".into(),
+        llm_status: "idle".into(),
+        llm_provider: "oMLX".into(),
+        llm_model: "Qwen3.8-27B-oQ4e-mtp".into(),
+        llm_source: TelemetrySource::Live,
+        llm_active_requests: Some(0),
+        ..Sample::default()
+    };
+    let mut running = decoding(11, 50.0, 300, 0.0, 99);
+    running.impact = "GPU BUSY".into();
+    running.llm_requests[0].id = "967".into();
+    let mut finished = decoding(12, 50.0, 390, 0.0, 99);
+    finished.impact = "GPU BUSY".into();
+    finished.llm_active_requests = Some(0);
+    finished.llm_requests[0].id = "967".into();
+    finished.llm_requests[0].completed = true;
+    let samples = [idle.clone(), running, finished, idle];
+    for pair in samples.windows(2) {
+        collector.record_journal_events(Some(&pair[0]), &pair[1]);
+    }
+    let rows: Vec<String> = collector
+        .signals
+        .iter()
+        .filter(|event| matches!(event.state.as_str(), "PROMPT" | "DONE"))
+        .map(|event| format!("{} {}", event.state, event.summary))
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert!(rows[0].starts_with("DONE #1"), "{rows:#?}");
+    assert!(
+        rows[0].contains("390 out"),
+        "the finished record's output: {rows:#?}"
+    );
+    assert!(!rows[0].contains("967"), "{rows:#?}");
+}
+
+#[test]
 fn the_journal_has_one_row_for_each_request_when_it_ends() {
     let mut collector = Collector::with_host(
         60,

@@ -18,6 +18,13 @@ pub(crate) const PAGING_ACTIVE_ENTER_RATE: u64 = 4 * MIB;
 /// Free memory at or below this percentage counts as tight even while macOS
 /// still reports normal pressure.
 pub(crate) const TIGHT_FREE_PERCENT: u8 = 10;
+/// File pages read back at twice the critical swap rate while memory is
+/// tight are heavy paging only once it lasts this many samples: on a Mac
+/// that keeps 5–10% free, one second of it is a burst (a process opening a
+/// large file) that slows nothing. Measured on the owner's server
+/// 2026-12-06: six of nine HEAVY PAGING alarms were single seconds at
+/// 45–87 MiB/s, with generation steady at 149–172 tok/s through them.
+pub(crate) const FILE_THRASH_SAMPLES: u8 = 3;
 pub(crate) const COMPRESSION_WARN_EXIT: u64 = 32 * MIB;
 pub(crate) const GPU_WARN_EXIT: u64 = 70;
 pub(crate) const DEFAULT_OMLX_HOST: &str = "127.0.0.1";

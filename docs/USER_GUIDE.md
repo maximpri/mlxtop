@@ -172,10 +172,13 @@ pressure lighter traffic is named too, since the pressure is why: `pressure
 watch · swapping 614.4 KiB/s`. Its colour is the worst of what it names. A
 storm that ended a minute ago is in the lanes, not the title.
 
-**File paging** (the file pages the OS reads in and writes out) has no lane:
-outside tight memory it is every process's ordinary file reading, and the
-runtime disk chart's `weights` row shows the runtime's own reads. It counts
-only while memory is tight. Memory is tight when the OS's pressure level is
+**File paging** (the file pages the OS reads in and writes out) gets a third
+lane, `file paging`, only while the window holds some that counted: read or
+written while memory was tight, at the warning rate or more. Outside tight
+memory it is every process's ordinary file reading and is not drawn, and the
+runtime disk chart's `weights` row shows the runtime's own reads. So whenever
+the title or a `HEAVY PAGING` row names file paging, its samples are on the
+chart. It counts only while memory is tight. Memory is tight when the OS's pressure level is
 watch or critical; with pressure normal, when 5% or less of memory is free,
 or 10% or less while file paging is heavy (16 MiB/s), which is pages evicted
 and read straight back. A Mac serving a model that fills most of its RAM runs
@@ -260,7 +263,11 @@ a grey dashed line marks it on the chart (see [Slowdowns](#slowdowns)).
 When more than one request writes at once, generation draws a lane per
 request, or per session where sessions are known, all on one scale.
 
-**GPU** is the GPU's busy share as a line on 0–100%, in its load's grade:
+**GPU** is the GPU's busy share as a line on 0–100%, in its load's grade.
+On Apple Silicon it is the share of the poll the GPU spent working, from the
+same counters as its power: macOS's `Device Utilization %` is a moment's
+reading that swings from 0 to 100% several times a second, so one read a poll
+showed a GPU busy all the time as a quarter to half busy. Bands:
 green below `gpu_warn_load` (75%), orange from it, red from
 `gpu_critical_load` (90%). These are load bands, not a fault: a model server
 runs its GPU flat out, and a busy GPU alone never becomes a finding. On Linux
@@ -1498,7 +1505,10 @@ for a terminal the charts fit in, since what they change could not be seen.
 ### Critical system alarms
 
 Critical memory pressure, heavy paging, swap thrashing and page-in recovery
-ring the terminal bell once and display a banner. In Overview the banner takes
+ring the terminal bell once and display a banner. File paging is heavy only
+once it lasts: file pages read back at twice the critical swap rate (32 MiB/s)
+while memory is tight, for three samples in a row. On a Mac that keeps 5–10%
+free, one second of it is a process opening a large file and slows nothing. In Overview the banner takes
 the place of the assessment, so the runtime strip's model, state and data age
 stay visible. Enable the audible bell in
 your terminal settings to hear it. `a` dismisses the banner for the rest of
@@ -1510,7 +1520,11 @@ and never triggers this alarm by itself. Set `"alarms": false` in the
 Diagnostics distinguish measured throughput drops from resource usage. When
 nothing needs action and memory pressure is normal, the assessment reads
 **Healthy · no bottleneck**; GPU utilization appears as evidence beside it, and
-a busy GPU alone never becomes the finding. A measured drop shows the rate
+a busy GPU alone never becomes the finding. Requests in the runtime's queue
+read **N requests queued**, in grey and with no step to take: a queue is the
+runtime sharing its slots, and on the server this was measured on, total speed
+rose with more requests at once. What a queue costs is the wait for a first
+token, which becomes the finding once a request has waited ten seconds. A measured drop shows the rate
 change, what else was unusual, and a short suggested check.
 Linux temperature readings are shown as measurements, not inferred throttling.
 
@@ -1975,7 +1989,7 @@ Every field follows the same rules:
 | `mlxtop_version` | The mlxtop that wrote it |
 | `ts_ms` | When the sample was taken |
 | `interval_s` | Seconds between samples: what rates are measured over |
-| `verdict.state` | The verdict by name: `healthy`, `no_bottleneck` (nothing found, but memory pressure is not reported normal), `collecting_baseline`, `counters_incomplete`, `generation_slowed`, `prefill_slowed`, `generation_stalled`, `requests_waiting`, `first_token_wait` (a request has waited ten seconds or more for its first token; only with a session watching the requests, so never from `--once --json`), `weights_from_disk` (the runtime reads the model's weights from disk in half or more of its answering seconds and answers at least 15% slower in them; a session's finding too), `memory_bottleneck`, `memory_stress`, `swap_thrashing`, `heavy_paging`, `page_in_recovery`, `paging_active`, `watch_paging`, `compression_active`, `thermal_limit`, `cpu_offload`, `vram_full` or `gpu_throttled` |
+| `verdict.state` | The verdict by name: `healthy`, `no_bottleneck` (nothing found, but memory pressure is not reported normal), `collecting_baseline`, `counters_incomplete`, `generation_slowed`, `prefill_slowed`, `generation_stalled`, `requests_waiting` (requests in the runtime's queue with none waiting ten seconds for a first token: severity `neutral`, nothing to do), `first_token_wait` (a request has waited ten seconds or more for its first token; only with a session watching the requests, so never from `--once --json`), `weights_from_disk` (the runtime reads the model's weights from disk in half or more of its answering seconds and answers at least 15% slower in them; a session's finding too), `memory_bottleneck`, `memory_stress`, `swap_thrashing`, `heavy_paging`, `page_in_recovery`, `paging_active`, `watch_paging`, `compression_active`, `thermal_limit`, `cpu_offload`, `vram_full` or `gpu_throttled` |
 | `verdict.severity` | Its icon on screen: `ok` ✓, `warning` ▲, `critical` ✖ or `neutral` ● |
 | `verdict.title` | The headline, as the Overview shows it |
 | `verdict.evidence` | The reading behind it |

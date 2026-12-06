@@ -71,14 +71,38 @@ impl Diagnostics {
                     *file = truncated;
                 }
             }
-            let _ = writeln!(
-                file,
-                "ts_ms={} level={} event={} {}",
+            // Another mlxtop on the machine writes the same log and may have
+            // rotated it: write where the path now leads, not to `.log.1`.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let ours = file
+                    .metadata()
+                    .map(|metadata| (metadata.dev(), metadata.ino()));
+                let at_path =
+                    fs::metadata(&self.path).map(|metadata| (metadata.dev(), metadata.ino()));
+                if ours.ok() != at_path.ok() {
+                    if let Ok(reopened) = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&self.path)
+                    {
+                        *file = reopened;
+                    }
+                }
+            }
+            // One write for the whole line: with the file in append mode, a
+            // line goes in whole even while another mlxtop writes the same log.
+            // `writeln!` writes a piece at a time, and two runs' pieces
+            // interleaved into lines no reader could parse.
+            let line = format!(
+                "ts_ms={} level={} event={} {}\n",
                 diagnostics_timestamp_ms(),
                 level,
                 event,
                 details
             );
+            let _ = file.write_all(line.as_bytes());
             let _ = file.flush();
         }
     }

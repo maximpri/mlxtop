@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.6.1-rc.1 — 2026-12-06
+
+Fixes from watching 3.6.0 on a busy Splash server: five agent sessions,
+a 42 GiB model on a 36 GiB Mac.
+
+- **HEAVY PAGING needs file paging that lasts.** File pages read back at 32
+  MiB/s while memory is tight are heavy paging after three samples in a row,
+  not one. Six of nine alarms in an evening were single seconds at 45–87 MiB/s
+  while generation held at 149–172 tok/s, and the chart showed none of them.
+- **The paging panel draws file paging when it counts.** A `file paging` lane
+  opens while the window holds file paging that counted against memory, so a
+  red row or title always has its samples on the chart.
+- **A queue is calm until a first token waits.** `2 requests waiting →
+  Reduce concurrency` is now `2 requests queued`, in grey, with no step and
+  the "what limits this server" line under it. On that server total speed
+  rose with more requests at once (114 tok/s with one answering, 183 with
+  four) while first tokens took a median 1.9 s. A request waiting ten seconds
+  for its first token still becomes the finding.
+- **Apple GPU load is the poll's busy share.** It comes from the same
+  IOReport counters as GPU power. ioreg's `Device Utilization %` is a moment's
+  reading that swings 0 → 100% several times a second; one read a poll showed
+  25–56% for a GPU busy 99–100% of the time.
+- **One Journal row per request, by its name.** Splash reports a finished
+  request once more after it leaves the engine; that record no longer adds a
+  `PROMPT 967 · …` row beside the request's `DONE H·500 …` row.
+- **The diagnostics log stays readable with several mlxtop runs.** Each line
+  is one write, and a run follows the log when another one rotates it. Two
+  runs' lines had interleaved into lines no reader could parse.
+
 ## 3.6.0 — 2026-12-06
 
 ### The Overview is yours to arrange and trim

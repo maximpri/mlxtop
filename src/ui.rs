@@ -237,6 +237,14 @@ fn draw_bars(
 
 /// How far back "now" reaches for the paging panel's title: what moved in
 /// the last ten seconds, so a title does not come and go with every sample.
+/// Whether a file-paging sample counted against memory: read or written
+/// while memory was tight, at a rate its grade marks. Outside tight memory
+/// the collector colours it blue (the file cache at work); a trickle under
+/// the warning rate stays green.
+pub(crate) fn counted_file_paging(point: &ChartPoint) -> bool {
+    matches!(point.tone, Tone::Yellow | Tone::Red | Tone::Unusual)
+}
+
 pub(crate) const PAGING_NOW: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The paging panel's verdict: what memory is doing now. The OS's pressure
@@ -1244,14 +1252,6 @@ impl App {
     pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
         self.charts.register(Chart::Paging, area);
         let sample = &self.collector.current;
-        let mut lanes = vec![("swap", &self.collector.swap_history, ChartMetric::Swap)];
-        if self.shows_compression() {
-            lanes.push((
-                "compression",
-                &self.collector.compression_history,
-                ChartMetric::Compression,
-            ));
-        }
         const GUTTER: u16 = 12;
         let inner_width = area.width.saturating_sub(2 + GUTTER);
         let visible = self
@@ -1266,6 +1266,33 @@ impl App {
                 .map(|point| point.tone)
                 .collect::<Vec<_>>()
         };
+        // File paging that counted against memory (read while it was tight,
+        // at a graded rate), and nothing for the rest: the file cache at
+        // work is every process's ordinary reading.
+        let counted_files: VecDeque<ChartPoint> = self
+            .collector
+            .file_history
+            .iter()
+            .map(|point| ChartPoint {
+                value: point
+                    .value
+                    .map(|value| if counted_file_paging(point) { value } else { 0 }),
+                ..*point
+            })
+            .collect();
+        let mut lanes = vec![("swap", &self.collector.swap_history, ChartMetric::Swap)];
+        if self.shows_compression() {
+            lanes.push((
+                "compression",
+                &self.collector.compression_history,
+                ChartMetric::Compression,
+            ));
+        }
+        // A lane only while the window holds some, so a HEAVY PAGING or a
+        // `file paging` title always has its samples on the chart.
+        if !shown(&counted_files).is_empty() {
+            lanes.push(("file paging", &counted_files, ChartMetric::FileIo));
+        }
         let verdict = self.paging_verdict();
         // Short of room, the level alone, else what moves.
         let title = Some(verdict.text())

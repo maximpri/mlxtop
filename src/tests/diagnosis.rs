@@ -191,10 +191,13 @@ fn compression_and_queue_findings_name_their_evidence() {
         ..busy_sample()
     };
     let finding = assess(&queued);
-    assert_eq!(finding.title, "3 requests waiting");
+    // Requests in the runtime's queue are it sharing its slots, not a
+    // fault: no step is asked for until a first token waits ten seconds.
+    assert_eq!(finding.title, "3 requests queued");
     assert!(finding.context.starts_with("1 active · "));
-    assert_eq!(finding.next, "Reduce concurrency; recheck queue length.");
-    assert!(finding.actionable);
+    assert_eq!(finding.next, "");
+    assert!(!finding.actionable);
+    assert_eq!(finding.tone, Tone::Muted);
 
     // A stale or old reading must not produce a queue diagnosis.
     let mut stale = queued.clone();
