@@ -198,8 +198,9 @@ fn a_double_click_on_a_border_resets_it_and_l_resets_all() {
     app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
     assert_eq!(app.charts.arrangement.get(), Arrangement::default());
     assert!(saved(&dir).get("layout").is_none());
-    // With the built-in arrangement the footer has no use for it.
-    assert!(!footer(&app).contains("reset layout"), "{}", footer(&app));
+    // The key stays on the footer whatever the layout is: a key you have to
+    // remember is a key that is not there when you need it.
+    assert!(footer(&app).contains("L reset layout"), "{}", footer(&app));
     // Lowercase works too, without Shift.
     let edge = rows(&app)[0].bottom() - 1;
     drag(&mut app, (40, edge), (40, edge + 2));
@@ -550,7 +551,12 @@ fn every_dashboard_shows_its_close_mark_when_pointed_at() {
     render_app(&app, 160, 42);
     let panels = app.charts.close.borrow().clone();
     let ids: Vec<&str> = panels.iter().map(|(d, _)| d.id()).collect();
-    assert_eq!(ids.len(), 9, "{ids:?}");
+    // Every dashboard, and a dashboard drawn as more than one panel — the
+    // queue under the sessions, GPU power under the GPU — carries each of
+    // its panels.
+    for dashboard in crate::panels::ALL {
+        assert!(ids.contains(&dashboard.id()), "{ids:?}");
+    }
     let at_rest = render_app(&app, 160, 42).matches('X').count();
     for (dashboard, panel) in &panels {
         let mark = (panel.right() - 2, panel.y);

@@ -126,10 +126,11 @@ impl App {
                 (false, true) => ("drag ◀▶", "to resize columns · double-click resets"),
                 _ => ("drag ↕", "to resize rows · double-click resets"),
             };
-            // While the layout differs from the built-in one — borders
-            // dragged, or a dashboard hidden — the key that puts it back is
-            // on the footer; otherwise it has nothing to do and stays in the
-            // help.
+            // Whether the layout differs from the built-in one: borders
+            // dragged, or a dashboard hidden. Over a border it says what `L`
+            // would undo; on the Overview the key is shown whatever the
+            // layout is, since a key you have to remember is a key that is
+            // not there when you need it.
             let arranged =
                 !self.charts.arrangement.get().is_default() || !self.panels().is_default();
             match self.tab {
@@ -145,12 +146,7 @@ impl App {
                             "expand"
                         },
                     ),
-                    // Empty unless the panels are arranged by hand.
-                    if arranged {
-                        ("L", "reset layout")
-                    } else {
-                        ("", "")
-                    },
+                    ("L", "reset layout"),
                     ("↑↓←→", "chart"),
                     ("+/−", "zoom"),
                     ("Tab", "view"),

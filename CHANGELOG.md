@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.6.0-rc.31 — 2026-12-05
+
+- **`L reset layout` is on the Overview footer always**, not only once the
+  panels have been arranged by hand. A key you have to remember is a key that
+  is not there when you need it.
+- **Every panel carries its own close mark.** A dashboard drawn as more than
+  one panel — the queue under the sessions, GPU power under the GPU, the
+  runtime disk under the cache — left its smaller panels without an `X`. Each
+  panel now has one, and pressing any of them hides the dashboard it belongs
+  to.
+
+
 ## 3.6.0-rc.30 — 2026-12-05
 
 - **Every dashboard has its close mark.** A panel whose title ran into the

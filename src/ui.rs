@@ -898,23 +898,21 @@ impl App {
                 self.draw_signal_log(frame, rows[6]);
             }
         }
-        // Each dashboard's own panel, for the close mark in its corner.
-        let mut close = Vec::new();
-        for (row, area, dashboards) in [
-            (0, rows[3], &host_row),
-            (1, rows[4], &request_row),
-            (2, rows[5], &workload_row),
-        ] {
-            let _ = row;
-            let columns = crate::panels::row_columns(self.grid(area), dashboards);
-            close.extend(
-                columns
-                    .iter()
-                    .zip(dashboards)
-                    .map(|(column, dashboard)| (*dashboard, *column)),
-            );
-        }
+        // Every panel drawn, for the close mark in its corner. A dashboard
+        // is more than one panel sometimes — the queue under the sessions,
+        // GPU power under the GPU, the runtime disk under the cache — and
+        // each of those carries its own mark: pressing any of them hides the
+        // dashboard the panel belongs to, mark and all.
+        let mut close: Vec<(crate::panels::Dashboard, Rect)> = self
+            .charts
+            .regions
+            .borrow()
+            .iter()
+            .map(|(chart, area)| (crate::panels::Dashboard::of(*chart), *area))
+            .collect();
         if journal {
+            // The Journal's own panel is not a chart, so it is not in the
+            // regions; the latency chart beside it is.
             let panel = if latency {
                 Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
                     .split(rows[6])[0]
