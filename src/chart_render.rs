@@ -18,9 +18,12 @@ pub(crate) struct TraceCell {
 /// How a chart draws its samples, by what the data is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChartForm {
-    /// A level that persists between samples (RAM occupied, GPU busy): a line
-    /// with the area beneath it filled, so it reads as how full.
+    /// A level that persists between samples (RAM occupied): a line with the
+    /// area beneath it filled, so it reads as how full.
     Area,
+    /// A level whose height is the reading (GPU busy): the line alone. A
+    /// busy GPU fills the plot, and a fill there reads as a grey background.
+    Line,
     /// A per-interval rate or ratio that comes and goes in bursts: one bar per
     /// sample standing on zero, with idle samples left empty.
     Bars,
@@ -28,12 +31,15 @@ pub(crate) enum ChartForm {
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory | ChartMetric::Gpu => ChartForm::Area,
+        ChartMetric::Memory => ChartForm::Area,
+        ChartMetric::Gpu => ChartForm::Line,
         ChartMetric::Compression
         | ChartMetric::Swap
+        | ChartMetric::FileIo
         | ChartMetric::Generation
         | ChartMetric::Prefill
         | ChartMetric::Disk
+        | ChartMetric::GpuPower
         | ChartMetric::Cache => ChartForm::Bars,
     }
 }
@@ -43,6 +49,7 @@ pub(crate) struct RenderPoint {
     pub(crate) value: Option<u64>,
     pub(crate) tone: Tone,
     pub(crate) break_before: bool,
+    pub(crate) split: Option<crate::domain::Split>,
 }
 
 pub(crate) fn normalize_chart_value(metric: ChartMetric, value: u64) -> u64 {
@@ -50,7 +57,9 @@ pub(crate) fn normalize_chart_value(metric: ChartMetric, value: u64) -> u64 {
         ChartMetric::Generation
         | ChartMetric::Prefill
         | ChartMetric::Swap
+        | ChartMetric::FileIo
         | ChartMetric::Disk
+        | ChartMetric::GpuPower
         | ChartMetric::Compression => value,
         ChartMetric::Cache | ChartMetric::Memory | ChartMetric::Gpu => value.min(100),
     }
@@ -67,8 +76,10 @@ where
         // Paging stats stay in bytes/s: a percent of the log scale would be
         // meaningless next to the byte-rate label shown for the live value.
         let value = if metric.is_byte_rate()
-            || matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
-        {
+            || matches!(
+                metric,
+                ChartMetric::Generation | ChartMetric::Prefill | ChartMetric::GpuPower
+            ) {
             value
         } else {
             normalize_chart_value(metric, value)
@@ -101,11 +112,14 @@ pub(crate) fn chart_stat_label(metric: ChartMetric, value: Option<u64>) -> Strin
         ChartMetric::Generation | ChartMetric::Prefill => value
             .map(|value| format!("{:.1}", value as f64 / 10.0))
             .unwrap_or_else(|| "—".into()),
-        ChartMetric::Swap | ChartMetric::Compression | ChartMetric::Disk => {
+        ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression | ChartMetric::Disk => {
             value.map(rate).unwrap_or_else(|| "—".into())
         }
         ChartMetric::Cache | ChartMetric::Memory | ChartMetric::Gpu => value
             .map(|value| format!("{value}%"))
+            .unwrap_or_else(|| "—".into()),
+        ChartMetric::GpuPower => value
+            .map(crate::ioreport::watts_label)
             .unwrap_or_else(|| "—".into()),
     }
 }
@@ -127,6 +141,20 @@ pub(crate) fn chart_scale(
                     .max()
                     .unwrap_or(0),
                 10,
+            ),
+        )
+    } else if metric == ChartMetric::GpuPower {
+        // A round number of watts at or above the window's peak, never
+        // below 5 W, so an idle GPU stays near the bottom.
+        (
+            0,
+            crate::chart_scale::power_ceiling_mw(
+                history
+                    .iter()
+                    .skip(history.len().saturating_sub(width))
+                    .filter_map(|point| point.value)
+                    .max()
+                    .unwrap_or(0),
             ),
         )
     } else if metric.is_byte_rate() {
@@ -158,13 +186,20 @@ pub(crate) fn chart_axis_label(metric: ChartMetric, value: u64) -> String {
         }
     } else if metric.is_byte_rate() {
         rate(value)
+    } else if metric == ChartMetric::GpuPower {
+        format!("{} W", value / 1_000)
     } else {
         format!("{value}%")
     }
 }
 
 pub(crate) fn chart_display_value(metric: ChartMetric, value: u64, scale: (u64, u64)) -> u64 {
-    if metric.is_byte_rate() || matches!(metric, ChartMetric::Generation | ChartMetric::Prefill) {
+    if metric.is_byte_rate()
+        || matches!(
+            metric,
+            ChartMetric::Generation | ChartMetric::Prefill | ChartMetric::GpuPower
+        )
+    {
         (u128::from(value.saturating_sub(scale.0)) * 100
             / u128::from(scale.1.saturating_sub(scale.0).max(1)))
         .min(100) as u64
@@ -194,6 +229,7 @@ pub(crate) fn chart_columns(history: &VecDeque<ChartPoint>, width: usize) -> Vec
             value: None,
             tone: Tone::Muted,
             break_before: true,
+            split: None,
         };
         width
     ];
@@ -203,6 +239,7 @@ pub(crate) fn chart_columns(history: &VecDeque<ChartPoint>, width: usize) -> Vec
             value: point.value,
             tone: point.tone,
             break_before: point.value.is_none(),
+            split: point.split,
         };
     }
     columns
@@ -420,12 +457,17 @@ pub(crate) fn chart_transition_tone(
         // Pressure has no numeric relationship to the connector's RAM height.
         // Use the newly captured state; never synthesize a warning while
         // crossing an occupancy percentage between two normal observations.
-        ChartMetric::Cache | ChartMetric::Memory | ChartMetric::Disk => tone,
-        ChartMetric::Gpu => metric.tone(display_value, thresholds),
+        // A GPU connector takes its newer sample's grade, so a slowdown's
+        // mark stays whole along it.
+        ChartMetric::Cache
+        | ChartMetric::Memory
+        | ChartMetric::Disk
+        | ChartMetric::Gpu
+        | ChartMetric::GpuPower => tone,
         ChartMetric::Compression => metric.tone(display_value, thresholds),
         // The chart plots all disk paging but grades what counted against the
         // system, so a connector never outranks both of its captured points.
-        ChartMetric::Swap => {
+        ChartMetric::Swap | ChartMetric::FileIo => {
             let rank = |tone: Tone| match tone {
                 Tone::Red => 2,
                 Tone::Yellow => 1,

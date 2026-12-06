@@ -30,7 +30,7 @@ fn slowed(
 ) -> App {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
-    let reasons = if cause == CorrelationCause::EarlierSessions {
+    let reasons = if cause == CorrelationCause::EarlierRuns {
         Vec::new()
     } else {
         vec![cause]
@@ -39,7 +39,7 @@ fn slowed(
         direction: ThroughputDirection::Down,
         cause,
         lead: lead.into(),
-        summary: format!("GEN ↓31.0% (58.0→40.0 tok/s) · {lead}"),
+        summary: format!("gen ↓31.0% (58.0→40.0 tok/s) · {lead}"),
         delta_percent: Some(-31.0),
         slow: true,
         unusual: reasons.clone(),
@@ -65,7 +65,7 @@ fn slowed(
 
 fn below_earlier() -> App {
     slowed(
-        CorrelationCause::EarlierSessions,
+        CorrelationCause::EarlierRuns,
         "below earlier sessions",
         Some(below_31()),
     )
@@ -79,7 +79,7 @@ fn first_below() -> App {
         direction: ThroughputDirection::Flat,
         slow: true,
         delta_percent: Some(-31.0),
-        unusual: vec![CorrelationCause::EarlierSessions],
+        unusual: vec![CorrelationCause::EarlierRuns],
         notes: vec![SENTENCE.into()],
         usual_speed: Some((58.0, 46.4)),
         usual_for: "1 request · 33.9k context".into(),
@@ -119,6 +119,8 @@ fn noticed(tab: usize) -> App {
         state: "SYSTEM".into(),
         summary: NOTICE.into(),
         tone: Tone::Cyan,
+        preview: true,
+        conversation: None,
     });
     app
 }
@@ -199,7 +201,7 @@ fn the_finding_against_earlier_sessions_reads_where_a_slowdown_does() {
     // word where it does not fit.
     let narrow = render_app(&below_earlier(), 80, 24);
     assert!(
-        narrow.contains("✖ Generation slowed · GEN ↓31.0% (58.0→40.0 tok/s) for 6s"),
+        narrow.contains("✖ Generation slowed · gen ↓31.0% (58.0→40.0 tok/s) for 6s"),
         "{narrow}"
     );
     assert!(
@@ -223,7 +225,7 @@ fn the_finding_against_earlier_sessions_reads_where_a_slowdown_does() {
     // Its first judged sample: said in Diagnostics, nothing painted.
     let note = render_app(&open(first_below()), 200, 60);
     assert!(note.contains(&format!("Unusual: {SENTENCE}")), "{note}");
-    assert!(render_app(&first_below(), 120, 40).contains("✓ Healthy"));
+    assert!(render_app(&first_below(), 120, 40).contains("Generation below usual · checking"));
 }
 
 #[test]

@@ -14,6 +14,8 @@ mlxtop_bottleneck{limiter="generation_slowed"} 1
 mlxtop_bottleneck{limiter="prefill_slowed"} 0
 mlxtop_bottleneck{limiter="generation_stalled"} 0
 mlxtop_bottleneck{limiter="requests_waiting"} 0
+mlxtop_bottleneck{limiter="first_token_wait"} 0
+mlxtop_bottleneck{limiter="weights_from_disk"} 0
 mlxtop_bottleneck{limiter="memory_bottleneck"} 0
 mlxtop_bottleneck{limiter="memory_stress"} 0
 mlxtop_bottleneck{limiter="swap_thrashing"} 0
@@ -47,7 +49,10 @@ mlxtop_memory_tight 0
 # HELP mlxtop_ram_used_bytes Wired, app and compressed memory: what the RAM meter fills
 # TYPE mlxtop_ram_used_bytes gauge
 mlxtop_ram_used_bytes 28991029248
-# HELP mlxtop_ram_left_bytes Free memory and file cache: what a model can still grow into
+# HELP mlxtop_memory_model_room_bytes What models can still use before swapping: free memory and file cache, or the room under the GPU limit where that is less
+# TYPE mlxtop_memory_model_room_bytes gauge
+mlxtop_memory_model_room_bytes 9663676416
+# HELP mlxtop_ram_left_bytes Free memory and file cache: what RAM can still take before swapping
 # TYPE mlxtop_ram_left_bytes gauge
 mlxtop_ram_left_bytes 9663676416
 # HELP mlxtop_ram_wired_bytes Memory that cannot be paged out
@@ -152,6 +157,12 @@ mlxtop_llm_requests_active 1
 # HELP mlxtop_llm_requests_waiting Requests queued
 # TYPE mlxtop_llm_requests_waiting gauge
 mlxtop_llm_requests_waiting 0
+# HELP mlxtop_sessions_active Estimate: client sessions with a request in the last ten minutes, inferred from how each conversation's context grows
+# TYPE mlxtop_sessions_active gauge
+mlxtop_sessions_active 0
+# HELP mlxtop_sessions_running Estimate: client sessions with a request in the runtime now
+# TYPE mlxtop_sessions_running gauge
+mlxtop_sessions_running 0
 # HELP mlxtop_llm_requests_prefilling Running requests reading their prompt, where the runtime lists its requests
 # TYPE mlxtop_llm_requests_prefilling gauge
 mlxtop_llm_requests_prefilling 0
@@ -278,3 +289,24 @@ mlxtop_gpu_renderer_busy_ratio{gpu="0"} 0.96
 # HELP mlxtop_gpu_tiler_busy_ratio How busy the Apple GPU's tiler is
 # TYPE mlxtop_gpu_tiler_busy_ratio gauge
 mlxtop_gpu_tiler_busy_ratio{gpu="0"} 0.41
+# HELP mlxtop_gpu_power_watts What a GPU draws
+# TYPE mlxtop_gpu_power_watts gauge
+mlxtop_gpu_power_watts{gpu="0"} 21.4
+# HELP mlxtop_gpu_clock_hertz A GPU's clock: the Apple GPU's average while busy, a card's now
+# TYPE mlxtop_gpu_clock_hertz gauge
+mlxtop_gpu_clock_hertz{gpu="0"} 1578000000
+# HELP mlxtop_gpu_clock_max_hertz A GPU's highest clock
+# TYPE mlxtop_gpu_clock_max_hertz gauge
+mlxtop_gpu_clock_max_hertz{gpu="0"} 1578000000
+# HELP mlxtop_cpu_cluster_busy_ratio How busy an Apple chip's efficiency or performance cores were
+# TYPE mlxtop_cpu_cluster_busy_ratio gauge
+mlxtop_cpu_cluster_busy_ratio{cluster="efficiency"} 0.12
+mlxtop_cpu_cluster_busy_ratio{cluster="performance"} 0.31
+# HELP mlxtop_cpu_cluster_clock_hertz Their average clock while busy
+# TYPE mlxtop_cpu_cluster_clock_hertz gauge
+mlxtop_cpu_cluster_clock_hertz{cluster="efficiency"} 1020000000
+mlxtop_cpu_cluster_clock_hertz{cluster="performance"} 3912000000
+# HELP mlxtop_cpu_cluster_clock_max_hertz Their highest clock
+# TYPE mlxtop_cpu_cluster_clock_max_hertz gauge
+mlxtop_cpu_cluster_clock_max_hertz{cluster="efficiency"} 2892000000
+mlxtop_cpu_cluster_clock_max_hertz{cluster="performance"} 4512000000

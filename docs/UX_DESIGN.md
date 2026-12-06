@@ -86,8 +86,10 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
   line until the first request); compression and queue stack in the third, and
   on Linux, which has no compressor counters, the queue takes it alone. Each
   prompt bar carries its cached share as a green segment. The KV cache panel
-  (`KV cache / model I/O`) shows what the runtime's disk work costs and saves, never raw
-  disk speeds. Reads made while decoding, with no prompt prefilling and no
+  charts the KV cache hit rate over time; while the runtime's disk moved in
+  the window, read and write lanes sit under it. Its bottom edge gives the
+  hits' tiers (`RAM 88% · SSD <1%`), the prefill time the cache saved, what
+  the SSD tier is doing and how much it holds, the most that fits. Reads made while decoding, with no prompt prefilling and no
   prompt-cache block loaded, are weights (an engine streaming MoE experts):
   those samples are blue, and a blue `weights` bar gives the share of
   decoding that read from disk with the median decode speed then and from
@@ -108,9 +110,23 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
   to ten rows on tall terminals; everything else goes to the host row.
   OS footprint remains in Processes and the static report, without a chart.
   Show measured latency beside Journal when space permits.
-- When the runtime reports each request, Queue lists them, one row each in
-  fixed columns: a state mark (`◐` prefill, `●` generating, `○` queued), the
-  uppercase state, the id's last six characters (Journal holds the full id),
+- Requests are named by their number, `#14`, counted in arrival order since
+  mlxtop started, the same in prompt load, the queue, the generation lanes and
+  Journal. A runtime's own id is a hash nobody relates to; exports keep it.
+- When the runtime lists its requests, Queue is a bar per request in
+  arrival order, newest at the right, beside prompt load's bars for the same
+  requests: tokens there, seconds here. A bar stacks what it waited (`░`),
+  its prompt (blue) and its answer (cyan), whole cells filled so a bar is one
+  block; its number and total time are under it. Nothing scrolls with the
+  clock. The bottom edge keys the parts and gives the worst seen (`2 at once
+  · longest wait 3s`), the worst first when both do not fit.
+- Paging is one panel: a lane each for swap, file I/O and compression, name
+  and reading on the left, history on the shared time axis in each sample's
+  grade. A quiet lane keeps two rows; the title says whether any of it can
+  slow the model.
+- Enlarged, Queue lists the requests in the server now above its bars,
+  one row each in fixed columns: a state mark (`◐` prefill, `●` generating,
+  `○` queued), the uppercase state, the request's number,
   then the phase's own indicator: a progress bar and percentage while
   prefilling, tokens out and tok/s while generating (`—` without a rate), and
   prompt size while queued. Readings share the right edge. Work under way
@@ -310,10 +326,15 @@ colors in time-series history instead of recoloring old samples on refresh.
   same story: no new rows.
 - Anomaly detection is visible all the time, but drawn only when it
   matters. A healthy generation chart's bottom edge says what it judges
-  against (`tok/s · usual 30.0 for 2 requests · 131.2k context`); the chart
-  itself stays plain. During a slowdown one solid yellow line marks the
-  usual speed, so the gap under it is the drop. A per-sample dashed line
-  that stepped with the work was tried in 3.3.0 RCs and read as stray dots.
+  against (`tok/s · ┄ usual 30.0 for 2 requests · 131.2k context`), and a
+  grey dashed line marks that speed, so a fall shows before it is called a
+  slowdown. During a slowdown the line turns solid yellow, so the gap under
+  it is the drop. The line is one level, the current usual speed: a
+  per-sample dashed line that stepped with the work was tried in 3.3.0 RCs
+  and read as stray dots.
+- Several answers at once share the model, and the summed speed hides
+  which one gets less of it. While more than one generated at once in the
+  window, generation is a lane per request on one scale.
 - Performance is the prompt read as well as the answer written. With no
   answer being written, prefill speed is judged by the same rule against
   earlier prefills of similar prompts, with its own usual values, and a slow

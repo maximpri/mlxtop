@@ -20,11 +20,11 @@ const ROWS: [(&str, &str); 4] = [
     ),
     (
         "CACHE MISS",
-        "b · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
+        "B·34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
     ),
     (
         "MODEL LOAD",
-        "cold · first token waited 6.5s for the model to load",
+        "A·35 · first token waited 6.5s for the model to load",
     ),
     ("KV CACHE FULL", "3 requests were recomputed"),
 ];
@@ -54,7 +54,7 @@ fn listed(id: &str, prompt: u64, tps: Option<f64>, second: u64) -> RequestUsage 
 /// against 2 s alone; a 45k-token prompt read in full after a 44k one 98%
 /// cached; a model load; three requests recomputed. oMLX is set to run one
 /// request at a time.
-fn session() -> Collector {
+fn watched_run() -> Collector {
     let mut collector = Collector::with_host(
         600,
         offline_config(),
@@ -194,7 +194,7 @@ fn session() -> Collector {
 /// requests' own rows around them), what Diagnostics shows and what the
 /// summary adds.
 fn with_findings(view: char) -> App {
-    let collector = session();
+    let collector = watched_run();
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     app.collector.signals = collector
@@ -202,12 +202,12 @@ fn with_findings(view: char) -> App {
         .iter()
         .filter(|row| {
             ROWS.iter().any(|(state, _)| row.state == *state)
-                || row.summary.starts_with("b ")
-                || row.summary.starts_with("cold ")
+                || row.summary.starts_with("B·34 ")
+                || row.summary.starts_with("A·35 ")
         })
         .cloned()
         .collect();
-    app.collector.session.request_findings = collector.session.request_findings.clone();
+    app.collector.run.request_findings = collector.run.request_findings.clone();
     app.collector.current.request_findings = collector.current.request_findings.clone();
     open(app, view)
 }
@@ -284,6 +284,8 @@ fn widest(view: char) -> App {
             state: state.into(),
             summary,
             tone: Tone::Cyan,
+            preview: true,
+            conversation: None,
         });
     }
     app.collector.current.request_findings = Evidence {
@@ -307,7 +309,7 @@ fn widest(view: char) -> App {
         last_recomputed: Some("23:59:59".into()),
         ..findings.evidence()
     };
-    app.collector.session.request_findings = findings;
+    app.collector.run.request_findings = findings;
     open(app, view)
 }
 
@@ -356,8 +358,8 @@ fn cases() -> Vec<(Case, (u16, u16), Vec<&'static str>)> {
             case("request-findings-widest-journal", widest('j')),
             (200, 60),
             vec![
-                "long-b · 1.2M prompt read in full right after one of 1.1M was 100% cached · ≈3h 20m of prompt reading",
-                "hour · first token waited 1h 0m for the model to load",
+                "#2 · 1.2M prompt read in full right after one of 1.1M was 100% cached · ≈3h 20m of prompt reading",
+                "#3 · first token waited 1h 0m for the model to load",
                 "1000 requests were recomputed",
             ],
         ),
@@ -445,7 +447,7 @@ fn a_session_with_nothing_lost_shows_nothing_of_it() {
 
 #[test]
 fn findings_reach_the_journal_diagnostics_and_summary_through_the_collector() {
-    let collector = session();
+    let collector = watched_run();
     let told: Vec<(&str, &str)> = collector
         .signals
         .iter()
@@ -482,8 +484,8 @@ fn findings_reach_the_journal_diagnostics_and_summary_through_the_collector() {
         );
     }
     // The summary counts what first tokens lost.
-    let summary = crate::session::lines(
-        &collector.session,
+    let summary = crate::run::lines(
+        &collector.run,
         &collector.request_history,
         &collector.current,
         None,
@@ -503,5 +505,5 @@ fn findings_reach_the_journal_diagnostics_and_summary_through_the_collector() {
     // A reset starts the session over.
     let mut collector = collector;
     collector.reset();
-    assert_eq!(collector.session.request_findings.lost()[0].1, 0.0);
+    assert_eq!(collector.run.request_findings.lost()[0].1, 0.0);
 }

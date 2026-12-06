@@ -3,14 +3,18 @@
 //! memory of its own (Apple Silicon, NVIDIA's integrated GPUs) there is one
 //! pool: what the GPU uses is RAM, so it is drawn as a part of the one RAM
 //! bar, never as a second meter. Where cards have their own memory there
-//! are two pools and two meters, VRAM and RAM. What is left of RAM is free
-//! memory plus the file cache the OS gives back on demand, or the room
-//! under the GPU limit where that is less. A share of RAM "resident" reads as an alarm on a machine whose
-//! cache is full and whose pressure is normal; what is left does not.
+//! are two pools and two meters, VRAM and RAM. The panel's headline is how
+//! much RAM models can still use before macOS has to page or swap: free
+//! memory plus the file cache the OS drops on demand, or the room under the
+//! GPU limit where that is less. Past free memory and cache a model can still
+//! grow up to the GPU limit, but only by macOS compressing and swapping
+//! other apps, so that room is said apart (`GPU limit allows 6.2 GiB`). A
+//! share of RAM "resident" reads as an alarm on a machine whose cache is
+//! full and whose pressure is normal; the room before swapping does not.
 use crate::domain::{Sample, Tone};
 use crate::formatting::bytes;
 use crate::memory_composition::{draw_composition, gpu_limit, kind_colors, segments};
-use crate::theme::{CYAN, EDGE, MUTED, PANEL, RED, YELLOW};
+use crate::theme::{CYAN, EDGE, MUTED, PANEL, RED};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -30,20 +34,52 @@ pub(crate) fn of_total(used: u64, total: u64) -> String {
     }
 }
 
-/// What RAM is left for a model to grow into: free, plus file cache.
+/// What RAM can still take before macOS pages or swaps: free memory, plus
+/// the file cache it drops on demand.
 pub(crate) fn left(sizes: [u64; 5]) -> u64 {
     sizes[3].saturating_add(sizes[4])
 }
 
-/// What one pool has left for a model to grow into, as the panel says it.
+/// What models can still use on one pool before macOS pages or swaps, as
+/// the panel's headline says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Left {
-    /// Free RAM and the file cache the OS gives back on demand.
+    /// Free RAM and the file cache the OS gives back on demand: RAM is the
+    /// cap, or no GPU limit is known.
     Ram(u64),
-    /// The room under the GPU limit, where that is less.
+    /// The room under the GPU limit, where that is less than free RAM and
+    /// cache: the limit is the cap.
     ToLimit(u64),
-    /// GPU memory is past its limit.
-    OverLimit,
+    /// GPU memory is past its limit, by this much.
+    OverLimit(u64),
+}
+
+impl Left {
+    /// The headline figure in bytes: nothing once over the limit.
+    pub(crate) fn bytes(self) -> u64 {
+        match self {
+            Left::Ram(bytes) | Left::ToLimit(bytes) => bytes,
+            Left::OverLimit(_) => 0,
+        }
+    }
+
+    /// The figure in a few words, for the Journal, the report and the
+    /// assessment: `3.8 GiB before swapping`, `2.0 GiB to GPU limit` or
+    /// `over GPU limit by 1.0 GiB`.
+    pub(crate) fn short_label(self) -> String {
+        match self {
+            Left::Ram(room) => format!("{} before swapping", bytes(room)),
+            Left::ToLimit(room) => format!("{} to GPU limit", bytes(room)),
+            Left::OverLimit(over) => format!("over GPU limit by {}", bytes(over)),
+        }
+    }
+}
+
+/// The room under the GPU limit on one pool, when a limit is known and GPU
+/// memory is under it.
+pub(crate) fn limit_room(sample: &Sample, memory: crate::gpu::Memory) -> Option<u64> {
+    let limit = gpu_limit(sample).filter(|_| memory == crate::gpu::Memory::Shared)?;
+    limit.checked_sub(sample.gpu_in_use.unwrap_or(sample.wired))
 }
 
 /// What is left on a machine whose GPU memory is `memory`: free RAM and
@@ -60,7 +96,7 @@ fn left_of(sample: &Sample, sizes: [u64; 5], memory: crate::gpu::Memory) -> Left
     let limit = gpu_limit(sample).filter(|_| memory == crate::gpu::Memory::Shared);
     let limited = sample.gpu_in_use.unwrap_or(sample.wired);
     match limit {
-        Some(limit) if limited > limit => Left::OverLimit,
+        Some(limit) if limited > limit => Left::OverLimit(limited - limit),
         Some(limit) if limit - limited < ram => Left::ToLimit(limit - limited),
         _ => Left::Ram(ram),
     }
@@ -78,31 +114,13 @@ const GPU_OTHER: Color = Color::Rgb(170, 190, 255);
 /// Wired RAM the GPU does not hold: the kernel and locked pages.
 const OTHER_WIRED: Color = Color::Rgb(74, 96, 178);
 
-/// The history's band colours, dimmed: GPU memory, other wired RAM, app
-/// and compressed.
-pub(crate) fn history_colors() -> [Color; 4] {
-    let kinds = kind_colors();
-    [gpu_fill(), OTHER_WIRED, kinds[1], kinds[2]].map(dim)
-}
-
-/// A colour two fifths of the way out of the panel's background.
-fn dim(color: Color) -> Color {
-    match (color, PANEL) {
-        (Color::Rgb(r, g, b), Color::Rgb(pr, pg, pb)) => {
-            let mix = |c: u8, p: u8| ((u16::from(c) * 2 + u16::from(p) * 3) / 5) as u8;
-            Color::Rgb(mix(r, pr), mix(g, pg), mix(b, pb))
-        }
-        _ => color,
-    }
-}
-
 /// The warning colour of GPU memory near its limit, as the header's meter.
-fn gpu_tone(used: u64, limit: u64) -> Option<Color> {
+pub(crate) fn gpu_tone(used: u64, limit: u64) -> Option<Tone> {
     let percent = used as f64 * 100.0 / limit as f64;
     if percent >= 97.0 {
-        Some(RED)
+        Some(Tone::Red)
     } else if percent >= 90.0 {
-        Some(YELLOW)
+        Some(Tone::Yellow)
     } else {
         None
     }
@@ -158,31 +176,6 @@ fn model_share(sample: &Sample, used: u64) -> Option<u64> {
         .filter(|model| *model > 0 && *model <= used)
 }
 
-/// `16.0` when `value` shares `unit` with the row, else the value in full.
-fn in_unit(value: u64, unit: Option<&str>) -> String {
-    let text = bytes(value);
-    match (unit, text.rsplit_once(' ')) {
-        (Some(unit), Some((number, own))) if own == unit => number.to_owned(),
-        _ => text,
-    }
-}
-
-/// The unit every value would print in, when they share one.
-fn shared_unit(values: &[u64]) -> Option<String> {
-    let units: Vec<String> = values
-        .iter()
-        .filter_map(|value| {
-            bytes(*value)
-                .rsplit_once(' ')
-                .map(|(_, unit)| unit.to_owned())
-        })
-        .collect();
-    units
-        .first()
-        .filter(|first| units.iter().all(|unit| unit == *first))
-        .cloned()
-}
-
 /// One entry of the breakdown: a kind of memory, its colour and its size.
 #[derive(Clone, Copy)]
 struct Part {
@@ -194,28 +187,41 @@ struct Part {
 /// The breakdown as legend rows: one row where it fits, else two balanced
 /// rows of whole entries. `None` when the sizes cannot be shown whole.
 fn legend_rows(parts: &[Part], room: usize, rows: usize) -> Option<Vec<Vec<Span<'static>>>> {
-    let sizes: Vec<u64> = parts.iter().map(|part| part.size).collect();
-    let unit = shared_unit(&sizes);
-    let item = |index: usize, last: bool| {
+    // Room around each swatch to tell the entries apart, tighter only where
+    // that is what lets the sizes fit.
+    SPACINGS
+        .into_iter()
+        .find_map(|(swatch, gap)| legend_rows_spaced(parts, room, rows, swatch, gap))
+}
+
+/// A swatch with its space, and the gap between entries: roomy first.
+const SPACINGS: [(&str, usize); 3] = [("█ ", 2), ("█ ", 1), ("█", 1)];
+
+fn legend_rows_spaced(
+    parts: &[Part],
+    room: usize,
+    rows: usize,
+    swatch: &'static str,
+    gap: usize,
+) -> Option<Vec<Vec<Span<'static>>>> {
+    // Every size with its unit: `GPU 26.1 GiB`, never a bare `26.1`.
+    let item = |index: usize| {
         let part = parts[index];
-        let size = in_unit(part.size, unit.as_deref());
-        let text = match (&unit, last) {
-            (Some(unit), true) => format!("{} {size} {unit}", part.name),
-            _ => format!("{} {size}", part.name),
-        };
         vec![
-            Span::styled("█", Style::default().fg(part.color)),
-            Span::styled(text, Style::default().fg(MUTED)),
+            Span::styled(swatch, Style::default().fg(part.color)),
+            Span::styled(
+                format!("{} {}", part.name, bytes(part.size)),
+                Style::default().fg(MUTED),
+            ),
         ]
     };
     let line = |indent: usize, range: std::ops::Range<usize>| {
         let mut spans = vec![Span::raw(" ".repeat(indent))];
-        let end = range.end;
         for index in range {
             if spans.len() > 1 {
-                spans.push(Span::raw(" "));
+                spans.push(Span::raw(" ".repeat(gap)));
             }
-            spans.extend(item(index, index + 1 == end));
+            spans.extend(item(index));
         }
         spans
     };
@@ -284,17 +290,19 @@ pub(crate) fn draw_for(
     let gpu = sample.gpu_in_use.filter(|gpu| shared && *gpu <= wired);
     // Against the limit: Metal's own count, else wired RAM, which bounds it.
     let limited = sample.gpu_in_use.unwrap_or(sample.wired);
-    let warning = limit.and_then(|limit| gpu_tone(limited, limit));
+    let warning = limit
+        .and_then(|limit| gpu_tone(limited, limit))
+        .map(Tone::color);
     let model = gpu.and_then(|gpu| model_share(sample, gpu));
     // Each meter gets a second row once there is room for it.
     let detailed = area.height >= 2 * (1 + u16::from(dedicated.is_some()));
     let mut y = area.y;
-    let bottom = area.bottom();
+    let mut bottom = area.bottom();
     let row = |y: u16| Rect::new(area.x, y, area.width, 1);
     let tone = sample.pressure_tone.color();
 
     if let Some((vram, total)) = dedicated {
-        let near_full = gpu_tone(vram, total);
+        let near_full = gpu_tone(vram, total).map(Tone::color);
         let bar = meter(
             frame,
             row(y),
@@ -370,7 +378,6 @@ pub(crate) fn draw_for(
     y += 1;
 
     let room = usize::from(area.width);
-    let prefix = usize::from(PREFIX);
     // The breakdown, most detailed first: the GPU's part split where the
     // runtime gives its model's size.
     let mut breakdowns: Vec<Vec<Part>> = Vec::new();
@@ -394,8 +401,9 @@ pub(crate) fn draw_for(
     match gpu {
         Some(gpu) => {
             let gpu_color = warning.unwrap_or_else(gpu_fill);
+            // Beside the GPU's own entry, wired RAM is the rest of it.
             let other = Part {
-                name: "other wired",
+                name: "wired",
                 color: OTHER_WIRED,
                 size: wired - gpu,
             };
@@ -438,172 +446,134 @@ pub(crate) fn draw_for(
         }
     }
 
-    // Who holds it: the runtime's own footprint and the largest other app.
-    let holders = {
-        let runtime = Some(sample.runtime_memory()).filter(|memory| *memory > 0);
-        let mut parts = Vec::new();
-        if let Some(runtime) = runtime.filter(|_| sample.llm_provider != "none") {
-            parts.push(format!("{} {}", sample.llm_provider, bytes(runtime)));
-        }
-        if let Some((name, rss)) = &sample.largest_other {
-            parts.push(format!(
-                "{} {}",
-                crate::formatting::compact_label(name, 22),
-                bytes(*rss)
-            ));
-        }
-        (!parts.is_empty()).then(|| format!("{:<5}by app: {}", "", parts.join(" · ")))
-    };
     // The same pool over time, where there is width for it and samples.
     let points = (area.width > AXIS_GUTTER + 2)
         .then(|| columns(usize::from(area.width - AXIS_GUTTER)))
         .filter(|points| points.iter().any(Option::is_some));
-
+    // The kinds and their sizes on the panel's bottom edge, the most
+    // detailed that fits; without an edge under this area, its last rows
+    // (two where the sizes need them and the panel is tall enough).
+    // Names alone are the last resort: the sizes are the point.
+    let names = || {
+        breakdowns.iter().find_map(|parts| {
+            let mut spans = Vec::new();
+            for part in parts {
+                spans.push(Span::styled("█", Style::default().fg(part.color)));
+                spans.push(Span::styled(
+                    format!("{} ", part.name),
+                    Style::default().fg(MUTED),
+                ));
+            }
+            (spans.iter().map(Span::width).sum::<usize>() <= room).then_some(vec![spans])
+        })
+    };
+    let sized = |rows: usize| {
+        breakdowns
+            .iter()
+            .find_map(|parts| legend_rows(parts, room, rows))
+    };
+    let (legend, at) = if area.bottom() < frame.area().bottom() {
+        match sized(1) {
+            Some(legend) => (Some(legend), area.bottom()),
+            // Too narrow for the sizes on the edge: two rows inside, where
+            // the history keeps rows of its own; else the names on the edge.
+            None => match sized(2).filter(|_| y + 2 + 4 <= bottom) {
+                Some(legend) => {
+                    bottom -= legend.len() as u16;
+                    (Some(legend), bottom)
+                }
+                None => (names(), area.bottom()),
+            },
+        }
+    } else if y + 1 < bottom {
+        let legend = sized(1)
+            .or_else(|| sized(2).filter(|_| y + 4 < bottom))
+            .or_else(names);
+        bottom -= legend.as_ref().map_or(0, |rows| rows.len() as u16);
+        (legend, bottom)
+    } else {
+        (None, bottom)
+    };
+    for (offset, spans) in legend.unwrap_or_default().into_iter().enumerate() {
+        let spans: Vec<Span> = spans
+            .into_iter()
+            .skip_while(|span| span.content.trim().is_empty())
+            .collect();
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect::new(area.x, at + offset as u16, area.width, 1),
+        );
+    }
+    // What models can still use before macOS pages or swaps, on the right;
+    // under it, where RAM is the cap, the GPU limit's larger room; then how
+    // much more context the headline holds. The GPU's share of its limit is
+    // the header's.
     if detailed && y < bottom {
-        // What is left for a model to grow into: free RAM and file cache,
-        // or the room under the GPU limit where that is less.
-        let headroom = match left_of(sample, sizes, memory) {
-            Left::OverLimit => Span::styled("over the GPU limit", Style::default().fg(RED)),
-            Left::ToLimit(room) => Span::styled(
-                format!("{} to GPU limit", bytes(room)),
-                Style::default().fg(warning.unwrap_or(tone)),
-            ),
-            Left::Ram(room) => {
-                Span::styled(format!("{} left", bytes(room)), Style::default().fg(tone))
-            }
+        let headroom = left_of(sample, sizes, memory);
+        let wordings: Vec<(String, Color)> = match headroom {
+            Left::OverLimit(over) => vec![(format!("over GPU limit by {}", bytes(over)), RED)],
+            Left::ToLimit(room) => vec![
+                (
+                    format!("{} for models · GPU limit", bytes(room)),
+                    warning.unwrap_or(tone),
+                ),
+                (
+                    format!("{} to GPU limit", bytes(room)),
+                    warning.unwrap_or(tone),
+                ),
+            ],
+            Left::Ram(room) => vec![
+                (format!("{} for models before swapping", bytes(room)), tone),
+                (format!("{} before swapping", bytes(room)), tone),
+            ],
         };
-        // How close GPU memory is to its limit, beside what is left. A
-        // GPU that shares RAM without a count of its part says so: there
-        // is no VRAM to look for.
-        let style = Style::default().fg(warning.unwrap_or(MUTED));
-        let gpu_note: Option<Vec<Span<'static>>> = match limit {
-            Some(limit) => {
-                let percent = (limited as f64 * 100.0 / limit as f64).round();
-                Some(vec![
-                    Span::styled(
-                        format!("GPU at {percent:.0}% of {} limit", bytes(limit)),
-                        style,
-                    ),
-                    Span::styled(format!("GPU {percent:.0}% of {}", bytes(limit)), style),
-                    Span::styled(format!("GPU {percent:.0}% of limit"), style),
-                ])
-            }
-            None if shared && gpu.is_none() && !sample.gpus.is_empty() => Some(vec![
-                Span::styled("GPU shares this RAM", style),
-                Span::styled("GPU shares RAM", style),
-            ]),
-            None => None,
+        let (wording, color) = wordings
+            .iter()
+            .find(|(wording, _)| Line::from(wording.as_str()).width() <= room)
+            .or(wordings.last())
+            .cloned()
+            .unwrap_or((String::new(), tone));
+        text(
+            frame,
+            row(y),
+            vec![vec![]],
+            Span::styled(wording, Style::default().fg(color)),
+        );
+        y += 1;
+        let chart_rows = |y: u16| bottom.saturating_sub(y);
+        let keeps_chart = |y: u16| match &points {
+            Some(_) => chart_rows(y + 1) >= 2,
+            None => y < bottom,
         };
-        let beside = |spans: &[Span]| {
-            spans.iter().map(Span::width).sum::<usize>() + 1 + headroom.width() <= room
-        };
-        // The GPU note's own row, where it does not fit beside what is left.
-        let mut note_row: Option<Span<'static>> = None;
-        match gpu_note {
-            Some(notes) => {
-                let indented =
-                    |note: &Span<'static>| vec![Span::raw(" ".repeat(prefix)), note.clone()];
-                let fitting: Vec<Vec<Span<'static>>> = notes
-                    .iter()
-                    .flat_map(|note| [indented(note), vec![note.clone()]])
-                    .filter(|spans| beside(spans))
-                    .collect();
-                let placed = !fitting.is_empty();
+        // Past free memory and cache a model can still grow to the GPU
+        // limit, but only by macOS compressing and swapping other apps.
+        if let (Left::Ram(ram), Some(allowed)) = (headroom, limit_room(sample, memory)) {
+            let line = format!("GPU limit allows {}", bytes(allowed));
+            if allowed > ram
+                && y < bottom
+                && keeps_chart(y)
+                && Line::from(line.as_str()).width() <= room
+            {
                 text(
                     frame,
                     row(y),
-                    if placed { fitting } else { vec![vec![]] },
-                    headroom,
+                    vec![vec![]],
+                    Span::styled(line, Style::default().fg(MUTED)),
                 );
                 y += 1;
-                if !placed {
-                    note_row = Some(
-                        notes
-                            .iter()
-                            .find(|note| note.width() <= room)
-                            .cloned()
-                            .unwrap_or_default(),
-                    );
-                }
-            }
-            // No GPU limit to report: the breakdown sits beside what is
-            // left when one row holds both.
-            None => {
-                let inline = breakdowns
-                    .iter()
-                    .filter_map(|parts| legend_rows(parts, room, 1))
-                    .filter_map(|rows| rows.into_iter().next())
-                    .find(|spans| beside(spans));
-                let placed = inline.is_some();
-                text(frame, row(y), vec![inline.unwrap_or_default()], headroom);
-                y += 1;
-                if placed {
-                    breakdowns.clear();
-                }
             }
         }
-        // Each part with its size, in the rows free for it: the legend is
-        // the breakdown. Names alone are the last resort: the sizes are the
-        // point.
-        let legend = |free_rows: usize| -> Vec<Vec<Span<'static>>> {
-            let names = || {
-                let parts = breakdowns.last()?;
-                [prefix, 0].into_iter().find_map(|indent| {
-                    let mut spans = vec![Span::raw(" ".repeat(indent))];
-                    for (index, part) in parts.iter().enumerate() {
-                        spans.push(Span::styled("█", Style::default().fg(part.color)));
-                        spans.push(Span::styled(
-                            format!(
-                                "{}{}",
-                                part.name,
-                                if index + 1 < parts.len() { " " } else { "" }
-                            ),
-                            Style::default().fg(MUTED),
-                        ));
-                    }
-                    (free_rows >= 1 && spans.iter().map(Span::width).sum::<usize>() <= room)
-                        .then_some(vec![spans])
-                })
-            };
-            breakdowns
-                .iter()
-                .find_map(|parts| legend_rows(parts, room, free_rows.min(2)))
-                .or_else(names)
-                .unwrap_or_default()
-        };
-        // What the rows below hold, with the forecast's row or without it.
-        let below = |forecast: bool| -> Option<Below> {
-            let mut at = y;
-            let note = note_row.is_some() && at < bottom;
-            at += u16::from(note);
-            if forecast && at >= bottom {
-                return None;
-            }
-            at += u16::from(forecast);
-            let legend = legend(usize::from(bottom.saturating_sub(at)));
-            at += legend.len() as u16;
-            let holders = holders.is_some() && at + 3 < bottom;
-            at += u16::from(holders);
-            let rows = bottom.saturating_sub(at);
-            let charts = match (&points, dedicated) {
-                (None, _) => 0,
-                (Some(_), _) if rows < 2 => 0,
-                (Some(_), Some(_)) if rows >= 4 => 2,
-                (Some(_), _) => 1,
-            };
-            Some(Below {
-                note,
-                legend,
-                holders,
-                charts,
-            })
-        };
-        // How much more context fits, under what is left. It is the first
-        // row to go: shown only where everything else keeps its rows.
+        // How much more context the headline holds, under it: the first row
+        // to go, shown only where the history keeps its rows (or there is
+        // none).
         let forecast = crate::context_left::forecast_for(sample, memory)
-            .map(|forecast| forecast.label())
-            .filter(|label| Line::from(label.as_str()).width() <= room)
-            .filter(|_| below(true).is_some_and(|with| below(false) == Some(with)));
+            .and_then(|forecast| {
+                forecast
+                    .labels()
+                    .into_iter()
+                    .find(|label| Line::from(label.as_str()).width() <= room)
+            })
+            .filter(|_| y < bottom && keeps_chart(y) && (points.is_none() || chart_rows(y) > 2));
         if let Some(label) = forecast {
             text(
                 frame,
@@ -613,85 +583,42 @@ pub(crate) fn draw_for(
             );
             y += 1;
         }
-        if let Some(note) = note_row.filter(|_| y < bottom) {
-            frame.render_widget(
-                Paragraph::new(Line::from(note)).style(Style::default().bg(PANEL)),
-                row(y),
-            );
-            y += 1;
-        }
-        for spans in legend(usize::from(bottom.saturating_sub(y))) {
-            frame.render_widget(
-                Paragraph::new(Line::from(spans)).style(Style::default().bg(PANEL)),
-                row(y),
-            );
-            y += 1;
-        }
     }
-    if let Some(line) = holders.filter(|_| detailed && y + 3 < bottom) {
-        frame.render_widget(
-            Paragraph::new(crate::formatting::compact_label(
-                &line,
-                usize::from(area.width),
-            ))
-            .style(Style::default().fg(MUTED).bg(PANEL)),
-            row(y),
-        );
-        y += 1;
-    }
-    // The same pool over time, against all of RAM: GPU memory, other wired
-    // RAM, app and compressed, stacked. A model load or a growing KV cache
-    // shows as the GPU band rising, another app as the app band.
+    // The headline over time, on its own scale, so a margin shrinking
+    // shows: what models can use before swapping (free RAM and file cache,
+    // or the room under the GPU limit where that is less), or a card's own
+    // memory left. Each column in its sample's grade.
     let rows = bottom.saturating_sub(y);
     let Some(points) = points.filter(|_| rows >= 2) else {
         return true;
     };
-    let bands = history_colors();
-    // Without a GPU count the wired band is all one colour.
-    let wired_color = dim(kind_colors()[0]);
-    let wired_only = [wired_color, wired_color, bands[2], bands[3]];
-    // Two pools, two charts, where each can have two rows; else RAM alone.
-    let vram_rows = match dedicated {
-        Some(_) if rows >= 4 => rows / 2,
-        _ => 0,
+    let limit = gpu_limit(sample).filter(|_| shared);
+    let left_at = |column: &Column| -> u64 {
+        let ram = left(column.sizes);
+        match (dedicated, limit) {
+            (Some((_, total)), _) => column.gpu.map_or(ram, |vram| total.saturating_sub(vram)),
+            (None, Some(limit)) => {
+                let held = column.gpu.unwrap_or(column.sizes[0]);
+                limit.saturating_sub(held).min(ram)
+            }
+            (None, None) => ram,
+        }
     };
-    if let Some((_, total)) = dedicated.filter(|_| vram_rows > 0) {
-        level_chart(
-            frame,
-            Rect::new(area.x, y, area.width, vram_rows),
-            Some("VRAM"),
-            total.max(1),
-            &points,
-            |column| column.gpu.map(|vram| ([vram; 4], [bands[0]; 4])),
-        );
-        y += vram_rows;
-    }
+    let peak = points.iter().flatten().map(left_at).max().unwrap_or(0);
+    let top = crate::chart_scale::ceiling(peak.div_ceil(1 << 30).max(1), 1) << 30;
     level_chart(
         frame,
-        Rect::new(area.x, y, area.width, rows - vram_rows),
-        (vram_rows > 0).then_some("RAM"),
-        sample.total_memory.max(1),
+        Rect::new(area.x, y, area.width, rows),
+        // A plain scale: the panel's reading above says what is left now.
+        None,
+        top,
         &points,
         |column| {
-            let [wired, app, compressed, ..] = column.sizes;
-            let (gpu, colors) = match column.gpu.filter(|gpu| shared && *gpu <= wired) {
-                Some(gpu) => (gpu, bands),
-                None => (0, wired_only),
-            };
-            Some(([gpu, wired, wired + app, wired + app + compressed], colors))
+            let color = column.tone.color();
+            Some(([0, 0, 0, left_at(column)], [color; 4]))
         },
     );
     true
-}
-
-/// What the rows under what is left hold: the GPU note's own row, the
-/// legend, who holds the memory, and how many history charts.
-#[derive(PartialEq)]
-struct Below {
-    note: bool,
-    legend: Vec<Vec<Span<'static>>>,
-    holders: bool,
-    charts: u8,
 }
 
 /// A level over time against `top`: up to four stacked bands per column,

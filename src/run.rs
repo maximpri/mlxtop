@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! What a session amounted to: how long the model worked and where its
+//! What a run amounted to: how long the model worked and where its
 //! requests' time went, how much speed each cause cost, what first tokens
 //! lost to cache misses, model loads and overlap, what the prompt cache
 //! saved, the energy per token, and the most memory each model load took.
 //! A finding scrolls out of the window; this keeps the total, so the
 //! change worth making is the one at the top.
+//!
+//! A run is one mlxtop process, from its start (or `r`) to its exit; the
+//! screen calls it the session (`u`, the session summary). The client
+//! sessions the screen also names are [`crate::conversations`].
 use crate::domain::{CorrelationCause, Phase, Sample, TelemetrySource};
 use crate::formatting::{bytes, compact_tokens, duration_label};
 use crate::request_history::{History, Timing};
@@ -15,7 +19,7 @@ use std::time::SystemTime;
 const MAX_GAP_SECONDS: f64 = 10.0;
 
 #[derive(Clone, Default)]
-pub(crate) struct Session {
+pub(crate) struct Run {
     pub(crate) started: Option<SystemTime>,
     last: Option<SystemTime>,
     /// Seconds between the previous two samples: the poll cadence.
@@ -42,9 +46,13 @@ pub(crate) struct Session {
     /// What requests lost before their first tokens: prompts read in full
     /// after cached ones, model loads, overlap that bought nothing.
     pub(crate) request_findings: crate::request_findings::Findings,
+    /// What limits this server, sample by sample: answering speeds with
+    /// and without weights read from disk, what the machine did while
+    /// requests waited, memory pressure episodes, heat.
+    pub(crate) limits: crate::limits::Tally,
 }
 
-impl Session {
+impl Run {
     /// Count one sample.
     pub(crate) fn observe(&mut self, sample: &Sample) {
         self.decode.observe(sample);
@@ -119,24 +127,24 @@ impl Session {
 
 /// The summary as lines, most useful first.
 pub(crate) fn lines(
-    session: &Session,
+    run: &Run,
     requests: &History,
     sample: &Sample,
     saved: Option<f64>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    let watched = session
+    let watched = run
         .started
-        .zip(session.last)
+        .zip(run.last)
         .and_then(|(start, end)| end.duration_since(start).ok())
         .map_or(0.0, |gap| gap.as_secs_f64());
     lines.push(format!(
         "Watched {} · writing {} · reading prompts {}",
         duration_label(watched),
-        duration_label(session.generating),
-        duration_label(session.prefilling)
+        duration_label(run.generating),
+        duration_label(run.prefilling)
     ));
-    let mut lost: Vec<(&str, f64)> = session.lost.iter().map(|(k, v)| (*k, *v)).collect();
+    let mut lost: Vec<(&str, f64)> = run.lost.iter().map(|(k, v)| (*k, *v)).collect();
     lost.sort_by(|a, b| b.1.total_cmp(&a.1));
     if lost.is_empty() {
         lines.push("Speed lost: none · no slowdown or stall".into());
@@ -147,8 +155,8 @@ pub(crate) fn lines(
             lines.push(format!("  {:<26} {}", cause, duration_label(seconds)));
         }
     }
-    lines.extend(crate::request_findings::summary(&session.request_findings));
-    lines.extend(session.decode.summary());
+    lines.extend(crate::request_findings::summary(&run.request_findings));
+    lines.extend(run.decode.summary());
     let done: Vec<(&crate::domain::RequestUsage, Timing)> = requests
         .entries
         .iter()
@@ -158,15 +166,18 @@ pub(crate) fn lines(
     if !done.is_empty() {
         let sum = done.iter().fold(Timing::default(), |sum, (_, t)| Timing {
             queued: sum.queued + t.queued,
+            stalled: sum.stalled + t.stalled,
             prefill: sum.prefill + t.prefill,
             decode: sum.decode + t.decode,
         });
         let total = sum.total().max(f64::EPSILON);
         let share = |part: f64| part / total * 100.0;
+        // Waiting is the runtime's queue and the prompt phase while no
+        // token was read.
         lines.push(format!(
-            "Requests: {} · time went to queue {:.0}% · prompt {:.0}% · answer {:.0}%",
+            "Requests: {} · time went to waiting {:.0}% · prompt {:.0}% · answer {:.0}%",
             done.len(),
-            share(sum.queued),
+            share(sum.waited()),
             share(sum.prefill),
             share(sum.decode)
         ));
@@ -209,14 +220,14 @@ pub(crate) fn lines(
             ),
         });
     }
-    if let Some(joules) = session.joules_per_token() {
+    if let Some(joules) = run.joules_per_token() {
         // A GPU's reading leaves out the rest of the machine; an APU's
         // covers its CPU cores as well.
         let apu = sample
             .gpus
             .iter()
             .any(|gpu| gpu.unified && gpu.vendor == crate::gpu::Vendor::Amd);
-        let scope = if !session.gpu_power {
+        let scope = if !run.gpu_power {
             ""
         } else if apu {
             " · APU power only"
@@ -226,10 +237,10 @@ pub(crate) fn lines(
         lines.push(format!(
             "Energy: {:.2} J per token written · {:.1} Wh while working{scope}",
             joules,
-            session.joules / 3600.0
+            run.joules / 3600.0
         ));
     }
-    lines.extend(load_lines(&session.loads));
+    lines.extend(load_lines(&run.loads));
     lines
 }
 
@@ -249,7 +260,7 @@ pub(crate) struct Load {
     pub(crate) context: Option<u64>,
 }
 
-/// The session's model loads: one for each model the runtime served with
+/// The run's model loads: one for each model the runtime served with
 /// no other in between, oldest first, kept after the model is unloaded.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Loads {
@@ -338,5 +349,5 @@ fn load_lines(loads: &Loads) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[path = "tests/session.rs"]
+#[path = "tests/run.rs"]
 mod tests;

@@ -5,6 +5,9 @@ use crate::formatting::{
     bytes, count, llm_generation_rate_label, percent_u8, pressure_state_label, rate,
 };
 
+/// The line under a verdict while no usual speed is known yet.
+const NO_BASELINE_YET: &str = "Waiting for a live throughput baseline.";
+
 pub(crate) struct Finding {
     /// What the verdict is, by name; `title` says it in words.
     pub verdict: Verdict,
@@ -34,6 +37,12 @@ pub(crate) enum Verdict {
     PrefillSlowed,
     GenerationStalled,
     RequestsWaiting,
+    /// A request has waited ten seconds or more for its first token: in
+    /// the runtime's queue, or in the prompt phase with no token read.
+    FirstTokenWait,
+    /// The runtime reads the model's weights from disk in half or more of
+    /// its answering seconds and answers at least 15% slower in them.
+    WeightsFromDisk,
     MemoryBottleneck,
     MemoryStress,
     SwapThrashing,
@@ -53,19 +62,17 @@ pub(crate) enum Verdict {
 /// that make it worth changing: advice a person can act on, not a category.
 pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
     let lead = &sample.correlation.lead;
-    // What RAM has left, when the OS reports it: ` (4.3 GiB of RAM left)`.
+    // What RAM can still take before swapping, when the OS reports it:
+    // ` (4.3 GiB before swapping)`.
     let headroom = crate::memory_composition::segments(sample)
         .map(|sizes| {
             format!(
-                " ({} of RAM left)",
+                " ({} before swapping)",
                 bytes(crate::memory_headroom::left(sizes))
             )
         })
         .unwrap_or_default();
     let blamed = |cause| sample.correlation.unusual.contains(&cause);
-    // A stall blames the disk only when it ran differently while fast.
-    let disk =
-        sample.correlation.cause == CorrelationCause::DiskIo || blamed(CorrelationCause::DiskIo);
     match sample.correlation.cause {
         CorrelationCause::Paging => format!(
             "The model no longer fits in RAM{headroom}: close other apps or models, or use a smaller quant."
@@ -97,22 +104,20 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
         CorrelationCause::Stall
             if sample.correlation.unusual.is_empty() && lead.contains("GPU idle") =>
         {
-            "The runtime paused with the GPU idle and nothing on this machine out of the ordinary: the cause is inside it; check its log at this time.".into()
+            "Token output paused while the GPU was idle. Check the runtime log at this time.".into()
         }
         CorrelationCause::KvPreemption => KV_FULL.into(),
         CorrelationCause::Stall if blamed(CorrelationCause::KvPreemption) => KV_FULL.into(),
-        CorrelationCause::Stall | CorrelationCause::DiskIo if disk && lead.contains("SSD cache full") => {
-            "The SSD prompt cache is evicting to make room as it reads: a faster disk, or a larger cache, keeps prefixes ready.".into()
+        CorrelationCause::Stall if blamed(CorrelationCause::DiskIo) => {
+            "Disk activity coincided with the pause. Check the runtime and disk readings if it repeats.".into()
         }
-        CorrelationCause::Stall | CorrelationCause::DiskIo
-            if disk && (lead.contains("disk ") || lead.contains("SSD cache")) =>
-        {
-            format!("The runtime waited on its disk ({lead}): put its cache on a faster disk.")
+        CorrelationCause::DiskIo if lead.contains("disk ") || lead.contains("SSD cache") => {
+            format!("Disk activity coincided with the slowdown ({lead}). Check disk latency during the next occurrence.")
         }
         CorrelationCause::DiskIo => format!(
             "The runtime used its disk mid-answer ({lead}): check what it reads, and that disk's speed."
         ),
-        CorrelationCause::Stall => format!("Generation stopped beside {lead}: start there."),
+        CorrelationCause::Stall => "Check the runtime log if the pause repeats.".into(),
         CorrelationCause::ConcurrentPrefill if lead.ends_with(" earlier") => {
             "A prompt was read beside this answer: expected; its speed comes back on its own.".into()
         }
@@ -136,9 +141,9 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
         CorrelationCause::DraftAcceptance => {
             "The draft model is guessing worse on this text: the machine is not the limit; a better-matched draft, or none, may be faster.".into()
         }
-        // The finding is the sentence itself: below earlier sessions, and
+        // The finding is the sentence itself: below earlier runs, and
         // the update between them where there was one.
-        CorrelationCause::EarlierSessions => match &sample.correlation.earlier {
+        CorrelationCause::EarlierRuns => match &sample.correlation.earlier {
             Some(below) => format!("{}.", below.sentence()),
             None => {
                 "This model now generates below its usual from earlier sessions at this depth."
@@ -221,13 +226,443 @@ pub(crate) fn assess(sample: &Sample) -> Finding {
     finding
 }
 
-/// The verdict as the dashboard shows it, having watched the session:
-/// `assess`, and what the session's decode record adds to a healthy one.
-pub(crate) fn assess_session(sample: &Sample, decode: &crate::efficiency::Record) -> Finding {
+/// The verdict as the dashboard shows it, having watched the run:
+/// `assess`, and what the run's decode record adds to a healthy one.
+pub(crate) fn assess_run(sample: &Sample, decode: &crate::efficiency::Record) -> Finding {
     let mut finding = assess(sample);
     if let Some(note) = decode_note(sample, decode, &finding) {
         finding.next = note;
     }
+    if finding.verdict == Verdict::Healthy && live_rate(sample) && !sample.llm_remote {
+        let insight = &sample.correlation;
+        let (phase, speed) = match insight.phase {
+            crate::domain::Phase::Generation => ("Generation", sample.llm_generation_tps),
+            crate::domain::Phase::Prefill => ("Prefill", sample.llm_prefill_tps),
+        };
+        if insight.slow && !insight.is_material_drop() {
+            finding.title = format!("{phase} below usual · checking");
+            finding.evidence.clear();
+            finding.tone = Tone::Muted;
+        } else if insight.usual_speed.is_none() && insight.direction == ThroughputDirection::Unknown
+        {
+            finding.title = "Host healthy · learning usual speed".into();
+            // The title says it: no second line repeating it.
+            if finding.next == NO_BASELINE_YET {
+                finding.next.clear();
+            }
+        }
+        if let (Some(speed), Some((usual, _))) = (speed, insight.usual_speed) {
+            if finding.next.is_empty() {
+                finding.next = format!(
+                    "{phase} {speed:.1} tok/s · usual {usual:.1} tok/s for comparable work"
+                );
+            }
+        }
+    }
+    finding
+}
+
+/// Lead with the request phase when the host has no actionable finding.
+/// Whose answer and whose prompt share the model now, by conversation letter:
+/// `A's answer beside B's prompt`, or `A's answer beside its own next
+/// prompt`. `None` unless both are in named conversations.
+fn sharing_conversations(
+    sample: &Sample,
+    history: &crate::request_history::History,
+) -> Option<String> {
+    let letter = |request: &crate::domain::RequestUsage| {
+        history
+            .entry_for(request)
+            .and_then(|entry| history.conversations.named(entry.conversation))
+    };
+    let running = || {
+        sample
+            .llm_requests
+            .iter()
+            .filter(|request| !request.completed && !request.queued)
+    };
+    let answering = running()
+        .filter(|request| request.prefilled.is_none() && request.output.is_some())
+        .find_map(letter)?;
+    let reading = running()
+        .filter(|request| request.prefilled.is_some())
+        .find_map(letter)?;
+    Some(if answering == reading {
+        format!("{answering}'s answer beside its next prompt")
+    } else {
+        format!("{answering}'s answer beside {reading}'s prompt")
+    })
+}
+
+/// One request before its first token that has waited long for it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Waiting {
+    /// Its conversation's letter where conversations are named, else its number.
+    pub(crate) name: String,
+    /// Seconds since polls first saw it, all of them before a first token.
+    pub(crate) seconds: f64,
+}
+
+/// The requests in `sample` that have waited ten seconds or more for their
+/// first token and still have none, the longest first. Waiting is the
+/// runtime's queue and the prompt phase while no token is read
+/// ([`crate::request_history::WAITING_AFTER`]): time spent reading a prompt
+/// is not waiting, however long the prompt.
+pub(crate) fn first_token_waits(
+    sample: &Sample,
+    history: &crate::request_history::History,
+) -> Vec<Waiting> {
+    if !sample.llm_fresh() {
+        return Vec::new();
+    }
+    let mut waits: Vec<Waiting> = Vec::new();
+    for request in sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed && (request.queued || request.prefilled.is_some()))
+    {
+        let Some(entry) = history.entry_for(request) else {
+            continue;
+        };
+        if entry.timing.waited() < crate::request_history::LONG_WAIT {
+            continue;
+        }
+        let name = history
+            .conversations
+            .named(entry.conversation)
+            .map_or_else(|| history.entry_name(entry), str::to_owned);
+        let seconds = entry.timing.first_token();
+        match waits.iter_mut().find(|wait| wait.name == name) {
+            Some(wait) => wait.seconds = wait.seconds.max(seconds),
+            None => waits.push(Waiting { name, seconds }),
+        }
+    }
+    waits.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
+    waits
+}
+
+/// `n thing(s)`.
+fn counted(n: usize, thing: &str) -> String {
+    format!("{n} {thing}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Replaces a calm verdict with the first-token wait, when a request has
+/// waited ten seconds or more for its first token: who waits and how long,
+/// what the server is doing meanwhile as the sample shows it (no cause is
+/// claimed), and the one step the measurements support. A warning or a
+/// fault keeps the line: it is the more urgent thing to read. Returns
+/// whether it took the line.
+pub(crate) fn first_token_wait(
+    finding: &mut Finding,
+    sample: &Sample,
+    history: &crate::request_history::History,
+) -> bool {
+    if matches!(finding.tone, Tone::Yellow | Tone::Red) {
+        return false;
+    }
+    let waits = first_token_waits(sample, history);
+    if waits.is_empty() {
+        return false;
+    }
+    let shown: Vec<String> = waits
+        .iter()
+        .take(3)
+        .map(|wait| {
+            format!(
+                "{} {}",
+                wait.name,
+                crate::formatting::duration_label(wait.seconds)
+            )
+        })
+        .collect();
+    let more = waits.len().saturating_sub(shown.len());
+    finding.verdict = Verdict::FirstTokenWait;
+    finding.tone = Tone::Yellow;
+    finding.actionable = true;
+    finding.title = format!(
+        "Waiting for first token · {}{}",
+        shown.join(" · "),
+        if more > 0 {
+            format!(" · +{more}")
+        } else {
+            String::new()
+        }
+    );
+    // What the server is doing while they wait, as this sample lists it.
+    let running = || {
+        sample
+            .llm_requests
+            .iter()
+            .filter(|request| !request.completed)
+    };
+    let waiting = running()
+        .filter(|request| {
+            history
+                .entry_for(request)
+                .is_some_and(|entry| entry.waiting())
+        })
+        .count();
+    let reading = running()
+        .filter(|request| !request.queued && request.prefilled.is_some())
+        .filter(|request| {
+            !history
+                .entry_for(request)
+                .is_some_and(|entry| entry.waiting())
+        })
+        .count();
+    let answering = running()
+        .filter(|request| !request.queued && request.prefilled.is_none())
+        .count();
+    let waiting = waiting.max(1);
+    finding.evidence = if answering > 0 {
+        format!(
+            "{} waiting while {} {} written",
+            counted(waiting, "prompt"),
+            counted(answering, "answer"),
+            if answering == 1 { "is" } else { "are" }
+        )
+    } else if reading > 0 {
+        format!(
+            "{} waiting while {} {} read",
+            counted(waiting, "prompt"),
+            counted(reading, "prompt"),
+            if reading == 1 { "is" } else { "are" }
+        )
+    } else {
+        format!("{} waiting · none being read", counted(waiting, "prompt"))
+    };
+    // With nothing read and nothing written, what the machine shows: an
+    // idle GPU, and the runtime's own disk reads.
+    let idle_gpu = sample.gpu_util.is_some_and(|gpu| gpu <= 10);
+    let reads = sample
+        .disk
+        .read
+        .filter(|rate| *rate >= crate::analysis::DISK_ACTIVE_RATE);
+    let seen = match (answering == 0 && reading == 0, idle_gpu, reads) {
+        (true, true, Some(read)) => format!(
+            "The GPU is idle while the runtime reads {} from disk. ",
+            rate(read)
+        ),
+        (true, true, None) => "The GPU is idle while they wait. ".to_owned(),
+        _ => String::new(),
+    };
+    // Fewer at once is the step the measurements support: first tokens came
+    // sooner with fewer conversations sharing the model.
+    let several = running().count() > 1 || history.conversations.several();
+    finding.next = format!(
+        "{seen}{}",
+        if several {
+            "Fewer sessions at once shortens the wait."
+        } else {
+            "Check the runtime's log if it repeats."
+        }
+    );
+    true
+}
+
+/// The least share of answering seconds that read weights from disk for
+/// the disk to be what limits the answers.
+pub(crate) const WEIGHTS_FROM_DISK_SHARE: f64 = 0.5;
+/// How much slower those seconds must be than the others: 15%.
+pub(crate) const WEIGHTS_FROM_DISK_SPEED: f64 = 0.85;
+
+/// A model that does not fit in memory: while it answers, the runtime reads
+/// its weights from disk in at least half of the answering seconds, and
+/// answers at least 15% slower in those seconds than in the others. mlxtop
+/// measures both speeds, so the line gives them. It takes a calm line only:
+/// a warning, a fault, a wait for a first token or conversations sharing the
+/// model are the more urgent things to read. Returns whether it took the
+/// line.
+pub(crate) fn weights_from_disk(
+    finding: &mut Finding,
+    sample: &Sample,
+    reads: &std::collections::VecDeque<crate::domain::DecodeRead>,
+) -> bool {
+    if matches!(finding.tone, Tone::Yellow | Tone::Red)
+        || sample.correlation.is_sharing()
+        || !sample.llm_fresh()
+        || !sample.llm_generation_tps_live
+        || sample.llm_remote
+    {
+        return false;
+    }
+    let Some((share, Some(disk), Some(memory))) = crate::cache_impact::weights(reads) else {
+        return false;
+    };
+    if share < WEIGHTS_FROM_DISK_SHARE || memory <= 0.0 || disk > memory * WEIGHTS_FROM_DISK_SPEED {
+        return false;
+    }
+    finding.verdict = Verdict::WeightsFromDisk;
+    finding.tone = Tone::Yellow;
+    finding.actionable = true;
+    finding.title =
+        format!("Weights read from disk while answering · {disk:.0} vs {memory:.0} tok/s");
+    finding.evidence = format!("{:.0}% of answering time", share * 100.0);
+    finding.next = "The model does not all fit in memory, so the runtime reads part of it from disk as it answers. A smaller model or quantisation keeps it in memory.".into();
+    true
+}
+
+/// The Overview's verdict: what is happening now, and under a calm one
+/// what limited the run most, with the key that lists the rest. A
+/// warning, a fault, a wait or a prompt being read keeps its own line: the
+/// run's findings wait for a calm moment.
+/// The step under a memory verdict, from what is measured: what models
+/// have left, and the prompt being read when one is (the usual cause of a
+/// sudden shortage on a machine that serves one model), instead of a
+/// generic "free memory".
+fn memory_step(finding: &mut Finding, sample: &Sample) {
+    if !matches!(
+        finding.verdict,
+        Verdict::MemoryStress | Verdict::MemoryBottleneck | Verdict::CompressionActive
+    ) {
+        return;
+    }
+    let room = sample.memory_use_label();
+    let reading = sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed && !request.queued && request.prefilled.is_some())
+        .map(|request| request.prompt)
+        .max()
+        .filter(|prompt| *prompt > 0);
+    finding.next = match reading {
+        Some(prompt) => format!(
+            "{room} · a {} prompt is being read: a smaller context or a smaller model keeps the OS from compressing and swapping.",
+            crate::formatting::compact_tokens(prompt)
+        ),
+        None => format!(
+            "{room}: a smaller context or a smaller model keeps the OS from compressing and swapping; so does quitting other apps."
+        ),
+    };
+}
+
+pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
+    let mut finding = assess_now(view);
+    memory_step(&mut finding, &view.current);
+    if finding.verdict == Verdict::Healthy && finding.tone == Tone::Green {
+        if let Some(line) = crate::limits::overview_line(&crate::limits::of(view)) {
+            finding.next = line;
+        }
+    }
+    finding
+}
+
+/// The verdict for the sample `view` holds, as the run has watched it.
+fn assess_now(view: &crate::collector::CollectorView) -> Finding {
+    let sample = &view.current;
+    let mut finding = assess_run(sample, &view.run.decode);
+    // Sharing the model, with the conversations named where they are known:
+    // `A's answer beside B's prompt`.
+    if sample.correlation.is_sharing() {
+        if let Some(who) = sharing_conversations(sample, &view.request_history) {
+            finding.evidence = finding.evidence.replacen(SHARING, &who, 1);
+        }
+    }
+    // A request that has waited long for its first token leads a calm line.
+    if first_token_wait(&mut finding, sample, &view.request_history) {
+        return finding;
+    }
+    // A model partly on disk: answers are slower whenever its weights are
+    // read back, which the cache panel's weights row measures.
+    if weights_from_disk(&mut finding, sample, &view.decode_reads) {
+        return finding;
+    }
+    if !matches!(
+        finding.verdict,
+        Verdict::Healthy | Verdict::NoBottleneck | Verdict::CollectingBaseline
+    ) || !sample.llm_fresh()
+    {
+        return finding;
+    }
+    let running = sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed && !r.queued);
+    let generating = running
+        .clone()
+        .any(|r| r.prefilled.is_none() && r.output.is_some())
+        || sample.llm_generation_tps_live;
+    let prefill = running.filter(|r| r.prefilled.is_some()).max_by(|a, b| {
+        let elapsed = |r| {
+            view.request_history
+                .entry_for(r)
+                .map_or(0.0, |e| e.timing.first_token())
+        };
+        elapsed(a).total_cmp(&elapsed(b))
+    });
+    if prefill.is_none() && sample.llm_status != "prefilling" && !sample.llm_prefill_tps_live {
+        return finding;
+    }
+
+    let label = if generating {
+        "Reading prompt + generating"
+    } else {
+        "Reading prompt"
+    };
+    finding.title = match prefill.and_then(|r| view.request_history.entry_for(r)) {
+        Some(entry) if entry.timing.first_token() >= 1.0 => {
+            let elapsed = entry.timing.first_token().floor();
+            let elapsed = crate::formatting::duration_label(elapsed);
+            if entry.from_arrival {
+                format!("{label} · {elapsed} before first token")
+            } else {
+                format!("{label} · ≥{elapsed} observed")
+            }
+        }
+        _ => format!("{label} · before first token"),
+    };
+    finding.evidence.clear();
+    finding.tone = Tone::Cyan;
+    let left = prefill.and_then(|r| {
+        r.prefilled
+            .and_then(|n| (r.prompt > 0).then(|| r.prompt.saturating_sub(n)))
+    });
+    let mut details = vec![match left {
+        Some(left) => format!(
+            "{} prompt tokens left",
+            crate::formatting::token_count(left)
+        ),
+        None => "Awaiting prompt size".into(),
+    }];
+    let dipped = sample.correlation.phase == crate::domain::Phase::Prefill
+        && sample.correlation.slow
+        && !sample.correlation.is_material_drop();
+    if let Some(rate) = sample
+        .llm_prefill_tps
+        .filter(|rate| sample.llm_prefill_tps_live && rate.is_finite() && *rate > 0.0)
+    {
+        details.push(format!("Prefill {rate:.1} tok/s"));
+        if let Some((usual, _)) = sample
+            .correlation
+            .usual_speed
+            .filter(|_| sample.correlation.phase == crate::domain::Phase::Prefill)
+        {
+            details.push(format!("usual {usual:.1}"));
+        }
+        if dipped {
+            details.push("checking speed dip".into());
+        }
+    }
+    // The runtime's count of queued requests misses one that sits in its
+    // prompt phase with nothing read: that one is waiting too.
+    let stalled = sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed)
+        .any(|request| {
+            view.request_history
+                .entry_for(request)
+                .is_some_and(|entry| entry.waiting())
+        });
+    if sample.llm_waiting_requests == Some(0) && !stalled {
+        details.push("no requests waiting".into());
+    }
+    // The prefill speed, named: beside a live generation speed "current
+    // speed" read as that one.
+    if !sample.llm_prefill_tps_live {
+        details.push("prefill speed not reported".into());
+    }
+    finding.next = details.join(" · ");
     finding
 }
 
@@ -267,6 +702,9 @@ fn live_rate(sample: &Sample) -> bool {
         }
 }
 
+/// What sharing the model is, before the Overview can name the conversations.
+const SHARING: &str = "an answer beside a new prompt";
+
 /// A measured slowdown or stall, written into `finding`. It leads the
 /// headline over any host state that is not critical: the host reading it
 /// coincides with is already its reason.
@@ -287,17 +725,26 @@ fn measured_slowdown(sample: &Sample, finding: &mut Finding) -> bool {
             .next()
             .unwrap_or("")
             .to_owned();
+        if let Some(seconds) = sample.correlation.stall_seconds {
+            finding.evidence = format!("No output for {seconds:.0}s");
+        }
         // A slowdown that has lasted says for how long.
         if let Some(episode) = sample
             .correlation
             .episode
-            .filter(|episode| episode.seconds >= 5.0)
+            .filter(|episode| episode.seconds >= 5.0 && sample.correlation.stall_seconds.is_none())
         {
             finding.evidence = format!("{} for {:.0}s", finding.evidence, episode.seconds);
         }
         // The reason is whatever else is unusual at the same time; against
-        // earlier sessions, it is what the speed is compared with.
-        finding.context = if sample.correlation.cause == CorrelationCause::EarlierSessions {
+        // earlier runs, it is what the speed is compared with.
+        finding.context = if sample.correlation.stall_seconds.is_some() {
+            sample
+                .correlation
+                .lead
+                .split_once(" · ")
+                .map_or_else(String::new, |(_, context)| context.into())
+        } else if sample.correlation.cause == CorrelationCause::EarlierRuns {
             "Usual from earlier sessions".into()
         } else if sample.correlation.lead.is_empty() {
             "Nothing else unusual".into()
@@ -307,6 +754,14 @@ fn measured_slowdown(sample: &Sample, finding: &mut Finding) -> bool {
         finding.next = slowdown_next_step(sample);
         finding.actionable = true;
         finding.tone = sample.correlation.tone();
+        // A prompt read beside an answer shares the model: expected, so it
+        // is said as what is happening, in a neutral colour, not as a fault.
+        // The Overview names the conversations when it knows them.
+        if sample.correlation.is_sharing() {
+            finding.title = "Sharing the model".into();
+            finding.evidence = format!("{SHARING} · {}", finding.evidence);
+            finding.actionable = false;
+        }
         return true;
     }
     false
@@ -332,7 +787,7 @@ fn assess_observation(sample: &Sample) -> Finding {
             pressure_state_label(sample),
             sample.thermal
         ),
-        next: "Waiting for a live throughput baseline.".into(),
+        next: NO_BASELINE_YET.into(),
         actionable: false,
         tone: Tone::Muted,
     };

@@ -207,11 +207,26 @@ pub(crate) trait Host: Send {
     fn modified(&self, _path: &Path) -> Option<SystemTime> {
         None
     }
+    /// A file's size in bytes, following a link to what it names; `None`
+    /// when it cannot be read, as on a host with no files.
+    fn file_size(&self, _path: &Path) -> Option<u64> {
+        None
+    }
     /// Entries of a directory; empty when it cannot be listed.
     fn read_dir(&self, path: &Path) -> Vec<PathBuf>;
     /// Memory and processes from the Windows APIs; `None` on other systems,
     /// where the same readings come from commands and files.
     fn windows(&self) -> Option<WindowsReading> {
+        None
+    }
+    /// The Apple chip's GPU energy and performance-state counters, from
+    /// IOReport; `None` off Apple silicon or where they cannot be read.
+    fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
+        None
+    }
+    /// What the OS charges process `pid` for, in bytes, where this user may
+    /// read it exactly; `None` elsewhere, and for another user's process.
+    fn footprint(&self, _pid: u32) -> Option<u64> {
         None
     }
 
@@ -270,10 +285,23 @@ impl Host for System {
         fs::metadata(path).ok()?.modified().ok()
     }
 
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        fs::metadata(path).ok().map(|file| file.len())
+    }
+
     fn read_dir(&self, path: &Path) -> Vec<PathBuf> {
         fs::read_dir(path)
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
+        crate::ioreport::snapshot()
+    }
+
+    fn footprint(&self, pid: u32) -> Option<u64> {
+        crate::process_memory::read(pid).map(|reading| reading.footprint)
     }
 }
 
@@ -303,6 +331,10 @@ mod windows {
 
         fn modified(&self, path: &Path) -> Option<SystemTime> {
             System.modified(path)
+        }
+
+        fn file_size(&self, path: &Path) -> Option<u64> {
+            System.file_size(path)
         }
 
         fn read_dir(&self, path: &Path) -> Vec<PathBuf> {

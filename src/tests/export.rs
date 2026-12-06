@@ -113,6 +113,26 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             cpu_speed_limit: None,
         },
         system_power_mw: Some(35_712),
+        // What the M4 Max read decoding: the GPU busy at its top clock, one
+        // performance cluster's worth of work on the CPU.
+        soc: Some(crate::ioreport::SocReading {
+            gpu_mw: Some(21_400),
+            gpu: Some(crate::ioreport::Activity {
+                busy: 97,
+                mhz: Some(1_578),
+                max_mhz: Some(1_578),
+            }),
+            efficiency: Some(crate::ioreport::Activity {
+                busy: 12,
+                mhz: Some(1_020),
+                max_mhz: Some(2_892),
+            }),
+            performance: Some(crate::ioreport::Activity {
+                busy: 31,
+                mhz: Some(3_912),
+                max_mhz: Some(4_512),
+            }),
+        }),
         model: owner_model_facts(),
         llm_count: 1,
         llm_rss: 17 * GIB,
@@ -185,7 +205,7 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             phase: Phase::Generation,
             direction: ThroughputDirection::Down,
             cause: CorrelationCause::Paging,
-            summary: "GEN ↓49.8% (123.0→61.8 tok/s) · unusual: paging 8.0 MiB/s (usual none)"
+            summary: "gen ↓49.8% (123.0→61.8 tok/s) · unusual: paging 8.0 MiB/s (usual none)"
                 .into(),
             details: "paging · paging 8.0 MiB/s (usual none)".into(),
             lead: "paging 8.0 MiB/s (usual none)".into(),
@@ -241,7 +261,7 @@ pub(crate) fn mac_studio_stall() -> Sample {
         phase: Phase::Generation,
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::Stall,
-        summary: "GEN stalled · no new token for 4s at 812 out · GPU idle".into(),
+        summary: "gen stalled · no new token for 4s at 812 out · GPU idle".into(),
         details: "generation stalled · no new token for 4s at 812 out · GPU idle".into(),
         lead: "no new token for 4s at 812 out · GPU idle".into(),
         stall_seconds: Some(4.0),
@@ -424,8 +444,8 @@ pub(crate) fn watching(decode: crate::efficiency::Record) -> crate::collector::C
         Platform::MacOs,
         None,
     );
-    collector.session.decode = decode;
-    collector.session.request_findings = crate::request_findings::tests::every_finding();
+    collector.run.decode = decode;
+    collector.run.request_findings = crate::request_findings::tests::every_finding();
     collector
 }
 
@@ -443,12 +463,12 @@ pub(crate) fn below_earlier_sessions() -> Sample {
     sample.correlation = CorrelationInsight {
         phase: Phase::Generation,
         direction: ThroughputDirection::Down,
-        cause: CorrelationCause::EarlierSessions,
-        summary: "GEN ↓31.0% (58.0→40.0 tok/s) · below earlier sessions".into(),
+        cause: CorrelationCause::EarlierRuns,
+        summary: "gen ↓31.0% (58.0→40.0 tok/s) · below earlier sessions".into(),
         lead: "below earlier sessions".into(),
         event_key: Some(CorrelationKey {
             direction: ThroughputDirection::Down,
-            cause: CorrelationCause::EarlierSessions,
+            cause: CorrelationCause::EarlierRuns,
         }),
         delta_percent: Some(-31.03),
         episode: Some(DropEpisode {
@@ -618,9 +638,22 @@ fn golden_json(name: &str, snapshot: &super::Snapshot) {
 fn the_snapshot_matches_the_golden_schema_field_by_field() {
     // A sample with a value in every field the others leave null: Splash's
     // own counts, and a session that knows the best decode reached here.
+    // Its model with a streamed Q8_0 Engram table and a 3-pass loop adapter.
+    let mut sample = splash_slowdown();
+    sample.model.engram = Some(crate::model_variant::Engram {
+        tensor: crate::model_variant::ENGRAM_TENSOR.into(),
+        table_type: Some("Q8_0".into()),
+        bytes: Some(21_760_487_424),
+        cache_bytes: Some(352_845_824),
+        answer_hit_rate: Some(0.66),
+    });
+    sample.model.loop_adapter = Some(crate::model_variant::LoopAdapter {
+        passes: 3,
+        layers: Some((12, 27)),
+    });
     golden_json(
         "export_v1.json",
-        &super::session_snapshot(&watching(watched()), &splash_slowdown(), 1),
+        &super::run_snapshot(&watching(watched()), &sample, 1),
     );
 }
 
@@ -632,27 +665,28 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["schema_version"], SCHEMA_VERSION);
     assert_eq!(value["ts_ms"], TS);
-    // About 2.5–4 KB: more while a slowdown and its requests are named, less
-    // with no runtime and no model facts to report on.
+    // About 2.5–4.3 KB: more while a slowdown and its requests are named,
+    // less with no runtime and no model facts to report on.
     let busy = text.len();
     let idle = line(&mac_studio_idle(), Platform::MacOs).len();
     let quiet = line(&mac_no_runtime(), Platform::MacOs).len();
     assert!(
-        (2_500..=3_500).contains(&idle) && busy <= 4_000 && quiet < idle && idle < busy,
+        (2_500..=3_700).contains(&idle) && busy <= 4_300 && quiet < idle && idle < busy,
         "busy {busy}, idle {idle}, quiet {quiet} bytes"
     );
-    // The fullest line has its own bound, about 4.3 KB: on top of the busy
+    // The fullest line has its own bound, about 5 KB: on top of the busy
     // one, the runtime counts its own KV room and draft, so decode
     // efficiency, the context left and the session's best are known too,
-    // and the session says what first tokens lost.
+    // and the session says what first tokens lost and what limited it (a
+    // finding is about 0.4 KB: its sentence and its step).
     let mut full = Vec::new();
     write_line(
         &mut full,
-        &super::session_snapshot(&watching(watched()), &splash_slowdown(), 1),
+        &super::run_snapshot(&watching(watched()), &splash_slowdown(), 1),
     )
     .unwrap();
     assert!(
-        busy < full.len() && full.len() <= 4_500,
+        busy < full.len() && full.len() <= 5_100,
         "busy {busy}, full {} bytes",
         full.len()
     );
@@ -1198,7 +1232,7 @@ const CAUSES: [CorrelationCause; 16] = [
     CorrelationCause::GpuIdle,
     CorrelationCause::DraftAcceptance,
     CorrelationCause::KvPreemption,
-    CorrelationCause::EarlierSessions,
+    CorrelationCause::EarlierRuns,
 ];
 
 const VERDICTS: [crate::diagnosis::Verdict; 20] = {
@@ -1428,7 +1462,7 @@ fn the_context_left_names_the_limit_that_gives_it() {
 #[test]
 fn only_a_session_that_watched_similar_work_knows_the_best_decode() {
     let best = |decode: crate::efficiency::Record| {
-        let snapshot = super::session_snapshot(&watching(decode), &splash_slowdown(), 1);
+        let snapshot = super::run_snapshot(&watching(decode), &splash_slowdown(), 1);
         serde_json::to_value(snapshot).unwrap()["efficiency"]["best_bandwidth_share_ratio"].clone()
     };
     let seen = |sample: &Sample, times: usize| {
@@ -1458,8 +1492,8 @@ fn with_a_session_the_verdict_is_the_one_the_dashboard_shows() {
     // what would make it faster; `--once` has no session to know that.
     let sample = splash_decoding();
     let streamed =
-        serde_json::to_value(super::session_snapshot(&watching(watched()), &sample, 1)).unwrap();
-    let finding = crate::diagnosis::assess_session(&sample, &watched());
+        serde_json::to_value(super::run_snapshot(&watching(watched()), &sample, 1)).unwrap();
+    let finding = crate::diagnosis::assess_run(&sample, &watched());
     assert_eq!(streamed["verdict"]["state"], "healthy");
     assert_eq!(streamed["verdict"]["next"], finding.next.as_str());
     assert_eq!(
@@ -1481,7 +1515,7 @@ fn without_the_runtimes_own_counts_the_estimates_are_null() {
     // oMLX keeps Splash's status private: with a draft but no tokens per
     // pass there is no decode estimate, and with no KV room no context
     // left, session or not.
-    let snapshot = super::session_snapshot(&watching(watched()), &mac_studio_slowdown(), 1);
+    let snapshot = super::run_snapshot(&watching(watched()), &mac_studio_slowdown(), 1);
     let value = serde_json::to_value(snapshot).unwrap();
     for pointer in [
         "/efficiency",
@@ -1511,7 +1545,7 @@ fn without_the_runtimes_own_counts_the_estimates_are_null() {
 #[test]
 fn only_a_session_with_a_runtime_says_what_first_tokens_lost() {
     // A session whose requests lost time every way the summary counts it.
-    let streamed = serde_json::to_value(super::session_snapshot(
+    let streamed = serde_json::to_value(super::run_snapshot(
         &watching(watched()),
         &splash_slowdown(),
         1,
@@ -1530,9 +1564,9 @@ fn only_a_session_with_a_runtime_says_what_first_tokens_lost() {
     // A session that lost nothing says so: none of it is unknown. An
     // overlap not told costs nothing yet.
     let mut quiet = watching(watched());
-    quiet.session.request_findings = Default::default();
-    let lost = &serde_json::to_value(super::session_snapshot(&quiet, &splash_slowdown(), 1))
-        .unwrap()["lost_before_first_tokens"];
+    quiet.run.request_findings = Default::default();
+    let lost = &serde_json::to_value(super::run_snapshot(&quiet, &splash_slowdown(), 1)).unwrap()
+        ["lost_before_first_tokens"];
     for field in ["cache_misses_s", "model_loads_s", "overlap_s"] {
         assert_eq!(lost[field], 0.0, "{field}");
     }
@@ -1543,7 +1577,7 @@ fn only_a_session_with_a_runtime_says_what_first_tokens_lost() {
         json(&splash_slowdown(), Platform::MacOs)["lost_before_first_tokens"],
         Value::Null
     );
-    let none = serde_json::to_value(super::session_snapshot(
+    let none = serde_json::to_value(super::run_snapshot(
         &watching(watched()),
         &mac_no_runtime(),
         1,
@@ -1588,7 +1622,7 @@ fn the_finding_below_earlier_sessions_gives_its_share_and_the_update() {
         direction: ThroughputDirection::Flat,
         slow: true,
         delta_percent: Some(-31.03),
-        unusual: vec![CorrelationCause::EarlierSessions],
+        unusual: vec![CorrelationCause::EarlierRuns],
         notes: vec![below.as_ref().unwrap().sentence()],
         usual_speed: Some((58.0, 46.4)),
         usual_for: "1 request · 41.0k context".into(),
@@ -1655,7 +1689,7 @@ fn the_user_guide_lists_every_field() {
         field_paths("", &json(&sample, platform), &mut paths);
     }
     // What only a session knows.
-    let streamed = super::session_snapshot(&watching(watched()), &splash_slowdown(), 1);
+    let streamed = super::run_snapshot(&watching(watched()), &splash_slowdown(), 1);
     field_paths("", &serde_json::to_value(streamed).unwrap(), &mut paths);
     let guide = include_str!("../../docs/USER_GUIDE.md");
     // And every name a verdict or a reason can take.
@@ -1791,4 +1825,139 @@ fn once_with_json_prints_the_snapshot_and_nothing_else() {
     assert_eq!(value["interval_s"], 0);
     assert!(value["host"]["memory"]["swap"]["in_bytes_per_s"].is_u64());
     assert_eq!(value["host"]["ram_bytes"], 16_000_000_u64 * 1024);
+}
+
+/// `stream` and `serve` list the client sessions of the last ten minutes,
+/// each with what it is doing now; `--once --json` has none to list.
+#[test]
+fn the_snapshot_lists_each_client_session() {
+    let mut collector = watching(watched());
+    let at = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds);
+    let request = |id: &str, prompt: u64, seconds: u64| crate::domain::RequestUsage {
+        provider: "Splash".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        output: Some(100),
+        observed_at: Some(at(seconds)),
+        ..crate::domain::RequestUsage::default()
+    };
+    // A (60k, growing) and B (9k, growing), interleaved; B's last request
+    // waited 3 s in the queue.
+    for (id, prompt, seconds) in [
+        ("a1", 60_000, 0),
+        ("b1", 9_000, 10),
+        ("a2", 61_000, 20),
+        ("b2", 9_900, 30),
+    ] {
+        collector
+            .request_history
+            .observe(&[request(id, prompt, seconds)]);
+    }
+    collector
+        .request_history
+        .entries
+        .back_mut()
+        .unwrap()
+        .timing
+        .queued = 3.0;
+    // A's next request is answering now.
+    let running = request("a3", 62_500, 40);
+    collector
+        .request_history
+        .observe(std::slice::from_ref(&running));
+    let mut sample = splash_slowdown();
+    sample.llm_observed_at = Some(at(45));
+    sample.llm_requests = vec![running];
+    let snapshot = super::run_snapshot(&collector, &sample, 1);
+    let json = serde_json::to_value(&snapshot).unwrap();
+    let sessions = json["sessions"].as_array().unwrap();
+    let field = |n: usize, name: &str| sessions[n][name].clone();
+    assert_eq!(sessions.len(), 2, "{sessions:#?}");
+    assert_eq!(field(0, "letter"), "A");
+    assert_eq!(field(0, "state"), "answering");
+    assert_eq!(field(0, "requests"), 3);
+    assert_eq!(field(0, "context_tokens"), 62_500);
+    assert_eq!(field(1, "letter"), "B");
+    assert_eq!(field(1, "state"), "client_turn");
+    assert_eq!(field(1, "waited_s"), 3.0);
+    assert!(field(1, "last_active_ms").as_u64() >= field(1, "first_seen_ms").as_u64());
+    // Prometheus counts them, without a label per session.
+    let taken = crate::exporter::Taken {
+        snapshot,
+        at: Instant::now(),
+    };
+    let metrics = crate::exporter::metrics(Some(&taken), taken.at + Duration::from_millis(250));
+    assert!(metrics.contains("mlxtop_sessions_active 2\n"), "{metrics}");
+    assert!(metrics.contains("mlxtop_sessions_running 1\n"), "{metrics}");
+    // Ten minutes after its last request a session is over.
+    sample.llm_observed_at = Some(at(45 + 11 * 60));
+    sample.llm_requests.clear();
+    let later = serde_json::to_value(super::run_snapshot(&collector, &sample, 1)).unwrap();
+    assert_eq!(later["sessions"], serde_json::json!([]));
+    // A single report watches no session.
+    let once = serde_json::to_value(super::snapshot(&sample, Platform::MacOs, 1)).unwrap();
+    assert!(once["sessions"].is_null());
+}
+
+#[test]
+fn a_session_waiting_for_its_first_token_is_exported_as_waiting() {
+    let mut collector = watching(watched());
+    let at = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds);
+    let request = |id: &str, prompt: u64, seconds: u64| crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        output: Some(100),
+        observed_at: Some(at(seconds)),
+        ..crate::domain::RequestUsage::default()
+    };
+    for (id, prompt, seconds) in [("a1", 60_000, 0), ("b1", 9_000, 10)] {
+        collector
+            .request_history
+            .observe(&[request(id, prompt, seconds)]);
+    }
+    // A is answering; B's next request has sat in its prompt phase for 68 s
+    // with no token read.
+    let answering = request("a2", 61_000, 20);
+    let waiting = crate::domain::RequestUsage {
+        output: None,
+        prefilled: Some(0),
+        ..request("b2", 9_900, 30)
+    };
+    collector
+        .request_history
+        .observe(&[answering.clone(), waiting.clone()]);
+    let entry = collector.request_history.entries.back_mut().unwrap();
+    entry.timing.stalled = 68.0;
+    entry.still = 68.0;
+    // A machine with nothing else to say: no slowdown, no paging.
+    let mut sample = splash_slowdown();
+    sample.correlation = Default::default();
+    sample.swap_in = 0;
+    sample.swap_out = 0;
+    sample.impact = "LLM READY".into();
+    sample.llm_observed_at = Some(at(98));
+    sample.llm_requests = vec![answering, waiting];
+    let json = serde_json::to_value(super::run_snapshot(&collector, &sample, 1)).unwrap();
+    let sessions = json["sessions"].as_array().unwrap();
+    assert_eq!(sessions[0]["state"], "answering", "{sessions:#?}");
+    assert_eq!(sessions[1]["state"], "waiting", "{sessions:#?}");
+    // Its wait counts the prompt phase with nothing read, as the queue.
+    assert_eq!(sessions[1]["waited_s"], 68.0);
+    // The verdict is the one the dashboard shows.
+    let verdict = &json["verdict"];
+    assert_eq!(verdict["state"], "first_token_wait", "{verdict:#?}");
+    assert_eq!(verdict["severity"], "warning");
+    assert_eq!(verdict["title"], "Waiting for first token · B 1m 8s");
+    assert_eq!(
+        verdict["evidence"],
+        "1 prompt waiting while 1 answer is written"
+    );
+    assert_eq!(verdict["actionable"], true);
+    assert_eq!(verdict["next"], "Fewer sessions at once shortens the wait.");
+    // A single report watches no requests: its verdict cannot know.
+    let once = serde_json::to_value(super::snapshot(&sample, Platform::MacOs, 1)).unwrap();
+    assert_ne!(once["verdict"]["state"], "first_token_wait");
 }

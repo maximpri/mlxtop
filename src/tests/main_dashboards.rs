@@ -11,7 +11,7 @@ fn flat_panels_keep_units_and_explain_a_zoomed_gap() {
         assert!(screen.contains("Qwen3.8-27B-oQ4e-mtp"));
         assert!(screen.contains("Apple M4 Max"));
         assert!(
-            !screen.contains("THERMAL no warning"),
+            !screen.contains("thermal no warning"),
             "normal thermals are not news"
         );
         assert!(
@@ -100,7 +100,7 @@ fn memory_chart_colors_follow_pressure_even_with_high_cache_occupancy() {
         let reading: String = (0..51).map(|x| buffer[(x, 1)].symbol()).collect();
         let footer: String = (0..51).map(|x| buffer[(x, 12)].symbol()).collect();
         // Pressure is the verdict in the reading slot; occupancy supports it.
-        let pressure = format!("PRESSURE {label}");
+        let pressure = format!("pressure {label}");
         assert!(headline.contains(&pressure), "{headline}");
         let at = headline.find(&pressure).unwrap();
         let column = headline[..at].chars().count() as u16;
@@ -236,8 +236,8 @@ fn compact_resource_panels_use_capacity_bars_without_false_axes() {
             ChartMetric::Memory,
         )
     });
-    // One pool: RAM's reading, and how near the GPU is to its limit.
-    for label in ["17.2 / 36.0 GiB", "GPU 67% of limit"] {
+    // One pool: RAM's reading, and the room under the GPU limit.
+    for label in ["17.2 / 36.0 GiB", "GPU limit"] {
         assert!(screen.contains(label), "missing {label}\n{screen}");
     }
     assert!(!screen.contains("│GPU  "), "no second meter\n{screen}");
@@ -298,19 +298,20 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
             ChartMetric::Generation,
             "generation",
             Some(400),
-            vec!["LAST 40.0 tok/s · 25s old", "tok/s"],
+            vec!["last 40.0 tok/s · 25s old", "tok/s"],
         ),
         (
             ChartMetric::Cache,
             "cache",
             Some(0),
-            vec!["LAST 0% · 25s old", "since start 62.8%", "prefix 39.7%"],
+            vec!["last 0% · 25s old", "since start 62.8%", "prefix 39.7%"],
         ),
         (
             ChartMetric::Prefill,
             "prefill",
             None,
-            vec!["No rate samples yet"],
+            // The server's lifetime average is not this chart's reading.
+            vec!["No prompt read since mlxtop started"],
         ),
     ] {
         let mut point = ChartPoint::new(last, Tone::Cyan);
@@ -323,6 +324,7 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
         for label in labels {
             assert!(screen.contains(label), "missing {label}\n{screen}");
         }
+        assert!(!screen.contains("avg PREFILL"), "{screen}");
         if metric == ChartMetric::Generation {
             // A bar of filled cells (blank in text) cutting the guides, not a point.
             assert!(screen.contains("┄ ┄") && screen.contains("▁ ▁"), "{screen}");
@@ -361,7 +363,7 @@ fn the_prefill_chart_shows_how_far_the_prefill_has_got() {
         )
     });
     assert!(screen.contains("41.0k / 61.5k · 66%"), "{screen}");
-    assert!(screen.contains("LIVE 4100.0 tok/s"), "{screen}");
+    assert!(screen.contains("live 4100.0 tok/s"), "{screen}");
 }
 
 #[test]
@@ -383,10 +385,10 @@ fn native_last_prefill_labels_itself_last_instead_of_live() {
         )
     });
     assert!(
-        screen.contains("LAST PREFILL 2134.4 tok/s"),
+        screen.contains("last prefill 2134.4 tok/s"),
         "the held reading is labeled last, not live\n{screen}"
     );
-    assert!(!screen.contains("LIVE"), "{screen}");
+    assert!(!screen.contains("live"), "{screen}");
 }
 
 #[test]
@@ -413,9 +415,10 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert_eq!(screen.matches("┌ generation").count(), 1);
         assert!(!screen.contains("cache / queue"));
         let regions = app.charts.regions.borrow();
+        // Swap, file I/O and compression are one paging panel.
         let compression = regions
             .iter()
-            .find(|(chart, _)| *chart == Chart::Compression)
+            .find(|(chart, _)| *chart == Chart::Paging)
             .unwrap()
             .1;
         let queue = regions
@@ -427,8 +430,8 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert_eq!(compression.x, queue.x);
         assert_eq!(compression.width, queue.width);
         assert!(compression.bottom() <= queue.y);
-        assert!(screen.contains("active 1"));
-        assert!(screen.contains("waiting 0"));
+        assert!(screen.contains("1 active"), "{screen}");
+        assert!(screen.contains("0 waiting"));
         assert!(!screen.contains("DIAGNOSIS"));
         assert!(!screen.contains("GPU / COMPUTE"));
         assert!(!screen.contains("0–100 log"));
@@ -573,6 +576,8 @@ fn dashboard_terminal_preview() {
         state: state.into(),
         summary: summary.into(),
         tone,
+        preview: true,
+        conversation: None,
     })
     .collect();
     if preview_state == "single-idle" {
@@ -595,6 +600,8 @@ fn dashboard_terminal_preview() {
                 state: state.into(),
                 summary: summary.into(),
                 tone: Tone::Green,
+                preview: true,
+                conversation: None,
             });
         }
     }
@@ -699,9 +706,12 @@ fn chart_colors_follow_load_thresholds() {
         ChartMetric::Swap.tone(16 * 1024 * 1024, defaults()),
         Tone::Red
     );
+    assert_eq!(crate::history::swap_tone(32 * MIB, defaults()), Tone::Red);
+    // A swap bar is its own rate: a trickle is green whatever state the
+    // host is in (it was red under any critical paging state).
     assert_eq!(
-        crate::history::paging_tone(32 * MIB, "SWAP THRASHING", defaults()),
-        Tone::Red
+        crate::history::swap_tone(600 * 1024, defaults()),
+        Tone::Green
     );
 }
 
@@ -727,10 +737,6 @@ fn user_facing_load_labels_describe_conditions_not_colors() {
         ..Sample::default()
     };
     assert_eq!(pressure_state_label(&sample), "critical");
-    assert_eq!(gpu_load_label(Some(40), defaults()), "within target");
-    assert_eq!(gpu_load_label(Some(80), defaults()), "busy");
-    assert_eq!(gpu_load_label(Some(95), defaults()), "saturated");
-    assert_eq!(gpu_load_label(None, defaults()), "unavailable");
 }
 
 #[test]
@@ -761,7 +767,8 @@ fn overview_renders_the_first_glance_cards_at_reference_size() {
     for label in [
         "queue",
         "memory",
-        "paging / I/O",
+        "┌ paging",
+        "│swap",
         "GPU",
         "cache",
         "generation",
@@ -944,7 +951,7 @@ fn overview_uses_semantic_state_labels_instead_of_color_names() {
     app.collector.current.availability = Some(50);
     let rendered = render_app(&app, 180, 50);
 
-    assert!(rendered.contains("PRESSURE normal"));
+    assert!(rendered.contains("pressure normal"));
     assert!(!rendered.contains("GREEN"));
     assert!(!rendered.contains("YELLOW"));
     assert!(!rendered.contains("RED"));
@@ -953,7 +960,7 @@ fn overview_uses_semantic_state_labels_instead_of_color_names() {
 #[test]
 fn overview_renders_stepped_traces_instead_of_braille_points() {
     let mut app = test_app(0);
-    app.collector.load_history = VecDeque::from([
+    app.collector.gpu_history = VecDeque::from([
         ChartPoint::new(Some(10), Tone::Green),
         ChartPoint::new(Some(100), Tone::Red),
     ]);
@@ -1022,10 +1029,10 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
     }
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
         let screen = render_app(&app, width, height);
-        for label in ["prompt load", "32,768", "CACHE", "12.0k", "20.0k", "32.8k▲"] {
+        for label in ["prompt load", "32,768", "cache", "12.0k", "20.0k", "32.8k▲"] {
             assert!(
                 screen.contains(label),
-                "missing {label} at {width}x{height}"
+                "missing {label} at {width}x{height}\n{screen}"
             );
         }
         assert!(screen.contains("vs previous"), "{width}x{height}\n{screen}");
@@ -1051,10 +1058,10 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
 fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
     let mut app = test_app(0);
     for (width, height, rates_rows, request_rows) in [
-        (80, 24, 4, 6),
-        (100, 40, 6, 6),
-        (170, 42, 7, 7),
-        (180, 50, 8, 8),
+        (80, 24, 5, 6),
+        (100, 40, 10, 7),
+        (170, 42, 10, 7),
+        (180, 50, 12, 9),
     ] {
         app.collector.request_history = request_history::History::default();
         render_app(&app, width, height);
@@ -1068,10 +1075,6 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
             rates_rows,
             "throughput scales with the terminal at {width}x{height}"
         );
-        assert!(
-            region(Chart::Memory).height > region(Chart::Generation).height,
-            "host resources outrank throughput at {width}x{height}"
-        );
         assert_eq!(region(Chart::Generation).y, region(Chart::Prefill).y);
         assert_eq!(
             region(Chart::Generation).height,
@@ -1079,7 +1082,11 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         );
         assert!(region(Chart::Generation).right() <= region(Chart::Prefill).x);
         assert!(region(Chart::Prompt).bottom() <= region(Chart::Generation).y);
-        assert_eq!(region(Chart::Prompt).y, region(Chart::Compression).y);
+        assert_eq!(region(Chart::Prompt).y, region(Chart::Queue).y);
+        assert_eq!(
+            region(Chart::Paging).bottom(),
+            region(Chart::Memory).bottom()
+        );
         assert_eq!(region(Chart::Memory).y, region(Chart::Cache).y);
         assert_eq!(
             region(Chart::Queue).bottom(),
@@ -1091,13 +1098,19 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
             region(Chart::Generation).right()
         );
         assert_eq!(region(Chart::Cache).right(), region(Chart::Prompt).right());
-        assert_eq!(region(Chart::Paging).x, region(Chart::Compression).x);
         assert_eq!(region(Chart::Paging).x, region(Chart::Gpu).x);
         for chart in [Chart::Memory, Chart::Cache, Chart::Paging] {
             assert_eq!(region(chart).y, region(Chart::Memory).y);
             assert!(region(chart).bottom() <= region(Chart::Prompt).y);
+        }
+        for chart in [Chart::Memory, Chart::Cache] {
             assert!(region(chart).height >= 6);
         }
+        // Swap, file I/O and compression are one panel, as tall as memory.
+        assert_eq!(
+            region(Chart::Paging).bottom(),
+            region(Chart::Memory).bottom()
+        );
         assert_eq!(region(Chart::Generation).y, region(Chart::Gpu).y);
         assert!(
             region(Chart::Generation)
@@ -1106,6 +1119,8 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
                 <= 1
         );
         if height >= 40 {
+            // Until requests arrive the host row keeps the rows prompt load
+            // does not need yet.
             assert!(region(Chart::Memory).height >= 12);
             // The rates row never drops below its compact floor.
             assert!(region(Chart::Prefill).height >= 4);
@@ -1119,6 +1134,14 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         assert!(live_region(Chart::Prompt).height >= 7);
         for chart in [Chart::Generation, Chart::Prefill, Chart::Gpu] {
             assert_eq!(live_region(chart), region(chart), "{width}x{height}");
+        }
+        // Throughput moves with every request, so on a full-size terminal it
+        // has at least the host row's height once requests arrive.
+        if height >= 40 {
+            assert!(
+                live_region(Chart::Generation).height + 1 >= live_region(Chart::Memory).height,
+                "throughput keeps pace with the host row at {width}x{height}"
+            );
         }
         assert_eq!(
             live.iter()
@@ -1283,38 +1306,48 @@ fn percent_midpoint_trace_lines_up_with_its_tick_at_even_and_odd_heights() {
 
 #[test]
 fn stepped_chart_connectors_follow_the_level_being_crossed() {
-    let mut cells = vec![
+    let blank = || {
         vec![
-            TraceCell {
-                glyph: ' ',
-                tone: Tone::Muted,
-                fill: false,
-            };
-            3
-        ];
-        7
-    ];
+            vec![
+                TraceCell {
+                    glyph: ' ',
+                    tone: Tone::Muted,
+                    fill: false,
+                };
+                3
+            ];
+            7
+        ]
+    };
+    // Compression is graded by its rate: a connector from a warning down to
+    // a quiet sample is orange above the warning rate and green below it.
+    let mut cells = blank();
     trace_connector(
         &mut cells,
         1,
         0,
         6,
         TraceStyle {
-            metric: ChartMetric::Gpu,
-            previous_tone: Tone::Red,
+            metric: ChartMetric::Compression,
+            previous_tone: Tone::Yellow,
             tone: Tone::Green,
-            thresholds: defaults(),
+            thresholds: Thresholds {
+                compression_warn_rate: 50,
+                ..defaults()
+            },
             scale: (0, 100),
         },
     );
     assert_eq!(cells[0][1].glyph, '┓');
-    assert_eq!(cells[0][1].tone, Tone::Red);
     assert_eq!(cells[1][1].glyph, '┃');
     assert_eq!(cells[1][1].tone, Tone::Yellow);
-    assert_eq!(cells[2][1].tone, Tone::Green);
+    assert_eq!(cells[5][1].tone, Tone::Green);
     assert_eq!(cells[6][1].glyph, '┗');
     assert_eq!(cells[6][1].tone, Tone::Green);
 
+    // GPU load is not graded: a connector takes its newer sample's colour,
+    // so a slowdown's mark keeps its colour all the way down.
+    let mut cells = blank();
     trace_connector(
         &mut cells,
         2,
@@ -1322,18 +1355,17 @@ fn stepped_chart_connectors_follow_the_level_being_crossed() {
         0,
         TraceStyle {
             metric: ChartMetric::Gpu,
-            previous_tone: Tone::Green,
-            tone: Tone::Yellow,
+            previous_tone: Tone::Blue,
+            tone: Tone::Unusual,
             thresholds: defaults(),
             scale: (0, 100),
         },
     );
     assert_eq!(cells[0][2].glyph, '┏');
-    assert_eq!(cells[0][2].tone, Tone::Yellow);
-    assert_eq!(cells[1][2].tone, Tone::Yellow);
-    assert_eq!(cells[2][2].tone, Tone::Green);
+    for (row, cell) in cells.iter().enumerate().take(6).skip(1) {
+        assert_eq!(cell[2].tone, Tone::Unusual, "row {row}");
+    }
     assert_eq!(cells[6][2].glyph, '┛');
-    assert_eq!(cells[6][2].tone, Tone::Green);
 }
 
 #[test]
@@ -1463,7 +1495,6 @@ fn file_paging_counts_against_the_system_only_while_memory_is_tight() {
     };
     assert!(!roomy.memory_tight());
     assert_eq!(roomy.paging_churn(), 0);
-    assert_eq!(roomy.disk_paging(), 901 * mib);
     let mut sample = roomy.clone();
     classify(&mut sample, None, defaults());
     assert_eq!(
@@ -1484,6 +1515,16 @@ fn file_paging_counts_against_the_system_only_while_memory_is_tight() {
     assert_eq!(full.impact, "HEAVY PAGING");
     assert_eq!(full.impact_tone, Tone::Red);
     assert!(signal_summary(&full).starts_with("page-in 900.0 MiB/s"));
+
+    // The owner's server: 10% free with pressure normal and light file
+    // paging is a model filling RAM, not tight memory.
+    let serving = Sample {
+        availability: Some(TIGHT_FREE_PERCENT),
+        page_in: 800 * 1024,
+        page_out: 80 * 1024,
+        ..roomy.clone()
+    };
+    assert!(!serving.memory_tight());
 
     // Lighter file paging under pressure is active paging, not yet heavy.
     let mut pressured = Sample {
@@ -1608,7 +1649,7 @@ fn log_rates_are_labeled_as_last_results() {
         ..Sample::default()
     };
 
-    assert_eq!(llm_generation_rate_label(&sample), "LAST GEN 28.5 tok/s");
+    assert_eq!(llm_generation_rate_label(&sample), "last gen 28.5 tok/s");
 }
 
 #[test]
@@ -1669,14 +1710,35 @@ fn configured_compression_rate_changes_the_classified_impact() {
         ..Sample::default()
     };
 
+    // Compression is heavy, and the state, once it has stayed at the
+    // warning rate for three seconds.
+    let heavy = |thresholds: Thresholds| {
+        let mut spike = crate::compressed_memory::Tracker::default();
+        for second in 0..3 {
+            spike.follow(
+                1_800_000_000_000 + second * 1_000,
+                COMPRESSION_WARN_RATE,
+                0,
+                thresholds,
+            );
+        }
+        spike.heavy_now()
+    };
     let mut sample = template.clone();
+    sample.compression_heavy = heavy(defaults());
     classify(&mut sample, None, defaults());
     assert_eq!(sample.impact, "COMPRESSION ACTIVE");
+    // A second of it is a blip, not a state.
+    let mut blip = template.clone();
+    classify(&mut blip, None, defaults());
+    assert_eq!(blip.impact, "LLM READY");
 
     let config: Config = serde_json::from_str(r#"{"compression_warn_rate":268435456}"#)
         .expect("valid json should parse");
+    let configured = Thresholds::from_config(&config);
     let mut sample = template;
-    classify(&mut sample, None, Thresholds::from_config(&config));
+    sample.compression_heavy = heavy(configured);
+    classify(&mut sample, None, configured);
     assert_eq!(sample.impact, "LLM READY");
 }
 
@@ -1745,11 +1807,11 @@ fn cache_never_replaces_missing_interval_samples_with_cumulative_gauge() {
             !text.contains('█'),
             "aggregate must never become a gauge: {text}"
         );
-        // The last measured interval stays marked LAST while it is in view;
+        // The last measured interval stays marked last while it is in view;
         // past the window the reading is unknown and the panel says why.
         let reading = match missing {
             0 => "hit 0%",
-            4 => "LAST 0%",
+            4 => "last 0%",
             _ => "hit —",
         };
         assert!(text.contains(reading), "{text}");
@@ -1780,9 +1842,9 @@ fn server_rate_averages_are_secondary_details_in_expanded_charts() {
                 ChartMetric::Generation,
             )
         });
-        assert!(text.contains("LAST 24.7 tok/s"), "{text}");
+        assert!(text.contains("last 24.7 tok/s"), "{text}");
         assert_eq!(
-            text.contains("SERVER AVG GEN 35.7 tok/s"),
+            text.contains("server avg gen 35.7 tok/s"),
             expanded,
             "{text}"
         );
@@ -1853,12 +1915,12 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     populate_dashboard_fixture(&mut app);
     let screen = render_app(&app, 120, 40);
     for label in [
-        "PRESSURE normal",
+        "pressure normal",
         // A narrow panel wraps the kinds; it never drops their sizes.
-        "█wired 3.2 █app 12.4",
-        "█comp 1.6 █cache 3.3 GiB",
+        "wired 3.2",
+        "cache 3.3 GiB",
         // The GPU limit is nearer than what RAM has left.
-        "9.0 GiB to GPU limit",
+        "9.0 GiB for models · GPU limit",
     ] {
         assert!(screen.contains(label), "missing {label}\n{screen}");
     }
@@ -1871,10 +1933,13 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     let paging = region(Chart::Paging).unwrap();
     assert_eq!((memory.y, cache.y), (paging.y, paging.y));
     assert!(memory.right() <= cache.x && cache.right() <= paging.x);
-    let compression = region(Chart::Compression).unwrap();
     let queue = region(Chart::Queue).unwrap();
-    assert_eq!(compression.y, region(Chart::Prompt).unwrap().y);
-    assert_eq!(compression.x, queue.x);
+    // Paging, compression with it, ends the host's third column; the queue
+    // has the slot beside prompt load to itself.
+    assert!(screen.contains("│compression"), "{screen}");
+    assert_eq!(paging.bottom(), memory.bottom());
+    assert_eq!(queue.y, region(Chart::Prompt).unwrap().y);
+    assert_eq!(paging.x, queue.x);
     // Expanding compression keeps its own history and readings, the ratio among them.
     app.charts.focused = Chart::Compression;
     app.charts.expanded = true;
@@ -1890,9 +1955,7 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     app.collector.platform = Platform::Linux;
     render_app(&app, 120, 40);
     let regions = app.charts.regions.borrow().clone();
-    assert!(regions
-        .iter()
-        .all(|(chart, _)| *chart != Chart::Compression));
+    assert!(!render_app(&app, 120, 40).contains("│compression"));
     let find = |chart| regions.iter().find(|(c, _)| *c == chart).unwrap().1;
     assert_eq!(find(Chart::Memory).y, find(Chart::Cache).y);
     assert_eq!(find(Chart::Queue).y, find(Chart::Prompt).y);
@@ -1900,7 +1963,7 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
 
 #[test]
 fn chart_colors_agree_with_the_assessment_at_every_threshold() {
-    use crate::history::{compression_tone, paging_tone};
+    use crate::history::{compression_tone, swap_tone};
     let t = defaults();
     let host = Sample {
         rate_ready: true,
@@ -1940,7 +2003,7 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
             None,
         );
         assert_eq!(sample.impact, impact, "{swap_in}/{swap_out}");
-        let tone = paging_tone(swap_in + swap_out, &sample.impact, t);
+        let tone = swap_tone(swap_in + swap_out, t);
         assert_eq!(tone, chart, "{swap_in}/{swap_out}");
         if impact != "IDLE" {
             assert_eq!(
@@ -1949,28 +2012,50 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
             );
         }
     }
-    // Compression: the chart keeps the finding's enter/exit hysteresis.
+    // Compression: heavy from the third second at the warning rate, and
+    // the chart keeps the finding's enter/exit hysteresis from there. A
+    // second at the rate is a blip: neither a finding nor a graded bar.
     let mut previous: Option<Sample> = None;
-    let mut previous_tone = None;
-    for (rate, active) in [
+    let mut spike = crate::compressed_memory::Tracker::default();
+    for (second, (rate, active)) in [
         (63 * MIB, false),
+        (64 * MIB, false),
+        (64 * MIB, false),
         (64 * MIB, true),
         (40 * MIB, true),
         (32 * MIB, true),
         (31 * MIB, false),
         (40 * MIB, false),
-    ] {
-        let sample = classified(&|s| s.compress = rate, previous.as_ref());
-        let tone = compression_tone(rate, previous_tone, t);
-        assert_eq!(sample.impact == "COMPRESSION ACTIVE", active, "{rate}");
+        (64 * MIB, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        spike.follow(1_800_000_000_000 + second as u64 * 1_000, rate, 0, t);
+        let heavy = spike.heavy_now();
+        let sample = classified(
+            &|s| {
+                s.compress = rate;
+                s.compression_heavy = heavy;
+            },
+            previous.as_ref(),
+        );
+        let tone = compression_tone(0, heavy, t);
+        assert_eq!(
+            sample.impact == "COMPRESSION ACTIVE",
+            active,
+            "second {second}"
+        );
         assert_eq!(
             tone == Tone::Yellow,
             active,
-            "chart follows the finding at {rate}"
+            "chart follows the finding at second {second}"
         );
         previous = Some(sample);
-        previous_tone = Some(tone);
     }
+    // Pages read back at the warning rate, none compressed: blue.
+    assert_eq!(compression_tone(64 * MIB, false, t), Tone::Blue);
+    assert_eq!(compression_tone(63 * MIB, false, t), Tone::Green);
     // GPU utilization uses its configured bands.
     for (load, tone) in [
         (74, Tone::Green),
@@ -2009,9 +2094,9 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 
 #[test]
 fn levels_are_areas_and_bursty_rates_are_bars() {
-    for metric in [ChartMetric::Memory, ChartMetric::Gpu] {
-        assert_eq!(chart_form(metric), ChartForm::Area);
-    }
+    assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Area);
+    // A busy GPU's fill would read as a grey background.
+    assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
     for metric in [
         ChartMetric::Compression,
         ChartMetric::Swap,
@@ -2079,50 +2164,61 @@ fn bars_keep_a_gap_between_samples_when_there_is_room_and_show_raw_heights() {
 }
 
 #[test]
-fn areas_fill_beneath_their_graded_line_in_one_quiet_colour() {
-    let body = crate::theme::AREA_FILL;
-    // Busy samples flipping between the warning and critical grades: the line
-    // keeps each grade, the body stays one colour instead of striping.
-    let history: VecDeque<_> = (0..40)
-        .map(|i| {
-            if i % 2 == 0 {
-                ChartPoint::new(Some(100), Tone::Red)
-            } else {
-                ChartPoint::new(Some(88), Tone::Yellow)
-            }
+fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
+    let mut app = test_app(0);
+    app.collector.current.llm_status = "generating".into();
+    app.collector.current.gpu_util = Some(99);
+    app.collector.gpu_history = VecDeque::from(vec![ChartPoint::new(Some(99), Tone::Red); 40]);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|frame| {
+            app.render_indicator_chart(
+                frame,
+                frame.area(),
+                "GPU",
+                &app.collector.gpu_history,
+                ChartMetric::Gpu,
+            )
         })
-        .collect();
-    let buffer = render_chart(ChartMetric::Gpu, &history, 50);
-    let bottom = (0..12)
-        .rev()
-        .find(|y| buffer[(47, *y)].bg == body)
-        .expect("area body drawn");
-    assert!(
-        (20..48).all(|x| buffer[(x, bottom)].bg == body),
-        "one body colour"
-    );
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let colour_of = |text: &str| {
+        let rows = buffer_rows(buffer);
+        let (y, row) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.contains(text))
+            .unwrap_or_else(|| panic!("{text} on screen:\n{}", rows.join("\n")));
+        let x = row[..row.find(text).unwrap()].chars().count();
+        buffer[(x as u16, y as u16)].fg
+    };
+    assert_eq!(colour_of("99%"), crate::theme::RED);
+    // No load word on the edge: the line's colour says it.
+    assert!(!buffer_rows(buffer)
+        .iter()
+        .any(|row| row.contains("saturated")));
+    let edge = (1..11)
+        .find(|y| buffer[(57, *y)].symbol() == "━")
+        .expect("GPU edge");
+    assert_eq!(buffer[(57, edge)].fg, crate::theme::RED);
+}
 
-    let history = VecDeque::from(vec![ChartPoint::new(Some(60), Tone::Yellow); 40]);
-    let buffer = render_chart(ChartMetric::Gpu, &history, 50);
-    let column = 47;
-    let line = (0..12)
-        .find(|y| buffer[(column, *y)].symbol() == "━")
-        .expect("line drawn");
-    assert_eq!(
-        buffer[(column, line)].fg,
-        YELLOW,
-        "the line carries the grade"
-    );
-    assert_eq!(
-        buffer[(column, line)].bg,
-        body,
-        "the line is the area's top edge"
-    );
-    assert!((line + 1..11).all(|y| buffer[(column, y)].bg == body));
-    assert!(
-        (0..line).all(|y| buffer[(column, y)].bg != body),
-        "nothing above it"
-    );
+#[test]
+fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
+    for (load, tone) in [
+        (74, Tone::Green),
+        (75, Tone::Yellow),
+        (90, Tone::Red),
+        (99, Tone::Red),
+    ] {
+        let history = VecDeque::from(vec![ChartPoint::new(Some(load), tone); 40]);
+        let buffer = render_chart(ChartMetric::Gpu, &history, 50);
+        let edge = (1..11)
+            .find(|y| buffer[(47, *y)].symbol() == "━")
+            .expect("GPU edge");
+        assert_eq!(buffer[(47, edge)].fg, tone.color());
+        assert_ne!(buffer[(47, edge + 1)].bg, crate::theme::AREA_FILL);
+    }
 }
 
 #[test]
@@ -2174,15 +2270,17 @@ fn paging_scales_to_its_warning_rate_so_a_trickle_stays_small() {
     let history = VecDeque::from(vec![ChartPoint::new(Some(124 * 1024), Tone::Green); 40]);
     let buffer = render_chart(ChartMetric::Swap, &history, 60);
     let column = 57;
-    let bar = (0..12).filter(|y| buffer[(column, *y)].bg == GREEN).count();
+    let bar = (0..12)
+        .filter(|y| {
+            let cell = &buffer[(column, *y)];
+            // The write lane's measured zero is a baseline sliver, not bar.
+            cell.bg == GREEN || (cell.fg == GREEN && !matches!(cell.symbol(), "─" | " " | "▁"))
+        })
+        .count();
     assert!(bar <= 2, "a trickle is a short bar, not a slab: {bar} rows");
-    // The warning rate is the reference line, yellow and labelled with its value.
-    let guide = (0..12)
-        .find(|y| buffer[(40, *y)].symbol() == "┄")
-        .expect("warning line drawn");
-    assert_eq!(buffer[(40, guide)].fg, YELLOW);
-    let label: String = (0..14).map(|x| buffer[(x, guide)].symbol()).collect();
-    assert!(label.contains("1.0 MiB/s"), "{label}");
+    // Each lane tops out at no less than the warning rate.
+    let top: String = (0..14).map(|x| buffer[(x, 1)].symbol()).collect();
+    assert!(top.contains("1.0 MiB/s"), "{top}");
 }
 
 #[test]
@@ -2282,13 +2380,12 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         // One pool: all of RAM in one bar, and what is left of it.
         "│RAM ",
         "28.0 / 36.0 GiB",
-        "8.0 GiB left",
-        // How near wired memory is to the GPU limit, in words beside it.
-        "GPU at 63% of 32.0 GiB limit",
-        // The legend is the breakdown: each kind with its size.
-        "█wired 20.0 █app 6.0 █comp 2.0 █cache 4.0 GiB",
-        // The same pool over time, against all of RAM.
-        "│36.0 GiB ",
+        "8.0 GiB for models before swapping",
+        // The legend is the breakdown, on the bottom edge: each kind with
+        // its size, every one in its unit.
+        "█wired 20.0 GiB █app 6.0 GiB █comp 2.0 GiB █cache 4.0 GiB",
+        // What is left over time, on its own scale.
+        "│20.0 GiB ",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
     }
@@ -2297,14 +2394,29 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     assert!(!text.contains("│GPU "), "{text}");
     assert!(!text.contains("32.0 GiB \n"), "{text}");
     assert!(!text.contains("resident"), "{text}");
-    // The model load shows as the GPU band rising: 4 GiB, then 20.
-    let gpu_band = crate::memory_headroom::history_colors()[0];
-    let band = |x: u16| {
-        (0..20)
-            .filter(|y| buffer[(x, *y)].bg == gpu_band || buffer[(x, *y)].fg == gpu_band)
+    // The chart's scale is a plain size: "left" is the reading's word, so
+    // a second "… left" beside it would read as a second reading.
+    assert!(!text.contains("    left "), "{text}");
+    // The GPU's share of its limit is the header's; the panel says what
+    // is left.
+    assert!(!text.contains("GPU at "), "{text}");
+    // The model load shows as what is left falling, in the load's grade.
+    let left = |x: u16| {
+        (3..19)
+            .filter(|y| {
+                let cell = &buffer[(x, *y)];
+                [GREEN, YELLOW].contains(&cell.bg)
+                    || ([GREEN, YELLOW].contains(&cell.fg) && "▁▂▃▄▅▆▇█".contains(cell.symbol()))
+            })
             .count()
     };
-    assert!(band(57) > band(30) + 2, "{} vs {}", band(57), band(30));
+    assert!(
+        left(30) > left(57) + 2,
+        "{} vs {}\n{text}",
+        left(30),
+        left(57)
+    );
+    assert_eq!(buffer[(57, 18)].bg, YELLOW, "{text}");
 
     // With Metal's count and the model's size, wired RAM splits into the
     // model, the rest of what the GPU holds, and wired RAM that is not its.
@@ -2312,10 +2424,10 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.llm_model_memory = Some(16 * gib);
     let (buffer, text) = render(&app);
     for label in [
-        "█model 16.0",
-        "█KV cache & other 3.0",
-        "█other wired 1.0",
-        "GPU at 59% of 32.0 GiB limit",
+        // One edge row: the most detailed split whose sizes fit, the GPU's
+        // part with the rest of wired RAM beside it.
+        "█model 16.0 GiB █KV cache & other 3.0 GiB",
+        "█wired 1.0 GiB █app 6.0 GiB █comp 2.0 GiB █cache 4.0 GiB",
         "28.0 / 36.0 GiB",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
@@ -2327,7 +2439,10 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "the model's part of the bar: {wired_cells}"
     );
     // The same RAM, so the bar's parts are the pool's: nothing counted twice.
-    assert!(text.matches("GiB left").count() == 1, "{text}");
+    assert!(text.matches("before swapping").count() == 1, "{text}");
+    // RAM is the cap; the GPU limit would let the model grow further, at
+    // the cost of the other apps.
+    assert!(text.contains("GPU limit allows 13.0 GiB"), "{text}");
 
     // The GPU limit nearer than what RAM has left: that is the headroom.
     app.collector.current.wired = 31 * gib;
@@ -2336,13 +2451,15 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.compressor = 0;
     app.collector.current.file_backed = 3 * gib;
     let (buffer, text) = render(&app);
-    assert!(text.contains("2.0 GiB to GPU limit"), "{text}");
+    assert!(text.contains("2.0 GiB for models · GPU limit"), "{text}");
+    // The limit is the cap: no second line.
+    assert!(!text.contains("allows"), "{text}");
     assert_eq!(buffer[(6, 1)].bg, YELLOW, "94% of the limit");
     // Past the limit says so, in red.
     app.collector.current.wired = 33 * gib;
     app.collector.current.gpu_in_use = Some(33 * gib);
     let (buffer, text) = render(&app);
-    assert!(text.contains("over the GPU limit"), "{text}");
+    assert!(text.contains("over GPU limit by 1.0 GiB"), "{text}");
     assert_eq!(buffer[(6, 1)].bg, RED);
     // A count above wired RAM is not a part of it: the kinds stay whole.
     app.collector.current.wired = 20 * gib;
@@ -2350,10 +2467,9 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.llm_model_memory = None;
     let (_, text) = render(&app);
     assert!(
-        text.contains("█wired 20.0") && !text.contains("other wired"),
+        text.contains("█ wired 20.0") && !text.contains("other wired"),
         "{text}"
     );
-    assert!(text.contains("GPU at 75% of 32.0 GiB limit"), "{text}");
     app.collector.current.gpu_in_use = None;
     app.collector.current.anonymous = 6 * gib;
     app.collector.current.compressor = 2 * gib;
@@ -2406,13 +2522,10 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         "4.0 GiB left",
         "RAM ",
         "28.0 / 36.0 GiB",
-        "8.0 GiB left",
-        "█wired 20.0 █app 6.0 █comp 2.0 █cache 4.0 GiB",
-        // Each pool over time, against its own size.
-        "24.0 GiB ",
-        "    VRAM ",
-        "36.0 GiB ",
-        "     RAM ",
+        "8.0 GiB for models before swapping",
+        // What the card has left over time, the model's pool, on its own
+        // plain scale.
+        "25.0 GiB  ",
     ] {
         assert!(text.contains(label), "missing {label}\n{text}");
     }
@@ -2426,8 +2539,9 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     app.collector.current.metal.resource_limit = None;
     app.collector.current.mlx.recommended_working_set = None;
     let text = pools(&app, crate::gpu::memory(&app.collector.current.gpus));
-    assert!(text.contains("GPU shares this RAM"), "{text}");
-    assert!(text.contains("28.0 / 36.0 GiB") && text.contains("8.0 GiB left"));
+    assert!(
+        text.contains("28.0 / 36.0 GiB") && text.contains("8.0 GiB for models before swapping")
+    );
     assert!(!text.contains("VRAM"), "{text}");
     app.collector.current.gpus.clear();
 
@@ -2486,7 +2600,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
             ChartMetric::Generation,
         )
     });
-    assert!(text.contains("LIVE 43.6 tok/s"), "{text}");
+    assert!(text.contains("live 43.6 tok/s"), "{text}");
     assert!(text.contains("tok/s · total of 2 requests"), "{text}");
 
     let mut last = ChartPoint::new(Some(717), Tone::Green);
@@ -2503,9 +2617,9 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
     });
     // The headline is the plotted sample. The server's lifetime average is
     // a different figure; it lives in diagnostics, not beside the chart.
-    assert!(text.contains("LAST 71.7 tok/s · 1s old"), "{text}");
+    assert!(text.contains("last 71.7 tok/s · 1s old"), "{text}");
     assert!(!text.contains("server avg"), "{text}");
-    assert!(!text.contains("AVG PREFILL"), "{text}");
+    assert!(!text.contains("avg PREFILL"), "{text}");
 }
 
 #[test]
@@ -2563,7 +2677,7 @@ fn disk_activity_is_storage_rates_and_cache_blocks_since_the_last_sample() {
 }
 
 #[test]
-fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
+fn the_cache_panel_charts_hits_and_adds_ssd_lanes_while_the_disk_is_busy() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     // Without disk readings the panel keeps each interval's reuse.
@@ -2607,31 +2721,40 @@ fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
             60,
         );
     }
-    assert!(app.cache_panel().2 == ChartMetric::Disk);
     let (name, history, metric) = app.cache_panel();
-    let disk_history = history.clone();
-    let history = &disk_history;
-    let tall = render_view(70, 10, |frame| {
+    let cache_history = history.clone();
+    let history = &cache_history;
+    let tall = render_view(70, 14, |frame| {
         app.render_indicator_chart(frame, frame.area(), name, history, metric)
     });
+    // The hit rate over time is the body; the disk's read and write lanes
+    // sit under it while it moved in the window; what the cache saved and
+    // what the SSD is doing are on the bottom edge.
     for label in [
-        "KV cache / model I/O",
-        "KV hit 90% · ≈30m 0s saved",
-        "session",
-        "90% of 1.2M",
-        "last",
-        "90% of 29.0k · ≈2m 10s saved",
-        "loading prefixes from SSD",
-        "SSD 120.0 GiB · 0 blocks loaded · 0 saved · 0 evicted",
+        "┌ KV cache ",
+        "hit 64%",
+        "100%",
+        "read ",
+        "write · none",
+        "≈30m 0s saved · loading prefixes from SSD · 120.0 GiB on SSD",
     ] {
         assert!(tall.contains(label), "missing {label}\n{tall}");
     }
-    // A short panel keeps the SSD row and draws the traffic, never a sentence.
-    let short = render_view(40, 5, |frame| {
+    assert!(
+        !tall.contains("model I/O") && !tall.contains("session"),
+        "{tall}"
+    );
+    // The disk quiet in the window: no lanes, the hit rate has the rows.
+    let busy = app.collector.disk_history.clone();
+    app.collector
+        .disk_history
+        .iter_mut()
+        .for_each(|point| point.value = Some(0));
+    let calm = render_view(70, 14, |frame| {
         app.render_indicator_chart(frame, frame.area(), name, history, metric)
     });
-    assert!(short.contains("KV hit 90%"), "{short}");
-    assert!(short.contains("SSD"), "{short}");
+    app.collector.disk_history = busy;
+    assert!(!calm.contains("read ") && calm.contains("SSD"), "{calm}");
     // The Overview and the enlarged view both use it.
     let screen = render_app(&app, 180, 50);
     assert!(screen.contains("KV cache"), "{screen}");
@@ -2642,30 +2765,16 @@ fn the_cache_panel_shows_what_the_cache_saved_over_its_disk_traffic() {
 
 #[test]
 fn cache_impact_reads_activity_speed_and_shares() {
-    use crate::cache_impact::{activity, headline, last_prompt, prefill_speed, session};
+    use crate::cache_impact::{activity, prefill_speed, runtime_totals};
     let mut sample = Sample::default();
     let none = VecDeque::new();
     assert_eq!(prefill_speed(&none, &sample), None);
     sample.llm_prefill_tps = Some(150.0);
     assert_eq!(prefill_speed(&none, &sample), Some(150.0));
-    assert_eq!(headline(&sample, None, 60), "—");
     sample.llm_cache_efficiency = Some(62.0);
-    assert_eq!(headline(&sample, None, 60), "KV hit 62%");
     sample.llm_total_prompt_tokens = Some(1000);
     sample.llm_total_cached_tokens = Some(600);
-    assert_eq!(session(&sample), Some((1000, 600)));
-    assert_eq!(headline(&sample, None, 60), "KV hit 60%");
-    assert_eq!(headline(&sample, Some(10.0), 30), "KV hit 60%");
-    assert_eq!(
-        headline(&sample, Some(10.0), 60),
-        "KV hit 60%",
-        "nothing watched yet"
-    );
-    sample.llm_watched_cached_tokens = Some(600);
-    assert_eq!(
-        headline(&sample, Some(10.0), 60),
-        "KV hit 60% · ≈1m 0s saved"
-    );
+    assert_eq!(runtime_totals(&sample), Some((1000, 600)));
     // The SSD tier's own counts split the hits into memory and disk.
     sample.ssd_cache = Some(domain::SsdCache {
         capacity: 1,
@@ -2692,19 +2801,14 @@ fn cache_impact_reads_activity_speed_and_shares() {
     });
     let split = crate::cache_impact::tiers(&overcounted).unwrap();
     assert_eq!(split.memory + split.disk, 600, "60% of 1000, as the title");
-
-    let bar = render_view(60, 1, |frame| {
-        crate::cache_impact::draw_tiers(
-            frame,
-            frame.area(),
-            crate::cache_impact::tiers(&sample).unwrap(),
-        )
-    });
-    assert!(bar.contains("RAM 60% · SSD <1%"), "{bar}");
+    assert_eq!(
+        crate::cache_impact::tiers_label(crate::cache_impact::tiers(&sample).unwrap()),
+        "RAM 60% · SSD <1%"
+    );
     sample.ssd_cache = None;
     sample.llm_total_cached_tokens = Some(2000);
     assert_eq!(
-        session(&sample),
+        runtime_totals(&sample),
         None,
         "more cached than sent is not believed"
     );
@@ -2720,7 +2824,6 @@ fn cache_impact_reads_activity_speed_and_shares() {
             ..RequestUsage::default()
         },
     ];
-    assert_eq!(last_prompt(&sample), Some((100, 40)));
     assert_eq!(activity(&sample), None);
     for (disk, state) in [
         (
@@ -2776,47 +2879,6 @@ fn cache_impact_reads_activity_speed_and_shares() {
 }
 
 #[test]
-fn the_ssd_row_shows_fill_or_says_the_cache_is_off() {
-    let mut sample = Sample::default();
-    let row = |sample: &Sample| {
-        render_view(40, 1, |frame| {
-            crate::swap_usage::draw_ssd_cache(frame, frame.area(), sample)
-        })
-    };
-    assert!(row(&sample).contains("SSD cache off"));
-    sample.ssd_cache = Some(domain::SsdCache {
-        used: 30 * 1024 * MIB,
-        capacity: 120 * 1024 * MIB,
-        ..Default::default()
-    });
-    // An external KV cache is meant to fill: its size and what it did, no fill bar.
-    sample.ssd_cache = Some(domain::SsdCache {
-        used: 30 * 1024 * MIB,
-        capacity: 120 * 1024 * MIB,
-        loads: 1520,
-        saves: 1314,
-        evictions: 327,
-        ..Default::default()
-    });
-    assert!(
-        row(&sample).contains("SSD 120.0 GiB · 1.5k loaded · 1.3k saved")
-            && !row(&sample).contains('↑'),
-        "{}",
-        row(&sample)
-    );
-    let wide = render_view(80, 1, |frame| {
-        crate::swap_usage::draw_ssd_cache(frame, frame.area(), &sample)
-    });
-    assert!(
-        wide.contains("1.5k blocks loaded · 1.3k saved · 327 evicted"),
-        "{wide}"
-    );
-    render_view(0, 0, |frame| {
-        crate::swap_usage::draw_ssd_cache(frame, Rect::new(0, 0, 0, 0), &sample)
-    });
-}
-
-#[test]
 fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
     use crate::collector::weight_reads;
     let mut sample = Sample {
@@ -2847,7 +2909,16 @@ fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
 
     let mut reads = VecDeque::new();
     assert_eq!(crate::cache_impact::weights(&reads), None);
+    // A few reads that coincided with decoding are not a streamed model.
     for (speed, from_disk) in [(42.0, false), (40.0, false), (18.0, true), (44.0, false)] {
+        reads.push_back(domain::DecodeRead { speed, from_disk });
+    }
+    assert_eq!(crate::cache_impact::weights(&reads), None);
+    for (speed, from_disk) in [(42.0, false), (40.0, false), (18.0, true), (44.0, false)]
+        .into_iter()
+        .cycle()
+        .take(16)
+    {
         reads.push_back(domain::DecodeRead { speed, from_disk });
     }
     assert_eq!(
@@ -2877,12 +2948,12 @@ fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
     let screen = render_view(80, 10, |frame| {
         app.render_indicator_chart(frame, frame.area(), name, &history, metric)
     });
+    // Weights read while decoding lead the KV cache panel: they cost every
+    // token.
     for label in [
-        "KV cache / model I/O",
-        "streaming weights",
+        "┌ KV cache ",
         "weights",
         "25% of decode from disk · 18 vs 42 tok/s",
-        "streaming weights from disk",
     ] {
         assert!(screen.contains(label), "missing {label}\n{screen}");
     }
@@ -2914,19 +2985,14 @@ fn u_opens_the_session_summary_and_any_key_closes_it() {
 fn the_paging_edge_says_what_paging_means_not_its_rate_again() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
-    let edge = |app: &App| {
+    let edge_of = |app: &App, metric: ChartMetric| {
         let history = app.collector.swap_history.clone();
         let screen = render_view(60, 8, |frame| {
-            app.render_indicator_chart(
-                frame,
-                frame.area(),
-                "paging / I/O",
-                &history,
-                ChartMetric::Swap,
-            )
+            app.render_indicator_chart(frame, frame.area(), "swap", &history, metric)
         });
         screen.lines().last().unwrap_or_default().to_owned()
     };
+    let edge = |app: &App| edge_of(app, ChartMetric::FileIo);
     let sample = &mut app.collector.current;
     sample.rate_ready = true;
     sample.paging_unavailable = false;
@@ -2936,21 +3002,27 @@ fn the_paging_edge_says_what_paging_means_not_its_rate_again() {
         sample.page_in,
         sample.page_out,
     ) = (0, 0, 0, 0);
-    assert!(edge(&app).contains("no paging"));
+    assert!(edge(&app).contains("no file paging"));
+    assert!(edge_of(&app, ChartMetric::Swap).contains("no swapping"));
     app.collector.current.page_in = 140 * 1024;
     app.collector.current.pressure = "GREEN".into();
     app.collector.current.availability = Some(40);
     assert!(edge(&app).contains("reading files · memory not tight"));
     app.collector.current.pressure = "YELLOW".into();
     assert!(edge(&app).contains("reading files back: memory is tight"));
+    // Swap has its own panel and words: file paging never reads as swapping.
+    assert!(edge_of(&app, ChartMetric::Swap).contains("no swapping"));
+    app.collector.current.swap_out = 64 * 1024;
+    assert!(edge_of(&app, ChartMetric::Swap).contains("light swapping"));
     app.collector.current.swap_out = MIB;
-    assert!(edge(&app).contains("swapping: memory is short"));
+    assert!(edge_of(&app, ChartMetric::Swap).contains("swapping: memory is short"));
     assert!(
         !edge(&app).contains("page-in"),
         "no rate repeated on the edge"
     );
     app.collector.current.paging_unavailable = true;
-    assert!(edge(&app).contains("paging unavailable"));
+    assert!(edge(&app).contains("file paging unavailable"));
+    assert!(edge_of(&app, ChartMetric::Swap).contains("swap traffic unavailable"));
 }
 
 #[test]
@@ -2964,18 +3036,19 @@ fn the_enlarged_memory_view_gives_each_kinds_size() {
         })
     };
     let tall = render(20);
-    // The legend is the breakdown: each kind with its size, in one unit.
+    // The legend is the breakdown: each kind with its size and unit.
     assert!(
-        tall.contains("wired 3.2") && tall.contains("app 12.4"),
+        tall.contains("wired 3.2 GiB") && tall.contains("app 12.4 GiB"),
         "{tall}"
     );
     assert!(tall.contains("cache 3.3 GiB"), "{tall}");
-    // Narrower, the kinds wrap onto a second row: sizes whole, never cut.
+    // Narrower, the kinds wrap onto two rows inside: sizes whole, never cut.
     let narrow = render_view(40, 20, |frame| {
         app.render_indicator_chart(frame, frame.area(), "memory", &history, ChartMetric::Memory)
     });
     assert!(
-        narrow.contains("█wired 3.2 █app 12.4") && narrow.contains("█comp 1.6 █cache 3.3 GiB"),
+        narrow.contains("█ wired 3.2 GiB  █ app 12.4 GiB")
+            && narrow.contains("█ comp 1.6 GiB  █ cache 3.3 GiB"),
         "{narrow}"
     );
     assert!(
@@ -2998,6 +3071,7 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
         value: Some(value),
         tone,
         observed_at: now,
+        split: None,
     };
     let collector = &mut app.collector;
     collector.generation_history.clear();
@@ -3031,15 +3105,8 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
             for y in area.top() + 1..area.bottom() - 1 {
                 for x in area.left() + 1..area.right() - 1 {
                     let marked = painted(x, y, UNUSUAL);
-                    // Memory plots RAM by kind in the kinds' own colours.
-                    let plotted = painted(x, y, GREEN)
-                        || (chart == Chart::Memory
-                            && x >= area.left() + 1 + crate::memory_headroom::AXIS_GUTTER
-                            && crate::memory_headroom::history_colors()
-                                .iter()
-                                .any(|color| {
-                                    buffer[(x, y)].bg == *color || buffer[(x, y)].fg == *color
-                                }));
+                    // Memory plots what is left in each sample's grade.
+                    let plotted = painted(x, y, GREEN);
                     if marked || plotted {
                         first = first.min(x);
                         last = last.max(x);
@@ -3115,7 +3182,7 @@ fn the_overview_headline_names_a_slowdown_while_paging_is_active() {
     app.collector.current.correlation = CorrelationInsight {
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::Paging,
-        summary: "GEN ↓50.0% (50.0→25.0 tok/s) · paging 6.0 MiB/s".into(),
+        summary: "gen ↓50.0% (50.0→25.0 tok/s) · paging 6.0 MiB/s".into(),
         lead: "paging 6.0 MiB/s (usual 0.5 MiB/s)".into(),
         ..CorrelationInsight::default()
     };
@@ -3140,7 +3207,7 @@ fn a_terminal_too_small_for_the_dashboard_still_shows_the_verdict() {
     for (width, height) in [(80, 23), (60, 15)] {
         let rendered = render_app(&app, width, height);
         assert!(
-            rendered.contains("Healthy") || rendered.contains("bottleneck"),
+            rendered.contains("Healthy · no bottleneck"),
             "{width}x{height}:\n{rendered}"
         );
         assert!(rendered.contains("72"), "the notice says the size needed");
@@ -3165,9 +3232,11 @@ fn the_oldest_journal_event_is_reachable_with_wrapped_rows() {
             kind: crate::domain::EventKind::from_state("SLOWDOWN"),
             state: "SLOWDOWN".into(),
             summary: format!(
-                "event {index:02} · GEN ↓50% (50.0→25.0 tok/s) · paging 6.0 MiB/s → The model no longer fits in RAM; reduce context or load a smaller quant"
+                "event {index:02} · gen ↓50% (50.0→25.0 tok/s) · paging 6.0 MiB/s → The model no longer fits in RAM; reduce context or load a smaller quant"
             ),
             tone: Tone::Unusual,
+            preview: true,
+            conversation: None,
         });
     }
     render_app(&app, 80, 24);
@@ -3242,11 +3311,7 @@ fn what_the_acceptance_run_found_stays_fixed() {
         memory,
         disk,
     };
-    let row = |tiers| {
-        render_view(60, 1, |frame| {
-            crate::cache_impact::draw_tiers(frame, frame.area(), tiers)
-        })
-    };
+    let row = crate::cache_impact::tiers_label;
     assert!(
         row(tiers(8_860, 150)).contains("RAM 88% · SSD 2%"),
         "{}",
@@ -3272,27 +3337,23 @@ fn what_the_acceptance_run_found_stays_fixed() {
     assert!(!title.contains("avg") && !title.contains("peak"), "{title}");
     app.charts.expanded = false;
 
-    // A narrow KV panel shortens its name, not its reading.
+    // A narrow KV panel keeps its name and its reading.
     for _ in 0..30 {
         push_history_with_tone(&mut app.collector.disk_history, Some(0), Tone::Green, 60);
     }
-    let (name, _, metric) = app.cache_panel();
-    assert_eq!(name, "KV cache / model I/O");
-    let disk = app.collector.disk_history.clone();
-    let draw = |width| {
-        render_view(width, 8, |frame| {
-            app.render_indicator_chart(frame, frame.area(), name, &disk, metric)
-        })
-    };
-    let narrow = draw(26);
+    let (name, history, metric) = app.cache_panel();
+    assert_eq!(name, "KV cache");
+    let history = history.clone();
+    let narrow = render_view(26, 8, |frame| {
+        app.render_indicator_chart(frame, frame.area(), name, &history, metric)
+    });
     let title = narrow.lines().next().unwrap_or_default();
     assert!(
-        title.contains("┌ KV cache ─") && title.contains("KV hit 62% ┐"),
+        title.contains("┌ KV cache ─") && title.ends_with('┐'),
         "{title}"
     );
-    assert!(draw(60).contains("KV cache / model I/O"), "{}", draw(60));
 
-    // The paging footer is a whole wording that fits, never a cut word.
+    // The file I/O footer is a whole wording that fits, never a cut word.
     {
         let sample = &mut app.collector.current;
         sample.rate_ready = true;
@@ -3304,20 +3365,18 @@ fn what_the_acceptance_run_found_stays_fixed() {
     let swap = app.collector.swap_history.clone();
     let footer = |width| {
         render_view(width, 8, |frame| {
-            app.render_indicator_chart(
-                frame,
-                frame.area(),
-                "paging / I/O",
-                &swap,
-                ChartMetric::Swap,
-            )
+            app.render_indicator_chart(frame, frame.area(), "file I/O", &swap, ChartMetric::FileIo)
         })
         .lines()
         .last()
         .unwrap_or_default()
         .to_owned()
     };
-    assert!(footer(26).contains("└ reading files ─"), "{}", footer(26));
+    assert!(
+        footer(26).contains("└ memory not tight ─"),
+        "{}",
+        footer(26)
+    );
     assert!(
         footer(60).contains("reading files · memory not tight"),
         "{}",
@@ -3357,4 +3416,1186 @@ fn what_the_acceptance_run_found_stays_fixed() {
         screen.contains("No samples in window") && !screen.contains("windo│"),
         "{screen}"
     );
+}
+
+/// Replays a server's `event=sample` log through the correlation engine:
+/// MLXTOP_REPLAY_LOG=path cargo test replay_server_log -- --ignored --nocapture
+#[test]
+#[ignore]
+fn replay_server_log() {
+    use std::collections::HashMap;
+    let Ok(path) = std::env::var("MLXTOP_REPLAY_LOG") else {
+        return;
+    };
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut engine = crate::analysis::CorrelationEngine::default();
+    let (mut generating, mut slow, mut episodes, mut in_drop) = (0, 0, 0, false);
+    let mut causes: HashMap<String, usize> = HashMap::new();
+    let mut leads: HashMap<String, usize> = HashMap::new();
+    let mut gpu_zero_generating = 0;
+    let mut previous: Option<Sample> = None;
+    // Each slowdown by its reason and whether a request was in the prompt
+    // phase beside the answers when it began (and how many wrote).
+    let mut began: HashMap<(String, bool, bool), usize> = HashMap::new();
+    for line in text.lines() {
+        let f: HashMap<&str, &str> = line
+            .split_whitespace()
+            .filter_map(|kv| kv.split_once('='))
+            .collect();
+        let num = |k: &str| f.get(k).and_then(|v| v.parse::<f64>().ok());
+        let int = |k: &str| f.get(k).and_then(|v| v.parse::<u64>().ok());
+        let ts = int("ts_ms").unwrap_or(0);
+        let at = std::time::UNIX_EPOCH + Duration::from_millis(ts);
+        let writers: Vec<String> = match f.get("writers") {
+            Some(&"-") | None => Vec::new(),
+            Some(list) => list.split(',').map(str::to_owned).collect(),
+        };
+        let context = int("context").unwrap_or(0);
+        let mut sample = Sample {
+            llm_status: f.get("status").unwrap_or(&"").to_string(),
+            llm_provider: f.get("provider").unwrap_or(&"").to_string(),
+            llm_model: f.get("model").unwrap_or(&"").to_string(),
+            llm_generation_tps_live: f.get("gen_live") == Some(&"true"),
+            llm_generation_tps: num("gen_tps"),
+            llm_prefill_tps_live: f.get("prefill_live") == Some(&"true"),
+            llm_prefill_tps: num("prefill_tps"),
+            llm_active_requests: int("active"),
+            llm_waiting_requests: int("waiting"),
+            gpu_util: int("gpu").map(|v| v as u8),
+            availability: int("vm_availability").map(|v| v as u8),
+            swap_in: int("paging_in").unwrap_or(0),
+            swap_out: int("paging_out").unwrap_or(0),
+            compress: int("compress").unwrap_or(0),
+            decompress: int("decompress").unwrap_or(0),
+            pressure: f.get("pressure").unwrap_or(&"GREEN").to_string(),
+            llm_observed_at: Some(at),
+            llm_requests: writers
+                .iter()
+                .map(|id| RequestUsage {
+                    provider: "oMLX".into(),
+                    model: String::new(),
+                    id: id.clone(),
+                    prompt: context,
+                    cached: None,
+                    output: Some(0),
+                    output_tps: None,
+                    completed: false,
+                    queued: false,
+                    prefilled: None,
+                    ttft_ms: None,
+                    idle_for: None,
+                    observed_at: Some(at),
+                })
+                .collect(),
+            ..Sample::default()
+        };
+        // The requests in the server that are not writing are in the prompt
+        // phase: the log counts them (`active`) without listing them.
+        let in_prompt = int("active")
+            .unwrap_or(0)
+            .saturating_sub(writers.len() as u64);
+        for index in 0..in_prompt {
+            sample.llm_requests.push(RequestUsage {
+                provider: "oMLX".into(),
+                id: format!("prompt-{index}"),
+                prefilled: Some(0),
+                observed_at: Some(at),
+                ..RequestUsage::default()
+            });
+        }
+        // The runtime's disk work, as the live app reads it.
+        sample.disk.read = int("disk_read");
+        sample.disk.write = int("disk_write");
+        sample.disk.loads = int("ssd_loads").unwrap_or(0);
+        sample.disk.saves = int("ssd_saves").unwrap_or(0);
+        if sample.llm_generation_tps_live && sample.llm_generation_tps.is_some_and(|t| t > 0.0) {
+            generating += 1;
+            if sample.gpu_util == Some(0) {
+                gpu_zero_generating += 1;
+            }
+        }
+        // As the collector concludes a sample: unless told not to.
+        if std::env::var_os("MLXTOP_REPLAY_RAW_GPU").is_none() {
+            crate::collector::steady_gpu_reading(&mut sample, previous.as_ref());
+        }
+        let insight = engine.observe(&sample, defaults());
+        previous = Some(sample.clone());
+        let dropping = insight.is_material_drop();
+        if dropping {
+            slow += 1;
+            *causes.entry(insight.cause.label().to_string()).or_default() += 1;
+            *leads
+                .entry(insight.lead.split(" (").next().unwrap_or("").to_string())
+                .or_default() += 1;
+        }
+        if dropping && !in_drop {
+            episodes += 1;
+            // MLXTOP_REPLAY_EPISODES=1 lists each slowdown as it begins.
+            if std::env::var_os("MLXTOP_REPLAY_EPISODES").is_some() {
+                println!(
+                    "  ts {ts} · {} writing, {in_prompt} in prompt · {}",
+                    writers.len(),
+                    insight.summary
+                );
+            }
+            *began
+                .entry((
+                    insight.cause.label().to_string(),
+                    in_prompt > 0,
+                    writers.len() > 1,
+                ))
+                .or_default() += 1;
+        }
+        in_drop = dropping;
+    }
+    let mut began: Vec<_> = began.into_iter().collect();
+    began.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    println!("slowdowns by (reason, a prompt beside the answers, several writing):");
+    for ((cause, prompt, several), count) in &began {
+        println!("  {count:>4}  {cause} · prompt beside: {prompt} · several writing: {several}");
+    }
+    println!("samples {} · generating {generating} · in a slowdown {slow} ({:.1}%) · episodes {episodes}", text.lines().count(), 100.0 * slow as f64 / generating.max(1) as f64);
+    println!("generating with GPU 0%: {gpu_zero_generating}");
+    let mut causes: Vec<_> = causes.into_iter().collect();
+    causes.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    println!("causes: {causes:?}");
+    let mut leads: Vec<_> = leads.into_iter().collect();
+    leads.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    println!("leads: {:?}", &leads[..leads.len().min(12)]);
+}
+
+/// Relative luminance of an sRGB colour, for contrast ratios.
+fn luminance(color: Color) -> Option<f64> {
+    let Color::Rgb(r, g, b) = color else {
+        return None;
+    };
+    let linear = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b))
+}
+
+#[test]
+fn every_theme_keeps_text_readable_on_its_panels() {
+    use crate::theme::Theme;
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let mut dark_faint = None;
+    for theme in Theme::NAMES.map(|name| Theme::parse(name).unwrap()) {
+        app.theme = theme;
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(180, 50)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let (mut text, mut faint) = (0, Vec::new());
+        for cell in buffer.content() {
+            let symbol = cell.symbol();
+            // Text only: block glyphs are bars, not words.
+            if !symbol.chars().any(char::is_alphanumeric) {
+                continue;
+            }
+            if theme == Theme::Terminal {
+                // The terminal's own colours: never a fixed background, and
+                // text in its own colour unless it is a grade, so it reads
+                // on a blue or a white terminal as well as a black one.
+                assert!(
+                    !matches!(cell.bg, Color::Rgb(..)),
+                    "{theme:?} {:?}",
+                    cell.bg
+                );
+                assert!(
+                    matches!(
+                        cell.fg,
+                        Color::Reset
+                            | Color::Green
+                            | Color::Yellow
+                            | Color::Red
+                            | Color::LightMagenta
+                            | Color::Black
+                    ),
+                    "text {symbol:?} in {:?}",
+                    cell.fg
+                );
+                continue;
+            }
+            let (Some(fg), Some(bg)) = (luminance(cell.fg), luminance(cell.bg)) else {
+                continue;
+            };
+            text += 1;
+            let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+            if ratio < 3.0 {
+                faint.push((symbol.to_owned(), cell.fg, cell.bg, ratio));
+            }
+        }
+        // Dark's only faint text is its axis labels, dim by design: no theme
+        // adds more, and the contrast theme has none at all.
+        let examples = &faint[..faint.len().min(4)];
+        match theme {
+            Theme::Terminal => {}
+            Theme::Dark => dark_faint = Some(faint.len()),
+            Theme::Contrast => assert!(faint.is_empty(), "{theme:?}: {examples:?}"),
+            _ => assert!(
+                Some(faint.len()) <= dark_faint && text > 500,
+                "{theme:?}: {} of {text} under 3:1, {examples:?}",
+                faint.len()
+            ),
+        }
+    }
+}
+
+#[test]
+fn themes_recolour_the_palette_and_dark_leaves_it_alone() {
+    use crate::theme::{Theme, GREEN, PANEL, RED};
+    assert_eq!(Theme::Dark.color(GREEN, false), GREEN);
+    assert_ne!(Theme::Light.color(PANEL, true), PANEL);
+    assert_eq!(Theme::Terminal.color(PANEL, true), Color::Reset);
+    assert_eq!(Theme::Terminal.color(RED, false), Color::Red);
+    // A colour mixed at run time still gets a light-theme lightness.
+    let mixed = Theme::Light.color(Color::Rgb(40, 50, 70), true);
+    assert!(luminance(mixed).unwrap() > 0.5, "{mixed:?}");
+    assert_eq!(Theme::parse("High-Contrast"), Some(Theme::Contrast));
+    assert_eq!(Theme::parse("sepia"), None);
+}
+
+#[test]
+fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.current.pressure = "GREEN".into();
+    let fill = |history: &mut VecDeque<ChartPoint>, value, tone| {
+        history.clear();
+        for _ in 0..40 {
+            crate::history::push_split_history(
+                history,
+                Some(value),
+                tone,
+                crate::domain::Split {
+                    lower: value,
+                    lower_tone: tone,
+                    upper_tone: tone,
+                },
+                300,
+            );
+        }
+    };
+    let region = |app: &App, chart| {
+        app.charts
+            .regions
+            .borrow()
+            .iter()
+            .find(|(id, _)| *id == chart)
+            .unwrap()
+            .1
+    };
+    // Where a lane's name is: its first row in the panel.
+    let lane = |screen: &str, name: &str| {
+        screen
+            .lines()
+            .position(|line| line.contains(&format!("│{name} ")))
+            .unwrap_or_else(|| panic!("no {name} lane\n{screen}"))
+    };
+    // No swapping, and file reads while memory is not tight (blue): the
+    // title says memory is not tight, file reads get no lane, and quiet
+    // swap keeps two rows with what it holds on its baseline.
+    fill(&mut app.collector.swap_history, 0, Tone::Green);
+    fill(&mut app.collector.file_history, 400 * 1024, Tone::Blue);
+    // A trickle of compression: the lane is busy, nothing is heavy.
+    fill(&mut app.collector.compression_history, 4 * MIB, Tone::Green);
+    let screen = render_app(&app, 180, 50);
+    let paging = region(&app, Chart::Paging);
+    assert!(screen.contains("memory not tight  ┐"), "{screen}");
+    assert!(!screen.contains("file I/O"), "{screen}");
+    assert_eq!(
+        lane(&screen, "compression") - lane(&screen, "swap"),
+        2,
+        "{screen}"
+    );
+    assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
+    assert!(paging.height > 6, "{screen}");
+    // File paging that counts, with no swapping: no lane, but the title
+    // still says so, with its rate.
+    fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains(" file paging 8.0 MiB/s  ┐"), "{screen}");
+    // Swapping too: the title names the worst, with its rate, and swap's
+    // lane opens.
+    fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains(" swapping 2.0 MiB/s  ┐"), "{screen}");
+    assert!(
+        lane(&screen, "compression") - lane(&screen, "swap") > 2,
+        "{screen}"
+    );
+    // Under the OS's own warning the title leads with the level.
+    app.collector.current.pressure = "YELLOW".into();
+    let screen = render_app(&app, 180, 50);
+    assert!(
+        screen.contains(" pressure watch · swapping 2.0 MiB/s  ┐"),
+        "{screen}"
+    );
+    // A trickle of swap is not memory running short: with pressure normal
+    // the title has nothing to say of it; under pressure it is named,
+    // since the pressure is why, and never as "memory is short".
+    fill(&mut app.collector.swap_history, 600 * 1024, Tone::Green);
+    fill(&mut app.collector.file_history, 0, Tone::Blue);
+    let screen = render_app(&app, 180, 50);
+    assert!(
+        screen.contains(" pressure watch · swapping 600.0 KiB/s  ┐"),
+        "{screen}"
+    );
+    assert!(!screen.contains("memory is short"), "{screen}");
+    app.collector.current.pressure = "RED".into();
+    let screen = render_app(&app, 180, 50);
+    assert!(
+        screen.contains(" pressure critical · swapping 600.0 KiB/s  ┐"),
+        "{screen}"
+    );
+    app.collector.current.pressure = "GREEN".into();
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains(" memory not tight  ┐"), "{screen}");
+    // What the lanes drew more than ten seconds ago is their history, not
+    // the title's: an old swap storm leaves `memory not tight`.
+    fill(&mut app.collector.swap_history, 20 * MIB, Tone::Red);
+    for point in app.collector.swap_history.iter_mut() {
+        point.observed_at -= Duration::from_secs(60);
+    }
+    crate::history::push_history_with_tone(
+        &mut app.collector.swap_history,
+        Some(0),
+        Tone::Green,
+        300,
+    );
+    let screen = render_app(&app, 180, 50);
+    assert!(screen.contains(" memory not tight  ┐"), "{screen}");
+}
+
+#[test]
+fn a_prefill_without_a_tokenized_length_keeps_the_request_visible_without_a_false_delta() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let mut pending = app
+        .collector
+        .request_history
+        .entries
+        .back()
+        .unwrap()
+        .usage
+        .clone();
+    pending.id = "new-prompt".into();
+    pending.prompt = 0;
+    pending.prefilled = Some(0);
+    pending.completed = false;
+    pending.queued = false;
+    pending.cached = None;
+    pending.output = None;
+    app.collector.current.llm_requests = vec![pending.clone()];
+    app.collector.request_history.observe(&[pending]);
+    let rendered = render_app(&app, 160, 48);
+    assert!(
+        rendered.contains("Awaiting prompt size · live"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("−100.0%") && !rendered.contains("0 tokens · LIVE"));
+}
+
+#[test]
+fn overview_shows_the_observed_prompt_wait() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.request_history = Default::default();
+    let mut sample = app.collector.current.clone();
+    sample.llm_status = "prefilling".into();
+    sample.llm_active_requests = Some(1);
+    sample.llm_waiting_requests = Some(0);
+    sample.llm_generation_tps_live = false;
+    let mut request = sample
+        .llm_requests
+        .first()
+        .cloned()
+        .unwrap_or_else(|| RequestUsage {
+            provider: sample.llm_provider.clone(),
+            model: sample.llm_model.clone(),
+            ..RequestUsage::default()
+        });
+    request.id = "watched".into();
+    request.prompt = 40_781;
+    request.prefilled = Some(40_192);
+    request.completed = false;
+    request.queued = false;
+    request.output = None;
+    let poll = |sample: &Sample, request: &RequestUsage, second| {
+        let mut sample = sample.clone();
+        let mut request = request.clone();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+        request.observed_at = Some(at);
+        sample.llm_observed_at = Some(at);
+        sample.llm_requests = vec![request];
+        sample
+    };
+    let start = poll(&sample, &request, 100);
+    let mut later = poll(&sample, &request, 107);
+    later.llm_prefill_tps = Some(377.3);
+    later.llm_prefill_tps_live = true;
+    later.correlation.phase = domain::Phase::Prefill;
+    later.correlation.usual_speed = Some((422.1, 300.0));
+    let history = &mut app.collector.request_history;
+    history.observe_sample(None, &start);
+    history.observe_sample(Some(&start), &later);
+    history.observe_sample(Some(&later), &later);
+    let stale = Sample {
+        llm_status: "stale".into(),
+        ..poll(&sample, &request, 109)
+    };
+    history.observe_sample(Some(&later), &stale);
+    let old = poll(&sample, &request, 106);
+    history.observe_sample(Some(&later), &old);
+    assert_eq!(history.timing(&request).unwrap().prefill, 7.0);
+    let mut stale_completion = stale.clone();
+    stale_completion.llm_requests[0].completed = true;
+    let mut interrupted = history.clone();
+    interrupted.observe_sample(Some(&later), &stale_completion);
+    assert_eq!(interrupted.timing(&request).unwrap().prefill, 7.0);
+
+    app.collector.current = later.clone();
+    for (w, h) in [(80, 24), (100, 28), (170, 42)] {
+        let screen = render_app(&app, w, h);
+        assert!(screen.contains("Reading prompt · ≥7s observed"), "{screen}");
+        assert!(
+            screen.contains("589 prompt tokens left · Prefill 377.3 tok/s"),
+            "{screen}"
+        );
+    }
+
+    let mut writer = request.clone();
+    writer.id = "writer".into();
+    writer.prefilled = None;
+    writer.output = Some(20);
+    app.collector.current.llm_generation_tps_live = true;
+    app.collector.current.llm_requests.push(writer);
+    let mixed = render_app(&app, 100, 28);
+    assert!(
+        mixed.contains("Reading prompt + generating · ≥7s observed"),
+        "{mixed}"
+    );
+    assert!(!mixed.contains("Healthy · no bottleneck"), "{mixed}");
+}
+
+/// A closed paging panel says what the window it would chart held, not the
+/// last poll: file reads that come and go every second do not flip its
+/// words, and how they came and went is the small history beside them.
+#[test]
+fn a_closed_paging_panel_keeps_its_words_while_traffic_comes_and_goes() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let sample = &mut app.collector.current;
+    sample.rate_ready = true;
+    sample.paging_unavailable = false;
+    sample.pressure = "GREEN".into();
+    sample.availability = Some(40);
+    let row = |app: &App, history: &VecDeque<ChartPoint>| {
+        let screen = render_view(60, 3, |frame| {
+            app.render_indicator_chart(
+                frame,
+                frame.area(),
+                "file I/O",
+                history,
+                ChartMetric::FileIo,
+            )
+        });
+        screen.lines().nth(1).unwrap_or_default().to_owned()
+    };
+    let mut history: VecDeque<ChartPoint> = (0..20)
+        .map(|i| ChartPoint::new(Some(if i % 2 == 0 { 0 } else { 300 * 1024 }), Tone::Cyan))
+        .collect();
+    for _ in 0..2 {
+        // The last poll read nothing, then something: the words stay.
+        let words = row(&app, &history);
+        assert!(words.contains("file paging · memory not tight"), "{words}");
+        let last = history.back().unwrap().value;
+        history.push_back(ChartPoint::new(
+            Some(if last == Some(0) { 300 * 1024 } else { 0 }),
+            Tone::Cyan,
+        ));
+    }
+    let quiet: VecDeque<ChartPoint> = (0..20)
+        .map(|_| ChartPoint::new(Some(0), Tone::Cyan))
+        .collect();
+    assert!(row(&app, &quiet).contains("no file paging"));
+}
+
+/// An app whose Apple GPU reports `busy`% at `mw` and `mhz` for a few
+/// samples, its power red where `SocReading::held_clock` says so.
+fn apple_gpu_app(busy: u8, mw: u64, mhz: Option<u32>) -> App {
+    use crate::ioreport::{Activity, SocReading};
+    let mut app = test_app(0);
+    let soc = SocReading {
+        gpu_mw: Some(mw),
+        gpu: Some(Activity {
+            busy,
+            mhz,
+            max_mhz: Some(1_578),
+        }),
+        ..SocReading::default()
+    };
+    app.collector.current.gpu_util = Some(busy);
+    app.collector.current.soc = Some(soc);
+    let held = soc.held_clock().is_some();
+    app.collector.gpu_history = (0..8)
+        .map(|_| ChartPoint::new(Some(u64::from(busy)), Tone::Blue))
+        .collect();
+    app.collector.gpu_power_history = (0..8)
+        .map(|_| ChartPoint::new(Some(mw), if held { Tone::Red } else { Tone::Blue }))
+        .collect();
+    app
+}
+
+/// The GPU chart alone, drawn on a `width` × 12 terminal.
+fn gpu_chart(app: &App, width: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 12)).unwrap();
+    terminal
+        .draw(|frame| app.draw_gpu_chart(frame, frame.area()))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+    let width = usize::from(buffer.area.width);
+    buffer
+        .content
+        .chunks(width)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
+        .collect()
+}
+
+/// The GPU column drawn alone on a `width` × `height` terminal.
+fn gpu_column(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| app.draw_gpu_chart(frame, frame.area()))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+#[test]
+fn the_gpu_column_stacks_its_load_over_what_it_draws() {
+    let app = apple_gpu_app(100, 44_000, Some(1_577));
+    let buffer = gpu_chart(&app, 60);
+    let text = buffer_text(&buffer);
+    // Two standard charts: the load on 0–100%, and the power on its own
+    // watts axis (0–50 W for 44 W), its reading in the title.
+    assert!(text.contains("┌ GPU "), "{text}");
+    assert!(text.contains("┌ GPU power"), "{text}");
+    assert!(text.contains("100%"), "{text}");
+    assert!(text.contains("44 W"), "{text}");
+    assert!(text.contains("50 W"), "{text}");
+    // No dots, no key, no clock: the power is a chart of its own.
+    assert!(!text.contains('•') && !text.contains("busy ·"), "{text}");
+    assert!(!text.contains("clock"), "{text}");
+    assert!(
+        !buffer
+            .content
+            .iter()
+            .any(|cell| cell.fg == RED && cell.symbol() != " "),
+        "{text}"
+    );
+    // The load keeps its grade: a saturated GPU is red on its own chart.
+    assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Red);
+    // The header gives no watts.
+    let rendered = render_app(&app, 180, 50);
+    let top: String = rendered.lines().take(3).collect();
+    assert!(!top.contains("44 W"), "{top}");
+    // A column too short for two charts keeps the load chart alone.
+    let short = buffer_text(&gpu_column(&app, 60, 7));
+    assert!(
+        short.contains("┌ GPU ") && !short.contains("GPU power"),
+        "{short}"
+    );
+}
+
+#[test]
+fn a_busy_gpu_below_its_top_clock_is_held_back_in_red() {
+    let app = apple_gpu_app(97, 30_000, Some(1_204));
+    let buffer = gpu_chart(&app, 70);
+    let text = buffer_text(&buffer);
+    assert!(text.contains("clock held 1204/1578 MHz"), "{text}");
+    assert!(
+        buffer
+            .content
+            .iter()
+            .any(|cell| cell.symbol() == "c" && cell.fg == RED),
+        "the held clock in red\n{text}"
+    );
+    assert!(
+        buffer
+            .content
+            .iter()
+            .any(|cell| cell.bg == RED || (cell.fg == RED && "▁▂▃▄▅▆▇█".contains(cell.symbol()))),
+        "the power bars red where it was held\n{text}"
+    );
+    // A light load at a low clock is the GPU saving power, not held back.
+    let light = apple_gpu_app(40, 3_000, Some(700));
+    let text = buffer_text(&gpu_chart(&light, 70));
+    assert!(!text.contains("clock held"), "{text}");
+    assert!(text.contains("5 W"), "{text}");
+    // At its top clock a busy GPU is not held.
+    let top = apple_gpu_app(97, 30_000, Some(1_577));
+    assert!(!buffer_text(&gpu_chart(&top, 70)).contains("clock held"));
+}
+
+#[test]
+fn without_a_power_reading_the_gpu_column_is_one_chart() {
+    let app = test_app(0);
+    let rendered = render_app(&app, 180, 50);
+    assert!(rendered.contains("┌ GPU"), "{rendered}");
+    assert!(!rendered.contains("GPU power"), "{rendered}");
+    assert!(!rendered.contains("clock held"), "{rendered}");
+}
+
+#[test]
+fn power_scales_round_up_to_a_plain_number_of_watts() {
+    use crate::chart_scale::power_ceiling_mw;
+    assert_eq!(power_ceiling_mw(80), 5_000);
+    assert_eq!(power_ceiling_mw(5_000), 5_000);
+    assert_eq!(power_ceiling_mw(8_500), 10_000);
+    assert_eq!(power_ceiling_mw(28_500), 30_000);
+    assert_eq!(power_ceiling_mw(44_000), 50_000);
+    assert_eq!(power_ceiling_mw(120_000), 150_000);
+    assert_eq!(power_ceiling_mw(600_000), 1_000_000);
+}
+
+#[test]
+fn a_finished_requests_time_counts_the_poll_it_ended_in() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let mut sample = app.collector.current.clone();
+    sample.llm_status = "generating".into();
+    sample.llm_waiting_requests = Some(0);
+    let request = RequestUsage {
+        provider: sample.llm_provider.clone(),
+        model: sample.llm_model.clone(),
+        id: "answering".into(),
+        prompt: 1_200,
+        output: Some(241),
+        ..RequestUsage::default()
+    };
+    let poll = |listed: bool, second| {
+        let mut sample = sample.clone();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+        let mut request = request.clone();
+        request.observed_at = Some(at);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(u64::from(listed));
+        sample.llm_requests = if listed { vec![request] } else { Vec::new() };
+        sample
+    };
+    let mut history = crate::request_history::History::default();
+    let polls = [
+        poll(true, 100),
+        poll(true, 101),
+        poll(true, 102),
+        poll(false, 103),
+    ];
+    history.observe_sample(None, &polls[0]);
+    for pair in polls.windows(2) {
+        history.observe_sample(Some(&pair[0]), &pair[1]);
+    }
+    // Seen in three polls, a second apart, and gone by the fourth: three
+    // seconds, as the queue's bar counts it, not the two between sightings.
+    assert_eq!(history.timing(&request).unwrap().decode, 3.0);
+    // It is not counted again while it stays gone.
+    history.observe_sample(Some(&polls[3]), &poll(false, 104));
+    assert_eq!(history.timing(&request).unwrap().decode, 3.0);
+}
+
+#[test]
+fn the_kv_cache_and_the_runtimes_disk_are_charts_of_their_own() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    // Without the runtime's disk traffic the hit chart keeps the column.
+    app.collector.disk_history.clear();
+    render_app(&app, 170, 42);
+    assert!(!app
+        .charts
+        .regions
+        .borrow()
+        .iter()
+        .any(|(chart, _)| *chart == Chart::RuntimeDisk));
+    // With it, a runtime disk chart sits under the hit chart, five rows or
+    // more each at 42 rows, and the hit chart keeps no disk lanes.
+    app.collector.disk_history = (0..30)
+        .map(|second| {
+            let mut point =
+                ChartPoint::new(Some(if second % 3 == 0 { 40 * MIB } else { 0 }), Tone::Cyan);
+            point.split = Some(crate::domain::Split {
+                lower: point.value.unwrap_or(0),
+                lower_tone: Tone::Cyan,
+                upper_tone: Tone::Cyan,
+            });
+            point
+        })
+        .collect();
+    app.collector.current.disk.read = Some(40 * MIB);
+    app.collector.current.disk.write = Some(0);
+    let screen = render_app(&app, 170, 42);
+    let regions = app.charts.regions.borrow().clone();
+    let region = |chart| regions.iter().find(|(id, _)| *id == chart).unwrap().1;
+    let (cache, disk) = (region(Chart::Cache), region(Chart::RuntimeDisk));
+    assert_eq!(cache.x, disk.x, "{screen}");
+    assert_eq!(cache.bottom(), disk.y, "{screen}");
+    assert!(cache.height >= 5 && disk.height >= 5, "{screen}");
+    assert_eq!(disk.bottom(), region(Chart::Memory).bottom(), "{screen}");
+    assert!(screen.contains("┌ runtime disk"), "{screen}");
+    assert!(screen.contains("read 40.0 MiB/s"), "{screen}");
+    let cache_rows: Vec<String> = screen
+        .lines()
+        .skip(usize::from(cache.y))
+        .take(usize::from(cache.height))
+        .map(|line| {
+            line.chars()
+                .skip(usize::from(cache.x))
+                .take(usize::from(cache.width))
+                .collect()
+        })
+        .collect();
+    assert!(
+        !cache_rows
+            .iter()
+            .any(|row| row.contains("read") || row.contains("write")),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_gpu_power_chart_has_four_rows_or_more_under_the_load_at_42_rows() {
+    let mut app = apple_gpu_app(100, 44_000, Some(1_577));
+    populate_dashboard_fixture(&mut app);
+    app.collector.current.soc = apple_gpu_app(100, 44_000, Some(1_577))
+        .collector
+        .current
+        .soc;
+    let screen = render_app(&app, 170, 42);
+    let regions = app.charts.regions.borrow().clone();
+    let region = |chart| regions.iter().find(|(id, _)| *id == chart).unwrap().1;
+    let (load, power) = (region(Chart::Gpu), region(Chart::GpuPower));
+    assert_eq!(load.bottom(), power.y, "{screen}");
+    assert!(load.height >= 4 && power.height >= 4, "{screen}");
+    assert_eq!(
+        power.bottom(),
+        region(Chart::Generation).bottom(),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_memory_panel_says_how_much_models_can_use_before_swapping() {
+    // The owner's Mac Studio: 36 GiB, the GPU at 25.8 of a 32.0 GiB limit,
+    // other wired 1.6, app 2.6, compressed 2.2, file cache 2.3, free 1.5.
+    let gib = |tenths: u64| tenths * (1 << 30) / 10;
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let sample = &mut app.collector.current;
+    sample.total_memory = gib(360);
+    sample.wired = gib(258) + gib(16);
+    sample.gpu_in_use = Some(gib(258));
+    sample.anonymous = gib(26);
+    sample.compressor = gib(22);
+    sample.file_backed = gib(23);
+    sample.metal.resource_limit = Some(gib(320));
+    let screen = render_app(&app, 180, 42);
+    if let Ok(path) = std::env::var("MLXTOP_RENDER_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    // RAM is the cap: free plus cache, said as what it means.
+    assert!(
+        screen.contains("3.8 GiB for models before swapping"),
+        "{screen}"
+    );
+    // The limit would let the model grow further, at other apps' cost.
+    assert!(screen.contains("GPU limit allows 6.2 GiB"), "{screen}");
+    assert!(!screen.contains("GiB left"), "{screen}");
+    // Without a known limit, free plus cache alone, and no second line.
+    app.collector.current.metal.resource_limit = None;
+    app.collector.current.mlx.recommended_working_set = None;
+    let screen = render_app(&app, 180, 42);
+    assert!(
+        screen.contains("3.8 GiB for models before swapping"),
+        "{screen}"
+    );
+    assert!(!screen.contains("GPU limit allows"), "{screen}");
+    // The Journal, the report and the assessment use the same figure.
+    app.collector.current.metal.resource_limit = Some(gib(320));
+    assert!(app
+        .collector
+        .current
+        .memory_use_label()
+        .ends_with("· 3.8 GiB before swapping"));
+}
+
+/// Two agent sessions working at once, as the owner runs them, and a side
+/// call: the Overview's queue panel draws a lane for each session, through
+/// the collector as a live server would feed it.
+#[test]
+fn the_overview_queue_draws_a_lane_for_each_client_session() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.request_history = Default::default();
+    app.collector.operator_history = Default::default();
+    let mut base = app.collector.current.clone();
+    base.llm_status = "generating".into();
+    base.llm_waiting_requests = Some(0);
+    let request = |id: &str, prompt: u64, prefilling: bool| RequestUsage {
+        provider: base.llm_provider.clone(),
+        model: base.llm_model.clone(),
+        id: id.into(),
+        prompt,
+        output: (!prefilling).then_some(120),
+        prefilled: prefilling.then_some(prompt / 2),
+        ..RequestUsage::default()
+    };
+    // Session A's turns grow from 62.5k; B's from 8.4k; t1 is a side call.
+    let mut steps: Vec<Vec<RequestUsage>> = Vec::new();
+    steps.extend((0..8).map(|_| vec![request("a1", 62_500, false)]));
+    steps.extend((0..2).map(|_| vec![request("a1", 62_500, false), request("b1", 8_400, true)]));
+    steps.extend((0..10).map(|_| vec![request("b1", 8_400, false)]));
+    steps.extend((0..3).map(|_| vec![request("b1", 8_400, false), request("t1", 626, false)]));
+    steps.extend((0..2).map(|_| vec![request("a2", 63_947, true), request("b1", 8_400, false)]));
+    steps.extend((0..12).map(|_| vec![request("a2", 63_947, false), request("b2", 9_092, false)]));
+    // B's answer is done: its client's turn, while A keeps answering.
+    steps.extend((0..6).map(|_| vec![request("a2", 63_947, false)]));
+    let mut collector = crate::collector::Collector::with_host(
+        600,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let start = SystemTime::now() - Duration::from_secs(steps.len() as u64);
+    let mut previous: Option<Sample> = None;
+    for (second, requests) in steps.into_iter().enumerate() {
+        let mut sample = base.clone();
+        let at = start + Duration::from_secs(second as u64);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(requests.len() as u64);
+        sample.llm_requests = requests
+            .into_iter()
+            .map(|mut request| {
+                request.observed_at = Some(at);
+                request
+            })
+            .collect();
+        collector.record_journal_events(previous.as_ref(), &sample);
+        previous = Some(sample);
+    }
+    // The fixture's machine readings, with the requests as the collector
+    // saw them.
+    app.collector.request_history = collector.view.request_history.clone();
+    app.collector.operator_history = collector.view.operator_history.clone();
+    app.collector.current = previous.unwrap();
+    let screen = render_app(&app, 180, 42);
+    if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    // A row each: A, with a request in the server, then B, idle, then the
+    // one-off calls.
+    let lane = |label: &str| screen.lines().position(|line| line.contains(label));
+    let (a, b, other) = (
+        lane("│A  63.9k  answering"),
+        lane("│B  9.1k   idle 6s"),
+        lane("│one-off calls"),
+    );
+    assert!(a.is_some() && b.is_some() && other.is_some(), "{screen}");
+    assert_eq!((b, other), (a.map(|a| a + 1), a.map(|a| a + 2)), "{screen}");
+    assert!(screen.contains("2 sessions · 1 answering"), "{screen}");
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("-10m") && line.contains("now")),
+        "{screen}"
+    );
+    // Prompt load compares the newest request with its own session's.
+    assert!(screen.contains("vs previous in B"), "{screen}");
+    // Selected, the footer names both halves of the panel: the sessions on
+    // their own axis, the queue under them.
+    app.charts.focused = Chart::Queue;
+    let screen = render_app(&app, 180, 42);
+    let footer = screen.lines().last().unwrap();
+    assert!(footer.contains(" sessions · queue "), "{footer}");
+    assert!(screen.contains("┌ queue "), "{screen}");
+}
+
+/// The owner's server on 2026-12-05, through the collector: their agent
+/// session A, two small sessions B and C, a side call, then one test prompt
+/// at the model's whole context (261.9k tokens), after which A went on. In
+/// rc.20 the test prompt was filed under A, so A read `261.9k` and its own
+/// next requests were filed under B.
+#[test]
+fn a_one_off_prompt_at_full_context_does_not_take_over_a_session() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.request_history = Default::default();
+    app.collector.operator_history = Default::default();
+    let mut base = app.collector.current.clone();
+    base.llm_status = "generating".into();
+    base.llm_waiting_requests = Some(0);
+    let answering = |id: &str, prompt: u64| RequestUsage {
+        provider: base.llm_provider.clone(),
+        model: base.llm_model.clone(),
+        id: id.into(),
+        prompt,
+        output: Some(120),
+        output_tps: Some(110.0),
+        ..RequestUsage::default()
+    };
+    let reading = |id: &str, prompt: u64, read: u64| RequestUsage {
+        output: None,
+        output_tps: None,
+        prefilled: Some(read),
+        ..answering(id, prompt)
+    };
+    let mut steps: Vec<Vec<RequestUsage>> = Vec::new();
+    let turn = |steps: &mut Vec<Vec<RequestUsage>>, id: &str, prompt: u64, seconds: usize| {
+        steps.extend((0..2).map(|n| vec![reading(id, prompt, prompt / 2 * (n + 1))]));
+        steps.extend((0..seconds).map(|_| vec![answering(id, prompt)]));
+        steps.extend((0..3).map(|_| Vec::new()));
+    };
+    turn(&mut steps, "a1", 49_200, 8);
+    turn(&mut steps, "a2", 50_600, 8);
+    turn(&mut steps, "b1", 11_300, 5);
+    turn(&mut steps, "a3", 51_100, 8);
+    turn(&mut steps, "a4", 53_000, 8);
+    turn(&mut steps, "c1", 11_100, 4);
+    turn(&mut steps, "a5", 53_200, 8);
+    turn(&mut steps, "t1", 700, 1);
+    // The test prompt: a minute of reading, tokens moving all the while.
+    steps.extend((1..=60).map(|n| vec![reading("d1", 261_900, 261_900 / 60 * n)]));
+    steps.extend((0..5).map(|_| vec![answering("d1", 261_900)]));
+    steps.extend((0..3).map(|_| Vec::new()));
+    turn(&mut steps, "a6", 54_600, 6);
+    steps.extend((0..2).map(|n| vec![reading("a7", 55_100, 27_000 * (n + 1))]));
+    steps.extend((0..6).map(|_| vec![answering("a7", 55_100)]));
+    let mut collector = crate::collector::Collector::with_host(
+        600,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let start = SystemTime::now() - Duration::from_secs(steps.len() as u64);
+    let mut previous: Option<Sample> = None;
+    for (second, requests) in steps.into_iter().enumerate() {
+        let mut sample = base.clone();
+        let at = start + Duration::from_secs(second as u64);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(requests.len() as u64);
+        sample.llm_requests = requests
+            .into_iter()
+            .map(|mut request| {
+                request.observed_at = Some(at);
+                request
+            })
+            .collect();
+        collector.record_journal_events(previous.as_ref(), &sample);
+        previous = Some(sample);
+    }
+    app.collector.request_history = collector.view.request_history.clone();
+    app.collector.operator_history = collector.view.operator_history.clone();
+    app.collector.current = previous.unwrap();
+    app.charts.focused = Chart::Queue;
+    let screen = render_app(&app, 166, 42);
+    if let Some(path) = std::env::var_os("MLXTOP_SESSIONS_OVERVIEW_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    // A is still the agent session, at its own context, answering; the test
+    // prompt is a session of its own, D.
+    let row = |label: &str| screen.lines().position(|line| line.contains(label));
+    let a = row("│A  55.1k   answering 110 tok/s").expect(&screen);
+    let d = row("│D  261.9k  idle").expect(&screen);
+    assert_eq!(d, a + 1, "{screen}");
+    assert!(row("│B  11.3k   idle").is_some(), "{screen}");
+    assert!(row("│C  11.1k   idle").is_some(), "{screen}");
+    // The queue strip under the sessions leaves four conversation rows at
+    // 42 rows: the one-off calls give way first, as they always do.
+    assert!(row("│one-off calls").is_none(), "{screen}");
+    assert!(screen.contains("┌ queue "), "{screen}");
+    assert!(screen.contains("4 sessions · 1 answering"), "{screen}");
+    assert!(!screen.contains("client's turn"), "{screen}");
+    // Prompt load names A's newest request as A's, against A's last one:
+    // 55.1k after 54.6k, not after the test prompt.
+    assert!(screen.contains("vs previous in A"), "{screen}");
+    assert!(screen.contains("Δ +500 (+0.9%)"), "{screen}");
+    assert!(screen
+        .lines()
+        .last()
+        .unwrap()
+        .contains(" sessions · queue "));
+}
+
+/// Two agent sessions answering at once, as the collector would see them,
+/// with each answer's own speed: every panel names a request by its
+/// session's letter, in its colour.
+fn two_sessions_answering() -> App {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.request_history = Default::default();
+    app.collector.operator_history = Default::default();
+    let mut base = app.collector.current.clone();
+    base.llm_status = "generating".into();
+    base.llm_waiting_requests = Some(0);
+    base.llm_generation_tps_live = true;
+    let request = |id: &str, prompt: u64, tps: f64| RequestUsage {
+        provider: base.llm_provider.clone(),
+        model: base.llm_model.clone(),
+        id: id.into(),
+        prompt,
+        output: Some(120),
+        output_tps: Some(tps),
+        ..RequestUsage::default()
+    };
+    let mut steps: Vec<Vec<RequestUsage>> = Vec::new();
+    steps.extend((0..6).map(|_| vec![request("a1", 62_500, 120.0)]));
+    steps.extend((0..6).map(|_| vec![request("b1", 8_400, 120.0)]));
+    steps.extend((0..12).map(|_| vec![request("a2", 63_947, 92.0), request("b2", 9_092, 85.0)]));
+    let mut collector = crate::collector::Collector::with_host(
+        600,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let start = SystemTime::now() - Duration::from_secs(steps.len() as u64);
+    let mut previous: Option<Sample> = None;
+    let mut speeds = VecDeque::new();
+    for (second, requests) in steps.into_iter().enumerate() {
+        let mut sample = base.clone();
+        let at = start + Duration::from_secs(second as u64);
+        sample.llm_observed_at = Some(at);
+        sample.llm_active_requests = Some(requests.len() as u64);
+        speeds.push_back(
+            requests
+                .iter()
+                .map(|r| (r.id.clone(), (r.output_tps.unwrap_or(0.0) * 10.0) as u64))
+                .collect::<Vec<_>>(),
+        );
+        sample.llm_requests = requests
+            .into_iter()
+            .map(|mut request| {
+                request.observed_at = Some(at);
+                request
+            })
+            .collect();
+        collector.record_journal_events(previous.as_ref(), &sample);
+        previous = Some(sample);
+    }
+    app.collector.request_history = collector.view.request_history.clone();
+    app.collector.operator_history = collector.view.operator_history.clone();
+    app.collector.generation_requests = speeds;
+    let mut current = previous.unwrap();
+    current.llm_generation_tps = Some(177.0);
+    app.collector.current = current;
+    app
+}
+
+#[test]
+fn every_panel_names_a_request_by_its_sessions_letter() {
+    let app = two_sessions_answering();
+    let history = &app.collector.request_history;
+    assert!(history.conversations.several());
+    let newest = history.entries.back().unwrap();
+    assert_eq!(history.entry_name(newest), format!("B·{}", newest.number));
+    let screen = render_app(&app, 180, 42);
+    if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
+        std::fs::write(path, &screen).unwrap();
+    }
+    // Prompt load: the headline and each size lead with the letter.
+    assert!(
+        screen.contains(&format!("B·{} · 9,092 tokens", newest.number)),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("A 63.9k") && screen.contains("B 9.1k"),
+        "{screen}"
+    );
+    // The header names no session and no single request's counts: who does
+    // what is the sessions panel's, and the machine keeps its place.
+    let header: String = screen.lines().take(3).collect();
+    assert!(!header.contains("answering"), "{header}");
+    assert!(!header.contains("prompt 6"), "{header}");
+    for fact in ["Apple M4 Max", "32 GPU cores", "410 GB/s", "thermal ok"] {
+        assert!(header.contains(fact), "missing {fact}: {header}");
+    }
+    assert!(screen.contains("answering"), "{screen}");
+    // Generation: each session's own speed beside the total.
+    assert!(screen.contains("A 92 · B 85"), "{screen}");
+}
+
+#[test]
+fn one_session_keeps_plain_request_numbers() {
+    let mut history = crate::request_history::History::default();
+    let at = SystemTime::now();
+    let request = |id: &str, prompt| RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        output: Some(10),
+        observed_at: Some(at),
+        ..RequestUsage::default()
+    };
+    history.observe(&[request("a1", 40_000)]);
+    history.observe(&[request("a2", 41_000)]);
+    assert!(!history.conversations.several());
+    let newest = history.entries.back().unwrap();
+    assert_eq!(history.entry_name(newest), format!("#{}", newest.number));
+}
+
+#[test]
+fn sharing_the_model_paints_no_chart_and_tags_no_panel() {
+    let mut collector = crate::collector::Collector::with_host(
+        600,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    for _ in 0..6 {
+        push_history_with_tone(
+            &mut collector.view.generation_history,
+            Some(475),
+            Tone::Cyan,
+            600,
+        );
+    }
+    let mut sample = Sample {
+        correlation: CorrelationInsight {
+            direction: ThroughputDirection::Down,
+            cause: CorrelationCause::ConcurrentPrefill,
+            delta_percent: Some(-62.0),
+            lead: "9.1k prefill beside generation".into(),
+            phase: crate::domain::Phase::Generation,
+            slow: true,
+            ..CorrelationInsight::default()
+        },
+        ..Sample::default()
+    };
+    let tones = |collector: &crate::collector::Collector| -> Vec<Tone> {
+        collector
+            .view
+            .generation_history
+            .iter()
+            .map(|point| point.tone)
+            .collect()
+    };
+    let before = tones(&collector);
+    collector.mark_unusual(&sample);
+    assert_eq!(before, tones(&collector));
+    assert!(crate::drop_marks::linked(&sample.correlation).is_none());
+    // The same drop from paging is a fault: painted.
+    sample.correlation.cause = CorrelationCause::Paging;
+    sample.correlation.lead = "paging 80 MiB/s".into();
+    collector.mark_unusual(&sample);
+    assert!(tones(&collector).contains(&Tone::Unusual));
 }

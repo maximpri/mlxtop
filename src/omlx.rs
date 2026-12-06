@@ -327,6 +327,11 @@ impl LlmTelemetryClient {
         );
         telemetry.model_facts =
             self.model_facts(telemetry.model.as_deref(), stats.as_ref(), refresh);
+        // oMLX gives no size for the model: its weight files' on this
+        // machine, which says whether the model can fit in its memory.
+        if telemetry.model_size.is_none() {
+            telemetry.model_size = self.weight_bytes(telemetry.model.as_deref(), refresh);
+        }
         telemetry.max_concurrent = self.models.settings.max_concurrent_requests;
         telemetry.details = telemetry.model.as_deref().and_then(|id| {
             let splash = self
@@ -338,6 +343,26 @@ impl LlmTelemetryClient {
         });
         telemetry.observed_at = Some(SystemTime::now());
         Some(telemetry)
+    }
+
+    /// The size of the weight files of the model `id`, where oMLX names
+    /// its folder on this machine: `None` for a remote oMLX, whose files
+    /// are on its own machine.
+    fn weight_bytes(&mut self, id: Option<&str>, refresh: bool) -> Option<u64> {
+        let id = id?;
+        if !is_local_host(&self.host) {
+            return None;
+        }
+        let dir = self
+            .models
+            .status
+            .iter()
+            .find(|status| status.id == id)?
+            .path
+            .clone()?;
+        self.models
+            .files
+            .weight_bytes(self.files.as_ref(), &dir, refresh)
     }
 
     /// The facts of the one model oMLX serves now, from `/v1/models/status`,

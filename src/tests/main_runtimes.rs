@@ -431,8 +431,14 @@ fn classification_reports_unknown_data_and_actionable_compression() {
     classify(&mut sample, None, defaults());
     assert_eq!(sample.impact, "DATA LIMITED");
 
+    // A second of compression at the warning rate is a blip; once it is
+    // heavy (three seconds at the rate, or a gibibyte in one spike, as the
+    // collector's spike tracker says) it is the state.
     sample.vm_available = true;
     sample.compress = COMPRESSION_WARN_RATE;
+    classify(&mut sample, None, defaults());
+    assert_eq!(sample.impact, "LLM READY");
+    sample.compression_heavy = true;
     classify(&mut sample, None, defaults());
     assert_eq!(sample.impact, "COMPRESSION ACTIVE");
 }
@@ -763,13 +769,19 @@ fn retained_omlx_rates_are_not_marked_live_when_idle() {
         llm_prefill_tps: telemetry.prefill_tps,
         ..Sample::default()
     };
-    assert_eq!(llm_generation_rate_label(&sample), "AVG GEN 31.6 tok/s");
-    assert_eq!(llm_prefill_rate_label(&sample), "AVG PREFILL 133.2 tok/s");
+    assert_eq!(
+        llm_generation_rate_label(&sample),
+        "server avg gen 31.6 tok/s"
+    );
+    assert_eq!(
+        llm_prefill_rate_label(&sample),
+        "server avg prefill 133.2 tok/s"
+    );
     let native = Sample {
         llm_provider: "mlx-serve".into(),
         ..sample
     };
-    assert_eq!(llm_prefill_rate_label(&native), "LAST PREFILL 133.2 tok/s");
+    assert_eq!(llm_prefill_rate_label(&native), "last prefill 133.2 tok/s");
 }
 
 #[test]
@@ -870,15 +882,15 @@ fn config_omlx_defaults_when_missing() {
 }
 
 #[test]
-fn configured_gpu_thresholds_change_the_reported_load_label() {
+fn configured_gpu_thresholds_change_the_load_colour() {
     let config: Config = serde_json::from_str(r#"{"gpu_warn_load":85,"gpu_critical_load":95}"#)
         .expect("valid json should parse");
     let thresholds = Thresholds::from_config(&config);
 
-    assert_eq!(gpu_load_label(Some(80), defaults()), "busy");
-    assert_eq!(gpu_load_label(Some(80), thresholds), "within target");
-    assert_eq!(gpu_load_label(Some(90), thresholds), "busy");
-    assert_eq!(gpu_load_label(Some(96), thresholds), "saturated");
+    assert_eq!(ChartMetric::Gpu.tone(80, defaults()), Tone::Yellow);
+    assert_eq!(ChartMetric::Gpu.tone(80, thresholds), Tone::Green);
+    assert_eq!(ChartMetric::Gpu.tone(90, thresholds), Tone::Yellow);
+    assert_eq!(ChartMetric::Gpu.tone(96, thresholds), Tone::Red);
 }
 
 #[test]
@@ -960,7 +972,7 @@ fn reported_prefill_keeps_its_last_result_label() {
         llm_prefill_tps: Some(133.2),
         ..Sample::default()
     };
-    assert_eq!(llm_prefill_rate_label(&sample), "LAST PREFILL 133.2 tok/s");
+    assert_eq!(llm_prefill_rate_label(&sample), "last prefill 133.2 tok/s");
 }
 
 #[test]
@@ -985,9 +997,7 @@ fn parses_captured_live_omlx_generating_and_cached_prefill_rows() {
     assert!((idle - 0.047).abs() < 0.001, "{idle}");
     assert!(stats.get("api_key").and_then(Value::as_str) == Some("REDACTED"));
 
-    // The prefill's first poll reports the cached prefix as processed: 72,000
-    // of 74,666, so 96% before any new token is read. The tracker turns it
-    // into the request's cache reuse, and progress counts only new tokens.
+    // The runtime reports progress. It supplies no per-request cache count.
     let stats: Value =
         serde_json::from_str(include_str!("fixtures/omlx_stats_prefilling_live.json")).unwrap();
     let mut telemetry = parse_omlx_telemetry(&health, Some(&stats));
@@ -998,7 +1008,7 @@ fn parses_captured_live_omlx_generating_and_cached_prefill_rows() {
         panic!("one prefilling request: {:?}", telemetry.requests);
     };
     assert_eq!((request.prompt, request.prefilled), (74_666, Some(72_000)));
-    assert_eq!(request.cached, Some(72_000));
+    assert_eq!(request.cached, None);
     assert!(
         request.idle_for.is_none(),
         "a prefill is not a stalled decode"
@@ -1015,10 +1025,11 @@ fn parses_captured_live_omlx_generating_and_cached_prefill_rows() {
     let screen = render_view(100, 10, |frame| {
         crate::request_dashboard::draw(frame, frame.area(), &history, &sample, 0, 1)
     });
-    // Reuse shows as reuse; progress is over the 2,666 new tokens.
-    assert!(screen.contains("CACHED 96%"), "{screen}");
-    assert!(screen.contains("PREFILL"), "{screen}");
-    assert!(screen.contains("0% · 0 / 2,666"), "{screen}");
+    // oMLX lists no cached count for any request here: the legend's key
+    // says unknown once, not every request's headline.
+    assert!(!screen.contains("cached unknown"), "{screen}");
+    assert!(screen.contains("prefill"), "{screen}");
+    assert!(screen.contains("72,000 / 74,666"), "{screen}");
 }
 
 #[test]

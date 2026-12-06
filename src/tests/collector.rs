@@ -122,7 +122,7 @@ fn a_sample_carries_when_it_was_taken_and_its_recording_format() {
         "{before} <= {ts} <= {after}"
     );
     assert_eq!(sample.schema, SAMPLE_SCHEMA);
-    assert!(sample_log_details(&sample, 3).ends_with(&format!(" ts={ts}")));
+    assert!(sample_log_details(&sample, 3).contains(&format!(" ts={ts} ")));
     let before_epoch = SystemTime::UNIX_EPOCH
         .checked_sub(Duration::from_secs(1))
         .unwrap();
@@ -184,19 +184,24 @@ fn the_sample_log_line_keeps_its_fields_and_adds_new_ones_at_the_end() {
             "power_mw",
             "draft",
             "ts",
+            "gpu_mw",
+            "gpu_mhz",
+            "gpu_active",
         ]
     );
     assert!(line.starts_with("duration_ms=12 status=offline "), "{line}");
     assert!(
         line.ends_with(
-            " pressure=YELLOW thermal=limited_60% power_mw=61250 draft=0.780 ts=1794719479668"
+            " pressure=YELLOW thermal=limited_60% power_mw=61250 draft=0.780 ts=1794719479668 gpu_mw=na gpu_mhz=na gpu_active=na"
         ),
         "{line}"
     );
     // What was not read is na, never zero or a made-up word.
     let unread = sample_log_details(&Sample::default(), 0);
     assert!(
-        unread.ends_with(" pressure=na thermal=na power_mw=na draft=na ts=na"),
+        unread.ends_with(
+            " pressure=na thermal=na power_mw=na draft=na ts=na gpu_mw=na gpu_mhz=na gpu_active=na"
+        ),
         "{unread}"
     );
 }
@@ -442,14 +447,14 @@ fn reset_discards_baselines_history_and_journal() {
     let mut collector = collector(linux_host(), Platform::Linux, None);
     collector.sample();
     collector.sample();
-    assert!(collector.session.started.is_some());
+    assert!(collector.run.started.is_some());
     collector.reset();
     assert!(collector.previous.is_none());
     assert!(collector.generation_history.is_empty() && collector.signals.is_empty());
     assert_eq!(collector.current.updated, "waiting");
     let view = collector.view();
     assert!(view.load_history.is_empty());
-    assert!(view.session.started.is_none(), "the session starts over");
+    assert!(view.run.started.is_none(), "the session starts over");
     // What the view is drawn for is the machine's, not the session's.
     assert_eq!(view.platform, Platform::Linux);
     let sample = collector.sample();
@@ -2054,4 +2059,304 @@ fn a_saved_history_length_reaches_the_running_sampler() {
         }
         assert!(Instant::now() < deadline, "history was never trimmed");
     }
+}
+
+#[test]
+fn a_zero_gpu_reading_while_generating_on_unified_memory_is_not_taken() {
+    let generating = |gpu| Sample {
+        llm_generation_tps_live: true,
+        llm_generation_tps: Some(90.0),
+        gpu_util: Some(gpu),
+        ..Sample::default()
+    };
+    let previous = generating(99);
+    // Apple's counter between its updates: the last real reading stands.
+    let mut sample = generating(0);
+    steady_gpu_reading(&mut sample, Some(&previous));
+    assert_eq!(sample.gpu_util, Some(99));
+    // With none before it, the reading is unread, never idle.
+    let mut sample = generating(0);
+    steady_gpu_reading(&mut sample, None);
+    assert_eq!(sample.gpu_util, None);
+    // A real reading, or a GPU with nothing generating, is taken as read.
+    let mut sample = generating(40);
+    steady_gpu_reading(&mut sample, Some(&previous));
+    assert_eq!(sample.gpu_util, Some(40));
+    let mut idle = Sample {
+        gpu_util: Some(0),
+        ..Sample::default()
+    };
+    steady_gpu_reading(&mut idle, Some(&previous));
+    assert_eq!(idle.gpu_util, Some(0));
+}
+
+/// The load bands describe utilization in every runtime phase.
+#[test]
+fn gpu_history_preserves_configured_load_bands_in_every_phase() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    collector.thresholds.gpu_warn_load = 65;
+    collector.thresholds.gpu_critical_load = 85;
+    for status in ["prefilling", "generating", "untracked", "idle"] {
+        for (load, tone) in [
+            (None, Tone::Muted),
+            (Some(64), Tone::Green),
+            (Some(65), Tone::Yellow),
+            (Some(85), Tone::Red),
+            (Some(99), Tone::Red),
+        ] {
+            collector.conclude(
+                Sample {
+                    llm_provider: "oMLX".into(),
+                    llm_status: status.into(),
+                    gpu_util: load,
+                    ..Sample::default()
+                },
+                Instant::now(),
+            );
+            let point = collector.view.gpu_history.back().unwrap();
+            assert_eq!(
+                (point.value, point.tone),
+                (load.map(u64::from), tone),
+                "{status}"
+            );
+        }
+    }
+}
+
+/// mlxtop started after a request's prefill: no poll saw its cached prefix.
+/// oMLX adds its prompt and cached tokens to its totals as it ends, and
+/// prompt load's bar takes the count from them.
+#[test]
+fn a_request_joined_after_its_prefill_takes_its_cached_count_from_the_totals() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let request = crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: "joined".into(),
+        prompt: 56_533,
+        output: Some(100),
+        output_tps: Some(55.0),
+        ..Default::default()
+    };
+    let poll = |requests: Vec<crate::domain::RequestUsage>, totals: (u64, u64)| Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "m".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: if requests.is_empty() {
+            "idle"
+        } else {
+            "generating"
+        }
+        .into(),
+        llm_requests: requests,
+        llm_total_prompt_tokens: Some(totals.0),
+        llm_total_cached_tokens: Some(totals.1),
+        updated: format!("20:26:{:02}", totals.0 % 60),
+        ..Sample::default()
+    };
+    collector.conclude(poll(vec![request.clone()], (1_000, 500)), Instant::now());
+    collector.conclude(poll(vec![request.clone()], (1_000, 500)), Instant::now());
+    let entry = |collector: &Collector| collector.view.request_history.entries[0].usage.cached;
+    assert_eq!(entry(&collector), None);
+    collector.conclude(poll(Vec::new(), (57_533, 51_800)), Instant::now());
+    assert_eq!(entry(&collector), Some(51_300));
+}
+
+/// oMLX's prefill row gives only the part of a prompt its cache did not
+/// hold as the prompt's size; the answer's row gives the whole prompt. The
+/// totals as it ends are matched to the whole prompt, so a request that hit
+/// the cache gets its count (it used to stay unknown, grey).
+#[test]
+fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_totals() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let reading = crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: "hit".into(),
+        prompt: 400,
+        prefilled: Some(0),
+        ..Default::default()
+    };
+    let answering = crate::domain::RequestUsage {
+        prompt: 3_400,
+        prefilled: None,
+        output: Some(20),
+        output_tps: Some(70.0),
+        ..reading.clone()
+    };
+    let poll =
+        |requests: Vec<crate::domain::RequestUsage>, totals: (u64, u64), second: u64| Sample {
+            llm_provider: "oMLX".into(),
+            llm_model: "m".into(),
+            llm_source: TelemetrySource::Live,
+            llm_status: if requests.is_empty() {
+                "idle"
+            } else {
+                "generating"
+            }
+            .into(),
+            llm_requests: requests,
+            llm_total_prompt_tokens: Some(totals.0),
+            llm_total_cached_tokens: Some(totals.1),
+            updated: format!("20:26:{second:02}"),
+            ..Sample::default()
+        };
+    collector.conclude(poll(vec![reading], (1_000, 0), 1), Instant::now());
+    collector.conclude(poll(vec![answering.clone()], (1_000, 0), 2), Instant::now());
+    collector.conclude(poll(vec![answering], (1_000, 0), 3), Instant::now());
+    collector.conclude(poll(Vec::new(), (4_400, 3_000), 4), Instant::now());
+    let entry = &collector.view.request_history.entries[0].usage;
+    assert_eq!((entry.prompt, entry.cached), (3_400, Some(3_000)));
+}
+
+#[test]
+fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
+    use crate::chart_navigation::Chart;
+    use crate::theme::{Theme, AREA_FILL, RED};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    for _ in 0..12 {
+        collector.conclude(
+            Sample {
+                llm_status: "prefilling".into(),
+                gpu_util: Some(99),
+                ..Sample::default()
+            },
+            Instant::now(),
+        );
+    }
+    let mut app = crate::tests::test_app(0);
+    app.collector = collector.view.clone();
+    app.charts.focused = Chart::Gpu;
+    for expanded in [false, true] {
+        app.charts.expanded = expanded;
+        for theme in [
+            Theme::Dark,
+            Theme::Light,
+            Theme::Contrast,
+            Theme::Colorblind,
+            Theme::Terminal,
+        ] {
+            app.theme = theme;
+            let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let regions = app.charts.regions.borrow();
+            let (_, area) = regions
+                .iter()
+                .find(|(chart, _)| *chart == Chart::Gpu)
+                .unwrap();
+            let x = area.right() - 2;
+            let buffer = terminal.backend().buffer();
+            let y = (area.top() + 1..area.bottom() - 1)
+                .find(|y| buffer[(x, *y)].symbol() == "━")
+                .expect("sustained 99% trace");
+            assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
+            // The terminal theme's fill is the terminal's own background.
+            let fill = theme.color(AREA_FILL, true);
+            if fill != ratatui::style::Color::Reset {
+                assert_ne!(buffer[(x, y + 1)].bg, fill);
+            }
+        }
+    }
+}
+
+/// Each sample keeps the speed of every request writing its answer, one to
+/// one with the summed speed, for the generation chart's request lanes.
+#[test]
+fn each_generating_request_keeps_its_own_speed_beside_the_sum() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let request = |id: &str, tps: Option<f64>| crate::domain::RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt: 1_000,
+        output: Some(100),
+        output_tps: tps,
+        ..Default::default()
+    };
+    let poll = |requests: Vec<crate::domain::RequestUsage>, second: u64| Sample {
+        llm_provider: "oMLX".into(),
+        llm_model: "m".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: "generating".into(),
+        llm_generation_tps: Some(50.0),
+        llm_generation_tps_live: true,
+        llm_requests: requests,
+        updated: format!("20:26:{second:02}"),
+        ..Sample::default()
+    };
+    collector.conclude(
+        poll(vec![request("a", Some(30.0)), request("b", Some(20.0))], 1),
+        Instant::now(),
+    );
+    // One request without a speed: no lanes, rather than one that seems
+    // to have stopped.
+    collector.conclude(
+        poll(vec![request("a", None), request("b", Some(20.0))], 2),
+        Instant::now(),
+    );
+    // A request still reading its prompt is not writing an answer.
+    let mut reading = request("c", Some(9.0));
+    reading.prefilled = Some(10);
+    collector.conclude(
+        poll(vec![request("a", Some(31.0)), reading], 3),
+        Instant::now(),
+    );
+    let speeds: Vec<_> = collector.view.generation_requests.iter().cloned().collect();
+    assert_eq!(
+        speeds,
+        vec![
+            vec![("a".to_owned(), 300), ("b".to_owned(), 200)],
+            Vec::new(),
+            vec![("a".to_owned(), 310)],
+        ]
+    );
+    assert_eq!(
+        collector.view.generation_requests.len(),
+        collector.view.generation_history.len()
+    );
+}
+
+#[test]
+fn the_apple_gpu_s_power_and_clock_come_from_two_polls_of_its_counters() {
+    use crate::ioreport::{ClockTables, Snapshot, States};
+    let start = std::time::Instant::now();
+    let gpu = |busy: u64| States {
+        states: vec![("OFF".into(), 0), ("P1".into(), 0), ("P2".into(), busy)],
+    };
+    let snapshot = |seconds: u64, energy: u64, busy: u64| Snapshot {
+        at: start + Duration::from_secs(seconds),
+        gpu_energy_nj: Some(energy),
+        gpu: Some(gpu(busy)),
+        efficiency: Vec::new(),
+        performance: Vec::new(),
+        tables: ClockTables {
+            gpu: vec![338, 1578],
+            ..ClockTables::default()
+        },
+    };
+    let host = macos_host()
+        .soc(snapshot(0, 0, 0))
+        .soc(snapshot(2, 17_000_000_000, 48_000_000));
+    let mut collector = collector(host, Platform::MacOs, None);
+    // The first poll has nothing to compare with.
+    assert_eq!(collector.sample().soc, None);
+    let sample = collector.sample();
+    let soc = sample.soc.expect("the second poll compares");
+    assert_eq!(soc.gpu_mw, Some(8_500));
+    assert_eq!(soc.gpu_clock(), Some((1578, Some(1578))));
+    let line = sample_log_details(&sample, 0);
+    assert!(
+        line.ends_with(" gpu_mw=8500 gpu_mhz=1578 gpu_active=100"),
+        "{line}"
+    );
+    // The GPU chart's power line gets a point each poll, empty before the
+    // first comparison; at its top clock the GPU is not held back.
+    let power = &collector.view.gpu_power_history;
+    assert_eq!(
+        power.iter().map(|point| point.value).collect::<Vec<_>>(),
+        [None, Some(8_500)]
+    );
+    assert_eq!(power.back().unwrap().tone, Tone::Blue);
 }

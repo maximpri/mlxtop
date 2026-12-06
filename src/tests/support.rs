@@ -139,6 +139,12 @@ struct FakeState {
     calls: Vec<String>,
     panic_on: Option<String>,
     windows: VecDeque<crate::host::WindowsReading>,
+    /// Apple chip counters, one a poll; the last repeats.
+    soc: VecDeque<crate::ioreport::Snapshot>,
+    /// Footprints the OS gives exactly, by pid.
+    footprints: HashMap<u32, u64>,
+    /// File sizes, by path.
+    sizes: HashMap<PathBuf, u64>,
 }
 
 fn next(queue: &mut VecDeque<String>) -> Option<String> {
@@ -179,6 +185,16 @@ impl FakeHost {
         self
     }
 
+    /// A file's size, as `file_size` gives it.
+    pub(crate) fn size(self, path: &str, bytes: u64) -> Self {
+        self.state
+            .lock()
+            .unwrap()
+            .sizes
+            .insert(PathBuf::from(path), bytes);
+        self
+    }
+
     pub(crate) fn dir(self, path: &str, entries: &[&str]) -> Self {
         self.state.lock().unwrap().dirs.insert(
             PathBuf::from(path),
@@ -209,6 +225,18 @@ impl FakeHost {
     /// Queue a Windows API reading; the last one repeats like commands do.
     pub(crate) fn windows(self, reading: crate::host::WindowsReading) -> Self {
         self.state.lock().unwrap().windows.push_back(reading);
+        self
+    }
+
+    /// Queue the Apple chip's counters for a poll.
+    pub(crate) fn soc(self, snapshot: crate::ioreport::Snapshot) -> Self {
+        self.state.lock().unwrap().soc.push_back(snapshot);
+        self
+    }
+
+    /// Say what the OS charges process `pid` for, exactly.
+    pub(crate) fn footprint(self, pid: u32, bytes: u64) -> Self {
+        self.state.lock().unwrap().footprints.insert(pid, bytes);
         self
     }
 
@@ -266,6 +294,10 @@ impl Host for FakeHost {
         state.dirs.get(path).cloned().unwrap_or_default()
     }
 
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        self.state.lock().unwrap().sizes.get(path).copied()
+    }
+
     fn windows(&self) -> Option<crate::host::WindowsReading> {
         let mut state = self.state.lock().unwrap();
         state.calls.push("windows".into());
@@ -275,6 +307,20 @@ impl Host for FakeHost {
         } else {
             queue.front().cloned()
         }
+    }
+
+    fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
+        let mut state = self.state.lock().unwrap();
+        let queue = &mut state.soc;
+        if queue.len() > 1 {
+            queue.pop_front()
+        } else {
+            queue.front().cloned()
+        }
+    }
+
+    fn footprint(&self, pid: u32) -> Option<u64> {
+        self.state.lock().unwrap().footprints.get(&pid).copied()
     }
 }
 

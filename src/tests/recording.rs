@@ -60,6 +60,7 @@ fn a_recording_round_trips_and_replays_a_slowdown_with_its_reason() {
     let (mut samples, _) = read_counted(text.as_slice()).unwrap();
     assert_eq!(samples.len(), 24);
     assert_eq!(samples[3].llm_requests[0].id, "r1");
+    earlier_request(&mut samples, 3);
 
     let result = replay(&mut samples, thresholds);
     assert_eq!(result.samples, 24);
@@ -228,6 +229,7 @@ fn replay_reports_findings_after_hundreds_of_requests() {
     for second in 12..24 {
         samples.push(decoding(base + second, 20.0, swap));
     }
+    earlier_request(&mut samples[260..], 4);
     for sample in &mut samples {
         sample.updated = format!(
             "{}",
@@ -306,6 +308,16 @@ fn a_file_of_unrelated_json_objects_is_not_a_recording() {
     assert_eq!(skipped, 2);
 }
 
+/// The first `count` samples were written by an earlier request: a usual
+/// speed learned on one request alone judges nothing.
+fn earlier_request(samples: &mut [Sample], count: usize) {
+    for sample in samples.iter_mut().take(count) {
+        for request in &mut sample.llm_requests {
+            request.id = "earlier".into();
+        }
+    }
+}
+
 fn polled(at: u64, tps: f64, out: u64, swap: u64) -> Sample {
     let mut sample = decoding(0, tps, swap);
     sample.llm_observed_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(at));
@@ -331,6 +343,7 @@ fn a_slowdown_is_found_at_every_supported_interval() {
                 thresholds.swap_warn_rate * 2,
             ));
         }
+        earlier_request(&mut samples, 4);
         let result = replay(&mut samples, thresholds);
         assert!(
             result
@@ -345,17 +358,17 @@ fn a_slowdown_is_found_at_every_supported_interval() {
 
 #[test]
 fn the_session_counts_work_at_a_sixty_second_interval() {
-    let mut session = crate::session::Session::default();
+    let mut watched = crate::run::Run::default();
     for i in 0..20u64 {
-        session.observe(&polled(i * 60, 50.0, 100, 0));
+        watched.observe(&polled(i * 60, 50.0, 100, 0));
     }
-    assert!(session.generating >= 60.0 * 18.0, "{}", session.generating);
+    assert!(watched.generating >= 60.0 * 18.0, "{}", watched.generating);
     // A pause at a one-second interval is still not counted as work.
-    let mut session = crate::session::Session::default();
+    let mut watched = crate::run::Run::default();
     for at in [0u64, 1, 2, 3, 120, 121] {
-        session.observe(&polled(at, 50.0, 100, 0));
+        watched.observe(&polled(at, 50.0, 100, 0));
     }
-    assert!(session.generating <= 4.0, "{}", session.generating);
+    assert!(watched.generating <= 4.0, "{}", watched.generating);
 }
 
 #[test]
@@ -422,6 +435,7 @@ fn a_slowdown_that_ends_with_its_request_is_closed_in_the_journal() {
         next.llm_requests[0].id = "b".into();
         samples.push(next);
     }
+    earlier_request(&mut samples, 4);
     let result = replay(&mut samples, thresholds);
     let states: Vec<&str> = result.findings.iter().map(|(_, s, _)| s.as_str()).collect();
     assert_eq!(states.first(), Some(&"SLOWDOWN"), "{states:?}");
@@ -468,6 +482,7 @@ fn eventful(thresholds: Thresholds) -> Vec<Sample> {
             at += 1;
         }
     }
+    earlier_request(&mut samples, 4);
     for step in 0..18u64 {
         let slow = step >= 12;
         let mut sample = polled(at, 0.0, out, if slow { swap } else { 0 });
@@ -476,7 +491,8 @@ fn eventful(thresholds: Thresholds) -> Vec<Sample> {
         sample.llm_prefill_tps = Some(if slow { 80.0 } else { 300.0 });
         sample.llm_prefill_tps_live = true;
         sample.llm_requests[0].id = "prompt".into();
-        sample.llm_requests[0].prefilled = Some(step * 300);
+        // Deep into one prompt, where prefill is judged at its depth.
+        sample.llm_requests[0].prefilled = Some(15_000 + step * 100);
         samples.push(sample);
         at += 1;
     }
@@ -547,7 +563,7 @@ fn the_tally_counts_the_rows_the_live_journal_writes() {
     assert_eq!(given(Paging).episodes, 2);
     assert!(given(Paging).samples > given(Compression).samples);
     // Episodes are counted per hour of generation, stalls included.
-    assert_eq!(result.generating_seconds, live.session.generating);
+    assert_eq!(result.generating_seconds, live.run.generating);
     assert!(result.generating_seconds > 100.0);
 
     // A recording made before samples carried their time replays the same.
@@ -794,7 +810,7 @@ fn replay_counts_what_first_tokens_lost_as_the_live_journal_tells_it() {
         ]
     );
     let summary: Vec<f64> = live
-        .session
+        .run
         .request_findings
         .lost()
         .iter()
@@ -814,8 +830,8 @@ fn replay_counts_what_first_tokens_lost_as_the_live_journal_tells_it() {
         "KV cache full                  1         —         —",
         "FINDINGS    4",
         "14:06:29  OVERLAP       two requests at once gained no throughput (0.97× one at a time) and made first tokens wait 3.0× as long · oMLX is set to run 1 at a time",
-        "14:06:57  CACHE MISS    b · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
-        "14:06:58  MODEL LOAD    cold · first token waited 6.5s for the model to load",
+        "14:06:57  CACHE MISS    B·34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
+        "14:06:58  MODEL LOAD    A·35 · first token waited 6.5s for the model to load",
         "14:07:00  KV CACHE FULL 3 requests were recomputed",
     ] {
         assert!(report.contains(line), "missing {line}\n{report}");
@@ -842,7 +858,7 @@ fn findings_before_first_tokens_are_tallied_the_most_told_first() {
             told("OVERLAP", "overlap", 2, Some(0.4)),
         ],
         findings: vec![
-            ("09:00:00".into(), "SLOWDOWN".into(), "GEN ↓31.0%".into()),
+            ("09:00:00".into(), "SLOWDOWN".into(), "gen ↓31.0%".into()),
             ("09:00:30".into(), "RECOVERED".into(), "GEN back".into()),
         ],
         ..Replay::default()
@@ -872,7 +888,7 @@ fn findings_before_first_tokens_are_tallied_the_most_told_first() {
     // first tokens among them, the rows read as they always have.
     assert!(report.contains("FINDINGS    1\n"), "{report}");
     assert!(
-        report.ends_with("09:00:00  SLOWDOWN  GEN ↓31.0%\n09:00:30  RECOVERED GEN back\n"),
+        report.ends_with("09:00:00  SLOWDOWN  gen ↓31.0%\n09:00:30  RECOVERED GEN back\n"),
         "{report}"
     );
 }
@@ -928,4 +944,117 @@ fn every_row_a_finding_writes_is_counted_once() {
         report.contains("KV cache full                  2         —         —\nFINDINGS    2\n"),
         "{report}"
     );
+}
+
+/// Counts what the first-token-wait rules do on a real recording:
+/// MLXTOP_REPLAY_RECORDING=path cargo test replay_recording_waits -- --ignored --nocapture
+#[test]
+#[ignore]
+fn replay_recording_waits() {
+    let Ok(path) = std::env::var("MLXTOP_REPLAY_RECORDING") else {
+        return;
+    };
+    let file = std::fs::File::open(path).unwrap();
+    let (mut samples, _) = read_counted(std::io::BufReader::new(file)).unwrap();
+    let thresholds = Thresholds::from_config(&Config::default());
+    let mut engine = CorrelationEngine::default();
+    let mut journal = Collector::with_host(
+        samples.len().max(20),
+        Config::default(),
+        Box::new(Nothing),
+        Platform::current(),
+        None,
+    );
+    journal.thresholds = thresholds;
+    let mut previous: Option<Sample> = None;
+    let (mut wait_verdict, mut busy, mut rows, mut done, mut done_shown) = (0, 0, 0, 0, 0);
+    let mut verdicts: std::collections::HashMap<String, usize> = Default::default();
+    let mut told = Vec::new();
+    for sample in samples.iter_mut() {
+        sample.correlation = engine.observe(sample, thresholds);
+        journal.record_journal_events(previous.as_ref(), sample);
+        journal.view.current = sample.clone();
+        let finding = crate::diagnosis::assess_overview(&journal.view);
+        if sample.llm_requests.iter().any(|request| !request.completed) {
+            busy += 1;
+        }
+        if finding.verdict == crate::diagnosis::Verdict::FirstTokenWait {
+            wait_verdict += 1;
+        }
+        *verdicts
+            .entry(finding.title.split(" · ").next().unwrap_or("").to_owned())
+            .or_default() += 1;
+        for event in journal.signals.drain(..) {
+            rows += 1;
+            match event.state.as_str() {
+                "DONE" => {
+                    done += 1;
+                    done_shown += usize::from(event.preview);
+                }
+                "FIRST TOKEN" => told.push(format!("{} {}", event.time, event.summary)),
+                _ => {}
+            }
+        }
+        journal.run.observe(sample);
+        previous = Some(sample.clone());
+    }
+    let timings: Vec<crate::request_history::Timing> = journal
+        .request_history
+        .entries
+        .iter()
+        .map(|entry| entry.timing)
+        .filter(|timing| timing.total() > 0.0)
+        .collect();
+    let sum = |part: fn(&crate::request_history::Timing) -> f64| -> f64 {
+        timings.iter().map(part).sum()
+    };
+    let total = sum(|t| t.total()).max(f64::EPSILON);
+    println!(
+        "samples {} · with a request in the server {busy}",
+        samples.len()
+    );
+    println!(
+        "verdict `Waiting for first token` in {wait_verdict} samples ({:.0}% of busy)",
+        wait_verdict as f64 * 100.0 / f64::from(busy.max(1))
+    );
+    let mut verdicts: Vec<_> = verdicts.into_iter().collect();
+    verdicts.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    println!("verdict titles: {verdicts:?}");
+    println!(
+        "requests {} · time: waited {:.0}s ({:.0}%) · prompt {:.0}s ({:.0}%) · answer {:.0}s ({:.0}%)",
+        timings.len(),
+        sum(|t| t.waited()),
+        sum(|t| t.waited()) * 100.0 / total,
+        sum(|t| t.prefill),
+        sum(|t| t.prefill) * 100.0 / total,
+        sum(|t| t.decode),
+        sum(|t| t.decode) * 100.0 / total
+    );
+    let mut waits: Vec<f64> = timings
+        .iter()
+        .filter(|t| t.decode > 0.0)
+        .map(|t| t.first_token())
+        .collect();
+    waits.sort_by(f64::total_cmp);
+    if !waits.is_empty() {
+        println!(
+            "first token: median {:.0}s · worst {:.0}s over {} requests that answered",
+            waits[waits.len() / 2],
+            waits[waits.len() - 1],
+            waits.len()
+        );
+    }
+    println!("journal rows {rows} · DONE {done}, of which in the preview {done_shown}");
+    println!("FIRST TOKEN rows {}:", told.len());
+    for row in told {
+        println!("  {row}");
+    }
+    // MLXTOP_RENDER_OUT=path writes the Overview as it stood at the
+    // recording's last sample, 180×42.
+    if let (Some(path), Some(last)) = (std::env::var_os("MLXTOP_RENDER_OUT"), previous) {
+        let mut app = crate::tests::test_app(0);
+        app.collector = journal.view();
+        app.collector.current = last;
+        std::fs::write(path, crate::tests::render_app(&app, 180, 42)).unwrap();
+    }
 }

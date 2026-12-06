@@ -89,7 +89,7 @@ pub(crate) fn init_diagnostics() -> Option<&'static Diagnostics> {
 }
 
 /// Open the process-wide log at `path` unless one is already open, then
-/// record the session start in whichever log is active.
+/// record the run's start (`session_start`) in whichever log is active.
 pub(crate) fn install_diagnostics(path: PathBuf) -> Option<&'static Diagnostics> {
     if DIAGNOSTICS.get().is_none() {
         let _ = DIAGNOSTICS.set(Diagnostics::open(path, DIAGNOSTICS_MAX_BYTES)?);

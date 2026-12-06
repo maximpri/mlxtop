@@ -7,6 +7,7 @@ use crate::json::json_value;
 use crate::model_facts::ModelFacts;
 use crate::providers::{counter, identifier};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long the speed of a prefill that just finished stays shown once nothing is prefilling.
@@ -17,6 +18,44 @@ const MAX_RATE_SPAN: Duration = Duration::from_secs(30);
 /// engine counts a pass and its tokens a moment apart, so one pass on the other side of a
 /// capture moves the average of eight by an eighth.
 const MIN_PASSES: u64 = 8;
+/// The most of Splash's server records tried for its port, the newest first.
+const RECORDS_TRIED: usize = 4;
+
+/// Where Splash's launcher keeps a lock for each server it starts,
+/// `serve-<port>.lock` (`SPLASH_DATA_DIR` never moves it).
+pub(super) fn records_dir() -> Option<PathBuf> {
+    crate::config::home_dir().map(|home| home.join("Library/Application Support/Splash/runtime"))
+}
+
+/// The ports Splash's launcher has started servers on, the most recently
+/// started first: a server started with `--port` or `SPLASH_PORT` is not on
+/// the default 8000. A lock outlives its server, so a port here is a place to
+/// look, not proof that anything listens there.
+pub(super) fn recorded_ports(dir: &Path) -> Vec<u16> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut records: Vec<(SystemTime, u16)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let port = entry
+                .file_name()
+                .to_str()?
+                .strip_prefix("serve-")?
+                .strip_suffix(".lock")?
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)?;
+            Some((entry.metadata().ok()?.modified().ok()?, port))
+        })
+        .collect();
+    records.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    records
+        .into_iter()
+        .map(|(_, port)| port)
+        .take(RECORDS_TRIED)
+        .collect()
+}
 
 /// The engine's cumulative counters at the moment its status was captured.
 #[derive(Clone)]
@@ -328,8 +367,41 @@ fn splash_facts(status: &Value) -> ModelFacts {
             .filter(|tokens| *tokens > 0),
         context_trained: number(&["maximum_context_tokens"]).filter(|tokens| *tokens > 0),
         draft: number(&["memory", "draft_weights_bytes"]).map(|bytes| bytes > 0),
+        engram: streamed_engram(status),
+        // The GGUF a model is loaded from, where its Engram table's type is read.
+        weights_file: model(&["model_name"])
+            .and_then(Value::as_str)
+            .filter(|name| name.starts_with('/') && name.ends_with(".gguf"))
+            .map(PathBuf::from),
         ..ModelFacts::default()
     }
+}
+
+/// The Engram table Splash streams from disk: the tensor, its bytes, the
+/// bytes kept cached, and how many of the rows answers looked up were
+/// there. Another table Splash streams is no Engram.
+fn streamed_engram(status: &Value) -> Option<crate::model_variant::Engram> {
+    let table = status
+        .get("streamed_table")
+        .filter(|table| table.is_object())?;
+    let tensor: String = table
+        .get("table")?
+        .as_str()?
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+        .take(80)
+        .collect();
+    (tensor == crate::model_variant::ENGRAM_TENSOR || tensor.contains("ngram")).then(|| {
+        crate::model_variant::Engram {
+            tensor,
+            table_type: None,
+            bytes: counter(table, &["table_bytes"]).filter(|bytes| *bytes > 0),
+            cache_bytes: counter(table, &["cache_bytes"]),
+            answer_hit_rate: json_value(table, &["decode", "hit_rate"])
+                .and_then(Value::as_f64)
+                .filter(|rate| (0.0..=1.0).contains(rate)),
+        }
+    })
 }
 
 #[derive(Default)]

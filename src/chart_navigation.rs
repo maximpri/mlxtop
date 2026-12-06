@@ -17,9 +17,14 @@ pub(super) enum Chart {
     Gpu,
     Memory,
     Paging,
+    FileIo,
     Queue,
     Latency,
     Compression,
+    /// What the GPU draws, under its load chart.
+    GpuPower,
+    /// The runtime's own disk traffic, under the KV cache chart.
+    RuntimeDisk,
 }
 
 impl From<ChartMetric> for Chart {
@@ -27,10 +32,13 @@ impl From<ChartMetric> for Chart {
         match metric {
             ChartMetric::Generation => Self::Generation,
             ChartMetric::Prefill => Self::Prefill,
-            ChartMetric::Cache | ChartMetric::Disk => Self::Cache,
+            ChartMetric::Cache => Self::Cache,
+            ChartMetric::Disk => Self::RuntimeDisk,
+            ChartMetric::GpuPower => Self::GpuPower,
             ChartMetric::Gpu => Self::Gpu,
             ChartMetric::Memory => Self::Memory,
             ChartMetric::Swap => Self::Paging,
+            ChartMetric::FileIo => Self::FileIo,
             ChartMetric::Compression => Self::Compression,
         }
     }
@@ -46,9 +54,12 @@ impl Chart {
             Self::Gpu => "GPU",
             Self::Memory => "memory",
             Self::Paging => "paging",
+            Self::FileIo => "file I/O",
             Self::Queue => "queue",
             Self::Latency => "first token",
             Self::Compression => "compression",
+            Self::GpuPower => "GPU power",
+            Self::RuntimeDisk => "runtime disk",
         }
     }
 }
@@ -56,9 +67,36 @@ impl Chart {
 pub(super) struct Navigation {
     pub focused: Chart,
     pub expanded: bool,
-    zoom: [u16; 10],
+    zoom: [u16; 13],
     pub overview_samples: Cell<Option<usize>>,
     pub regions: RefCell<Vec<(Chart, Rect)>>,
+    /// Whether the runtime disk panel is drawn under the KV cache chart, so
+    /// the cache chart leaves the weights row and disk lanes to it.
+    pub disk_split: Cell<bool>,
+    /// Whether the GPU power chart is drawn under the GPU load chart, so
+    /// the load chart's edge leaves the cards' power to it.
+    pub gpu_power_split: Cell<bool>,
+    /// How the user arranged the Overview, as shares (`layout` in the config).
+    pub arrangement: Cell<crate::overview_layout::Arrangement>,
+    /// Where the Overview's movable borders were on the last frame.
+    pub geometry: Cell<crate::overview_layout::Geometry>,
+    /// Each shown dashboard's panel on the last frame, for the close mark
+    /// in its top-right corner and the press that hides it.
+    pub close: RefCell<Vec<(crate::panels::Dashboard, Rect)>>,
+    /// The border being dragged, if any.
+    pub drag: RefCell<Option<crate::overview_layout::Drag>>,
+    /// The last press on a border, to recognise a double click there.
+    pub border_click: Cell<Option<(std::time::Instant, crate::overview_layout::Target)>>,
+    /// What the pointer is over, from the last mouse event.
+    pub hover: Cell<crate::overview_layout::Target>,
+    /// Where the pointer is, while it is over the Overview: the resize
+    /// arrows are drawn on the border there.
+    pub pointer: Cell<Option<(u16, u16)>>,
+    /// Whether the terminal is asked to change the pointer's shape
+    /// (`pointer_shapes` in the config).
+    pub pointer_shapes: Cell<bool>,
+    /// The pointer shape last asked of the terminal.
+    pub pointer_shown: Cell<&'static str>,
 }
 
 impl Default for Navigation {
@@ -66,9 +104,20 @@ impl Default for Navigation {
         Self {
             focused: Chart::Prompt,
             expanded: false,
-            zoom: [1; 10],
+            zoom: [1; 13],
             overview_samples: Cell::new(None),
             regions: RefCell::new(Vec::new()),
+            disk_split: Cell::new(false),
+            gpu_power_split: Cell::new(false),
+            arrangement: Cell::new(Default::default()),
+            geometry: Cell::new(Default::default()),
+            close: RefCell::new(Vec::new()),
+            drag: RefCell::new(None),
+            border_click: Cell::new(None),
+            hover: Cell::new(crate::overview_layout::Target::Elsewhere),
+            pointer: Cell::new(None),
+            pointer_shapes: Cell::new(true),
+            pointer_shown: Cell::new("default"),
         }
     }
 }

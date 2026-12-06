@@ -16,17 +16,17 @@ pub(crate) fn chart_of(cause: CorrelationCause) -> Option<Chart> {
         | CorrelationCause::ModelMemory
         | CorrelationCause::MetalMemory => Chart::Memory,
         CorrelationCause::Thermal | CorrelationCause::GpuIdle => Chart::Gpu,
-        CorrelationCause::DiskIo => Chart::Cache,
+        CorrelationCause::DiskIo => Chart::RuntimeDisk,
         CorrelationCause::ConcurrentPrefill => Chart::Prefill,
         CorrelationCause::Queueing => Chart::Queue,
         // The runtime's CPU is a figure in the header, and draft acceptance
         // one on the generation chart's edge: neither has a chart of its own.
         // Nor do recomputed requests, said in Diagnostics, or earlier
-        // sessions, which are the generation chart's own usual speed.
+        // runs, which are the generation chart's own usual speed.
         CorrelationCause::Cpu
         | CorrelationCause::DraftAcceptance
         | CorrelationCause::KvPreemption
-        | CorrelationCause::EarlierSessions
+        | CorrelationCause::EarlierRuns
         | CorrelationCause::Stall
         | CorrelationCause::None => return None,
     })
@@ -34,8 +34,9 @@ pub(crate) fn chart_of(cause: CorrelationCause) -> Option<Chart> {
 
 /// The panel showing the signal a slowdown or stall is given as the reason
 /// for: the first unusual one, or what the host was doing beside a stall.
+/// Sharing the model is expected, so it tags no panel.
 pub(crate) fn linked(insight: &CorrelationInsight) -> Option<Chart> {
-    if !insight.is_material_drop() || insight.lead.is_empty() {
+    if !insight.is_material_drop() || insight.lead.is_empty() || insight.is_sharing() {
         return None;
     }
     match insight.cause {
@@ -43,6 +44,15 @@ pub(crate) fn linked(insight: &CorrelationInsight) -> Option<Chart> {
         // the model was fast; readings as usual are not marked.
         CorrelationCause::Stall => insight.unusual.first().copied().and_then(chart_of),
         cause => chart_of(cause),
+    }
+}
+
+/// The Overview panel that draws `chart`: compression and file paging are
+/// shown inside the paging panel, so a slowdown put on either tags it.
+pub(crate) fn panel_of(chart: Chart) -> Chart {
+    match chart {
+        Chart::Compression | Chart::FileIo => Chart::Paging,
+        chart => chart,
     }
 }
 
@@ -56,9 +66,9 @@ pub(crate) fn tag(insight: &CorrelationInsight, room: usize) -> String {
         .map(|percent| format!(" ↓{:.0}%", percent.abs()))
         .unwrap_or_default();
     let (verb, short) = match (stall, insight.phase) {
-        (true, _) => ("stalled GEN", " ▼ STALL "),
-        (false, crate::domain::Phase::Generation) => ("slowed GEN", " ▼ GEN "),
-        (false, crate::domain::Phase::Prefill) => ("slowed PREFILL", " ▼ PREFILL "),
+        (true, _) => ("with gen stall", " ▼ stall "),
+        (false, crate::domain::Phase::Generation) => ("with gen drop", " ▼ gen "),
+        (false, crate::domain::Phase::Prefill) => ("with prefill drop", " ▼ prefill "),
     };
     [
         format!(" ▲ {verb}{drop} "),

@@ -168,7 +168,7 @@ fn a_draft_that_does_not_report_tokens_per_pass_shows_nothing() {
         !lines.iter().any(|line| line.contains("Decode")),
         "{lines:?}"
     );
-    let finding = crate::diagnosis::assess_session(&quiet, &record);
+    let finding = crate::diagnosis::assess_run(&quiet, &record);
     assert_eq!(finding.next, "");
     // Draft acceptance says a draft runs, whatever the model facts know.
     let mut accepting = quiet.clone();
@@ -545,7 +545,7 @@ fn diagnostics_and_once_say_the_share_the_best_and_the_drafts_payoff() {
 fn a_healthy_verdict_notes_decode_near_its_best() {
     let sample = short();
     let record = seen(&sample, 30);
-    let finding = crate::diagnosis::assess_session(&sample, &record);
+    let finding = crate::diagnosis::assess_run(&sample, &record);
     assert_eq!(finding.title, "Healthy · no bottleneck");
     assert_eq!(
         finding.next,
@@ -557,12 +557,12 @@ fn a_healthy_verdict_notes_decode_near_its_best() {
     // Without a draft, a draft model is the other way to go faster.
     let plain = without_draft(16.14);
     assert_eq!(
-        crate::diagnosis::assess_session(&plain, &seen(&plain, 30)).next,
+        crate::diagnosis::assess_run(&plain, &seen(&plain, 30)).next,
         "Decode is near its estimated limit: fewer bytes/token or a draft model."
     );
     // No note before a best, nor far below it.
     assert_eq!(
-        crate::diagnosis::assess_session(&sample, &seen(&sample, 19)).next,
+        crate::diagnosis::assess_run(&sample, &seen(&sample, 19)).next,
         ""
     );
     let mut record = seen(&sample, 30);
@@ -570,40 +570,41 @@ fn a_healthy_verdict_notes_decode_near_its_best() {
     for _ in 0..5 {
         record.observe(&slower);
     }
-    assert_eq!(crate::diagnosis::assess_session(&slower, &record).next, "");
+    assert_eq!(crate::diagnosis::assess_run(&slower, &record).next, "");
     // Nor while generation is slowed, slow, not yet judged, or the verdict
     // is anything but healthy.
     let mut slowed = sample.clone();
     slowed.correlation.direction = ThroughputDirection::Down;
     slowed.correlation.cause = CorrelationCause::None;
-    let finding = crate::diagnosis::assess_session(&slowed, &record);
+    let finding = crate::diagnosis::assess_run(&slowed, &record);
     assert_ne!(finding.title, "Healthy · no bottleneck");
     assert!(!finding.next.contains("estimated limit"));
     let mut slow = sample.clone();
     slow.correlation.slow = true;
-    assert_eq!(crate::diagnosis::assess_session(&slow, &record).next, "");
+    assert_eq!(crate::diagnosis::assess_run(&slow, &record).next, "");
     let mut learning = sample.clone();
     learning.correlation.direction = ThroughputDirection::Unknown;
-    assert_eq!(
-        crate::diagnosis::assess_session(&learning, &record).next,
-        "Waiting for a live throughput baseline."
-    );
+    learning.correlation.usual_speed = None;
+    // While it learns, the title says so and no second line repeats it.
+    let finding = crate::diagnosis::assess_run(&learning, &record);
+    assert_eq!(finding.title, "Host healthy · learning usual speed");
+    assert_eq!(finding.next, "");
     let mut pressed = sample.clone();
     pressed.pressure = "YELLOW".into();
     pressed.rate_ready = true;
     pressed.vm_available = true;
-    assert_eq!(crate::diagnosis::assess_session(&pressed, &record).next, "");
+    assert_eq!(crate::diagnosis::assess_run(&pressed, &record).next, "");
 }
 
 #[test]
 fn the_session_summary_puts_decode_after_the_speed_lost() {
     let sample = short();
-    let mut session = crate::session::Session::default();
+    let mut run = crate::run::Run::default();
     for _ in 0..20 {
-        session.observe(&sample);
+        run.observe(&sample);
     }
-    let lines = crate::session::lines(
-        &session,
+    let lines = crate::run::lines(
+        &run,
         &crate::request_history::History::default(),
         &sample,
         None,

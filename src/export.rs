@@ -19,9 +19,9 @@
 //!   (the usual speed and what is slow against it, decode per verify pass,
 //!   the context left, what first tokens lost). A figure whose source
 //!   varies says so beside it (`limit_source`).
-//! - What only a session knows (the best decode reached here, what first
+//! - What only a run knows (the best decode reached here, what first
 //!   tokens lost) is in the snapshots `stream` and `serve` write from their
-//!   session; `--once` watches none, so it is `null` there.
+//!   run; `--once` watches none, so it is `null` there.
 //! - No process names, command lines or process ids: the stream is meant to
 //!   cross a network. Runtime and model names stay.
 //! - Fields are added without a new version, so a reader ignores fields it
@@ -33,11 +33,11 @@
 //! object's `of`, and add it to `tests/fixtures/export_v1.json` and to the
 //! field list in docs/USER_GUIDE.md: the tests hold the output to both.
 use crate::collector::{epoch_millis, Collector};
-use crate::diagnosis::{assess, assess_session, Verdict};
+use crate::diagnosis::{assess, assess_run, Verdict};
 use crate::domain::{CorrelationCause, DropEnd, Phase, Sample, TelemetrySource, Tone};
 use crate::efficiency::Record;
 use crate::host::Platform;
-use crate::session::Session;
+use crate::run::Run;
 use serde::Serialize;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -81,9 +81,9 @@ pub(crate) struct Snapshot {
     pub(crate) context_left: Option<ContextLeft>,
     /// The usual speed for the work being done, once there is one.
     pub(crate) usual_speed: Option<UsualSpeed>,
-    /// Generation clearly below its usual from earlier sessions, while this
-    /// session has no usual of its own for the work.
-    pub(crate) earlier_sessions: Option<EarlierSessions>,
+    /// Generation clearly below its usual from earlier runs, while this
+    /// run has no usual of its own for the work.
+    pub(crate) earlier_sessions: Option<EarlierRuns>,
     /// What else is unusual in this sample, the most telling first: an
     /// estimate, against the same signals' usual values.
     pub(crate) unusual: Vec<Unusual>,
@@ -91,32 +91,38 @@ pub(crate) struct Snapshot {
     pub(crate) slowdown: Option<Slowdown>,
     /// Set on the one sample where a slowdown ended.
     pub(crate) slowdown_ended: Option<SlowdownEnd>,
-    /// What first tokens lost this session, while a runtime is found.
+    /// What first tokens lost this run, while a runtime is found.
     pub(crate) lost_before_first_tokens: Option<LostBeforeFirstTokens>,
+    /// The conversations active in the last ten minutes, as mlxtop infers
+    /// them (an estimate: runtimes report no conversation); `null` without
+    /// a run watching (`--once --json`). The JSON calls them sessions.
+    pub(crate) sessions: Option<Vec<ClientConversation>>,
+    /// What limited this server this run, ranked by what it cost (see
+    /// [`crate::limits`]); empty while nothing has, `null` without a
+    /// run watching (`--once --json`).
+    pub(crate) limits: Option<Vec<Limit>>,
 }
 
 /// The snapshot of `sample`, taken `interval_s` seconds after the one
-/// before it on a `platform` machine, with no session behind it: what
+/// before it on a `platform` machine, with no run behind it: what
 /// `--once --json` prints.
 pub(crate) fn snapshot(sample: &Sample, platform: Platform, interval_s: u64) -> Snapshot {
-    build(sample, platform, interval_s, None)
+    build(sample, platform, interval_s, None, None, None)
 }
 
 /// The snapshot of `sample`, the sample `collector` just took, as its
-/// session sees it, the way the dashboard does: with what the session
+/// run sees it, the way the dashboard does: with what the run
 /// watched decode reach, so the best share and a healthy verdict's note
 /// near it are known, and what its requests' first tokens lost. What
 /// `mlxtop stream` writes and `mlxtop serve` answers with.
-pub(crate) fn session_snapshot(
-    collector: &Collector,
-    sample: &Sample,
-    interval_s: u64,
-) -> Snapshot {
+pub(crate) fn run_snapshot(collector: &Collector, sample: &Sample, interval_s: u64) -> Snapshot {
     build(
         sample,
         collector.platform,
         interval_s,
-        Some(&collector.session),
+        Some(&collector.run),
+        Some(&collector.request_history),
+        Some(crate::limits::of(collector)),
     )
 }
 
@@ -124,22 +130,24 @@ fn build(
     sample: &Sample,
     platform: Platform,
     interval_s: u64,
-    session: Option<&Session>,
+    run: Option<&Run>,
+    requests: Option<&crate::request_history::History>,
+    limits: Option<Vec<crate::limits::Limit>>,
 ) -> Snapshot {
     let insight = &sample.correlation;
-    let decode = session.map(|session| &session.decode);
+    let decode = run.map(|run| &run.decode);
     Snapshot {
         schema_version: SCHEMA_VERSION,
         mlxtop_version: crate::cli::VERSION.into(),
         ts_ms: sample.ts,
         interval_s,
-        verdict: VerdictLine::of(sample, decode),
+        verdict: VerdictLine::of(sample, decode, requests),
         host: Host::of(sample, platform),
         runtime: Runtime::of(sample),
         efficiency: Efficiency::of(sample, decode),
         context_left: ContextLeft::of(sample, platform),
         usual_speed: UsualSpeed::of(sample),
-        earlier_sessions: EarlierSessions::of(sample),
+        earlier_sessions: EarlierRuns::of(sample),
         unusual: insight
             .unusual
             .iter()
@@ -150,8 +158,132 @@ fn build(
             .collect(),
         slowdown: Slowdown::of(sample),
         slowdown_ended: insight.ended.map(|end| SlowdownEnd::of(end, insight.phase)),
-        lost_before_first_tokens: session
-            .and_then(|session| LostBeforeFirstTokens::of(sample, &session.request_findings)),
+        lost_before_first_tokens: run
+            .and_then(|run| LostBeforeFirstTokens::of(sample, &run.request_findings)),
+        sessions: requests.map(|history| ClientConversation::all(sample, history)),
+        limits: limits.map(|limits| limits.iter().map(Limit::of).collect()),
+    }
+}
+
+/// One thing that limited this server this run, as the dashboard's
+/// `b` lists it, in the fewest fields that say it: a line of the stream
+/// carries every finding every second. The texts name the runtime's own
+/// work only: no process names.
+#[derive(Serialize)]
+pub(crate) struct Limit {
+    pub(crate) source: Source,
+    /// `weights_from_disk`, `first_token_wait`, `memory_pressure`,
+    /// `lost_cache`, `heat` or `sharing`.
+    pub(crate) id: &'static str,
+    /// The seconds it cost this run, where that was measured: answering
+    /// time lost, time requests waited, prompt reading repeated.
+    pub(crate) lost_s: Option<f64>,
+    /// A trade or a fact rather than something to change.
+    pub(crate) informational: bool,
+    /// What was measured, in a sentence or two with its numbers.
+    pub(crate) what: String,
+    /// The step the measurement supports.
+    pub(crate) step: String,
+}
+
+impl Limit {
+    fn of(limit: &crate::limits::Limit) -> Self {
+        Self {
+            source: Source::Estimate,
+            id: limit.id,
+            lost_s: limit.lost_s.map(|lost| round(lost, 1)),
+            informational: limit.informational,
+            what: limit.what.clone(),
+            step: limit.step.clone(),
+        }
+    }
+}
+
+/// One conversation, inferred from how its context grows (see
+/// [`crate::conversations`]), with a lane of its own; side calls are left
+/// out. An entry of the JSON's `sessions`.
+#[derive(Serialize)]
+pub(crate) struct ClientConversation {
+    /// `A`, `B`, … as every panel names it.
+    pub(crate) letter: String,
+    /// When its first known request began.
+    pub(crate) first_seen_ms: Option<u64>,
+    /// When it last had a request in the server.
+    pub(crate) last_active_ms: Option<u64>,
+    pub(crate) requests: u32,
+    /// Its latest prompt: the context the conversation has now.
+    pub(crate) context_tokens: u64,
+    /// `waiting` (in the runtime's queue, or in the prompt phase with no
+    /// token read for five seconds), `reading_prompt`, `answering`, or
+    /// `client_turn` while no request of it is in the server.
+    pub(crate) state: &'static str,
+    /// Seconds its requests spent waiting: in the runtime's queue, and in
+    /// the prompt phase while no token was read.
+    pub(crate) waited_s: f64,
+}
+
+impl ClientConversation {
+    /// The conversations with a request in the ten minutes before `sample`.
+    pub(crate) fn all(sample: &Sample, history: &crate::request_history::History) -> Vec<Self> {
+        let now = sample
+            .llm_observed_at
+            .unwrap_or_else(std::time::SystemTime::now);
+        history
+            .conversations
+            .conversations
+            .iter()
+            .filter(|conversation| {
+                now.duration_since(conversation.last_active)
+                    .map_or(true, |idle| idle < crate::conversations::IDLE)
+            })
+            .filter_map(|conversation| {
+                let letter = conversation.letter.clone()?;
+                let entries: Vec<_> = history
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.conversation == Some(conversation.id))
+                    .collect();
+                let first_seen = entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let end = entry.finished_at.unwrap_or(entry.last_seen);
+                        end.checked_sub(Duration::from_secs_f64(entry.timing.total().max(0.0)))
+                    })
+                    .min();
+                let listed = sample.llm_requests.iter().filter(|request| {
+                    !request.completed
+                        && entries.iter().any(|entry| {
+                            crate::request_history::same_request(&entry.usage, request)
+                        })
+                });
+                let state = listed
+                    .map(|request| {
+                        // In the prompt phase with nothing read is waiting.
+                        let stalled = entries.iter().any(|entry| {
+                            crate::request_history::same_request(&entry.usage, request)
+                                && entry.stalled()
+                        });
+                        if request.queued || (request.prefilled.is_some() && stalled) {
+                            (0, "waiting")
+                        } else if request.prefilled.is_some() {
+                            (1, "reading_prompt")
+                        } else {
+                            (2, "answering")
+                        }
+                    })
+                    .max()
+                    .map_or("client_turn", |(_, state)| state);
+                Some(Self {
+                    letter,
+                    first_seen_ms: first_seen.and_then(epoch_millis),
+                    last_active_ms: epoch_millis(conversation.last_active),
+                    requests: conversation.requests,
+                    context_tokens: conversation.last_prompt,
+                    state,
+                    waited_s: round(entries.iter().map(|entry| entry.timing.waited()).sum(), 1),
+                })
+            })
+            .collect()
     }
 }
 
@@ -171,13 +303,22 @@ pub(crate) struct VerdictLine {
 }
 
 impl VerdictLine {
-    /// As the dashboard words it with a session (`decode`), else as the
+    /// As the dashboard words it with a run (`decode`), else as the
     /// static report does.
-    fn of(sample: &Sample, decode: Option<&Record>) -> Self {
-        let finding = match decode {
-            Some(decode) => assess_session(sample, decode),
+    fn of(
+        sample: &Sample,
+        decode: Option<&Record>,
+        requests: Option<&crate::request_history::History>,
+    ) -> Self {
+        let mut finding = match decode {
+            Some(decode) => assess_run(sample, decode),
             None => assess(sample),
         };
+        // With a run watching the requests: one that has waited long
+        // for its first token, as the dashboard's line says it.
+        if let Some(history) = requests {
+            crate::diagnosis::first_token_wait(&mut finding, sample, history);
+        }
         Self {
             state: finding.verdict,
             severity: match finding.tone {
@@ -221,7 +362,43 @@ pub(crate) struct Host {
     pub(crate) thermal: Thermal,
     /// What the whole machine draws, where macOS reports it.
     pub(crate) system_power_w: Option<f64>,
+    /// The Apple chip's CPU clusters, efficiency first: how busy each kind
+    /// was since the last sample and its average clock while busy.
+    pub(crate) cpu_clusters: Vec<CpuCluster>,
     pub(crate) runtime_process: RuntimeProcess,
+}
+
+/// One kind of CPU cluster on an Apple chip, every cluster of that kind
+/// together.
+#[derive(Serialize)]
+pub(crate) struct CpuCluster {
+    /// `efficiency` or `performance`.
+    pub(crate) kind: &'static str,
+    pub(crate) busy_ratio: f64,
+    pub(crate) clock_mhz: Option<u32>,
+    pub(crate) clock_max_mhz: Option<u32>,
+}
+
+impl CpuCluster {
+    fn all(sample: &Sample) -> Vec<Self> {
+        let Some(soc) = sample.soc else {
+            return Vec::new();
+        };
+        [
+            ("efficiency", soc.efficiency),
+            ("performance", soc.performance),
+        ]
+        .into_iter()
+        .filter_map(|(kind, activity)| {
+            activity.map(|activity| Self {
+                kind,
+                busy_ratio: percent_ratio(activity.busy),
+                clock_mhz: activity.mhz,
+                clock_max_mhz: activity.max_mhz,
+            })
+        })
+        .collect()
+    }
 }
 
 impl Host {
@@ -247,6 +424,7 @@ impl Host {
             system_power_w: sample
                 .system_power_mw
                 .map(|milliwatts| round(milliwatts as f64 / 1000.0, 3)),
+            cpu_clusters: CpuCluster::all(sample),
             runtime_process: RuntimeProcess::of(sample),
         }
     }
@@ -284,6 +462,10 @@ pub(crate) struct Memory {
     pub(crate) tight: Option<bool>,
     /// The share of RAM the operating system reports available.
     pub(crate) available_ratio: Option<f64>,
+    /// What models can still use before macOS pages or swaps, as the memory
+    /// panel's headline: free memory and file cache, or the room under the
+    /// GPU limit where that is less; 0 once over the limit.
+    pub(crate) model_room_bytes: Option<u64>,
     pub(crate) ram: Ram,
     /// The GPU's part of RAM, on unified memory.
     pub(crate) gpu: Option<GpuShare>,
@@ -313,6 +495,11 @@ impl Memory {
             tight: (pressure.is_some() || sample.availability.is_some())
                 .then(|| sample.memory_tight()),
             available_ratio: sample.availability.map(percent_ratio),
+            model_room_bytes: crate::memory_headroom::left_for(
+                sample,
+                gpu_memory(sample, platform),
+            )
+            .map(crate::memory_headroom::Left::bytes),
             ram: Ram::of(sample, platform),
             gpu: GpuShare::of(sample, platform),
             vram: Vram::of(sample, platform),
@@ -329,7 +516,8 @@ impl Memory {
 pub(crate) struct Ram {
     /// Wired, app and compressed memory: what the RAM meter fills.
     pub(crate) used_bytes: Option<u64>,
-    /// Free memory and file cache: what a model can still grow into.
+    /// Free memory and file cache: what RAM can still take before macOS
+    /// pages or swaps.
     pub(crate) left_bytes: Option<u64>,
     /// Memory that cannot be paged out; on Linux, the kernel's and other
     /// memory that cannot be reclaimed.
@@ -501,6 +689,13 @@ pub(crate) struct Gpu {
     pub(crate) memory_used_bytes: Option<u64>,
     pub(crate) memory_total_bytes: Option<u64>,
     pub(crate) temperature_celsius: Option<u64>,
+    /// What the GPU draws: the Apple GPU's own power since the last sample,
+    /// or a card's board power.
+    pub(crate) power_w: Option<f64>,
+    /// The GPU's clock and its highest: the Apple GPU's average while busy,
+    /// or a card's graphics clock now.
+    pub(crate) clock_mhz: Option<u32>,
+    pub(crate) clock_max_mhz: Option<u32>,
     /// Why the driver holds clocks down: `thermal`, `power_brake`,
     /// `hardware_slowdown`, `power_cap`, or `none`.
     pub(crate) throttle: Option<&'static str>,
@@ -511,6 +706,7 @@ impl Gpu {
         if platform != Platform::MacOs {
             return sample.gpus.iter().map(Self::card).collect();
         }
+        let clock = sample.soc.and_then(|soc| soc.gpu_clock());
         vec![Self {
             index: 0,
             vendor: "apple",
@@ -521,6 +717,9 @@ impl Gpu {
             memory_used_bytes: None,
             memory_total_bytes: None,
             temperature_celsius: None,
+            power_w: sample.soc.and_then(|soc| soc.gpu_mw).map(watts),
+            clock_mhz: clock.map(|(mhz, _)| mhz),
+            clock_max_mhz: clock.and_then(|(_, max)| max),
             throttle: None,
         }]
     }
@@ -540,6 +739,9 @@ impl Gpu {
             memory_used_bytes: card.used,
             memory_total_bytes: card.total,
             temperature_celsius: card.temperature,
+            power_w: card.limits.power_mw.map(watts),
+            clock_mhz: card.limits.clock_mhz,
+            clock_max_mhz: card.limits.clock_max_mhz,
             throttle: card.throttle_reasons.map(|_| match card.throttle() {
                 Some(Throttle::Thermal) => "thermal",
                 Some(Throttle::PowerBrake) => "power_brake",
@@ -781,6 +983,16 @@ pub(crate) struct ModelFacts {
     pub(crate) context_trained_tokens: Option<u64>,
     /// The draft's weight bytes as stored, where speculative decoding drafts.
     pub(crate) draft_weight_bytes: Option<u64>,
+    /// The type the model's Engram table (its per-layer n-gram embedding)
+    /// is stored as, from the GGUF that holds it: `Q8_0`, `IQ4_NL`, `BF16`.
+    pub(crate) engram_type: Option<String>,
+    pub(crate) engram_bytes: Option<u64>,
+    /// Where the runtime streams the table from disk: the bytes of it it
+    /// keeps in memory.
+    pub(crate) engram_cache_bytes: Option<u64>,
+    /// Where a loop adapter runs a span of the layers more than once a
+    /// token: the passes.
+    pub(crate) loop_adapter_passes: Option<u32>,
 }
 
 impl ModelFacts {
@@ -804,20 +1016,29 @@ impl ModelFacts {
             state_bytes_per_sequence: facts.fixed_state_bytes,
             context_trained_tokens: facts.context_trained,
             draft_weight_bytes: facts.draft_bytes,
+            engram_type: facts
+                .engram
+                .as_ref()
+                .and_then(|engram| engram.table_type.clone()),
+            engram_bytes: facts.engram.as_ref().and_then(|engram| engram.bytes),
+            engram_cache_bytes: facts.engram.as_ref().and_then(|engram| engram.cache_bytes),
+            loop_adapter_passes: facts.loop_adapter.as_ref().map(|adapter| adapter.passes),
         };
         let known = model.weight_bytes_per_pass.is_some()
             || model.bits_per_weight.is_some()
             || model.kv_bytes_per_token.is_some()
             || model.state_bytes_per_sequence.is_some()
             || model.context_trained_tokens.is_some()
-            || model.draft_weight_bytes.is_some();
+            || model.draft_weight_bytes.is_some()
+            || model.engram_bytes.is_some()
+            || model.loop_adapter_passes.is_some();
         known.then_some(model)
     }
 }
 
 /// What a rate is: measured over the last interval, the runtime's average
 /// while no live rate is reported, or the last finished request's, as the
-/// screen's GEN, AVG GEN and LAST GEN.
+/// screen's GEN, SERVER AVG GEN and LAST GEN.
 fn basis(sample: &Sample, rate: Option<f64>, live: bool) -> Option<&'static str> {
     rate?;
     if live {
@@ -1027,9 +1248,9 @@ pub(crate) struct Efficiency {
     pub(crate) bytes_per_pass: u64,
     /// The share of the chip's published peak those passes read.
     pub(crate) bandwidth_share_ratio: f64,
-    /// The best share decode has reached for similar work this session,
-    /// while generation kept its usual speed: unknown with no session
-    /// (`--once`) and until the session has enough readings.
+    /// The best share decode has reached for similar work this run,
+    /// while generation kept its usual speed: unknown with no run
+    /// (`--once`) and until the run has enough readings.
     pub(crate) best_bandwidth_share_ratio: Option<f64>,
     /// The speed this machine could not exceed without a draft: one token a
     /// pass at the chip's full peak.
@@ -1126,24 +1347,24 @@ impl UsualSpeed {
     }
 }
 
-/// Generation that runs clearly below its usual from earlier sessions at
-/// this depth, judged against those sessions alone because this one has no
+/// Generation that runs clearly below its usual from earlier runs at
+/// this depth, judged against those runs alone because this one has no
 /// usual of its own for the work yet: the finding Diagnostics words as
 /// `This model now generates 31% below its usual from earlier sessions at
 /// this depth, since oMLX 0.7.3 became 0.8.0`.
 #[derive(Serialize)]
-pub(crate) struct EarlierSessions {
+pub(crate) struct EarlierRuns {
     pub(crate) source: Source,
     /// How far below that usual, as a share of it: 0.31 is 31% below.
     pub(crate) below_ratio: Option<f64>,
     /// The update the finding names: the runtime's version earlier
-    /// sessions' usual was measured on, and the one now. Unknown unless
+    /// runs' usual was measured on, and the one now. Unknown unless
     /// both versions are known and differ.
     pub(crate) runtime_from: Option<String>,
     pub(crate) runtime_to: Option<String>,
 }
 
-impl EarlierSessions {
+impl EarlierRuns {
     fn of(sample: &Sample) -> Option<Self> {
         let below = sample.correlation.earlier.as_ref()?;
         let update = below.update();
@@ -1244,7 +1465,7 @@ impl SlowdownEnd {
     }
 }
 
-/// What first tokens lost this session, as the session summary counts it.
+/// What first tokens lost this run, as the session summary counts it.
 /// None of it changes the verdict or colours anything: it is time spent
 /// before generation, not generation's speed.
 #[derive(Serialize)]
@@ -1259,7 +1480,7 @@ pub(crate) struct LostBeforeFirstTokens {
     /// for their first token than the median request that started alone;
     /// counted once the overlap is told, 0 until then.
     pub(crate) overlap_s: f64,
-    /// The overlap has been told this session: two requests at once gained
+    /// The overlap has been told this run: two requests at once gained
     /// no throughput and made first tokens wait longer.
     pub(crate) overlap_told: bool,
 }
@@ -1301,7 +1522,7 @@ pub(crate) fn cause_name(cause: CorrelationCause) -> &'static str {
         CorrelationCause::GpuIdle => "gpu_idle",
         CorrelationCause::DraftAcceptance => "draft_acceptance",
         CorrelationCause::KvPreemption => "kv_preemption",
-        CorrelationCause::EarlierSessions => "earlier_sessions",
+        CorrelationCause::EarlierRuns => "earlier_sessions",
     }
 }
 
@@ -1318,6 +1539,10 @@ fn gpu_memory(sample: &Sample, platform: Platform) -> crate::gpu::Memory {
 /// A size the operating system gave, where 0 means it gave none.
 fn known(value: u64) -> Option<u64> {
     (value > 0).then_some(value)
+}
+
+fn watts(milliwatts: u64) -> f64 {
+    round(milliwatts as f64 / 1000.0, 3)
 }
 
 fn percent_ratio(percent: u8) -> f64 {
@@ -1349,7 +1574,7 @@ pub(crate) fn write_line(out: &mut dyn Write, snapshot: &Snapshot) -> io::Result
 /// `mlxtop stream`: a snapshot of every sample, one line of JSON each, at
 /// `interval`, until the reader goes away or `stop` says so; both end it
 /// without an error. A first sample, not written, starts the rates, so
-/// every line has them. Each is judged beside the collector's session, as
+/// every line has them. Each is judged beside the collector's run, as
 /// the dashboard judges it.
 pub(crate) fn stream(
     collector: &mut Collector,
@@ -1381,10 +1606,7 @@ pub(crate) fn stream(
         if let Some(notice) = collector.baselines_notice() {
             eprintln!("mlxtop: {notice}");
         }
-        match write_line(
-            out,
-            &session_snapshot(collector, &sample, interval.as_secs()),
-        ) {
+        match write_line(out, &run_snapshot(collector, &sample, interval.as_secs())) {
             // The reader went away (`| head -3`): the stream is done.
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             result => result?,

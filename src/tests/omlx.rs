@@ -285,8 +285,18 @@ fn client(port: u16, home: &TempDir, files: &FakeHost) -> LlmTelemetryClient {
 fn the_client_reads_the_served_models_facts_once_and_checks_them_each_minute() {
     let home = TempDir::new("omlx-facts");
     home.write(".config/omlx-coding/server.env", "API_KEY=facts-key\n");
-    let files = owner_models(FakeHost::default())
+    let mut files = owner_models(FakeHost::default())
         .file("/omlx/model_settings.json", &on_this_host(MODEL_SETTINGS));
+    // The model's four shards as the file system sizes them.
+    for shard in 1..=4 {
+        files = files.size(
+            &format!(
+                "{}/model-0000{shard}-of-00004.safetensors",
+                crate::test_support::OWNER_MODEL
+            ),
+            4_000_000_000 + shard,
+        );
+    }
     let health = json!({"status": "healthy", "default_model": MODEL}).to_string();
     let stats = json!({
         "active_models": {"models": [loaded(MODEL)]},
@@ -329,7 +339,10 @@ fn the_client_reads_the_served_models_facts_once_and_checks_them_each_minute() {
             .filter(|call| call.starts_with("prefix"))
             .count()
     };
-    let facts = client.poll_once().expect("telemetry").model_facts;
+    let telemetry = client.poll_once().expect("telemetry");
+    // oMLX gives no size for the model: its weight files' is taken.
+    assert_eq!(telemetry.model_size, Some(16_000_000_010));
+    let facts = telemetry.model_facts;
     assert_eq!(facts.bytes_per_pass, Some(15_020_479_488));
     assert_eq!(facts.kv_bytes_per_token(), Some(33_280));
     assert_eq!(facts.fixed_state_bytes.map(|bytes| bytes / MIB), Some(152));

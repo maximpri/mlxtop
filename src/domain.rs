@@ -55,10 +55,10 @@ impl EventKind {
             | "ENDED" | "SETTLED" | "CACHE MISS" | "MODEL LOAD" | "OVERLAP" | "KV CACHE FULL" => {
                 Self::Llm
             }
-            "QUEUE" => Self::Queue,
-            "PRESSURE" | "MEMORY BOTTLENECK" | "MEMORY STRESS" => Self::Pressure,
+            "QUEUE" | "FIRST TOKEN" => Self::Queue,
+            "PRESSURE" | "MEMORY" | "MEMORY BOTTLENECK" | "MEMORY STRESS" => Self::Pressure,
             "PAGING" | "SWAP THRASHING" | "HEAVY PAGING" | "PAGE-IN RECOVERY" | "PAGING ACTIVE"
-            | "WATCH PAGING" => Self::Paging,
+            | "WATCH PAGING" | "COMPRESSION" => Self::Paging,
             "GPU" | "GPU BUSY" | "CPU OFFLOAD" | "VRAM FULL" | "GPU THROTTLED" => Self::Gpu,
             "THERMAL" => Self::Thermal,
             _ => Self::System,
@@ -72,24 +72,33 @@ pub(crate) enum ChartMetric {
     Prefill,
     Cache,
     Memory,
+    /// Swap traffic: pages read back from swap and written out to it.
     Swap,
+    /// File paging: file pages read in and written out by the OS.
+    FileIo,
     Compression,
     Gpu,
     /// The runtime's own storage reads and writes: its prompt cache on disk.
     Disk,
+    /// What the GPU draws, in mW: the Apple GPU's own power, or the cards'
+    /// summed board power.
+    GpuPower,
 }
 
 impl ChartMetric {
     /// Byte-rate series share automatic zero-based ceilings and rate labels.
     pub(crate) fn is_byte_rate(self) -> bool {
-        matches!(self, Self::Swap | Self::Compression | Self::Disk)
+        matches!(
+            self,
+            Self::Swap | Self::FileIo | Self::Compression | Self::Disk
+        )
     }
 
     pub(crate) fn chart_tone(self) -> Tone {
         match self {
             Self::Generation | Self::Prefill | Self::Cache => Tone::Cyan,
-            Self::Memory | Self::Swap | Self::Compression | Self::Disk => Tone::Cyan,
-            Self::Gpu => Tone::Blue,
+            Self::Memory | Self::Swap | Self::FileIo | Self::Compression | Self::Disk => Tone::Cyan,
+            Self::Gpu | Self::GpuPower => Tone::Blue,
         }
     }
 
@@ -115,7 +124,9 @@ impl ChartMetric {
                 thresholds.gpu_warn_load,
                 thresholds.gpu_critical_load,
             ),
-            Self::Swap => load_tone(
+            // File paging counts against the system only while memory is
+            // tight; then it is graded as swap is, in the collector.
+            Self::Swap | Self::FileIo => load_tone(
                 value,
                 thresholds.swap_warn_rate,
                 thresholds.swap_critical_rate,
@@ -125,6 +136,9 @@ impl ChartMetric {
             Self::Compression => Tone::Green,
             // Disk work is graded by what it coincides with, in the collector.
             Self::Disk => Tone::Cyan,
+            // Power has no grade: one colour, red only where the clock was
+            // held back (set in the collector).
+            Self::GpuPower => Tone::Blue,
         }
     }
 }
@@ -134,6 +148,17 @@ pub(crate) struct ChartPoint {
     pub(crate) value: Option<u64>,
     pub(crate) tone: Tone,
     pub(crate) observed_at: SystemTime,
+    /// A bar of two sources: the lower one's part of `value` and its colour,
+    /// and the colour of the rest above it.
+    pub(crate) split: Option<Split>,
+}
+
+/// How a bar divides between the two sources a chart plots together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Split {
+    pub(crate) lower: u64,
+    pub(crate) lower_tone: Tone,
+    pub(crate) upper_tone: Tone,
 }
 
 #[derive(Default)]
@@ -184,6 +209,13 @@ pub(crate) struct SignalEvent {
     pub(crate) state: String,
     pub(crate) summary: String,
     pub(crate) tone: Tone,
+    /// Whether the Overview's recent Journal shows it: every change does;
+    /// a finished request only when it stands out
+    /// ([`crate::collector::stands_out`]). The full Journal shows all.
+    pub(crate) preview: bool,
+    /// The conversation a request's row is about (`A`), for the full
+    /// Journal's per-conversation filters; `None` for every other row.
+    pub(crate) conversation: Option<String>,
 }
 
 #[derive(Default)]
@@ -370,9 +402,9 @@ pub(crate) enum CorrelationCause {
     DraftAcceptance,
     /// The runtime recomputed requests because its KV cache was full.
     KvPreemption,
-    /// Below the usual speed earlier sessions kept for this work, with
+    /// Below the usual speed earlier runs kept for this work, with
     /// nothing else unusual: judged against them alone.
-    EarlierSessions,
+    EarlierRuns,
 }
 
 impl CorrelationCause {
@@ -393,7 +425,7 @@ impl CorrelationCause {
             Self::GpuIdle => "GPU underused",
             Self::DraftAcceptance => "draft acceptance",
             Self::KvPreemption => "KV cache full",
-            Self::EarlierSessions => "below earlier sessions",
+            Self::EarlierRuns => "below earlier sessions",
         }
     }
 
@@ -410,7 +442,7 @@ impl CorrelationCause {
             | Self::GpuIdle
             | Self::DraftAcceptance
             | Self::KvPreemption
-            | Self::EarlierSessions => Tone::Yellow,
+            | Self::EarlierRuns => Tone::Yellow,
             Self::None => Tone::Muted,
         }
     }
@@ -440,11 +472,11 @@ impl Phase {
         }
     }
 
-    /// `GEN` or `PREFILL`, as a label says it.
+    /// `gen` or `prefill`, as a label says it.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Generation => "GEN",
-            Self::Prefill => "PREFILL",
+            Self::Generation => "gen",
+            Self::Prefill => "prefill",
         }
     }
 }
@@ -484,7 +516,7 @@ pub(crate) struct CorrelationInsight {
     /// The work that usual speed is for (`1 request · 40k context`), or
     /// empty when it is taken over every kind of work.
     pub(crate) usual_for: String,
-    /// When speed is judged against earlier sessions' usual alone and is
+    /// When speed is judged against earlier runs' usual alone and is
     /// below it: how far, and the runtime's version then and now. Its
     /// sentence reads `This model now generates 31% below its usual from
     /// earlier sessions at this depth`.
@@ -538,6 +570,15 @@ impl CorrelationInsight {
         self.direction == ThroughputDirection::Down
     }
 
+    /// A slower answer because the model is shared, which is expected: a
+    /// new prompt read beside it. Said calmly, never painted as a fault;
+    /// the speed returns when the prompt is read.
+    pub(crate) fn is_sharing(&self) -> bool {
+        self.is_material_drop()
+            && self.cause == CorrelationCause::ConcurrentPrefill
+            && self.stall_seconds.is_none()
+    }
+
     /// What `cause`'s signal is doing, when it is unusual in this sample.
     pub(crate) fn note(&self, cause: CorrelationCause) -> Option<&str> {
         let index = self.unusual.iter().position(|found| *found == cause)?;
@@ -575,6 +616,8 @@ impl CorrelationInsight {
 
     pub(crate) fn tone(&self) -> Tone {
         match self.direction {
+            // Sharing the model is no fault: neutral, however deep the dip.
+            ThroughputDirection::Down if self.is_sharing() => Tone::Cyan,
             ThroughputDirection::Down => {
                 let severe = self
                     .delta_percent
@@ -608,7 +651,8 @@ pub(crate) struct SsdCache {
     pub(crate) loads: u64,
     pub(crate) saves: u64,
     pub(crate) evictions: u64,
-    /// Prompt tokens served from cached KV this session, and the part of
+    /// Prompt tokens served from cached KV in the runtime's own totals
+    /// (oMLX's `scope=session`), and the part of
     /// them loaded back from the SSD rather than held in memory.
     pub(crate) hit_tokens: Option<u64>,
     pub(crate) disk_hit_tokens: Option<u64>,
@@ -724,7 +768,7 @@ pub(crate) struct Sample {
     #[serde(skip)]
     pub(crate) runtime: crate::runtime_diagnostics::RuntimeReport,
     pub(crate) updated: String,
-    /// Which sample of the session this is; turns the heartbeat.
+    /// Which sample of the run this is; turns the heartbeat.
     #[serde(skip)]
     pub(crate) sequence: u64,
     /// Local offset from UTC in seconds, read alongside `updated`. Request
@@ -759,6 +803,12 @@ pub(crate) struct Sample {
     pub(crate) swap_growth: i64,
     pub(crate) compress: u64,
     pub(crate) decompress: u64,
+    /// Compression in this sample counts as heavy: it has stayed at or
+    /// above the warning rate for three seconds or more, or its spike has
+    /// compressed a gibibyte, and pages are still being compressed. A
+    /// second of compression is a blip and is not heavy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) compression_heavy: bool,
     pub(crate) reactivated: u64,
     pub(crate) vm_available: bool,
     pub(crate) gpu_util: Option<u8>,
@@ -779,6 +829,10 @@ pub(crate) struct Sample {
     pub(crate) thermal_state: ThermalState,
     /// Power the whole machine draws, in milliwatts, where macOS reports it.
     pub(crate) system_power_mw: Option<u64>,
+    /// The Apple GPU's power and clock and the CPU clusters' clocks since
+    /// the last poll, from IOReport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) soc: Option<crate::ioreport::SocReading>,
     /// The vm_stat counters the memory reading parsed, handed on to the
     /// rate calculation so one call serves both. Never recorded.
     #[serde(skip)]
@@ -868,7 +922,7 @@ pub(crate) struct Sample {
     pub(crate) llm_remote: bool,
     #[serde(skip)]
     pub(crate) correlation: CorrelationInsight,
-    /// What the session's requests lost before their first tokens (cache
+    /// What the run's requests lost before their first tokens (cache
     /// misses, model loads, overlap) and the evidence: derived, like the
     /// correlation, never recorded.
     #[serde(skip)]
@@ -904,15 +958,21 @@ impl Sample {
             .max(self.llm_rss)
     }
 
-    /// RAM in use against all of RAM, and what is left, as the memory panel
-    /// says it; the resident figure only where the OS gives no breakdown.
+    /// RAM in use against all of RAM, and what models can still use before
+    /// swapping, as the memory panel's headline says it; the resident figure
+    /// only where the OS gives no breakdown.
     pub(crate) fn memory_use_label(&self) -> String {
         use crate::formatting::bytes;
         match crate::memory_composition::segments(self) {
             Some(sizes) => format!(
-                "RAM {} · {} left",
+                "RAM {} · {}",
                 crate::memory_headroom::of_total(sizes[0] + sizes[1] + sizes[2], self.total_memory),
-                bytes(crate::memory_headroom::left(sizes))
+                crate::memory_headroom::left_for(self, self.gpu_memory())
+                    .map(crate::memory_headroom::Left::short_label)
+                    .unwrap_or_else(|| format!(
+                        "{} before swapping",
+                        bytes(crate::memory_headroom::left(sizes))
+                    ))
             ),
             None => format!(
                 "RAM resident {}",
@@ -950,14 +1010,30 @@ impl Sample {
         self.swap_available && self.rate_ready && !self.paging_unavailable
     }
 
-    /// RAM is short: macOS reports pressure, or little memory is free. Only
-    /// then is file paging the system paging under load rather than a model
-    /// or an app reading its files.
+    /// RAM is short: the OS's pressure level says so; or, while it says
+    /// normal, almost nothing is free (5% or less), or little is free (10%)
+    /// and file pages are being evicted and read straight back, heavily (a
+    /// critical paging rate); or, where the OS
+    /// reports no level, little memory is free. Only then is file paging the
+    /// system paging under load rather than a model or an app reading its
+    /// files. A low free share with light paging is not tight: a Mac serving
+    /// a model that fills most of its RAM runs at 10% free with pressure
+    /// normal, and the memory panel's room is what it has left.
     pub(crate) fn memory_tight(&self) -> bool {
-        matches!(self.pressure.as_str(), "YELLOW" | "RED")
-            || self
-                .availability
-                .is_some_and(|free| free <= TIGHT_FREE_PERCENT)
+        let little_free = self
+            .availability
+            .is_some_and(|free| free <= TIGHT_FREE_PERCENT);
+        match self.pressure.as_str() {
+            "YELLOW" | "RED" => true,
+            "GREEN" => {
+                self.availability
+                    .is_some_and(|free| free <= TIGHT_FREE_PERCENT / 2)
+                    || little_free
+                        && self.page_in.saturating_add(self.page_out)
+                            >= crate::config::SWAP_CRITICAL_RATE
+            }
+            _ => little_free,
+        }
     }
 
     /// Disk paging that counts against the system: swap always, file paging
@@ -978,14 +1054,6 @@ impl Sample {
 
     pub(crate) fn paging_churn(&self) -> u64 {
         self.paging_in().saturating_add(self.paging_out())
-    }
-
-    /// All disk paging, counted or not: what the paging chart plots.
-    pub(crate) fn disk_paging(&self) -> u64 {
-        self.swap_in
-            .saturating_add(self.swap_out)
-            .saturating_add(self.page_in)
-            .saturating_add(self.page_out)
     }
 
     pub(crate) fn has_discrete_gpus(&self) -> bool {
@@ -1042,6 +1110,7 @@ impl Default for Sample {
             swap_growth: 0,
             compress: 0,
             decompress: 0,
+            compression_heavy: false,
             reactivated: 0,
             vm_available: false,
             gpu_util: None,
@@ -1054,6 +1123,7 @@ impl Default for Sample {
             thermal: "unavailable".into(),
             thermal_state: ThermalState::default(),
             system_power_mw: None,
+            soc: None,
             vm_counters: None,
             llm_count: 0,
             llm_rss: 0,

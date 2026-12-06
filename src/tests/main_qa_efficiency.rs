@@ -28,7 +28,7 @@ fn decoding(change: fn(&mut Sample)) -> App {
     change(sample);
     let sample = sample.clone();
     for _ in 0..30 {
-        app.collector.session.observe(&sample);
+        app.collector.run.observe(&sample);
     }
     app
 }

@@ -28,6 +28,9 @@ pub(crate) enum JournalFilter {
     Gpu,
     Thermal,
     System,
+    /// The rows about one conversation's requests: the `n`th conversation the
+    /// Journal has seen ([`App::journal_conversations`]).
+    Conversation(usize),
 }
 
 impl JournalFilter {
@@ -40,6 +43,7 @@ impl JournalFilter {
             Self::Gpu => "GPU",
             Self::Thermal => "THERMAL",
             Self::System => "SYSTEM",
+            Self::Conversation(_) => "SESSION",
         }
     }
 
@@ -51,13 +55,13 @@ impl JournalFilter {
             Self::Paging => Self::Gpu,
             Self::Gpu => Self::Thermal,
             Self::Thermal => Self::System,
-            Self::System => Self::All,
+            Self::System | Self::Conversation(_) => Self::All,
         }
     }
 
     pub(crate) fn previous(self) -> Self {
         match self {
-            Self::All => Self::System,
+            Self::All | Self::Conversation(_) => Self::System,
             Self::Llm => Self::All,
             Self::Pressure => Self::Llm,
             Self::Paging => Self::Pressure,
@@ -76,6 +80,8 @@ impl JournalFilter {
             Self::Gpu => kind == EventKind::Gpu,
             Self::Thermal => kind == EventKind::Thermal,
             Self::System => kind == EventKind::System,
+            // A conversation's rows are chosen by their conversation, not their kind.
+            Self::Conversation(_) => false,
         }
     }
 }
@@ -86,6 +92,9 @@ pub(crate) enum TopSort {
     Cpu,
     Pid,
     Name,
+    /// By compressed memory: offered after `Name` where the OS gives each
+    /// process's (macOS, with `compressed_processes` on).
+    Compressed,
 }
 
 impl TopSort {
@@ -95,6 +104,7 @@ impl TopSort {
             Self::Cpu => "CPU",
             Self::Pid => "PID",
             Self::Name => "NAME",
+            Self::Compressed => "COMPRESSED",
         }
     }
 
@@ -103,7 +113,7 @@ impl TopSort {
             Self::Rss => Self::Cpu,
             Self::Cpu => Self::Pid,
             Self::Pid => Self::Name,
-            Self::Name => Self::Rss,
+            Self::Name | Self::Compressed => Self::Rss,
         }
     }
 }
@@ -171,7 +181,7 @@ pub(crate) struct App {
     pub(crate) journal_scroll: usize,
     /// The furthest the Journal could scroll when last drawn (rows wrap).
     pub(crate) journal_max_scroll: std::cell::Cell<usize>,
-    /// Whether this session has already opened Settings to ask for the
+    /// Whether this run has already opened Settings to ask for the
     /// inference engine's key.
     pub(crate) key_prompted: bool,
     /// The terminal was too small for the dashboard when last drawn.
@@ -182,17 +192,22 @@ pub(crate) struct App {
     pub(crate) help: bool,
     /// The session summary overlay.
     pub(crate) summary_open: bool,
+    /// What limits this server (`b`): the run's findings, ranked.
+    pub(crate) limits_open: bool,
+    pub(crate) limits_scroll: u16,
     pub(crate) diagnostics_open: bool,
     pub(crate) diagnostics_scroll: u16,
     pub(crate) diagnostics_max_scroll: std::cell::Cell<u16>,
     pub(crate) quit: bool,
-    /// Esc at the top level asks before quitting, because quitting discards the session's history.
+    /// Esc at the top level asks before quitting, because quitting discards the run's history.
     pub(crate) quit_prompt: bool,
-    /// `r` asks before clearing the session, and offers to forget the usual
-    /// speeds kept across sessions too.
+    /// `r` asks before clearing the run, and offers to forget the usual
+    /// speeds kept across runs too.
     pub(crate) reset_prompt: bool,
-    /// Whether usual speeds are kept across sessions (`baselines` in the config).
+    /// Whether usual speeds are kept across runs (`baselines` in the config).
     pub(crate) baselines: bool,
+    /// The colour scheme every frame is drawn in (`theme` in the config).
+    pub(crate) theme: crate::theme::Theme,
     pub(crate) sampler_disconnected: bool,
     /// When the last sample arrived from the sampler.
     pub(crate) last_view_at: Instant,
@@ -242,10 +257,18 @@ impl App {
             key_prompted: false,
             compact: Default::default(),
             request_scroll: 0,
-            charts: chart_navigation::Navigation::default(),
+            charts: {
+                let charts = chart_navigation::Navigation::default();
+                charts
+                    .pointer_shapes
+                    .set(config.pointer_shapes.unwrap_or(true));
+                charts
+            },
             gpu_selected: 0,
             help: false,
             summary_open: false,
+            limits_open: false,
+            limits_scroll: 0,
             diagnostics_open: false,
             diagnostics_scroll: 0,
             diagnostics_max_scroll: Default::default(),
@@ -253,6 +276,7 @@ impl App {
             quit_prompt: false,
             reset_prompt: false,
             baselines: config.baselines.unwrap_or(true),
+            theme: theme_of(&config),
             sampler_disconnected: false,
             last_view_at: Instant::now(),
             alert: None,
@@ -269,7 +293,7 @@ impl App {
 
     /// The first time the inference engine asks for a key mlxtop does not
     /// have, or refuses the one in the config: open Settings on the key,
-    /// ready to type. Once a session, and never over something the user has
+    /// ready to type. Once a run, and never over something the user has
     /// open; Esc carries on without it.
     pub(crate) fn prompt_for_key(&mut self) {
         use crate::runtime_diagnostics::KeyNeed;
@@ -282,6 +306,7 @@ impl App {
         };
         let busy = self.help
             || self.summary_open
+            || self.limits_open
             || self.quit_prompt
             || self.reset_prompt
             || self.diagnostics_open
@@ -429,18 +454,50 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return;
         }
-        // Below the dashboard's size only quitting acts: a key whose effect
-        // cannot be seen (r clears the session's history) must not act.
-        if self.compact.get() && !self.quit_prompt && !self.reset_prompt {
-            let quit = matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
-                || (key.code == KeyCode::Char('c')
-                    && key.modifiers.contains(KeyModifiers::CONTROL));
-            if !quit {
-                return;
+        // Caps Lock or Shift: Q quits as q does, except where a key is
+        // typed as text (the process filter, a Settings value).
+        let typing = self.top_filtering || self.settings.editing.is_some();
+        let key = if key.code == KeyCode::Char('Q') && !typing {
+            KeyEvent {
+                code: KeyCode::Char('q'),
+                modifiers: key.modifiers - KeyModifiers::SHIFT,
+                ..key
             }
-        }
+        } else {
+            key
+        };
         let ctrl_c =
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        // Below the dashboard's size the digest is drawn, whatever the view,
+        // and only what it shows acts: quitting, pausing (its verdict says
+        // PAUSED), acknowledging the alarm it leads with, and its help. A
+        // key whose effect cannot be seen must not act: r clears the
+        // run's history, a digit changes a view nobody sees, and Space
+        // would toggle a setting if the Settings view were the one hidden.
+        if self.compact.get() && !self.quit_prompt && !self.reset_prompt {
+            // No diagnostics, no session summary, no text being typed: a
+            // key acts on the digest, not on something left open under it.
+            self.diagnostics_open = false;
+            self.summary_open = false;
+            self.limits_open = false;
+            let quit_key = ctrl_c || matches!(key.code, KeyCode::Char('q' | 'Q'));
+            if self.help {
+                if quit_key {
+                    self.quit = true;
+                } else if matches!(key.code, KeyCode::Char('?' | 'h') | KeyCode::Esc) {
+                    self.help = false;
+                }
+                return;
+            }
+            match key.code {
+                _ if quit_key => self.quit = true,
+                KeyCode::Esc | KeyCode::Char('p' | ' ' | 'a' | '?' | 'h') => {
+                    self.handle_global_action(key)
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.quit_prompt {
             self.quit_prompt = false;
             if ctrl_c || matches!(key.code, KeyCode::Char('y' | 'Y' | 'q') | KeyCode::Enter) {
@@ -497,7 +554,10 @@ impl App {
             return;
         }
         if self.help {
-            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            // Help lists `q / Ctrl-C quit`: both quit from it.
+            if key.code == KeyCode::Char('q')
+                || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+            {
                 self.quit = true;
                 return;
             }
@@ -516,6 +576,23 @@ impl App {
                 }
                 KeyCode::Char('q') => self.quit = true,
                 _ => self.summary_open = false,
+            }
+            return;
+        }
+        // What limits this server: the arrows scroll a long list, any
+        // other key closes it.
+        if self.limits_open {
+            match key.code {
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.quit = true
+                }
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Up => self.limits_scroll = self.limits_scroll.saturating_sub(1),
+                KeyCode::Down => self.limits_scroll = self.limits_scroll.saturating_add(1),
+                KeyCode::PageUp => self.limits_scroll = self.limits_scroll.saturating_sub(10),
+                KeyCode::PageDown => self.limits_scroll = self.limits_scroll.saturating_add(10),
+                KeyCode::Home => self.limits_scroll = 0,
+                _ => self.limits_open = false,
             }
             return;
         }
@@ -579,7 +656,13 @@ impl App {
                     return;
                 }
                 KeyCode::Char('s') => {
-                    self.top_sort = self.top_sort.next();
+                    // The compressed column sorts too, where there is one.
+                    self.top_sort = match self.top_sort {
+                        TopSort::Name if !self.collector.compressed.holders.is_empty() => {
+                            TopSort::Compressed
+                        }
+                        sort => sort.next(),
+                    };
                     self.top_selected = 0;
                     return;
                 }
@@ -613,6 +696,20 @@ impl App {
                         self.request_scroll.saturating_add(1).min(last)
                     };
                 }
+                direction @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right)
+                    if !self.charts.expanded
+                        && key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.nudge_focused(direction);
+                }
+                // Either case: the layout back to the built-in one — the
+                // borders where they were dragged, and every dashboard on.
+                KeyCode::Char('L') | KeyCode::Char('l') => {
+                    self.set_arrangement(Default::default());
+                    self.show_every_dashboard();
+                }
                 direction @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
                     if self.charts.expanded {
                         self.charts
@@ -621,6 +718,10 @@ impl App {
                         self.charts.move_focus(direction);
                     }
                 }
+                // Hide the dashboard the selected chart is in; X shows
+                // every dashboard again.
+                KeyCode::Char('x') => self.toggle_dashboard(false),
+                KeyCode::Char('X') => self.toggle_dashboard(true),
                 KeyCode::Char('+') | KeyCode::Char('=') => self.charts.change_zoom(true),
                 KeyCode::Char('-') => self.charts.change_zoom(false),
                 KeyCode::Char('0') => self.charts.reset_zoom(),
@@ -670,12 +771,12 @@ impl App {
                     return;
                 }
                 KeyCode::Char('f') | KeyCode::Char(']') => {
-                    self.journal_filter = self.journal_filter.next();
+                    self.journal_filter = self.next_journal_filter(true);
                     self.journal_scroll = 0;
                     return;
                 }
                 KeyCode::Char('[') => {
-                    self.journal_filter = self.journal_filter.previous();
+                    self.journal_filter = self.next_journal_filter(false);
                     self.journal_scroll = 0;
                     return;
                 }
@@ -686,7 +787,17 @@ impl App {
     }
 
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // The digest has no charts to select, zoom or resize.
+        if self.compact.get() {
+            self.charts
+                .hover
+                .set(crate::overview_layout::Target::Elsewhere);
+            return;
+        }
         if self.diagnostics_open {
+            self.charts
+                .hover
+                .set(crate::overview_layout::Target::Elsewhere);
             let key = match mouse.kind {
                 MouseEventKind::ScrollUp => Some(KeyCode::Up),
                 MouseEventKind::ScrollDown => Some(KeyCode::Down),
@@ -698,9 +809,49 @@ impl App {
             return;
         }
         // The charts under an overlay are not what the pointer is on.
-        if self.help || self.summary_open || self.quit_prompt || self.reset_prompt || self.tab != 0
+        if self.help
+            || self.summary_open
+            || self.limits_open
+            || self.quit_prompt
+            || self.reset_prompt
+            || self.tab != 0
         {
+            self.charts
+                .hover
+                .set(crate::overview_layout::Target::Elsewhere);
+            self.charts.pointer.set(None);
             return;
+        }
+        // What the pointer is over: its shape, and the border highlighted.
+        self.charts
+            .hover
+            .set(self.target_at(mouse.column, mouse.row));
+        self.charts.pointer.set(Some((mouse.column, mouse.row)));
+        // Borders between panels: a press arms a drag, moving resizes,
+        // release saves; a double click on a border resets it.
+        match mouse.kind {
+            MouseEventKind::Moved => return,
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.drag_border(mouse.column, mouse.row);
+                return;
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.end_drag();
+                return;
+            }
+            // A dashboard's close mark hides it, before the press selects
+            // the chart under it.
+            MouseEventKind::Down(MouseButton::Left)
+                if self.press_close(mouse.column, mouse.row) =>
+            {
+                return;
+            }
+            MouseEventKind::Down(MouseButton::Left)
+                if self.press_border(mouse.column, mouse.row) =>
+            {
+                return;
+            }
+            _ => {}
         }
         let Some(chart) = self.charts.at(mouse.column, mouse.row) else {
             return;
@@ -732,6 +883,298 @@ impl App {
         }
     }
 
+    /// A press on a movable border (or a corner, where a row border meets a
+    /// column border) arms a drag and selects the chart under it, as any
+    /// click does; a second press there within the double-click time resets
+    /// it instead of enlarging the chart. Returns whether the press was on
+    /// a border.
+    fn press_border(&mut self, x: u16, y: u16) -> bool {
+        use crate::overview_layout::Drag;
+        if self.charts.expanded {
+            return false;
+        }
+        let geometry = self.charts.geometry.get();
+        let Some(target) = geometry.grab_at(x, y) else {
+            return false;
+        };
+        let now = Instant::now();
+        let double = self.charts.border_click.get().is_some_and(|(at, clicked)| {
+            clicked == target && now.saturating_duration_since(at) <= DOUBLE_CLICK
+        });
+        if double {
+            self.charts.border_click.set(None);
+            self.charts.drag.replace(None);
+            let arranged = target
+                .splits()
+                .into_iter()
+                .fold(self.charts.arrangement.get(), |arranged, split| {
+                    arranged.reset(split)
+                });
+            self.set_arrangement(arranged);
+            self.last_click = None;
+            return true;
+        }
+        self.charts.border_click.set(Some((now, target)));
+        self.charts
+            .drag
+            .replace(Drag::start(&geometry, target, x, y));
+        if let Some(chart) = self.charts.at(x, y) {
+            self.charts.focused = chart;
+        }
+        self.last_click = None;
+        true
+    }
+
+    /// The dragged border follows the pointer, each panel kept at its
+    /// minimum; measured from the press, so the panels never drift.
+    fn drag_border(&mut self, x: u16, y: u16) {
+        let arranged = {
+            let mut drag = self.charts.drag.borrow_mut();
+            let Some(drag) = drag.as_mut() else {
+                return;
+            };
+            let (arranged, away) = drag.apply(self.charts.arrangement.get(), x, y);
+            if !away && !drag.moved {
+                return;
+            }
+            drag.moved = true;
+            arranged
+        };
+        self.charts.arrangement.set(arranged);
+    }
+
+    /// Releasing a moved border saves the arrangement.
+    fn end_drag(&mut self) {
+        if let Some(drag) = self.charts.drag.take() {
+            if drag.moved {
+                // A press that dragged is not half of a double click.
+                self.charts.border_click.set(None);
+                self.save_layout();
+            }
+        }
+    }
+
+    /// What the pointer at (`x`, `y`) is over: a border or corner to drag,
+    /// a chart to click, or nothing, on the Overview without an overlay.
+    pub(crate) fn target_at(&self, x: u16, y: u16) -> crate::overview_layout::Target {
+        use crate::overview_layout::Target;
+        if self.tab != 0 || self.overlay_open() {
+            return Target::Elsewhere;
+        }
+        if !self.charts.expanded {
+            if let Some(target) = self.charts.geometry.get().grab_at(x, y) {
+                return target;
+            }
+        }
+        if self.charts.at(x, y).is_some() {
+            Target::Chart
+        } else {
+            Target::Elsewhere
+        }
+    }
+
+    /// Whether something covers the Overview's charts.
+    fn overlay_open(&self) -> bool {
+        self.help
+            || self.summary_open
+            || self.limits_open
+            || self.quit_prompt
+            || self.reset_prompt
+            || self.diagnostics_open
+    }
+
+    /// The OSC 22 request that sets the mouse pointer's shape for what it
+    /// is over (a drag keeps its resize shape), when that differs from the
+    /// last one asked; `None` when nothing changes. With `pointer_shapes`
+    /// off, at most one request back to the default.
+    pub(crate) fn pointer_update(&self) -> Option<String> {
+        use crate::overview_layout::Target;
+        let wanted = if !self.charts.pointer_shapes.get() {
+            "default"
+        } else if let Some(drag) = self.charts.drag.borrow().as_ref() {
+            match drag.splits().as_slice() {
+                [row, column] => Target::Corner(*row, *column).shape(),
+                [split] => Target::Border(*split).shape(),
+                _ => "default",
+            }
+        } else if self.tab != 0 || self.overlay_open() {
+            "default"
+        } else {
+            self.charts.hover.get().shape()
+        };
+        self.pointer_to(wanted)
+    }
+
+    /// The request that puts the pointer back to the terminal's own, if it
+    /// was changed: on leaving.
+    pub(crate) fn pointer_reset(&self) -> Option<String> {
+        self.pointer_to("default")
+    }
+
+    fn pointer_to(&self, shape: &'static str) -> Option<String> {
+        (self.charts.pointer_shown.get() != shape).then(|| {
+            self.charts.pointer_shown.set(shape);
+            crate::overview_layout::pointer_shape_request(shape)
+        })
+    }
+
+    /// Ctrl/Alt with an arrow: the selected chart grows (→ wider, ↓ taller)
+    /// or shrinks (← narrower, ↑ shorter) by one cell, its neighbour giving
+    /// or taking it.
+    pub(crate) fn nudge_focused(&mut self, direction: KeyCode) {
+        let Some(region) = self
+            .charts
+            .regions
+            .borrow()
+            .iter()
+            .find(|(chart, _)| *chart == self.charts.focused)
+            .map(|(_, area)| *area)
+        else {
+            return;
+        };
+        let horizontal = matches!(direction, KeyCode::Left | KeyCode::Right);
+        let grow = matches!(direction, KeyCode::Right | KeyCode::Down);
+        let geometry = self.charts.geometry.get();
+        let Some((split, delta)) = geometry.nudge(region, horizontal, grow) else {
+            return;
+        };
+        let Some(sizes) = geometry.sizes(split) else {
+            return;
+        };
+        let arranged = self.charts.arrangement.get().moved(split, &sizes, delta);
+        self.set_arrangement(arranged);
+    }
+
+    /// Use `arranged` from the next frame on, and save it.
+    pub(crate) fn set_arrangement(&mut self, arranged: crate::overview_layout::Arrangement) {
+        if arranged != self.charts.arrangement.get() {
+            self.charts.arrangement.set(arranged);
+            self.save_layout();
+        }
+    }
+
+    /// The arrangement the config file keeps (`layout`), read at start.
+    pub(crate) fn load_layout(&mut self) {
+        self.settings.reload();
+        let arranged =
+            crate::overview_layout::Arrangement::from_value(self.settings.doc.get("layout"));
+        self.charts.arrangement.set(arranged);
+        self.focus_a_shown_chart();
+    }
+
+    /// `x` hides the dashboard the selected chart belongs to; `X` shows
+    /// every dashboard again. The choice is kept in the config file's
+    /// `panels` and applies at once: the row lays out without it, and a row
+    /// with none left takes no rows. The last dashboard stays, since an
+    /// empty Overview tells nothing.
+    pub(crate) fn toggle_dashboard(&mut self, show: bool) {
+        use crate::panels::Dashboard;
+        if show {
+            self.show_every_dashboard();
+        } else {
+            self.hide_dashboard(Dashboard::of(self.charts.focused));
+        }
+    }
+
+    /// Hide `dashboard`, as its close mark or `x` does. Whether it hid: the
+    /// last dashboard stays, since an empty Overview tells nothing.
+    fn hide_dashboard(&mut self, dashboard: crate::panels::Dashboard) -> bool {
+        use crate::panels::ALL;
+        let mut selection = self.panels();
+        if !selection.shown(dashboard) {
+            return false;
+        }
+        selection.toggle(dashboard.id());
+        if ALL.iter().filter(|shown| selection.shown(**shown)).count() < 2 {
+            return false;
+        }
+        // Enlarged, the chart being hidden is the one on screen: back to the
+        // Overview, which has somewhere else to look.
+        self.charts.expanded = false;
+        self.save_panels(selection)
+    }
+
+    /// Show every dashboard again, as `X` does. Whether anything changed.
+    fn show_every_dashboard(&mut self) -> bool {
+        use crate::panels::Selection;
+        if self.panels().is_default() {
+            return false;
+        }
+        self.save_panels(Selection::default())
+    }
+
+    /// Keep `selection` in the config file's `panels`, as Settings writes
+    /// it: the file is re-read first, so nothing else in it is lost. With
+    /// every dashboard on the key is removed, and no file written for it.
+    fn save_panels(&mut self, selection: crate::panels::Selection) -> bool {
+        self.settings.reload();
+        let value = selection.to_value();
+        if value.is_none() && !self.settings.doc.contains_key("panels") {
+            return false;
+        }
+        if let Err(message) = self.settings.store_key("panels", value) {
+            diagnostics_log("WARN", "panels_not_saved", log_field(&message));
+            return false;
+        }
+        let off: Vec<&str> = selection
+            .hidden()
+            .iter()
+            .map(|dashboard| dashboard.id())
+            .collect();
+        diagnostics_log("INFO", "panels_changed", format!("off={}", off.join(",")));
+        self.focus_a_shown_chart();
+        true
+    }
+
+    /// The dashboard whose close mark is at (`x`, `y`): the top-right cell
+    /// of one of the dashboards drawn on the last frame.
+    fn close_at(&self, x: u16, y: u16) -> Option<crate::panels::Dashboard> {
+        self.charts
+            .close
+            .borrow()
+            .iter()
+            .find_map(|(dashboard, area)| {
+                (crate::ui::close_cell(*area) == Some((x, y))).then_some(*dashboard)
+            })
+    }
+
+    /// A press on a dashboard's close mark hides it, instead of selecting
+    /// the chart under it. Returns whether the press was on one.
+    fn press_close(&mut self, x: u16, y: u16) -> bool {
+        if self.charts.expanded {
+            return false;
+        }
+        match self.close_at(x, y) {
+            Some(dashboard) => self.hide_dashboard(dashboard),
+            None => false,
+        }
+    }
+
+    /// The selection off a chart whose dashboard is turned off, so the
+    /// footer names a panel that is drawn and not one that is not.
+    pub(crate) fn focus_a_shown_chart(&mut self) {
+        use crate::panels::Dashboard;
+        if !self.panels().shown(Dashboard::of(self.charts.focused)) {
+            if let Some(chart) = self.panels().shown_chart() {
+                self.charts.focused = chart;
+            }
+        }
+    }
+
+    /// Write the arrangement to the config file, as Settings writes it: the
+    /// file is re-read first, so nothing else in it is lost. With nothing
+    /// arranged, the key is removed (and no file is created for it).
+    pub(crate) fn save_layout(&mut self) {
+        self.settings.reload();
+        let value = self.charts.arrangement.get().to_value();
+        if value.is_none() && !self.settings.doc.contains_key("layout") {
+            return;
+        }
+        if let Err(message) = self.settings.store_key("layout", value) {
+            diagnostics_log("WARN", "layout_not_saved", log_field(&message));
+        }
+    }
+
     pub(crate) fn handle_global_key(&mut self, key: KeyEvent) {
         let previous_tab = self.tab;
         self.handle_global_action(key);
@@ -753,6 +1196,10 @@ impl App {
             "history" => self
                 .sampler
                 .send(SamplerCommand::SetHistory(config_history(config).0)),
+            "pointer_shapes" => self
+                .charts
+                .pointer_shapes
+                .set(config.pointer_shapes.unwrap_or(true)),
             "alarms" => {
                 self.alarms = config.alarms.unwrap_or(true);
                 if !self.alarms {
@@ -761,6 +1208,9 @@ impl App {
                 }
             }
             "baselines" => self.baselines = config.baselines.unwrap_or(true),
+            "theme" => self.theme = theme_of(config),
+            // A dashboard turned off here is not drawn either.
+            key if key.starts_with("panels") => self.focus_a_shown_chart(),
             _ => {}
         }
         self.thresholds = Thresholds::from_config(config);
@@ -775,6 +1225,10 @@ impl App {
                 self.diagnostics_scroll = 0;
             }
             KeyCode::Char('u') => self.summary_open = true,
+            KeyCode::Char('b') => {
+                self.limits_open = true;
+                self.limits_scroll = 0;
+            }
             KeyCode::Char('q') => self.quit = true,
             // Esc backs out of whatever is open; with nothing open it asks first.
             KeyCode::Esc => self.quit_prompt = true,
@@ -791,7 +1245,7 @@ impl App {
                 self.paused = !self.paused;
                 self.sampler.send(SamplerCommand::SetPaused(self.paused));
             }
-            // Clearing the session cannot be undone: it asks first (F-069).
+            // Clearing the run cannot be undone: it asks first (F-069).
             KeyCode::Char('r') => self.reset_prompt = true,
             KeyCode::Char('t') | KeyCode::Char('2') => {
                 self.tab = 1;
@@ -822,9 +1276,9 @@ impl App {
         }
     }
 
-    /// Start the session over, as the reset prompt was answered: charts,
-    /// Journal, session totals and alarm go, and with `forget` the usual
-    /// speeds kept across sessions for this machine too.
+    /// Start the run over, as the reset prompt was answered: charts,
+    /// Journal, run totals and alarm go, and with `forget` the usual
+    /// speeds kept across runs for this machine too.
     fn reset(&mut self, forget: bool) {
         self.sampler.send(if forget {
             SamplerCommand::Forget
@@ -869,6 +1323,15 @@ impl App {
                     .then_with(|| left.pid.cmp(&right.pid))
             }),
             TopSort::Pid => rows.sort_by_key(|process| process.pid),
+            TopSort::Compressed => {
+                let compressed = &self.collector.compressed;
+                rows.sort_by_key(|process| {
+                    (
+                        std::cmp::Reverse(compressed.of(process.pid).unwrap_or(0)),
+                        process.pid,
+                    )
+                });
+            }
             TopSort::Name => rows.sort_by(|left, right| {
                 left.name
                     .to_ascii_lowercase()
@@ -891,10 +1354,77 @@ impl App {
     }
 
     pub(crate) fn filtered_journal_events(&self) -> Vec<&SignalEvent> {
+        let conversation = match self.journal_filter {
+            JournalFilter::Conversation(index) => {
+                Some(self.journal_conversations().get(index).cloned())
+            }
+            _ => None,
+        };
         self.collector
             .signals
             .iter()
-            .filter(|event| self.journal_filter.matches(event.kind))
+            .filter(|event| match &conversation {
+                Some(letter) => letter.is_some() && event.conversation == *letter,
+                None => self.journal_filter.matches(event.kind),
+            })
             .collect()
     }
+
+    /// The conversations the Journal has rows about, in the order it first
+    /// wrote one: each gets a filter after the kinds.
+    pub(crate) fn journal_conversations(&self) -> Vec<String> {
+        let mut letters: Vec<String> = Vec::new();
+        for letter in self
+            .collector
+            .signals
+            .iter()
+            .filter_map(|e| e.conversation.as_ref())
+        {
+            if !letters.contains(letter) {
+                letters.push(letter.clone());
+            }
+        }
+        letters
+    }
+
+    /// The filter after (or before) the current one: the kinds, then one per
+    /// conversation the Journal has seen, then all again.
+    pub(crate) fn next_journal_filter(&self, forward: bool) -> JournalFilter {
+        let conversations = self.journal_conversations().len();
+        match (self.journal_filter, forward) {
+            (JournalFilter::System, true) if conversations > 0 => JournalFilter::Conversation(0),
+            (JournalFilter::Conversation(index), true) if index + 1 < conversations => {
+                JournalFilter::Conversation(index + 1)
+            }
+            (JournalFilter::All, false) if conversations > 0 => {
+                JournalFilter::Conversation(conversations - 1)
+            }
+            (JournalFilter::Conversation(0), false) => JournalFilter::System,
+            (JournalFilter::Conversation(index), false) if index <= conversations => {
+                JournalFilter::Conversation(index - 1)
+            }
+            (filter, true) => filter.next(),
+            (filter, false) => filter.previous(),
+        }
+    }
+
+    /// The current filter's name: a kind, or `session A`.
+    pub(crate) fn journal_filter_label(&self) -> String {
+        match self.journal_filter {
+            JournalFilter::Conversation(index) => self
+                .journal_conversations()
+                .get(index)
+                .map_or_else(|| "SESSION".into(), |letter| format!("session {letter}")),
+            filter => filter.label().into(),
+        }
+    }
+}
+
+/// The configured theme; a name mlxtop does not know keeps the default.
+pub(crate) fn theme_of(config: &Config) -> crate::theme::Theme {
+    config
+        .theme
+        .as_deref()
+        .and_then(crate::theme::Theme::parse)
+        .unwrap_or_default()
 }

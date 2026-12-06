@@ -51,14 +51,57 @@ fn render(sample: &Sample, history: &request_history::History, width: u16, heigh
 fn dense_sysinfo_preserves_state_work_and_hardware_at_supported_sizes() {
     let sample = live_sample();
     let history = request_history::History::default();
-    for (width, height) in [(80, 3), (180, 3), (80, 5), (100, 5), (180, 5)] {
+    // The Overview strip: one row, no box. What runs and its state at the
+    // left, quiet; the machine at the right where it fits.
+    for width in [80, 180] {
+        let screen = render(&sample, &history, width, 1);
+        for label in [
+            "Qwen3.8-27B-oQ4e-mtp",
+            "● generating · live",
+            "prompt 32.8k",
+        ] {
+            assert!(
+                screen.contains(label),
+                "missing {label} at {width}\n{screen}"
+            );
+        }
+        // The request's counters outrank the machine's name for the room.
+        assert_eq!(screen.contains("Apple M4 Max"), width >= 100, "{screen}");
+        for noise in ["┌", "GENERATING", "0s old", "THERMAL", "RAM 32.0 GiB"] {
+            assert!(!screen.contains(noise), "{noise} at {width}\n{screen}");
+        }
+        // What the runtime uses is on the verdict's row, beside the strip.
+        assert!(!screen.contains("GPU mem"), "{screen}");
+    }
+    assert!(render(&sample, &history, 180, 1).contains("out 256"));
+    let usage_text: String = usage(&sample, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        usage_text.starts_with("GPU mem ")
+            && usage_text.ends_with("8.0 GiB / 16.0 GiB · LLM 16.0 GiB · CPU 1%"),
+        "{usage_text}"
+    );
+    // Least important fields drop first on a narrow row.
+    let narrow: String = usage(&sample, 40)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        narrow.contains("8.0 GiB / 16.0 GiB") && !narrow.contains("CPU"),
+        "{narrow}"
+    );
+    for (width, height) in [(80, 5), (100, 5), (180, 5)] {
         let screen = render(&sample, &history, width, height);
         for label in [
             "Qwen3.8-27B-oQ4e-mtp",
-            "GENERATING",
-            "LIVE",
-            "PROMPT 32.8k",
-            "OUT 256",
+            "generating",
+            "live",
+            "prompt 32.8k",
+            "out 256",
             "Apple M4 Max",
         ] {
             assert!(
@@ -71,25 +114,6 @@ fn dense_sysinfo_preserves_state_work_and_hardware_at_supported_sizes() {
             assert!(
                 !screen.contains(noise),
                 "{noise} at {width}x{height}\n{screen}"
-            );
-        }
-        if height == 3 {
-            // The Overview strip: what the runtime uses, GPU memory as a meter.
-            let wanted: &[&str] = if width >= 100 {
-                &["GPU mem ", "8.0 GiB / 16.0 GiB", "LLM 16.0 GiB · CPU 1%"]
-            } else {
-                // Least important fields drop first on a narrow strip.
-                &["GPU mem ", "8.0 GiB / 16.0 GiB"]
-            };
-            for label in wanted {
-                assert!(
-                    screen.contains(label),
-                    "missing {label} at {width}\n{screen}"
-                );
-            }
-            assert!(
-                !screen.contains("RAM 32.0 GiB"),
-                "RAM is in the memory panel"
             );
         }
         if height >= 5 {
@@ -119,13 +143,16 @@ fn long_model_never_hides_unreachable_state_or_its_age() {
     sample.llm_model = "a-very-long-model-name-".repeat(8);
     sample.llm_status = "stale".into();
     sample.llm_observed_at = Some(SystemTime::now() - Duration::from_secs(3_600));
-    for height in [3, 5] {
+    for height in [1, 5] {
         let screen = render(&sample, &request_history::History::default(), 80, height);
-        for label in ["UNREACHABLE", "1h old", "PROMPT 32.8k"] {
+        for label in ["UNREACHABLE", "1h old"] {
             assert!(screen.contains(label), "missing {label}\n{screen}");
         }
+        if height == 5 {
+            assert!(screen.contains("prompt 32.8k"), "{screen}");
+        }
         assert!(
-            !screen.contains("LIVE"),
+            !screen.contains("live"),
             "an unreachable runtime is not live\n{screen}"
         );
         assert!(screen.contains('…'));
@@ -156,18 +183,18 @@ fn last_prompt_stays_scoped_to_runtime_and_unknown_os_values_stay_unknown() {
         observed_at: Some(SystemTime::now() - Duration::from_secs(120)),
     };
     history.observe(&[request.clone()]);
-    assert!(!render(&sample, &history, 180, 5).contains("LAST PROMPT"));
+    assert!(!render(&sample, &history, 180, 5).contains("last prompt"));
     request.model = sample.llm_model.clone();
     history.observe(&[request]);
     let screen = render(&sample, &history, 80, 5);
-    assert!(screen.contains("LAST PROMPT 12.0k"), "{screen}");
+    assert!(screen.contains("last prompt 12.0k"), "{screen}");
     assert!(screen.contains("2m old"), "{screen}");
     // Overview's strip leaves the latest request to the prompt load panel.
-    let strip = render(&sample, &history, 80, 3);
-    assert!(!strip.contains("LAST PROMPT"), "{strip}");
+    let strip = render(&sample, &history, 80, 1);
+    assert!(!strip.contains("last prompt"), "{strip}");
     assert!(strip.contains("Qwen3.8-27B-oQ4e-mtp"), "{strip}");
     sample.llm_provider = "Ollama".into();
-    assert!(!render(&sample, &history, 180, 5).contains("LAST PROMPT"));
+    assert!(!render(&sample, &history, 180, 5).contains("last prompt"));
 
     let screen = render(&Sample::default(), &history, 100, 5);
     for label in ["RAM —", "CPU —", "LLM —"] {
@@ -198,10 +225,10 @@ fn strip_keeps_runtime_counters_only_when_they_differ_from_the_latest_request() 
     };
     history.observe(&[request.clone()]);
     // Concurrent slots: the runtime total is a different reading, so it stays.
-    assert!(render(&sample, &history, 80, 3).contains("PROMPT 32.8k"));
+    assert!(render(&sample, &history, 80, 1).contains("prompt 32.8k"));
     request.prompt = sample.llm_prompt_tokens.unwrap();
     history.observe(&[request]);
-    let strip = render(&sample, &history, 80, 3);
+    let strip = render(&sample, &history, 80, 1);
     assert!(
         !strip.contains("PROMPT"),
         "prompt load already shows it\n{strip}"
@@ -227,10 +254,10 @@ fn the_header_colours_a_reading_that_is_unusual() {
     sample.thermal_state.level = Some(ThermalLevel::Heavy);
     sample.thermal = sample.thermal_state.label();
     // Ordinarily: a quiet CPU figure, and thermal in its warning colour.
-    let footer = host_footer(&sample, 160);
-    assert!(line_text(&footer).contains("CPU 380%"));
-    assert_eq!(colour_of(&footer, "CPU 380%"), Some(MUTED));
-    assert_eq!(colour_of(&footer, "THERMAL heavy"), Some(YELLOW));
+    let (usage_line, machine_line) = (usage(&sample, 160), machine(&sample, 160));
+    assert!(line_text(&usage_line).contains("CPU 380%"));
+    assert_eq!(colour_of(&usage_line, "380%"), Some(Color::White));
+    assert_eq!(colour_of(&machine_line, "thermal heavy"), Some(YELLOW));
 
     // Beside a slowdown they were unusual for: the anomaly colour, and the
     // CPU says what is usual.
@@ -244,27 +271,29 @@ fn the_header_colours_a_reading_that_is_unusual() {
         ],
         ..CorrelationInsight::default()
     };
-    let footer = host_footer(&sample, 160);
+    let (usage_line, machine_line) = (usage(&sample, 160), machine(&sample, 160));
     assert!(
-        line_text(&footer).contains("· CPU 380% (usual 95%)"),
+        line_text(&usage_line).contains("· CPU 380% (usual 95%)"),
         "{}",
-        line_text(&footer)
+        line_text(&usage_line)
     );
     assert_eq!(
-        colour_of(&footer, "CPU 380% (usual 95%)"),
+        colour_of(&usage_line, "CPU 380% (usual 95%)"),
         Some(Tone::Unusual.color())
     );
     assert_eq!(
-        colour_of(&footer, "THERMAL heavy"),
+        colour_of(&machine_line, "thermal heavy"),
         Some(Tone::Unusual.color())
     );
 
     // Colour means impact: with no slowdown the same unusual readings keep
     // their ordinary colours.
     sample.correlation.direction = ThroughputDirection::Flat;
-    let footer = host_footer(&sample, 160);
-    assert_eq!(colour_of(&footer, "CPU 380%"), Some(MUTED));
-    assert_eq!(colour_of(&footer, "THERMAL heavy"), Some(YELLOW));
+    assert_eq!(colour_of(&usage(&sample, 160), "380%"), Some(Color::White));
+    assert_eq!(
+        colour_of(&machine(&sample, 160), "thermal heavy"),
+        Some(YELLOW)
+    );
 }
 
 #[test]
@@ -293,7 +322,7 @@ fn gpu_memory_reads_against_the_limit_and_thermal_and_power_always_show() {
     sample.thermal_state.level = Some(ThermalLevel::Heavy);
     sample.thermal = sample.thermal_state.label();
     sample.system_power_mw = Some(90_000);
-    assert!(render(&sample, &history, 160, 6).contains("THERMAL heavy · 90 W"));
+    assert!(render(&sample, &history, 160, 6).contains("thermal heavy · 90 W"));
     // An Intel Mac at full CPU speed with no level read: ok, not news.
     sample.thermal_state = ThermalState {
         level: None,
@@ -323,25 +352,51 @@ fn the_chips_bandwidth_sits_beside_it_and_is_the_first_field_to_go() {
     };
     let mut sample = live_sample();
     // With room: after the chip and its cores, once, in the muted text colour.
-    let wide = host_footer(&sample, 160);
+    let wide = machine(&sample, 160);
     let all = text(&wide);
     assert!(
-        all.starts_with("Apple M4 Max · 32 GPU cores · 410 GB/s · thermal ok · "),
+        all.starts_with("Apple M4 Max · 32 GPU cores · 410 GB/s · thermal ok"),
         "{all}"
     );
     assert_eq!(all.matches("GB/s").count(), 1, "{all}");
     let figure = wide.spans.iter().find(|span| span.content == "410 GB/s");
     assert_eq!(figure.and_then(|span| span.style.fg), Some(MUTED));
-    // One cell short of everything: the bandwidth goes, every other field stays.
-    let short = host_footer(&sample, wide.width() - 1);
-    assert_eq!(text(&short), all.replace(" · 410 GB/s", ""));
-    // The Overview strip at 80 columns has no room for it.
-    let strip = render(&sample, &request_history::History::default(), 80, 3);
+    // One cell short of everything: a normal thermal reading goes first, then
+    // the bandwidth.
+    let short = machine(&sample, wide.width() - 1);
+    assert_eq!(text(&short), all.replace(" · thermal ok", ""));
+    let shorter = machine(&sample, short.width() - 1);
+    assert_eq!(text(&shorter), "Apple M4 Max · 32 GPU cores");
+    // The Overview strip at 80 columns has no room for it; the GPU memory
+    // is on the verdict row.
+    let strip = render(&sample, &request_history::History::default(), 80, 1);
     assert!(!strip.contains("GB/s"), "{strip}");
-    assert!(strip.contains("8.0 GiB / 16.0 GiB"), "{strip}");
-    // Too narrow for the chip's own name: no figure without the chip it is for.
-    assert_eq!(text(&host_footer(&sample, 26)), "thermal ok");
+    assert!(text(&usage(&sample, 80)).contains("8.0 GiB / 16.0 GiB"));
+    // Too narrow for the chip's own name: no figure without the chip it is
+    // for, and a normal thermal reading alone is not worth the room.
+    assert_eq!(text(&machine(&sample, 12)), "");
     // A bin mlxtop cannot tell shows nothing.
     sample.metal.gpu_cores = None;
-    assert!(!text(&host_footer(&sample, 160)).contains("GB/s"));
+    assert!(!text(&machine(&sample, 160)).contains("GB/s"));
+}
+
+#[test]
+fn the_header_leaves_the_apple_gpu_s_power_and_clock_to_its_chart() {
+    use crate::ioreport::{Activity, SocReading};
+    let mut sample = live_sample();
+    let history = request_history::History::default();
+    sample.system_power_mw = Some(61_400);
+    sample.soc = Some(SocReading {
+        gpu_mw: Some(21_400),
+        gpu: Some(Activity {
+            busy: 97,
+            mhz: Some(1_578),
+            max_mhz: Some(1_578),
+        }),
+        ..SocReading::default()
+    });
+    let screen = render(&sample, &history, 160, 6);
+    assert!(screen.contains("61 W"), "{screen}");
+    assert!(!screen.contains("GPU 21 W"), "{screen}");
+    assert!(!screen.contains("1578 MHz"), "{screen}");
 }

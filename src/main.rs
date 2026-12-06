@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-#![forbid(unsafe_code)]
+// No unsafe code, except `ioreport::native`'s IOKit calls, which allow it
+// by name: `deny` (not `forbid`) so that one module can.
+#![deny(unsafe_code)]
 
 mod analysis;
 mod anomaly;
@@ -14,11 +16,14 @@ mod chip_facts;
 mod cli;
 mod collector;
 mod completion_log;
+mod compressed_memory;
 mod config;
 mod context_left;
+mod conversations;
 mod decode_tracker;
 mod diagnosis;
 mod diagnostics_view;
+mod digest;
 mod domain;
 mod drop_marks;
 mod efficiency;
@@ -31,15 +36,23 @@ mod gpu_dashboard;
 mod gpu_findings;
 mod history;
 mod host;
+mod ioreport;
+mod journal_turns;
 mod json;
+mod lane_chart;
+mod limits;
 mod logging;
 mod memory_composition;
+mod memory_episode;
 mod memory_headroom;
 mod model_dashboard;
 mod model_facts;
+mod model_variant;
 mod omlx;
 mod operator_charts;
 mod operator_history;
+mod overview_layout;
+mod panels;
 mod parsing;
 mod platform;
 mod process_memory;
@@ -50,9 +63,9 @@ mod report;
 mod request_dashboard;
 mod request_findings;
 mod request_history;
+mod run;
 mod runtime_diagnostics;
 mod sampler;
-mod session;
 mod settings;
 mod swap_usage;
 mod terminal;

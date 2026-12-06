@@ -701,3 +701,72 @@ fn dtypes_and_other_embedding_tables_read_as_they_are() {
     assert_eq!(layered.parameters, Some(16 + 32 + 16));
     assert_eq!(layered.bytes_per_pass, Some(32 + 32));
 }
+
+#[test]
+fn a_models_weight_files_are_sized_from_its_folder() {
+    const GIB: u64 = 1 << 30;
+    // The owner's split GGUF: two shards linked in `split`, and a vision
+    // projector beside them that is not the model's weights.
+    let host = FakeHost::default()
+        .dir(
+            "/gguf/q",
+            &[
+                "/gguf/q/config.json",
+                "/gguf/q/mmproj-BF16.gguf",
+                "/gguf/q/split",
+            ],
+        )
+        .dir(
+            "/gguf/q/split",
+            &[
+                "/gguf/q/split/q-00001-of-00002.gguf",
+                "/gguf/q/split/q-00002-of-00002.gguf",
+            ],
+        )
+        .size("/gguf/q/mmproj-BF16.gguf", GIB)
+        .size("/gguf/q/split/q-00001-of-00002.gguf", 220 * GIB / 10)
+        .size("/gguf/q/split/q-00002-of-00002.gguf", 203 * GIB / 10);
+    assert_eq!(
+        weight_file_bytes(&host, Path::new("/gguf/q")),
+        Some(220 * GIB / 10 + 203 * GIB / 10)
+    );
+    // Safetensors shards, where the folder has them.
+    let host = FakeHost::default()
+        .dir(
+            "/m",
+            &[
+                "/m/model-00001-of-00002.safetensors",
+                "/m/model-00002-of-00002.safetensors",
+                "/m/consolidated.safetensors",
+            ],
+        )
+        .size("/m/model-00001-of-00002.safetensors", 5 * GIB)
+        .size("/m/model-00002-of-00002.safetensors", 4 * GIB)
+        .size("/m/consolidated.safetensors", 9 * GIB);
+    assert_eq!(weight_file_bytes(&host, Path::new("/m")), Some(9 * GIB));
+    // A shard whose size cannot be read: part of a model is not its size.
+    let host = FakeHost::default()
+        .dir("/p", &["/p/a.gguf", "/p/b.gguf"])
+        .size("/p/a.gguf", GIB);
+    assert_eq!(weight_file_bytes(&host, Path::new("/p")), None);
+    // No weight files, no size.
+    let host = FakeHost::default().dir("/e", &["/e/config.json"]);
+    assert_eq!(weight_file_bytes(&host, Path::new("/e")), None);
+    // Sized once, and again only on a recheck.
+    let host = FakeHost::default()
+        .dir("/c", &["/c/a.gguf"])
+        .size("/c/a.gguf", GIB);
+    let mut files = ModelFiles::default();
+    assert_eq!(files.weight_bytes(&host, Path::new("/c"), false), Some(GIB));
+    let grown = FakeHost::default()
+        .dir("/c", &["/c/a.gguf"])
+        .size("/c/a.gguf", 2 * GIB);
+    assert_eq!(
+        files.weight_bytes(&grown, Path::new("/c"), false),
+        Some(GIB)
+    );
+    assert_eq!(
+        files.weight_bytes(&grown, Path::new("/c"), true),
+        Some(2 * GIB)
+    );
+}

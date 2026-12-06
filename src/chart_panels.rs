@@ -22,6 +22,34 @@ use std::collections::VecDeque;
 
 impl App {
     /// The reading in a panel's title: what its newest sample says.
+    /// The latest sample's answer speed of each conversation writing, `A 92 · B
+    /// 85`, while two conversations or more write and the runtime gives every
+    /// answer's own speed; otherwise nothing rather than a guess.
+    pub(crate) fn conversation_speeds(&self) -> Option<String> {
+        let speeds = self.generation_lane_speeds();
+        let latest = speeds.back()?;
+        let mut conversations: Vec<(&str, u64)> = latest
+            .iter()
+            .filter_map(|(key, speed)| {
+                Some((
+                    key.strip_prefix(crate::lane_chart::CONVERSATION_KEY)?,
+                    *speed,
+                ))
+            })
+            .collect();
+        conversations.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
+        if conversations.len() < 2 || conversations.len() != latest.len() {
+            return None;
+        }
+        Some(
+            conversations
+                .iter()
+                .map(|(letter, speed)| format!("{letter} {:.0}", *speed as f64 / 10.0))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+    }
+
     pub(crate) fn chart_reading(
         &self,
         area: Rect,
@@ -44,9 +72,19 @@ impl App {
                             _ => false,
                         };
                         if live {
-                            format!("LIVE {rate}")
+                            let total = format!("live {rate}");
+                            // Each conversation's own speed beside the total, when
+                            // the runtime gives every answer's speed.
+                            let conversations = (metric == ChartMetric::Generation)
+                                .then(|| self.conversation_speeds())
+                                .flatten()
+                                .map(|each| format!("{total} · {each}"))
+                                .filter(|text| {
+                                    text.chars().count() + 16 <= usize::from(area.width)
+                                });
+                            conversations.unwrap_or(total)
                         } else {
-                            format!("LAST {rate}")
+                            format!("last {rate}")
                         }
                     }
                 })
@@ -67,20 +105,26 @@ impl App {
                         let rate =
                             format!("{:.1} tok/s", point.value.unwrap_or_default() as f64 / 10.0);
                         let with_age =
-                            format!("LAST {rate} · {}", telemetry_age(Some(point.observed_at)));
+                            format!("last {rate} · {}", telemetry_age(Some(point.observed_at)));
                         // Narrow panels keep the state word (decoding), which
                         // says why there is no current rate.
                         if area.width >= 44 {
                             return with_age;
                         } else if area.width >= 38 {
-                            return format!("LAST {rate}");
+                            return format!("last {rate}");
                         }
                     }
+                    // A runtime's last prefill still says something; its
+                    // lifetime average above an empty chart read as a
+                    // reading of this one.
                     if metric == ChartMetric::Prefill
                         && sample.llm_prefill_tps.is_some()
                         && area.width >= 38
                     {
-                        return llm_prefill_rate_label(sample);
+                        let label = llm_prefill_rate_label(sample);
+                        if !label.starts_with("server avg ") {
+                            return label;
+                        }
                     }
                     let label = chart_inactive_rate_label(metric, &self.collector.current);
                     if area.width < 38 {
@@ -107,12 +151,12 @@ impl App {
                 let value = match (current, last) {
                     (Some(value), _) => format!("{value}%"),
                     (None, Some((value, at))) if area.width >= 44 => {
-                        format!("LAST {value}% · {}", telemetry_age(Some(at)))
+                        format!("last {value}% · {}", telemetry_age(Some(at)))
                     }
-                    (None, Some((value, _))) if area.width >= 28 => format!("LAST {value}%"),
+                    (None, Some((value, _))) if area.width >= 28 => format!("last {value}%"),
                     _ => "—".into(),
                 };
-                if value.starts_with("LAST") || area.width < 28 {
+                if value.starts_with("last") || area.width < 28 {
                     value
                 } else {
                     format!("hit {value}")
@@ -126,20 +170,24 @@ impl App {
             ChartMetric::Memory => {
                 let state = pressure_state_label(&self.collector.current);
                 if area.width >= 34 {
-                    format!("PRESSURE {state}")
+                    format!("pressure {state}")
                 } else {
                     state.into()
                 }
             }
-            ChartMetric::Swap | ChartMetric::Compression => {
+            ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression => {
                 current.map(rate).unwrap_or_else(|| "—".into())
             }
-            // What the cache is worth, not how fast the disk moved.
-            ChartMetric::Disk => cache_impact::headline(
-                sample,
-                cache_impact::prefill_speed(&self.collector.prefill_history, sample),
-                area.width,
-            ),
+            // How fast the runtime reads now; the KV cache panel above says
+            // what the cache is worth.
+            ChartMetric::Disk => match sample.disk.read {
+                Some(read) if area.width >= 30 => format!("read {}", rate(read)),
+                Some(read) => rate(read),
+                None => "—".into(),
+            },
+            ChartMetric::GpuPower => current
+                .map(crate::ioreport::watts_label)
+                .unwrap_or_else(|| "—".into()),
         }
     }
 
@@ -152,7 +200,6 @@ impl App {
     ) -> Option<String> {
         let sample = &self.collector.current;
         let insight = &sample.correlation;
-        let current = history.back().and_then(|point| point.value);
         // Whether the panel has anything plotted in its window: the count
         // the chart itself draws (its axis labels take six columns).
         let plot_width = usize::from(area.width.saturating_sub(2)).saturating_sub(6);
@@ -186,22 +233,62 @@ impl App {
             // oMLX and Splash report generation summed over running requests;
             // say so when there are several, since each gets only its share.
             ChartMetric::Generation => {
-                let mut unit = match generating_requests(sample) {
-                    n if n > 1 && area.width >= 38 => format!("tok/s · total of {n} requests"),
-                    n if n > 1 => format!("tok/s · {n} req"),
-                    _ => "tok/s".into(),
+                // Request lanes share one scale: their names are in the
+                // gutter, and the scale is said here, once.
+                let lanes = crate::lane_chart::shows_requests(
+                    history,
+                    &self.generation_lane_speeds(),
+                    visible,
+                    usize::from(area.height.saturating_sub(2)),
+                );
+                let lanes_top = lanes
+                    .then(|| {
+                        crate::lane_chart::requests_top(
+                            history,
+                            &self.generation_lane_speeds(),
+                            visible,
+                        )
+                    })
+                    .flatten()
+                    .map(|top| crate::chart_render::chart_axis_label(metric, top));
+                let mut unit = match (lanes_top, generating_requests(sample)) {
+                    (Some(top), _) if area.width >= 38 => format!("0–{top} tok/s per request"),
+                    (Some(top), _) => format!("0–{top} tok/s"),
+                    (None, n) if n > 1 && area.width >= 38 => {
+                        format!("tok/s · total of {n} requests")
+                    }
+                    (None, n) if n > 1 => format!("tok/s · {n} req"),
+                    (None, _) => "tok/s".into(),
                 };
+                // Lanes without a row of their own are counted here: the
+                // ones drawn are those that wrote most recently.
+                let hidden = if lanes {
+                    crate::lane_chart::requests_hidden(
+                        history,
+                        &self.generation_lane_speeds(),
+                        visible,
+                        usize::from(area.height.saturating_sub(2)),
+                    )
+                } else {
+                    0
+                };
+                if hidden > 0 {
+                    unit.push_str(&format!(" · +{hidden} more"));
+                }
                 // What speculative decoding earns: often the largest reason
                 // one answer runs faster than another on a healthy machine.
                 if let Some(share) = sample.llm_draft_acceptance {
                     unit.push_str(&format!(" · draft {:.0}%", share * 100.0));
                 }
                 // The speed slowdowns are judged against, and the work it is
-                // for. While slow, the solid line on the chart is that speed.
+                // for: the dashed line on the chart, solid while slow.
                 // It gives way before the unit does.
-                let slow = insight
-                    .episode
-                    .filter(|_| insight.concerns(metric) && insight.is_material_drop());
+                let slow = insight.episode.filter(|_| {
+                    insight.concerns(metric) && insight.is_material_drop() && !insight.is_sharing()
+                });
+                // Request lanes draw no usual-speed line: the speed is for
+                // all requests together, so it is said in words alone.
+                let (dashed, solid) = if lanes { ("", "") } else { ("┄ ", "━ ") };
                 let usual = insight
                     .usual_speed
                     .filter(|_| insight.concerns(metric))
@@ -210,18 +297,19 @@ impl App {
                         if let Some(episode) = slow {
                             let reference = episode.reference;
                             texts.push(format!(
-                                "{unit} · ━ usual {reference:.1} · slow {:.0}s, low {:.1}",
+                                "{unit} · {solid}usual {reference:.1} · slow {:.0}s, low {:.1}",
                                 episode.seconds, episode.low
                             ));
-                            texts.push(format!("{unit} · ━ usual {reference:.1}"));
+                            texts.push(format!("{unit} · {solid}usual {reference:.1}"));
                         } else {
+                            // The dashed line on the chart is this speed.
                             if !insight.usual_for.is_empty() {
                                 texts.push(format!(
-                                    "{unit} · usual {usual:.1} for {}",
+                                    "{unit} · {dashed}usual {usual:.1} for {}",
                                     insight.usual_for
                                 ));
                             }
-                            texts.push(format!("{unit} · usual {usual:.1}"));
+                            texts.push(format!("{unit} · {dashed}usual {usual:.1}"));
                         }
                         texts.into_iter().find(|text| {
                             Line::from(text.as_str()).width() + 4 <= usize::from(area.width)
@@ -230,15 +318,17 @@ impl App {
                 (sampled || usual.is_some() || unit != "tok/s").then(|| usual.unwrap_or(unit))
             }
             ChartMetric::Memory => None,
-            // At 0% the title has said it; a label only for a load. Then
-            // what the cards draw against their caps, and a lone card's
-            // memory activity, while the edge has room (fields drop whole).
+            // No load word: the line's colour grades the load, and a word
+            // that changes with it only distracts. What the cards draw
+            // against their caps, and a lone card's memory activity, while
+            // the edge has room (fields drop whole).
             ChartMetric::Gpu => {
                 let mut fields = Vec::new();
-                if current != Some(0) {
-                    fields.push(gpu_load_label(sample.gpu_util, self.thresholds).to_owned());
-                }
-                if let Some(power) = crate::gpu::board_power_mw(&sample.gpus) {
+                // What the cards draw has its own chart under this one
+                // while there is room for it.
+                if let Some(power) = crate::gpu::board_power_mw(&sample.gpus)
+                    .filter(|_| !self.charts.gpu_power_split.get())
+                {
                     fields.push(crate::gpu::power_label(
                         Some(power),
                         crate::gpu::power_cap_mw(&sample.gpus),
@@ -253,6 +343,9 @@ impl App {
                 }
                 (!fields.is_empty()).then(|| fields.join(" · "))
             }
+            // The cards' power cap, the line their draw is judged against.
+            ChartMetric::GpuPower => crate::gpu::power_cap_mw(&sample.gpus)
+                .map(|cap| format!("cap {}", crate::ioreport::watts_label(cap))),
             // A short panel's title already has the rate; the split would
             // only repeat it.
             ChartMetric::Compression if area.height < 7 => None,
@@ -291,27 +384,51 @@ impl App {
                 .find(fits)
                 .or_else(|| Some(format!("comp {compress}")))
             }
-            // What the paging means for the model, in words; the title has
+            // What the swapping means for the model, in words; the title has
             // the rate and the chart how it moved.
             ChartMetric::Swap => {
                 if !sample.rate_ready || sample.paging_unavailable {
-                    return Some("paging unavailable".into());
+                    return Some("swap traffic unavailable".into());
                 }
                 let swap = sample.swap_in.saturating_add(sample.swap_out);
                 // "Memory is short" only from the rate the verdict treats as
                 // paging; lighter swap traffic is said to be light.
-                let swapping = swap >= self.thresholds.swap_warn_rate;
-                let light_swap = swap > 0 && !swapping;
+                let wordings: &[&str] = if swap >= self.thresholds.swap_warn_rate {
+                    &["swapping: memory is short", "memory is short"]
+                } else if swap > 0 {
+                    &["light swapping"]
+                } else {
+                    &["no swapping"]
+                };
+                let room = usize::from(area.width.saturating_sub(4));
+                wordings
+                    .iter()
+                    .find(|text| text.chars().count() <= room)
+                    .or(wordings.last())
+                    .map(|text| (*text).to_owned())
+            }
+            // File pages read in and written out: the OS's file cache at
+            // work, which costs the model only while memory is tight.
+            ChartMetric::FileIo => {
+                if !sample.rate_ready || sample.paging_unavailable {
+                    return Some("file paging unavailable".into());
+                }
                 let files = sample.page_in.saturating_add(sample.page_out) > 0;
-                // The fullest wording the edge holds whole.
-                let wordings: &[&str] = match (swapping, files, sample.memory_tight()) {
-                    (true, _, _) => &["swapping: memory is short", "memory is short"],
-                    (false, _, _) if light_swap => &["light swapping"],
-                    (false, true, true) => {
+                let writing = sample.page_out > sample.page_in;
+                let wordings: &[&str] = match (files, sample.memory_tight(), writing) {
+                    (true, true, false) => {
                         &["reading files back: memory is tight", "memory is tight"]
                     }
-                    (false, true, false) => &["reading files · memory not tight", "reading files"],
-                    (false, false, _) => &["no paging"],
+                    (true, true, true) => {
+                        &["writing files out: memory is tight", "memory is tight"]
+                    }
+                    (true, false, false) => {
+                        &["reading files · memory not tight", "memory not tight"]
+                    }
+                    (true, false, true) => {
+                        &["writing files · memory not tight", "memory not tight"]
+                    }
+                    (false, _, _) => &["no file paging"],
                 };
                 let room = usize::from(area.width.saturating_sub(4));
                 wordings
@@ -323,7 +440,31 @@ impl App {
             // What the SSD tier is doing, in words; the chart shows how much.
             ChartMetric::Disk => cache_impact::activity(sample).map(|(state, _)| state.to_owned()),
             // The title has the latest interval's hit rate; these are the
-            // session-wide figures it is measured against.
+            // runtime's own totals it is measured against.
+            // With an SSD tier: where the hits came from and what the SSD
+            // is doing, its lanes appearing in the panel while it is busy.
+            ChartMetric::Cache if sample.ssd_cache.is_some() => {
+                let ssd = sample.ssd_cache?;
+                let room = usize::from(area.width.saturating_sub(4));
+                let tiers = cache_impact::tiers(sample).map(cache_impact::tiers_label);
+                let state = cache_impact::activity(sample)
+                    .map(|(state, _)| state.replace("disk idle", "SSD idle"));
+                let size = format!("{} on SSD", crate::formatting::bytes(ssd.used));
+                let saved = cache_impact::saved_label(
+                    sample,
+                    cache_impact::prefill_speed(&self.collector.prefill_history, sample),
+                );
+                [
+                    [tiers.clone(), saved.clone(), state.clone(), Some(size)],
+                    [tiers.clone(), saved.clone(), state.clone(), None],
+                    [tiers.clone(), saved, None, None],
+                    [tiers.clone(), state, None, None],
+                    [tiers, None, None, None],
+                ]
+                .into_iter()
+                .map(|fields| fields.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+                .find(|text| text.chars().count() <= room)
+            }
             ChartMetric::Cache => Some(if area.width < 38 {
                 format!("since start {}", percent(sample.llm_cache_efficiency))
             } else {
@@ -459,14 +600,10 @@ impl App {
             }
         }
         if metric == ChartMetric::Disk {
-            // The share of prompt tokens the cache served, over the session and
-            // for the last prompt, each with the prefill time that saved. Each
-            // bar needs a row of chart and the SSD row left beneath it.
-            let speed = cache_impact::prefill_speed(&self.collector.prefill_history, sample);
-            let reserved = if sample.ssd_cache.is_some() { 2 } else { 1 };
             // Weights read while decoding come first: they cost every token.
+            // What the cache served and saved is the KV cache panel's edge.
             if let Some(weights) = cache_impact::weights(&self.collector.decode_reads) {
-                if inner.height > reserved {
+                if inner.height > 1 {
                     cache_impact::draw_weights(
                         frame,
                         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -475,49 +612,6 @@ impl App {
                     inner.y += 1;
                     inner.height -= 1;
                 }
-            }
-            // Where the session's prompt tokens came from: memory, the SSD
-            // or computed. Without the tier's own counts, its reused share.
-            let tiers = cache_impact::tiers(sample);
-            if let Some(tiers) = tiers {
-                if inner.height > reserved {
-                    cache_impact::draw_tiers(
-                        frame,
-                        Rect::new(inner.x, inner.y, inner.width, 1),
-                        tiers,
-                    );
-                    inner.y += 1;
-                    inner.height -= 1;
-                }
-            }
-            let session = cache_impact::session(sample).filter(|_| tiers.is_none());
-            let bars = [
-                session.map(|reuse| ("session", reuse)),
-                cache_impact::last_prompt(sample).map(|reuse| ("last", reuse)),
-            ];
-            for (label, reuse) in bars.into_iter().flatten() {
-                if inner.height <= reserved {
-                    break;
-                }
-                // The runtime's lifetime share has no saved time beside it:
-                // the title counts only what mlxtop watched.
-                cache_impact::draw_reuse(
-                    frame,
-                    Rect::new(inner.x, inner.y, inner.width, 1),
-                    label,
-                    reuse,
-                    speed.filter(|_| label == "last"),
-                );
-                inner.y += 1;
-                inner.height -= 1;
-            }
-            if sample.ssd_cache.is_some() {
-                swap_usage::draw_ssd_cache(
-                    frame,
-                    Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
-                    sample,
-                );
-                inner.height = inner.height.saturating_sub(1);
             }
             if inner.is_empty() {
                 return true;
@@ -539,23 +633,14 @@ impl App {
                 return true;
             }
             if inner.height < 3 {
-                // Graded on what counts against the system, as the assessment
-                // is: file paging only while memory is tight.
-                let uncounted = if sample.memory_tight() {
-                    0
-                } else {
-                    sample.page_in.saturating_add(sample.page_out)
-                };
-                let counted = current.map(|rate| rate.saturating_sub(uncounted));
                 frame.render_widget(
                     // Match the assessment: "active" starts at the warning rate.
-                    Paragraph::new(match (current, counted) {
-                        (Some(0), _) => "No paging traffic",
-                        (_, Some(rate)) if rate >= PAGING_ACTIVE_ENTER_RATE => "Paging active",
-                        (_, Some(rate)) if rate >= self.thresholds.swap_warn_rate => "Watch paging",
-                        (_, Some(0)) => "Disk reads · memory not tight",
-                        (Some(_), _) => "Light paging · below warning",
-                        (None, _) => "Paging unavailable",
+                    Paragraph::new(match current {
+                        Some(0) => "No swapping",
+                        Some(rate) if rate >= PAGING_ACTIVE_ENTER_RATE => "Swapping",
+                        Some(rate) if rate >= self.thresholds.swap_warn_rate => "Watch swapping",
+                        Some(_) => "Light swapping · below warning",
+                        None => "Swap traffic unavailable",
                     })
                     .style(Style::default().fg(current_tone.color())),
                     *inner,
@@ -563,10 +648,63 @@ impl App {
                 return true;
             }
         }
+        if metric == ChartMetric::FileIo && inner.height < 3 {
+            let tight = sample.memory_tight();
+            frame.render_widget(
+                Paragraph::new(match current {
+                    Some(0) => "No file paging",
+                    Some(_) if tight => "Reading files back · memory tight",
+                    Some(_) => "File cache · memory not tight",
+                    None => "File paging unavailable",
+                })
+                .style(Style::default().fg(current_tone.color())),
+                *inner,
+            );
+            return true;
+        }
+        // Weights read while decoding come first: they cost every token.
+        // With the runtime disk panel under it, they are said there.
+        let split = self.charts.disk_split.get();
+        if metric == ChartMetric::Cache && !split && inner.height >= 4 {
+            if let Some(weights) = cache_impact::weights(&self.collector.decode_reads) {
+                cache_impact::draw_weights(
+                    frame,
+                    Rect::new(inner.x, inner.y, inner.width, 1),
+                    weights,
+                );
+                inner.y += 1;
+                inner.height -= 1;
+            }
+        }
+        // The engine's disk traffic, read and written, in lanes under the
+        // hit rate while there is any in the window.
+        if metric == ChartMetric::Cache && !split && inner.height >= 7 {
+            let disk = &self.collector.disk_history;
+            let visible = self
+                .charts
+                .visible_samples(Chart::Cache, usize::from(inner.width.saturating_sub(14)));
+            if disk
+                .iter()
+                .rev()
+                .take(visible)
+                .any(|point| point.value.is_some_and(|value| value > 0))
+            {
+                let rows = (inner.height / 3).max(2);
+                crate::lane_chart::draw(
+                    frame,
+                    Rect::new(inner.x, inner.bottom() - rows, inner.width, rows),
+                    disk,
+                    visible,
+                    14,
+                    crate::domain::MIB,
+                );
+                inner.height -= rows;
+            }
+        }
         if metric == ChartMetric::Cache && area.width < 38 && inner.height >= 4 {
             frame.render_widget(
                 Paragraph::new(format!(
-                    "PREFIX HIT {}",
+                    "prefix hit {}",
                     percent(sample.llm_prefix_hit_rate)
                 ))
                 .style(Style::default().fg(MUTED)),

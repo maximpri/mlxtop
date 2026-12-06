@@ -54,6 +54,7 @@ fn every_config_key_has_a_field_and_every_field_round_trips() {
             Kind::Host => Value::from("10.0.0.2"),
             Kind::Port => Value::from(9000),
             Kind::Secret => Value::from("test-key"),
+            Kind::Choice { options, .. } => Value::from(options[1]),
         };
         let mut doc = Map::new();
         match field.key.split_once('.') {

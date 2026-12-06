@@ -11,7 +11,7 @@
 //!   of a second or more that the runtime reported for the request.
 //! - **Overlap.** Running two requests at once gained no throughput on this
 //!   machine and raised the wait for the first token N-fold. It is judged
-//!   once a session holds a minute of two requests writing at once, from
+//!   once a run holds a minute of two requests writing at once, from
 //!   three pairs or more, each request's speed then counted against its own
 //!   speed alone, and ten first tokens each of requests that started alone
 //!   and that started while another wrote. Two at once must have delivered
@@ -23,7 +23,7 @@
 //!
 //! None of them colours anything or changes the headline: colour means a
 //! change in generation speed. Each is a Journal row (the overlap at most
-//! once a session), the session summary adds the time they cost, and
+//! once a run), the session summary adds the time they cost, and
 //! Diagnostics gives the evidence. The thresholds were set on a month of
 //! the owner's oMLX and Splash logs, where each fires rarely and on cases
 //! that cost real time.
@@ -68,7 +68,7 @@ const MAX_GAP_SECONDS: f64 = 10.0;
 /// oMLX adds a request's prompt and cached tokens to its totals as it ends;
 /// a request's own count is looked for this many samples after it ended.
 const SETTLE_SAMPLES: u32 = 3;
-/// Requests, pairs, first tokens and prefill speeds kept: a long session
+/// Requests, pairs, first tokens and prefill speeds kept: a long run
 /// is judged on its recent past.
 const REQUESTS_KEPT: usize = 1_024;
 const PAIRS_KEPT: usize = 512;
@@ -110,7 +110,7 @@ enum Start {
     Other,
 }
 
-/// A request this session has seen.
+/// A request this run has seen.
 #[derive(Clone, Debug)]
 struct Seen {
     key: Key,
@@ -119,6 +119,9 @@ struct Seen {
     cached: Option<u64>,
     /// The count is final: the runtime's totals or a finished request said it.
     settled: bool,
+    /// The runtime's prompt and cached totals just before it was first
+    /// seen, where its totals grow as prompts are read (Splash).
+    baseline: Option<(u64, u64)>,
     start: Start,
     /// Seen queued or reading its prompt, so its wait was watched.
     watched: bool,
@@ -132,7 +135,7 @@ struct Seen {
     /// Judged for a prompt read in full, and its model load told.
     judged: bool,
     load_told: bool,
-    /// Running, or reported after this session began: news, not history.
+    /// Running, or reported after this run began: news, not history.
     fresh: bool,
 }
 
@@ -169,7 +172,7 @@ pub(crate) struct FullRead {
     pub(crate) previous_percent: u64,
 }
 
-/// Two requests at once against one at a time, over the session.
+/// Two requests at once against one at a time, over the run.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Overlap {
     /// The work two did at once, in units of one at a time: each writer's
@@ -207,8 +210,8 @@ pub(crate) struct Limit {
     pub(crate) observed: u64,
 }
 
-/// What the session's requests cost and the evidence for each, for
-/// Diagnostics. Every count is of this session.
+/// What the run's requests cost and the evidence for each, for
+/// Diagnostics. Every count is of this run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Evidence {
     /// Long prompts read in full after cached ones, the time it took to
@@ -229,10 +232,10 @@ pub(crate) struct Evidence {
     pub(crate) last_recomputed: Option<String>,
 }
 
-/// The session's requests as these findings see them.
+/// The run's requests as these findings see them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Findings {
-    /// When the session's first sample was taken.
+    /// When the run's first sample was taken.
     started: Option<SystemTime>,
     requests: VecDeque<Seen>,
     pairs: VecDeque<Pair>,
@@ -252,7 +255,7 @@ pub(crate) struct Findings {
     evidence: Evidence,
 }
 
-/// When the runtime was observed, as the session counts intervals.
+/// When the runtime was observed, as the run counts intervals.
 fn sample_time(sample: &Sample) -> Option<SystemTime> {
     sample.llm_observed_at.or_else(|| wall_time(sample))
 }
@@ -319,6 +322,17 @@ fn limit_of(sample: &Sample) -> Option<(u64, &'static str)> {
 }
 
 impl Findings {
+    /// Prompt tokens `request` was served from cache, once known: from the
+    /// runtime's totals as it ended, when no poll saw its prefill.
+    pub(crate) fn cached(&self, request: &RequestUsage) -> Option<u64> {
+        let key = key(request);
+        self.requests
+            .iter()
+            .rev()
+            .find(|seen| seen.key == key)
+            .and_then(|seen| seen.cached)
+    }
+
     /// What this sample adds; returns the Journal rows it gives, as state
     /// and summary. `history` has already seen the sample's requests.
     pub(crate) fn observe(
@@ -356,8 +370,8 @@ impl Findings {
         self.evidence.overlap = overlap;
         let mut rows = Vec::new();
         if previous.is_some() {
-            rows.extend(self.full_reads(sample));
-            rows.extend(self.loads(sample));
+            rows.extend(self.full_reads(sample, history));
+            rows.extend(self.loads(sample, history));
             rows.extend(self.recomputed(sample, now));
             rows.extend(self.overlap_row(overlap));
         }
@@ -367,7 +381,7 @@ impl Findings {
         rows
     }
 
-    /// What Diagnostics shows of the session's requests.
+    /// What Diagnostics shows of the run's requests.
     pub(crate) fn evidence(&self) -> Evidence {
         self.evidence.clone()
     }
@@ -403,7 +417,7 @@ impl Findings {
                         Start::Other
                     };
                     // A finished request a runtime reported before this
-                    // session began is history, not news.
+                    // run began is history, not news.
                     let fresh = !request.completed
                         || request
                             .observed_at
@@ -425,6 +439,7 @@ impl Findings {
                             prompt: request.prompt,
                             cached: None,
                             settled: false,
+                            baseline: None,
                             start,
                             watched: false,
                             first_token: None,
@@ -441,6 +456,12 @@ impl Findings {
                 }
             };
             let seen = &mut self.requests[index];
+            // oMLX's prefill row sizes a prompt by the part its cache did not
+            // hold; the answer's row by the whole prompt, which its totals
+            // count as it ends.
+            if !seen.settled {
+                seen.prompt = seen.prompt.max(request.prompt);
+            }
             if request.completed && seen.ended.is_none() {
                 seen.ended = Some(0);
             }
@@ -476,7 +497,14 @@ impl Findings {
     /// it ends: a rise of exactly one recent request's prompt is that
     /// request's count, the cached part of it included.
     fn settle(&mut self, previous: &Sample, sample: &Sample) {
-        if sample.llm_provider != "oMLX" || previous.llm_provider != sample.llm_provider {
+        if previous.llm_provider != sample.llm_provider {
+            return;
+        }
+        if sample.llm_provider == "Splash" {
+            self.settle_since_seen(previous, sample);
+            return;
+        }
+        if sample.llm_provider != "oMLX" {
             return;
         }
         let rise = |now: Option<u64>, then: Option<u64>| now?.checked_sub(then?);
@@ -504,6 +532,46 @@ impl Findings {
         if let (Some(only), None) = (candidates.next(), candidates.next()) {
             only.cached = Some(cached);
             only.settled = true;
+        }
+    }
+
+    /// Splash adds each prompt token to its totals as it reads it: the
+    /// cached ones (`cache.reused_tokens`) and the computed ones (the
+    /// prefill's), which add up to the prompt. From the totals just before
+    /// a request was first seen, a rise of exactly its prompt is its own,
+    /// the cached part of it included. A rise past it means another prompt
+    /// was read too, and its count stays unknown.
+    fn settle_since_seen(&mut self, previous: &Sample, sample: &Sample) {
+        let (Some(read_then), Some(cached_then), Some(read_now), Some(cached_now)) = (
+            previous.llm_total_prompt_tokens,
+            previous.llm_total_cached_tokens,
+            sample.llm_total_prompt_tokens,
+            sample.llm_total_cached_tokens,
+        ) else {
+            return;
+        };
+        for seen in &mut self.requests {
+            if seen.settled
+                || seen.key.0 != sample.llm_provider
+                || seen.ended.is_some_and(|age| age > SETTLE_SAMPLES)
+            {
+                continue;
+            }
+            let (read_from, cached_from) = *seen.baseline.get_or_insert((read_then, cached_then));
+            // Totals that went back are an engine that restarted.
+            let (Some(read), Some(cached)) = (
+                read_now.checked_sub(read_from),
+                cached_now.checked_sub(cached_from),
+            ) else {
+                seen.settled = true;
+                continue;
+            };
+            if seen.prompt > 0 && read == seen.prompt && cached <= read {
+                seen.cached = Some(cached);
+                seen.settled = true;
+            } else if read > seen.prompt && seen.prompt > 0 {
+                seen.settled = true;
+            }
         }
     }
 
@@ -597,7 +665,7 @@ impl Findings {
 
     /// Ended requests whose cached count is final, or will not be, judged
     /// against the request before them.
-    fn full_reads(&mut self, sample: &Sample) -> Vec<(&'static str, String)> {
+    fn full_reads(&mut self, sample: &Sample, history: &History) -> Vec<(&'static str, String)> {
         let speed = self.prefill_speed(sample);
         let mut rows = Vec::new();
         for index in 0..self.requests.len() {
@@ -645,13 +713,18 @@ impl Findings {
             let seconds = speed.map(|speed| computed as f64 / speed);
             let mut summary = format!(
                 "{} · {} prompt read in full right after one of {} was {}% cached",
-                seen.key.2,
+                history.name_of_id(&seen.key.2),
                 compact_tokens(read.prompt),
                 compact_tokens(read.previous),
                 read.previous_percent
             );
             if let Some(seconds) = seconds {
                 summary.push_str(&format!(" · ≈{} of prompt reading", seconds_label(seconds)));
+            }
+            // With conversations running together, who took the room: the largest
+            // prompt another conversation sent since this one's previous request.
+            if let Some(taken) = history.room_taken_before(&seen.key.2) {
+                summary.push_str(&format!(" · after {taken}"));
             }
             rows.push((CACHE_MISS, summary));
             self.evidence.full_reads += 1;
@@ -661,8 +734,8 @@ impl Findings {
         rows
     }
 
-    /// Loads runtimes reported for this session's requests, once each.
-    fn loads(&mut self, sample: &Sample) -> Vec<(&'static str, String)> {
+    /// Loads runtimes reported for this run's requests, once each.
+    fn loads(&mut self, sample: &Sample, history: &History) -> Vec<(&'static str, String)> {
         let mut rows = Vec::new();
         for timing in &sample.llm_request_timings {
             let Some(ms) = timing.load_ms.filter(|ms| *ms >= LOAD_MS) else {
@@ -685,7 +758,7 @@ impl Findings {
                 MODEL_LOAD,
                 format!(
                     "{} · first token waited {} for the model to load",
-                    timing.id,
+                    history.name_of_id(&timing.id),
                     seconds_label(seconds)
                 ),
             ));
@@ -737,7 +810,7 @@ impl Findings {
         ))
     }
 
-    /// The session's two-at-once evidence, once there is enough of it.
+    /// The run's two-at-once evidence, once there is enough of it.
     fn overlap(&self) -> Option<Overlap> {
         if self.alone.len() < FIRST_TOKENS || self.beside.len() < FIRST_TOKENS {
             return None;
@@ -775,7 +848,7 @@ impl Findings {
         })
     }
 
-    /// The overlap's row, once a session, when two at once bought nothing.
+    /// The overlap's row, once a run, when two at once bought nothing.
     fn overlap_row(&mut self, overlap: Option<Overlap>) -> Option<(&'static str, String)> {
         if self.overlap_told {
             return None;
@@ -796,7 +869,7 @@ impl Findings {
         Some((OVERLAP, summary))
     }
 
-    /// The overlap has been told this session: from then on its time counts.
+    /// The overlap has been told this run: from then on its time counts.
     pub(crate) fn overlap_told(&self) -> bool {
         self.overlap_told
     }

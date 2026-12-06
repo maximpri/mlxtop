@@ -181,9 +181,9 @@ fn machine_room(sample: &Sample, memory: Memory) -> Option<Room> {
     let (bytes, what) = match memory {
         Memory::Dedicated { used, total } => (total.saturating_sub(used), "of VRAM left"),
         _ => match crate::memory_headroom::left_for(sample, memory)? {
-            Left::Ram(bytes) => (bytes, "of free memory and file cache"),
+            Left::Ram(bytes) => (bytes, "of free memory and file cache before swapping"),
             Left::ToLimit(bytes) => (bytes, "to the GPU limit"),
-            Left::OverLimit => (0, "to the GPU limit"),
+            Left::OverLimit(_) => (0, "to the GPU limit"),
         },
     };
     Some(Room::Machine { bytes, what })
@@ -262,13 +262,21 @@ fn plural(count: u64, word: &str) -> String {
 }
 
 impl Forecast {
-    /// The memory panel's wording: `≈37k tokens at 2 requests`.
-    pub(crate) fn label(&self) -> String {
-        format!(
-            "{} at {}",
-            approx(self.tokens, false),
-            plural(self.requests, "request")
-        )
+    /// The memory panel's wordings, longest first: `≈95k more tokens of
+    /// context`, or with several requests in flight `≈37k more tokens of
+    /// context each · 2 requests`, then shorter forms for a narrow panel.
+    pub(crate) fn labels(&self) -> Vec<String> {
+        let more = approx(self.tokens, true);
+        if self.requests > 1 {
+            let requests = plural(self.requests, "request");
+            vec![
+                format!("{more} of context each · {requests}"),
+                format!("{more} each · {requests}"),
+                format!("{more} each"),
+            ]
+        } else {
+            vec![format!("{more} of context"), more]
+        }
     }
 }
 

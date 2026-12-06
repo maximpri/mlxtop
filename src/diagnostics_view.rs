@@ -2,8 +2,7 @@
 //! Compact assessment and scrollable read-only diagnostics over existing samples.
 use crate::app::App;
 use crate::diagnosis;
-use crate::domain::{Sample, Tone};
-use crate::efficiency::Record;
+use crate::domain::Tone;
 use crate::report::diagnostic_lines;
 use crate::theme::{CYAN, MUTED, PANEL};
 use ratatui::layout::Rect;
@@ -12,15 +11,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-/// The assessment strip: the verdict for `sample`, with what the session's
-/// `decode` record adds to a healthy one.
+/// The assessment strip combines the current sample and run history.
 pub(crate) fn summary(
     frame: &mut Frame,
     area: Rect,
-    sample: &Sample,
-    decode: &Record,
+    view: &crate::collector::CollectorView,
     paused: bool,
     stopped: bool,
+    right: Option<Line<'static>>,
 ) {
     // A verdict on the last sample would read as current; it is not.
     if stopped {
@@ -33,7 +31,8 @@ pub(crate) fn summary(
         frame.render_widget(Paragraph::new(line), area);
         return;
     }
-    let finding = diagnosis::assess_session(sample, decode);
+    let finding = diagnosis::assess_overview(view);
+    let recovery = view.recovery_line().filter(|_| !finding.actionable);
     // An icon carries the verdict's severity before any words do.
     let icon = match finding.tone {
         Tone::Green => '✓',
@@ -62,24 +61,91 @@ pub(crate) fn summary(
             .spans
             .push(Span::styled(evidence, Style::default().fg(MUTED)));
     }
-    let mut lines = vec![headline];
-    if !finding.next.is_empty() {
-        // Advice that does not fit ends at a word, marked, never mid-word.
-        let room = usize::from(area.width).saturating_sub(3);
-        let next = fit_words(&finding.next, room);
-        lines.push(if finding.actionable {
-            Line::from(Span::styled(
-                format!(" → {next}"),
-                Style::default().fg(Color::White),
-            ))
+    // What the runtime uses, at the right of the verdict's row where it fits.
+    if let Some(right) = right {
+        let width = usize::from(area.width);
+        let right_width = right.width() + 1;
+        if headline.width() + right_width + 2 <= width {
+            frame.render_widget(
+                Paragraph::new(right),
+                Rect::new(
+                    area.right() - right_width as u16,
+                    area.y,
+                    right_width as u16 - 1,
+                    1,
+                ),
+            );
+            let left = Rect::new(area.x, area.y, area.width - right_width as u16, 1);
+            frame.render_widget(Paragraph::new(headline), left);
         } else {
-            Line::from(Span::styled(
-                format!("   {next}"),
-                Style::default().fg(MUTED),
-            ))
-        });
+            frame.render_widget(
+                Paragraph::new(headline),
+                Rect::new(area.x, area.y, area.width, 1),
+            );
+        }
+    } else {
+        frame.render_widget(
+            Paragraph::new(headline),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    if area.height > 1 {
+        advice(
+            frame,
+            Rect::new(area.x, area.y + 1, area.width, 1),
+            &finding,
+            recovery.as_deref(),
+        );
+    }
+}
+
+/// The verdict's second row carries context or the most recent stall recovery.
+pub(crate) fn advice(
+    frame: &mut Frame,
+    area: Rect,
+    finding: &diagnosis::Finding,
+    recovery: Option<&str>,
+) {
+    let room = usize::from(area.width).saturating_sub(3);
+    let line = match recovery {
+        Some(recovery) => {
+            let details = format!("{}    {recovery}", finding.next);
+            let spans = if !finding.next.is_empty() && Line::from(details.as_str()).width() <= room
+            {
+                vec![
+                    Span::styled(
+                        format!("   {}    ", finding.next),
+                        Style::default().fg(MUTED),
+                    ),
+                    Span::styled(recovery, Style::default().fg(CYAN)),
+                ]
+            } else {
+                vec![Span::styled(
+                    format!("   {}", fit_words(recovery, room)),
+                    Style::default().fg(CYAN),
+                )]
+            };
+            Line::from(spans)
+        }
+        None if finding.next.is_empty() => return,
+        None => {
+            // The run's biggest limit drops its numbers before its key.
+            let next = crate::limits::fit_line(&finding.next, room)
+                .unwrap_or_else(|| fit_words(&finding.next, room));
+            if finding.actionable {
+                Line::from(Span::styled(
+                    format!(" → {next}"),
+                    Style::default().fg(Color::White),
+                ))
+            } else {
+                Line::from(Span::styled(
+                    format!("   {next}"),
+                    Style::default().fg(MUTED),
+                ))
+            }
+        }
+    };
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 /// `text` as it fits in `room` cells: whole, or cut at a word with `…`.
@@ -154,12 +220,12 @@ impl App {
             .border_style(Style::default().fg(CYAN))
             .style(Style::default().bg(PANEL));
         let inner = block.inner(area);
-        let mut lines = diagnostic_lines(
-            &self.collector.current,
-            Some(&self.collector.session.decode),
-        );
+        let mut lines = diagnostic_lines(&self.collector.current, Some(&self.collector.run.decode));
         if self.paused {
-            lines.insert(0, "PAUSED · retained observations; resume with p".into());
+            lines.insert(
+                0,
+                "PAUSED · retained observations; resume with Space".into(),
+            );
         }
         let lines = wrapped(&lines, usize::from(inner.width));
         let max = lines

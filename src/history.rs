@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Counter rates and bounded time-series history updates.
 use crate::config::Thresholds;
-use crate::domain::{ChartMetric, ChartPoint, Tone};
+use crate::domain::{ChartMetric, ChartPoint, Split, Tone};
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
 pub(crate) fn delta(current: u64, previous: u64) -> u64 {
@@ -33,31 +33,23 @@ pub(crate) fn signed_rate_bytes(current: u64, previous: u64, elapsed: Duration) 
     }
 }
 
-/// Critical paging findings that mark the paging chart red even when the
-/// combined rate sits below `swap_critical_rate` (for example, swap growth).
-pub(crate) const CRITICAL_PAGING: [&str; 3] =
-    ["SWAP THRASHING", "HEAVY PAGING", "PAGE-IN RECOVERY"];
-
-/// Paging sample tone: the configured rate bands, or red with a critical finding.
-pub(crate) fn paging_tone(churn: u64, impact: &str, thresholds: Thresholds) -> Tone {
-    if CRITICAL_PAGING.contains(&impact) {
-        Tone::Red
-    } else {
-        ChartMetric::Swap.tone(churn, thresholds)
-    }
+/// A swap sample's tone: its own rate against the configured bands, and
+/// nothing else. The host's state does not colour it: a trickle of swap
+/// while file paging is heavy is still a trickle.
+pub(crate) fn swap_tone(churn: u64, thresholds: Thresholds) -> Tone {
+    ChartMetric::Swap.tone(churn, thresholds)
 }
 
-/// Compression sample tone with the assessment's hysteresis: once active, it
-/// stays yellow until traffic falls below `compression_warn_exit`.
-pub(crate) fn compression_tone(churn: u64, previous: Option<Tone>, thresholds: Thresholds) -> Tone {
-    // A sample marked unusual was active too.
-    let exit = if matches!(previous, Some(Tone::Yellow | Tone::Unusual)) {
-        thresholds.compression_warn_exit
-    } else {
-        thresholds.compression_warn_rate
-    };
-    if churn >= exit {
+/// A compressor sample's tone: yellow while compression is `heavy` (at the
+/// warning rate for three seconds or more, or a gibibyte in one spike),
+/// blue for pages read back at the warning rate with no heavy compression (a
+/// process waking, not a shortage), and the lane's own green otherwise: a
+/// second of compression is a blip.
+pub(crate) fn compression_tone(decompress: u64, heavy: bool, thresholds: Thresholds) -> Tone {
+    if heavy {
         Tone::Yellow
+    } else if decompress >= thresholds.compression_warn_rate {
+        Tone::Blue
     } else {
         Tone::Green
     }
@@ -90,8 +82,27 @@ pub(crate) fn push_history_with_tone(
         tone: if value.is_some() { tone } else { Tone::Muted },
         value,
         observed_at: SystemTime::now(),
+        split: None,
     });
     while history.len() > limit {
         history.pop_front();
+    }
+}
+
+/// A bar of two sources: `lower` of `value` in `lower_tone`, the rest above
+/// it in `upper_tone`. `tone` grades the sample as a whole.
+pub(crate) fn push_split_history(
+    history: &mut VecDeque<ChartPoint>,
+    value: Option<u64>,
+    tone: Tone,
+    split: Split,
+    limit: usize,
+) {
+    push_history_with_tone(history, value, tone, limit);
+    if let Some(point) = history.back_mut().filter(|point| point.value.is_some()) {
+        point.split = Some(Split {
+            lower: split.lower.min(point.value.unwrap_or(0)),
+            ..split
+        });
     }
 }

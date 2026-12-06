@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Human-readable measurements shared by terminal and text reports.
 use crate::analysis::llm_context_tokens;
-use crate::config::Thresholds;
 use crate::domain::{RequestUsage, Sample, TelemetrySource};
 use std::time::SystemTime;
 pub(crate) fn llm_model_label(sample: &Sample, max_chars: usize) -> String {
@@ -42,8 +41,10 @@ pub(crate) fn llm_rate_label(
         metric.to_owned()
     } else if value.is_some() {
         match sample.llm_source {
-            TelemetrySource::Live => format!("AVG {metric}"),
-            TelemetrySource::Log | TelemetrySource::Report => format!("LAST {metric}"),
+            // The runtime's own average over every request since it
+            // started, not the speed of the requests just seen.
+            TelemetrySource::Live => format!("server avg {metric}"),
+            TelemetrySource::Log | TelemetrySource::Report => format!("last {metric}"),
             TelemetrySource::None => metric.to_owned(),
         }
     } else {
@@ -55,7 +56,7 @@ pub(crate) fn llm_rate_label(
 pub(crate) fn llm_generation_rate_label(sample: &Sample) -> String {
     llm_rate_label(
         sample,
-        "GEN",
+        "gen",
         sample.llm_generation_tps,
         sample.llm_generation_tps_live,
     )
@@ -67,11 +68,11 @@ pub(crate) fn llm_prefill_rate_label(sample: &Sample) -> String {
         && !sample.llm_prefill_tps_live
     {
         // The native runtime keeps the last finished request's prefill speed.
-        format!("LAST PREFILL {}", tokens_per_second(sample.llm_prefill_tps))
+        format!("last prefill {}", tokens_per_second(sample.llm_prefill_tps))
     } else {
         llm_rate_label(
             sample,
-            "PREFILL",
+            "prefill",
             sample.llm_prefill_tps,
             sample.llm_prefill_tps_live,
         )
@@ -148,15 +149,6 @@ pub(crate) fn pressure_state_label(sample: &Sample) -> &'static str {
     }
 }
 
-pub(crate) fn gpu_load_label(value: Option<u8>, thresholds: Thresholds) -> &'static str {
-    match value.map(u64::from) {
-        Some(value) if value >= thresholds.gpu_critical_load => "saturated",
-        Some(value) if value >= thresholds.gpu_warn_load => "busy",
-        Some(_) => "within target",
-        None => "unavailable",
-    }
-}
-
 /// Where the runtime reading came from, with its age once it is no longer
 /// fresh: a live reading a second old needs no "0s old".
 pub(crate) fn telemetry_source(sample: &Sample) -> String {
@@ -180,6 +172,16 @@ pub(crate) fn telemetry_source(sample: &Sample) -> String {
 }
 
 /// A short duration for people: "38s", "4m 12s", "1h 5m".
+/// A request phase's seconds as polls measured them: whole polls read as
+/// whole seconds (`4s`, not `4.0s`), a part of one keeps its tenth (`2.5s`).
+pub(crate) fn phase_seconds(value: f64) -> String {
+    if value < 10.0 && (value - value.round()).abs() >= 0.05 {
+        format!("{value:.1}s")
+    } else {
+        duration_label(value)
+    }
+}
+
 pub(crate) fn duration_label(seconds: f64) -> String {
     let seconds = if seconds.is_finite() {
         seconds.max(0.0).round() as u64
@@ -194,7 +196,7 @@ pub(crate) fn duration_label(seconds: f64) -> String {
 }
 
 /// A spinner frame that advances with every sample: from its sequence
-/// number, or (for samples not taken this session) from its clock.
+/// number, or (for samples not taken this run) from its clock.
 pub(crate) fn activity_frame(sample: &Sample) -> char {
     const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
     if sample.sequence > 0 {
@@ -245,6 +247,18 @@ pub(crate) fn process_count_label(sample: &Sample) -> String {
     } else {
         format!("{} processes", sample.llm_count)
     }
+}
+
+pub(crate) fn token_count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut output = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            output.push(',');
+        }
+        output.push(c);
+    }
+    output
 }
 
 pub(crate) fn compact_tokens(value: u64) -> String {

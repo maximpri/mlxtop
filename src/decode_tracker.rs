@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! A request's true decode speed and cached prefix, from what the runtime
+//! A request's decode speed, from what the runtime
 //! reports at each poll.
 //!
 //! oMLX reports `tokens_per_second` as tokens over time since generation
@@ -7,8 +7,8 @@
 //! instead of reading zero. Tokens produced between two polls over the time
 //! between them is the speed the operator sees.
 //!
-//! A prefill starts with `processed` at the cached prefix and counts the new
-//! tokens from there, so the first value seen is the request's cache reuse.
+//! A monitor may attach mid-prefill. The first processed count includes any
+//! work already done, so only an explicit cache reading establishes reuse.
 use crate::domain::RequestUsage;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -17,26 +17,18 @@ use std::time::Instant;
 pub(crate) struct DecodeTracker {
     /// Output tokens and when they were read, per generating request.
     decoded: HashMap<String, (u64, Instant)>,
-    /// The `processed` count first seen for each prefilling request.
-    prefix: HashMap<String, u64>,
 }
 
 impl DecodeTracker {
     /// Replace each generating request's average with its speed since the
-    /// last poll, and give each prefilling request its cached prefix. Returns
+    /// last poll. Returns
     /// the summed speed of the generating requests, when every one has one.
     pub(crate) fn apply(&mut self, requests: &mut [RequestUsage], now: Instant) -> Option<f64> {
         let mut decoded = HashMap::new();
-        let mut prefix = HashMap::new();
         let mut total = Some(0.0);
         let mut generating = 0;
         for request in requests.iter_mut().filter(|r| !r.completed && !r.queued) {
-            if let Some(done) = request.prefilled {
-                let start = *self.prefix.get(&request.id).unwrap_or(&done);
-                prefix.insert(request.id.clone(), start);
-                if request.cached.is_none() && start > 0 && start < request.prompt {
-                    request.cached = Some(start);
-                }
+            if request.prefilled.is_some() {
                 continue;
             }
             let Some(tokens) = request.output else {
@@ -54,7 +46,6 @@ impl DecodeTracker {
             decoded.insert(request.id.clone(), (tokens, now));
         }
         self.decoded = decoded;
-        self.prefix = prefix;
         total.filter(|_| generating > 0)
     }
 }

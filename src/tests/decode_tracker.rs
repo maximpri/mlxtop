@@ -54,23 +54,20 @@ fn a_stall_reads_zero_where_the_runtime_average_barely_moves() {
 }
 
 #[test]
-fn a_prefill_starts_from_its_cached_prefix() {
-    // Captured from oMLX: the next request's prefill reports 67,776 of
-    // 68,848 processed from its first poll, the previous prompt's prefix.
-    let mut tracker = DecodeTracker::default();
-    let mut prefill = generating("next", 0, 0.0);
+fn attaching_to_the_same_prefill_at_different_times_preserves_unknown_reuse() {
+    let mut prefill = generating("same", 0, 0.0);
+    prefill.prompt = 45_072;
     prefill.output = None;
-    prefill.output_tps = None;
-    prefill.prompt = 68_848;
-    prefill.prefilled = Some(67_776);
-    let mut requests = [prefill.clone()];
-    assert_eq!(tracker.apply(&mut requests, Instant::now()), None);
-    assert_eq!(requests[0].cached, Some(67_776));
-    // Later polls keep the prefix from the first one, not the progress.
-    prefill.prefilled = Some(68_000);
-    let mut requests = [prefill];
-    tracker.apply(&mut requests, Instant::now());
-    assert_eq!(requests[0].cached, Some(67_776));
+    for first in [64, 20_480] {
+        let mut tracker = DecodeTracker::default();
+        for progress in [first, 22_528] {
+            prefill.prefilled = Some(progress);
+            let mut requests = [prefill.clone()];
+            assert_eq!(tracker.apply(&mut requests, Instant::now()), None);
+            assert_eq!(requests[0].cached, None);
+            assert_eq!(requests[0].prefilled, Some(progress));
+        }
+    }
 }
 
 #[test]

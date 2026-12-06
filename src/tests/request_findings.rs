@@ -134,7 +134,7 @@ fn a_long_prompt_read_in_full_right_after_a_cached_one_is_told_with_its_cost() {
         run.rows,
         [(
             "CACHE MISS",
-            "b · 31.0k prompt read in full right after one of 30.0k was 96% cached · ≈2m 4s of prompt reading"
+            "#2 · 31.0k prompt read in full right after one of 30.0k was 96% cached · ≈2m 4s of prompt reading"
                 .to_owned()
         )]
     );
@@ -214,7 +214,7 @@ fn omlx_counts_a_requests_cached_tokens_when_it_ends() {
         run.rows,
         [(
             "CACHE MISS",
-            "b · 31.0k prompt read in full right after one of 30.0k was 96% cached · ≈1m 40s of prompt reading"
+            "#2 · 31.0k prompt read in full right after one of 30.0k was 96% cached · ≈1m 40s of prompt reading"
                 .to_owned()
         )]
     );
@@ -270,7 +270,7 @@ fn a_full_read_is_news_only_for_a_request_of_this_session() {
     // Unknown prefill speed: the row gives no time, and costs none.
     assert_eq!(
         run.rows[0].1,
-        "new · 32.0k prompt read in full right after one of 31.5k was 98% cached"
+        "#4 · 32.0k prompt read in full right after one of 31.5k was 98% cached"
     );
     assert_eq!(run.findings.lost()[0], ("cache misses", 0.0));
     // Nothing before it with a known count: nothing to judge it against.
@@ -315,7 +315,7 @@ fn the_first_token_waits_for_a_model_load_the_runtime_reports() {
         run.rows,
         [(
             "MODEL LOAD",
-            "cold · first token waited 6.5s for the model to load".to_owned()
+            "#2 · first token waited 6.5s for the model to load".to_owned()
         )]
     );
     let evidence = run.evidence();
@@ -832,7 +832,7 @@ fn a_prefill_speed_a_runtime_reports_prices_a_full_read() {
         run.rows,
         [(
             "CACHE MISS",
-            "read · 32.0k prompt read in full right after one of 30.0k was 96% cached · ≈1m 20s of prompt reading"
+            "#2 · 32.0k prompt read in full right after one of 30.0k was 96% cached · ≈1m 20s of prompt reading"
                 .to_owned()
         )]
     );
@@ -878,4 +878,47 @@ fn what_is_kept_is_bounded() {
     }
     assert_eq!(run.findings.prefill_speeds.len(), SPEEDS_KEPT);
     assert_eq!(run.findings.prefill_speeds.front(), Some(&101.0));
+}
+
+#[test]
+fn splash_counts_a_requests_cached_tokens_from_its_totals_since_it_was_seen() {
+    // Splash lists no cached count beside a request either, but adds each
+    // prompt token to its totals as it reads it: cached ones and computed
+    // ones add up to the prompt, over as many polls as the prefill takes.
+    let mut run = Run::default();
+    let totals = |sample: Sample, read: u64, cached: u64| {
+        let mut sample = from("Splash", sample);
+        sample.llm_total_prompt_tokens = Some(read);
+        sample.llm_total_cached_tokens = Some(cached);
+        sample
+    };
+    let a = |at| vec![request("a", 5_916, None, Phase::Reading, at)];
+    run.step(totals(sample(0, Vec::new()), 100_000, 80_000));
+    // Its cached 5,888 tokens at once, then 28 computed in a later poll.
+    run.step(totals(sample(1, a(1)), 105_888, 85_888));
+    run.step(totals(sample(2, a(2)), 105_916, 85_888));
+    let seen = |run: &Run, id: &str, prompt: u64| {
+        run.findings.cached(&RequestUsage {
+            provider: "Splash".into(),
+            model: MODEL.into(),
+            id: id.into(),
+            prompt,
+            ..RequestUsage::default()
+        })
+    };
+    assert_eq!(seen(&run, "a", 5_916), Some(5_888));
+    // Two read at once: neither's share can be told, and it stays unknown.
+    let both = |at| {
+        vec![
+            request("b", 1_200, None, Phase::Reading, at),
+            request("c", 1_100, None, Phase::Reading, at),
+        ]
+    };
+    run.step(totals(sample(3, both(3)), 105_916, 85_888));
+    run.step(totals(sample(4, both(4)), 108_216, 87_888));
+    run.step(totals(sample(5, Vec::new()), 108_216, 87_888));
+    assert_eq!(
+        (seen(&run, "b", 1_200), seen(&run, "c", 1_100)),
+        (None, None)
+    );
 }

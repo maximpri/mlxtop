@@ -11,9 +11,9 @@ See whether memory, paging or the GPU is what's slowing your model down.
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-![mlxtop Overview on a Mac Studio running oMLX through Splash](docs/screenshots/overview-3.1.png)
+![mlxtop 3.6 Overview on a Mac Studio running oMLX through Splash: memory room for models, KV cache and runtime disk, an agent session answering, generation, GPU load and GPU power](docs/screenshots/overview-3.6.png)
 
-[Install](#install) · [Quick start](#quick-start) · [Engines](#supported-inference-engines) · [Why mlxtop](#why-mlxtop) · [User guide](docs/USER_GUIDE.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Quick start](#quick-start) · [Engines](#supported-inference-engines) · [Export](#export-and-integrations) · [Why mlxtop](#why-mlxtop) · [User guide](docs/USER_GUIDE.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -22,11 +22,11 @@ Macs, Linux machines with NVIDIA or AMD cards, and Windows PCs. It began as
 a Mac tool for MLX, hence the name, and now reads 17 inference engines, among
 them Ollama, llama.cpp, vLLM, LM Studio, Strata and oMLX.
 
-When a local model slows down, the cause is usually the machine: memory
-pressure, swapping, a full GPU or a throttled card. mlxtop shows those
-readings next to the engine's own numbers, such as tokens per second, prefill
-progress, queued requests and cache reuse, so you can see which one changed
-when the model slowed.
+When a local model slows down, the cause is usually the machine: a model
+larger than memory, memory pressure, swapping, a full GPU or a throttled
+card. mlxtop shows those readings next to the engine's own numbers, such as
+tokens per second, prefill progress, sessions waiting and cache reuse, says
+which one changed when the model slowed, and what to change.
 
 - **Every platform:** macOS, Linux (x86_64 and ARM64) and Windows, with Apple,
   NVIDIA and AMD GPUs. One binary, no sudo.
@@ -36,17 +36,63 @@ when the model slowed.
 - **Live inference:** generation and prefill speed, prompt sizes, cached
   tokens, queues and prefill progress from the engine itself, never
   estimated from CPU or GPU use.
+- **The GPU's own power and clock:** on Apple silicon, read without sudo
+  and without Apple's private libraries; on NVIDIA and AMD, from the driver.
 - **Memory first:** what RAM holds (wired, app, compressed, cache), OS
   pressure, compression and paging, each judged against its warning rate.
 - **A plain verdict:** a single line reads `✓ Healthy`, or names the problem,
-  such as heavy paging, a model partly on the CPU, a full card or heat
-  throttling.
+  such as heavy paging, requests waiting for their first token, a model
+  partly on the CPU, a full card or heat throttling.
+- **What limits this server:** `b` lists what held the session back, ranked
+  by the seconds it cost, each with the one step that would change it.
+- **Built for several sessions:** each client session is told apart, with
+  its own state, speed and timeline, and a slowdown that is only sessions
+  sharing the model is said calmly. The queue stays under them, so the
+  reading that says whether work is piling up never leaves the screen.
+- **The Overview is yours:** drag the borders between panels, hide the
+  dashboards you don't watch, and `L` puts the layout back.
 - **Local and read-only:** no account, no usage tracking. It never sends
   prompts or touches your models or engine settings.
 
-**New in 3.5.0:** Basalt and Magnitude support, and every engine adapter
-checked against its engine's current release.
-[Release notes →](CHANGELOG.md)
+### New in 3.6
+
+- **What limits this server, and what to change.** mlxtop ranks what held
+  the session back by the time it cost (requests waiting for a first token,
+  a model read from disk while it answers, memory running short, lost
+  cache, heat) and gives the one step each measurement supports. The
+  biggest shows under the verdict; `b` lists them all.
+- **Several sessions at once.** Concurrent agent sessions are told apart:
+  each has a row with what it is doing now (answering, reading its prompt,
+  waiting, idle), its context size and its last ten minutes on a timeline.
+  Two sessions sharing the model is said calmly, not as a fault. The queue
+  stays under them — `N active · M waiting` and the window's shape — so the
+  reading that says whether work is piling up is always on screen.
+- **Hide the dashboards you don't watch.** `x` hides the one you are on, `X`
+  shows them all, and pointing at a panel puts an `X` in its corner to close
+  it. The row lays out without what is hidden and a row with none left takes
+  no rows; Settings lists the nine under **Overview**, and the choice is kept
+  in `config.json`.
+- **Verdicts that name the cost.** `Waiting for first token · C 1m 8s`, with
+  what the machine did meanwhile; `Weights read from disk while answering ·
+  118 vs 172 tok/s` when the model does not fit in memory.
+- **Memory in the model's terms:** `3.8 GiB for models before swapping`, and
+  one Journal story per memory episode: when it began, what grew, the prompt
+  being read, and how long until it was normal again.
+- **What caused a memory spike** (macOS): a compression or decompression
+  spike is put on the processes behind it (`Safari, Notes squeezed · splash
+  grew 2.1 GiB`).
+- **Apple GPU power and clock, without sudo:** the GPU's own watts on a chart
+  under its load, and `clock held` when it is busy below its top speed.
+- **Arrange the Overview:** drag the borders between panels; the layout is
+  saved as proportions and scales to any window, and `L` resets it — the
+  borders and the dashboards you hid. A small window gets a digest instead of
+  a refusal.
+- **The model, named in full.** Under Splash the quant, the engram table's
+  type and a loop adapter are read from the file and the engine
+  (`UD-Q4_K_XL · engram Q8_0 · loop ×3`), Splash on a port of its own is
+  found, and prompt bars split cached tokens from computed.
+
+[All changes →](CHANGELOG.md)
 
 ## Install
 
@@ -99,22 +145,23 @@ cargo install --path . --locked
 mlxtop            # open the dashboard
 mlxtop --once     # print a text report and exit (works over SSH)
 mlxtop stream     # one line of JSON per sample, for scripts (--once --json for one)
-mlxtop serve      # /metrics for Prometheus at 127.0.0.1:10063, loopback only
+mlxtop serve      # /metrics, /snapshot and /health at 127.0.0.1:10063, loopback only
 mlxtop doctor     # check the engine connection and which readings are available
 ```
 
 Memory and GPU readings appear straight away, even with no model loaded. Start
 your engine, send it a prompt, and watch Overview while it answers. The
-dashboard needs a terminal of at least 72×24; smaller, it shows the verdict
-and a note.
+charts need a terminal of at least 72×22; smaller, mlxtop shows a
+[digest](docs/USER_GUIDE.md#small-terminals) instead: the verdict, the speeds,
+a line per session, memory, the GPU and the cache.
 
 Not seeing tokens per second? Run `mlxtop doctor`, or press `d` in the
 dashboard: it lists what your engine reports and how to turn on the rest.
 
 | View | What it shows |
 | --- | --- |
-| **1 · Overview** | The verdict, memory, compression, paging, prompt load, generation, prefill, GPU, cache, queue and recent events |
-| **2 · Processes** | Model processes and the CPU, memory and page-ins each one uses |
+| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; prompt load and sessions; generation, prefill, GPU load and GPU power; recent events |
+| **2 · Processes** | Model processes and the CPU, memory, compressed memory and page-ins each one uses |
 | **3 · Journal** | Requests and resource changes during the session |
 | **4 · Settings** | Every config option, edited in place and applied without a restart |
 
@@ -123,9 +170,12 @@ dashboard: it lists what your engine reports and how to turn on the rest.
 | `1`–`4` / `Tab` | Switch view |
 | Arrows / click, `Enter` / double-click | Select a chart, enlarge or restore it |
 | `+` `-` / wheel | Zoom chart history |
-| `p` / `Space` | Pause sampling |
+| Drag a border, `Ctrl`/`Alt`+arrows | Resize panels (saved); double-click a border resets it |
+| `L` | Reset the whole layout to the default |
+| `Space` / `p` | Pause or resume sampling |
 | `[` `]` | Select a GPU card |
 | `d` | Diagnostics and setup help for the current engine |
+| `b` | What limits this server: the session's findings by cost, and what to change |
 | `?` / `q` | Help / quit (`Esc` asks first) |
 
 The [user guide](docs/USER_GUIDE.md) explains every chart, its thresholds and
@@ -172,6 +222,98 @@ ports, custom URLs and authentication, and the
 
 macOS 11 or later is required. Intel Macs aren't supported.
 
+## Export and integrations
+
+Everything mlxtop shows can also go to your own scripts, dashboards and
+agents. It all stays on this machine unless you forward it yourself.
+
+| Command | What you get | Good for |
+| --- | --- | --- |
+| `mlxtop --once` | A plain-text report, then exit | SSH sessions, cron, bug reports |
+| `mlxtop --once --json` | One JSON snapshot, then exit (two samples an interval apart, so rates are measured) | A quick check from a script |
+| `mlxtop stream [-i N]` | One JSON snapshot per sample, a line each (about 3–4 KB), until stopped | `jq`, log shippers, agents |
+| `mlxtop serve [--listen ADDR] [-i N]` | An HTTP server on `127.0.0.1:10063` | Prometheus, Grafana, the OpenTelemetry Collector |
+| `--record FILE` | Every sample appended to `FILE`, one JSON line each, with the dashboard or `serve`; the file is readable by you only | Keeping a session, attaching it to an issue |
+| `mlxtop replay FILE` | A recording run back through today's detection rules: samples, slowdowns, the reasons given | Checking whether a rule change helps |
+| Diagnostic log | One `event=sample` line of `name=value` fields per poll, plus sampler errors and crashes | `tail -f`, quick history without a recording |
+
+```sh
+mlxtop --once --json | jq .verdict
+mlxtop stream | jq -c '{ts: .ts_ms, gen: .runtime.generation.tok_per_s, verdict: .verdict.state}'
+mlxtop stream -i 5 >> samples.ndjson
+mlxtop --record ~/session.jsonl            # the dashboard, recording as it runs
+mlxtop replay ~/session.jsonl
+tail -f ~/Library/Logs/mlxtop/mlxtop.log   # Linux: ~/.local/state/mlxtop/mlxtop.log
+```
+
+### JSON
+
+`--once --json`, `stream` and `serve`'s `/snapshot` write the same snapshot.
+(A recording is different: it keeps mlxtop's own sample format for `replay`,
+not this schema.)
+
+- **Versioned.** Each snapshot carries `schema_version` (now 1). Fields are
+  added without a new number, so ignore fields you don't know; renaming or
+  removing one, or changing its unit or meaning, takes a new number.
+  `--schema 1` makes mlxtop stop with an error instead of writing a schema
+  your script doesn't expect.
+- **Units in the names:** `_bytes`, `_bytes_per_s`, `_tok_per_s`, `_tokens`,
+  `_s`, `_ms`, `_w`, `_celsius`; shares are `_ratio` from 0 to 1. Times are
+  milliseconds since the Unix epoch.
+- **Unknown is `null`, never 0**, so a missing counter can't pass for an
+  idle one.
+- **Where each figure comes from:** every object has a `source`: `host` (read
+  from the operating system), `runtime` (reported by the engine) or
+  `estimate` (mlxtop's own judgement, such as the usual speed or how much
+  more context fits).
+- **No process names, command lines or process ids**, so a stream can leave
+  the machine. Engine and model names stay.
+- `stream` and `serve` watch a session as the dashboard does, so their
+  snapshots also carry what only a session knows: the best decode reached
+  and the time lost before first tokens. `--once --json` has none of that.
+
+### Prometheus
+
+`mlxtop serve` samples in the background and answers three paths:
+
+| Path | Answer |
+| --- | --- |
+| `/metrics` | The newest sample in Prometheus text format |
+| `/snapshot` | The newest sample as one line of JSON, as `stream` writes it |
+| `/health` | `ok` while sampling is current; 503 with how long it has been otherwise |
+
+- **Metric names** start with `mlxtop_` and end in their base unit
+  (`_bytes`, `_seconds`, `_watts`, `_per_second`, `_ratio`); counters end in
+  `_total`. Examples: `mlxtop_llm_generation_tokens_per_second`,
+  `mlxtop_memory_pressure_level`, `mlxtop_gpu_busy_ratio`,
+  `mlxtop_gpu_power_watts`.
+- **Unknown readings are left out**, never written as 0. When sampling falls
+  behind, `mlxtop_up` is 0 and no stale reading is served.
+- **Labels are few and bounded** (`provider`, `model`, `gpu`, `cluster`,
+  `limiter`), never a request id or a process name.
+- **Loopback only.** `--listen` refuses any address that isn't loopback,
+  `0.0.0.0` included, and requests must name a loopback host, which stops DNS
+  rebinding from a web page. Only GET and HEAD are answered.
+
+To scrape it from another machine, forward the port over SSH:
+
+```sh
+ssh -N -L 10063:127.0.0.1:10063 you@mac-studio.local
+```
+
+```yaml
+scrape_configs:
+  - job_name: mlxtop
+    static_configs:
+      - targets: ["127.0.0.1:10063"]
+```
+
+Every JSON field and metric, with its meaning, is listed in the user guide:
+[JSON output](docs/USER_GUIDE.md#json-output),
+[Prometheus endpoint](docs/USER_GUIDE.md#prometheus-endpoint),
+[recording and replay](docs/USER_GUIDE.md#command-line-options) and the
+[diagnostic log](docs/USER_GUIDE.md#crash-diagnostics).
+
 ## Why mlxtop
 
 Hardware monitors show the machine. mlxtop also reads the inference engine,
@@ -211,7 +353,10 @@ Every field and default is listed in the
 - Polling is sampled, so a request that starts and finishes between two
   samples can be missed.
 - mlxtop shows what changed when a model slowed down; it can't prove the
-  cause.
+  cause. Its findings say what was measured and how, so you can judge them.
+- Sessions are inferred from how each conversation's prompt grows: engines
+  don't report them. After an agent compacts its context, its next request
+  can be counted as a new session.
 - History is kept for the current session only.
 
 ## Privacy
@@ -219,7 +364,10 @@ Every field and default is listed in the
 mlxtop reads system counters, process information and your engine's local
 APIs. It doesn't track how you use it, doesn't upload anything, and by
 default sends provider credentials only to endpoints on your own machine. Its local
-diagnostic log never contains prompts, model output or API keys. See
+diagnostic log never contains prompts, model output or API keys. It goes to
+the internet only when you run `mlxtop update`, which downloads a release from
+GitHub and checks its SHA-256; it never checks for updates by itself, and
+`serve` listens on loopback only. See
 [data sources and privacy](docs/USER_GUIDE.md#data-sources-and-privacy) and the
 [security policy](SECURITY.md).
 

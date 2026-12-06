@@ -73,11 +73,14 @@ fn the_owners_plan_fits_one_long_context_and_two_fill_it() {
     assert_eq!(alone.by_memory, Some(76_398));
     assert_eq!(alone.by_window, WINDOW - P90);
     assert_eq!(alone.tokens, 67_399, "the window is nearer than memory");
-    assert_eq!(alone.label(), "≈67k tokens at 1 request");
+    assert_eq!(alone.labels()[0], "≈67k more tokens of context");
     let pair = forecast(&plan(REMAINDER - two, 2, P90)).unwrap();
     assert_eq!(REMAINDER - two, 67_394_776);
     assert_eq!(pair.tokens, 1_012, "64.3 MiB ÷ (2 × 32.5 KiB)");
-    assert_eq!(pair.label(), "≈1k tokens at 2 requests");
+    assert_eq!(
+        pair.labels()[0],
+        "≈1k more tokens of context each · 2 requests"
+    );
 }
 
 #[test]
@@ -88,13 +91,13 @@ fn the_median_request_reads_nearly_all_its_window_left() {
     assert_eq!(median.tokens, WINDOW - MEDIAN);
     // 98.5% of the window: the window, not memory, is what limits it.
     assert_eq!(share(median.tokens, WINDOW), 98);
-    assert_eq!(median.label(), "≈129k tokens at 1 request");
+    assert_eq!(median.labels()[0], "≈129k more tokens of context");
     // With nothing in flight, the next request's state comes from the
     // plan's state budget, not its KV room, and it has its whole window.
     let next = forecast(&plan(REMAINDER, 0, 0)).unwrap();
     assert_eq!(next.by_memory, Some(REMAINDER / KV));
     assert_eq!(next.tokens, WINDOW);
-    assert_eq!(next.label(), "≈131k tokens at 1 request");
+    assert_eq!(next.labels()[0], "≈131k more tokens of context");
 }
 
 #[test]
@@ -194,12 +197,19 @@ fn estimates_round_down_and_say_how_many_requests() {
             by_memory: None,
             by_window: tokens,
         }
-        .label()
+        .labels()[0]
+            .clone()
     };
-    assert_eq!(label(0, 1), "≈0 tokens at 1 request");
-    assert_eq!(label(999, 1), "≈999 tokens at 1 request");
-    assert_eq!(label(37_999, 2), "≈37k tokens at 2 requests");
-    assert_eq!(label(1_299_999, 3), "≈1.2M tokens at 3 requests");
+    assert_eq!(label(0, 1), "≈0 more tokens of context");
+    assert_eq!(label(999, 1), "≈999 more tokens of context");
+    assert_eq!(
+        label(37_999, 2),
+        "≈37k more tokens of context each · 2 requests"
+    );
+    assert_eq!(
+        label(1_299_999, 3),
+        "≈1.2M more tokens of context each · 3 requests"
+    );
     assert_eq!(share(1, 0), 0);
     assert_eq!(share(999, 1_000), 99, "nearly full never reads as full");
 }
@@ -250,14 +260,14 @@ fn a_sample_from_the_owners_server_gives_the_same_forecast() {
     assert_eq!((inputs.requests, inputs.new, inputs.held), (1, 0, P90));
     assert_eq!(inputs.margin, 0, "a runtime's own plan is taken as it is");
     let forecast = forecast_for(&one, Memory::Shared).unwrap();
-    assert_eq!(forecast.label(), "≈67k tokens at 1 request");
+    assert_eq!(forecast.labels()[0], "≈67k more tokens of context");
     // Splash holds two state cells for a request in flight: at least twice
     // the facts' state, 305 MiB of WP3's 340.
     assert_eq!(request_state(&one), Some(2 * FACTS_STATE));
     let two = owner(Some(REMAINDER - 2 * (P90 * KV + ACTIVE_STATE)), &[P90, P90]);
     assert_eq!(
-        forecast_for(&two, Memory::Shared).unwrap().label(),
-        "≈1k tokens at 2 requests"
+        forecast_for(&two, Memory::Shared).unwrap().labels()[0],
+        "≈1k more tokens of context each · 2 requests"
     );
     assert_eq!(
         lines(&two),
@@ -270,8 +280,8 @@ fn a_sample_from_the_owners_server_gives_the_same_forecast() {
     );
     let median = owner(Some(REMAINDER - MEDIAN * KV - ACTIVE_STATE), &[MEDIAN]);
     assert_eq!(
-        forecast_for(&median, Memory::Shared).unwrap().label(),
-        "≈129k tokens at 1 request"
+        forecast_for(&median, Memory::Shared).unwrap().labels()[0],
+        "≈129k more tokens of context"
     );
     // Idle, the next request has its whole window.
     let idle = owner(Some(REMAINDER), &[]);
@@ -364,13 +374,13 @@ fn a_growing_cache_has_the_room_the_memory_panel_gives() {
         inputs_for(&tight, Memory::Shared).unwrap().room,
         Room::Machine {
             bytes,
-            what: "of free memory and file cache"
+            what: "of free memory and file cache before swapping"
         } if bytes == 8 * GIB
     ));
     tight.gpu_in_use = Some(35 * GIB);
     let over = forecast_for(&tight, Memory::Shared).unwrap();
     assert_eq!((over.by_memory, over.tokens), (Some(0), 0));
-    assert_eq!(over.label(), "≈0 tokens at 1 request");
+    assert_eq!(over.labels()[0], "≈0 more tokens of context");
     // Cards with memory of their own: the VRAM they have left.
     let vram = inputs_for(
         &growing(&[]),

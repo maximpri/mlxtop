@@ -114,7 +114,11 @@ fn every_config_field_reaches_the_resolved_settings() {
         gpu_warn_exit,
         alarms,
         baselines,
+        theme,
+        pointer_shapes,
+        compressed_processes,
         journal,
+        panels,
     } = config.clone();
     let OmxConfig { host, port } = omx.expect("the fixture sets omx");
 
@@ -178,6 +182,32 @@ fn every_config_field_reaches_the_resolved_settings() {
     assert_eq!(
         app.baselines,
         baselines.expect("the fixture sets baselines")
+    );
+    assert_eq!(
+        Some(app.theme),
+        crate::theme::Theme::parse(&theme.expect("the fixture sets theme"))
+    );
+    assert_eq!(
+        app.charts.pointer_shapes.get(),
+        pointer_shapes.expect("the fixture sets pointer_shapes")
+    );
+    assert_eq!(
+        crate::compressed_memory::Tracker::from_config(&config).enabled,
+        compressed_processes.expect("the fixture sets compressed_processes")
+    );
+
+    // The dashboards the file hides reach the Overview's selection.
+    let hidden_in_file = panels
+        .as_ref()
+        .map(|panels| serde_json::Value::Object(panels.clone()));
+    let selection = crate::panels::Selection::from_value(hidden_in_file.as_ref());
+    assert_eq!(
+        selection.hidden(),
+        [
+            crate::panels::Dashboard::Gpu,
+            crate::panels::Dashboard::Journal
+        ],
+        "a Config field was parsed but never reaches the Overview"
     );
 
     let journal = journal.expect("the fixture sets journal");
@@ -271,12 +301,12 @@ fn every_threshold_field_changes_an_observable_result() {
         Probe {
             field: "gpu_warn_load",
             config: r#"{"gpu_warn_load":70}"#,
-            observe: |thresholds| gpu_load_label(Some(72), thresholds).to_owned(),
+            observe: |thresholds| tone_name(ChartMetric::Gpu.tone(72, thresholds)),
         },
         Probe {
             field: "gpu_critical_load",
             config: r#"{"gpu_warn_load":70,"gpu_critical_load":85}"#,
-            observe: |thresholds| gpu_load_label(Some(88), thresholds).to_owned(),
+            observe: |thresholds| tone_name(ChartMetric::Gpu.tone(88, thresholds)),
         },
         Probe {
             field: "gpu_warn_exit",
@@ -316,10 +346,13 @@ fn every_threshold_field_changes_an_observable_result() {
         Probe {
             field: "compression_warn_rate",
             config: r#"{"compression_warn_rate":134217728}"#,
+            // Three seconds at the warning rate are heavy compression.
             observe: |thresholds| {
-                impact_after_classify(thresholds, None, |sample| {
-                    sample.compress = 64 * MIB;
-                })
+                let mut spike = crate::compressed_memory::Tracker::default();
+                for second in 0..3 {
+                    spike.follow(1_800_000_000_000 + second * 1_000, 64 * MIB, 0, thresholds);
+                }
+                spike.heavy_now().to_string()
             },
         },
         Probe {

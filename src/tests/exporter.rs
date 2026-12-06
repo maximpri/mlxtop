@@ -36,7 +36,7 @@ fn text(sample: &Sample, platform: Platform) -> String {
 /// decode reach its best, a quarter of a second after the sample.
 fn served(sample: &Sample) -> String {
     let taken = Taken {
-        snapshot: crate::export::session_snapshot(&watching(watched()), sample, 1),
+        snapshot: crate::export::run_snapshot(&watching(watched()), sample, 1),
         at: Instant::now(),
     };
     metrics(Some(&taken), taken.at + Duration::from_millis(250))
@@ -276,7 +276,8 @@ fn metric_names_follow_prometheus_conventions() {
                 {
                     let key = label.split('=').next().unwrap();
                     assert!(
-                        ["provider", "model", "from", "to", "limiter", "gpu"].contains(&key),
+                        ["provider", "model", "from", "to", "limiter", "gpu", "cluster"]
+                            .contains(&key),
                         "label {key} in {line}"
                     );
                 }
@@ -418,7 +419,7 @@ fn each_gpu_is_labelled_with_its_index() {
 fn the_verdict_is_a_state_set_with_one_state_on() {
     let names: Vec<String> = verdicts().map(state_name).collect();
     let distinct: BTreeSet<&String> = names.iter().collect();
-    assert_eq!(names.len(), 20);
+    assert_eq!(names.len(), 22);
     assert_eq!(distinct.len(), names.len());
     let mut taken = taken(&mac_studio_slowdown(), Platform::MacOs);
     for verdict in verdicts() {
@@ -488,6 +489,7 @@ fn the_user_guide_lists_every_metric() {
         .iter()
         .map(|metric| metric.name)
         .chain(GPU_READINGS.iter().map(|metric| metric.name))
+        .chain(CPU_CLUSTER_READINGS.iter().map(|metric| metric.name))
         .chain([
             "mlxtop_up",
             "mlxtop_sample_age_seconds",

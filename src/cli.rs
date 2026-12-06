@@ -111,7 +111,7 @@ pub(crate) fn help_text(platform: Platform) -> String {
          Config file: {}\n\
          Diagnostics: {} (override with MLXTOP_LOG_PATH)\n\
          Usual speeds: {} (numbers only; \"baselines\": false keeps none)\n\n\
-         Interactive keys: q quit · 1 overview · 2 processes · 3 journal · 4 settings · tab views · arrows charts · +/- zoom · enter expand · {{/}} interval · p pause · r reset · a acknowledge alarm · d diagnostics · u session summary · ? help",
+         Interactive keys: q quit · 1 overview · 2 processes · 3 journal · 4 settings · tab views · arrows charts · +/- zoom · enter expand · drag borders to resize · L reset layout · {{/}} interval · space/p pause or resume · r reset · a acknowledge alarm · d diagnostics · u session summary · b what limits this server · ? help",
         crate::export::SCHEMA_VERSION,
         if platform == Platform::Windows {
             r"%USERPROFILE%\.config\mlxtop\config.json"
@@ -350,7 +350,9 @@ pub(crate) fn run_once(
         interval.as_secs(),
         collector.thresholds,
         collector.platform,
-    )
+    )?;
+    // What limits this server, as far as one pass can know it.
+    crate::report::write_limits(out, &crate::limits::of(collector))
 }
 
 /// JSON keeps standard output to JSON: a config file that was ignored is
@@ -374,7 +376,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         CliAction::Doctor { interval, history } => {
-            let mut collector = Collector::new(history, config);
+            let mut collector = Collector::headless(history, config);
             collector.sample();
             thread::sleep(Duration::from_secs(interval));
             let sample = collector.sample();
@@ -416,7 +418,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
             // A signal ends the stream between lines, never inside one.
             crate::terminal::stop_on_signals();
-            let mut collector = Collector::new(history, config);
+            let mut collector = Collector::headless(history, config);
             note_config_ignored(&collector);
             crate::export::stream(
                 &mut collector,
@@ -458,7 +460,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::exporter::serve(
                 listener,
                 Duration::from_secs(interval),
-                move || Collector::new(history, config),
+                move || Collector::headless(history, config),
                 &crate::terminal::stop_requested,
             )?;
             return Ok(());
@@ -489,7 +491,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if once {
-        let mut collector = Collector::new(history, config);
+        let mut collector = Collector::headless(history, config);
         if json {
             note_config_ignored(&collector);
         }
@@ -519,8 +521,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
     let mut app = App::new(interval, history, config);
+    // The panels as the user last arranged them.
+    app.load_layout();
     // A terminal that goes away without SIGHUP (no controlling terminal)
-    // leaves crossterm's reader spinning; end the session instead.
+    // leaves crossterm's reader spinning; end the run instead.
     let mut events = |timeout: Duration| {
         if !io::stdin().is_terminal() {
             crate::terminal::stop_flag().store(true, std::sync::atomic::Ordering::SeqCst);
@@ -528,6 +532,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         next_terminal_event(timeout)
     };
     let result = run_app(&mut terminal, &mut app, &mut events);
+    // The terminal's own pointer back before leaving.
+    if let Some(request) = app.pointer_reset() {
+        let _ = terminal.backend_mut().write_all(request.as_bytes());
+    }
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
@@ -539,8 +547,8 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     terminal_guard.disarm();
     crate::logging::set_tui_active(false);
     crate::logging::report_deferred_panic();
-    // What the session amounted to stays in the terminal after it closes.
-    if app.collector.session.generating + app.collector.session.prefilling > 0.0 {
+    // What the run amounted to stays in the terminal after it closes.
+    if app.collector.run.generating + app.collector.run.prefilling > 0.0 {
         let mut out = PlainText(stdout().lock());
         let _ = writeln!(out, "mlxtop session summary");
         for line in app.summary_lines() {

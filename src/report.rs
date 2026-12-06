@@ -23,12 +23,13 @@ pub(crate) fn write_static(
     writeln!(out, "mlxtop · static report ({interval}s sample)\n")?;
     writeln!(out, "SIGNAL       {} · {}", sample.impact, sample.grade)?;
     writeln!(out, "PRESSURE     {}", pressure_state_label(sample))?;
-    // In use and what is left, as the dashboard says it; the resident
-    // figure only where the OS gives no breakdown by kind.
+    // In use and what models can use before swapping, as the dashboard
+    // says it; the resident figure only where the OS gives no breakdown by
+    // kind.
     match crate::memory_composition::segments(sample) {
         Some(_) => writeln!(
             out,
-            "MEMORY       {} (free and file cache)",
+            "MEMORY       {}",
             sample.memory_use_label().trim_start_matches("RAM ")
         )?,
         None => writeln!(
@@ -165,7 +166,7 @@ pub(crate) fn write_static(
     )?;
     writeln!(
         out,
-        "TOKENS       PROMPT {} · OUT {}",
+        "TOKENS       prompt {} · out {}",
         optional_tokens(sample.llm_prompt_tokens),
         optional_tokens(sample.llm_output_tokens)
     )?;
@@ -252,6 +253,19 @@ pub(crate) fn write_static(
 }
 
 /// The work a usual speed is for, as ` for 1 request · 40k context`.
+/// What limits this server, after the report: the same list the dashboard
+/// opens with `b`, as text. Nothing is written for an empty list.
+pub(crate) fn write_limits(out: &mut dyn Write, limits: &[crate::limits::Limit]) -> io::Result<()> {
+    if limits.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "\nWHAT LIMITS THIS SERVER")?;
+    for line in crate::limits::text_lines(limits) {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
 fn usual_for(insight: &crate::domain::CorrelationInsight) -> String {
     if insight.usual_for.is_empty() {
         String::new()
@@ -261,13 +275,13 @@ fn usual_for(insight: &crate::domain::CorrelationInsight) -> String {
 }
 
 /// The expanded panel and doctor report share facts and wording. The panel
-/// passes the session's `decode` record, for the best decode reached here.
+/// passes the run's `decode` record, for the best decode reached here.
 pub(crate) fn diagnostic_lines(
     sample: &Sample,
     decode: Option<&crate::efficiency::Record>,
 ) -> Vec<String> {
     let finding = match decode {
-        Some(decode) => diagnosis::assess_session(sample, decode),
+        Some(decode) => diagnosis::assess_run(sample, decode),
         None => diagnosis::assess(sample),
     };
     let mut lines = vec![

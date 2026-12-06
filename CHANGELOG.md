@@ -1,8 +1,639 @@
 # Changelog
 
-## Unreleased
+## 3.6.0-rc.31 — 2026-12-05
+
+- **`L reset layout` is on the Overview footer always**, not only once the
+  panels have been arranged by hand. A key you have to remember is a key that
+  is not there when you need it.
+- **Every panel carries its own close mark.** A dashboard drawn as more than
+  one panel — the queue under the sessions, GPU power under the GPU, the
+  runtime disk under the cache — left its smaller panels without an `X`. Each
+  panel now has one, and pressing any of them hides the dashboard it belongs
+  to.
+
+
+## 3.6.0-rc.30 — 2026-12-05
+
+- **Every dashboard has its close mark.** A panel whose title ran into the
+  top-right corner — memory, KV cache, paging, the GPU, the recent Journal —
+  left no room for the `X`, so pointing at those showed none. Their titles now
+  leave the corner free, and every dashboard shows its mark under the pointer.
+- **`L` resets the whole layout**: the borders where they were dragged, and
+  every dashboard on. The footer shows `L reset layout` while the layout
+  differs from the default.
+
+
+## 3.6.0-rc.29 — 2026-12-05
+
+- **A dashboard can be closed from its corner.** Point at one and an `X`
+  appears in its top-right corner; press it and the dashboard goes. The mark
+  is drawn only under the pointer, since a mark always there would sit against
+  the panel titles that run to the corner and read as part of them.
+- **`L reset layout` is back in the help, on its own line**, and the footer
+  now shows `X show all` while a dashboard is hidden. The help popup is a row
+  taller on a short terminal so every key line fits.
+- The rc.28 commit was missing `src/panels.rs` and `src/tests/panels.rs`, so
+  it did not build from a clean checkout; both are committed here.
+
+
+## 3.6.0-rc.28 — 2026-12-05
+
+- **The queue no longer disappears.** The sessions panel keeps the queue
+  under it: three rows whose title carries `N active · M waiting` and one row
+  of bars for the window's shape. The border reads `sessions · queue`.
+- **Dashboards can be hidden and shown.** `x` hides the dashboard the
+  selected chart is in, `X` shows them all again, and Settings lists the nine
+  under **Overview** (`panels` in `config.json`). A row lays out without what
+  is hidden — the dashboards left share its columns — and a row with none
+  left takes no rows, its height going to the rows that do.
+
+## 3.6.0-rc.27 — 2026-12-05
+
+- **The GGUF's quant is named.** The identity line reads `Splash ·
+  unsloth/Qwen4-35B-A3B-GGUF · UD-Q4_K_XL · engram Q8_0 · loop ×3`, and
+  Diagnostics' Model line leads with it: the quant the file (or its folder)
+  is named for, since the header calls unsloth's UD-Q4_K_XL plain Q4_K_M.
+- **Prompt load's bars under Splash are cached and computed, not grey.**
+  Splash adds each prompt token to its totals as it reads it; from its
+  totals just before a request was first seen, a rise of exactly its prompt
+  is its own, so a prompt read while no other was gets its split.
+- **A cut bar has one arrow**, in the middle of its top, not a row of them.
+- **Two conversations of different sizes are not outliers.** Only two
+  prompts, or a quarter of those shown, are cut at the top; with 28k
+  prompts in one session and 1.2k in another, the largest sets the scale
+  instead of half the bars standing cut.
+
+## 3.6.0-rc.26 — 2026-12-05
+
+- **The Engram table's type and a loop adapter are named.** Under Splash,
+  the identity line reads `… · engram Q8_0 · loop ×3`, and Diagnostics
+  gives the table's type and size, the cache Splash streams it through and
+  its hit rate while answering (`Engram: Q8_0 n-gram table, 20.3 GiB ·
+  streamed from disk, 336.5 MiB cached, 66% of answer lookups hit`), and the
+  loop adapter's passes and layers (`Loop adapter: 3 passes over layers
+  12–27`). The type comes from the GGUF header of the file that holds the
+  table, so a swapped table shows; the adapter from Splash's
+  `--loop-adapter` folder and its `loop_adapter_mlx.json`. The JSON snapshot
+  adds `engram_type`, `engram_bytes`, `engram_cache_bytes` and
+  `loop_adapter_passes` to `runtime.model_facts`.
+
+## 3.6.0-rc.25 — 2026-12-05
+
+- **Splash on a port of its own is found.** mlxtop read Splash's `/status`
+  on port 8000 only, so a server started with `splash serve --port 8080` (or
+  `SPLASH_PORT`) gave no model and no telemetry. It now tries the ports
+  Splash's launcher recorded for the servers it started, the newest first,
+  then 8000; `MLXTOP_PROVIDER_PORT` still overrides. A server that asks for
+  its API key is found too, and Settings opens on the key.
+
+## 3.6.0-rc.24 — 2026-12-05
+
+- **Code: one word for each kind of session.** The screen says "session"
+  for two things: mlxtop's own run (the session summary, `u`) and the
+  client sessions it infers (the sessions panel, `session A`). The code
+  now calls the first a run (`run.rs`, was `session.rs`) and the second a
+  conversation (`conversations.rs`, was `sessions.rs`), as do its comments;
+  the usual speeds kept from earlier runs are `EarlierRuns`. The screen, the
+  Journal, the JSON snapshot and the metrics read as before. CONTRIBUTING
+  explains the words.
+
+## 3.6.0-rc.23 — 2026-12-05
+
+- **A slowdown put on compression tags the paging panel.** Compression is a
+  lane of the paging panel; the tag went to a standalone compression chart
+  the Overview no longer draws, so nothing was tagged.
+- **Docs:** the user guide walks the Overview in the order it is drawn, with
+  "What limits this server" right after it; stale descriptions (a standalone
+  compression panel, swap and file I/O panels, the queue as the requests
+  panel, the header's window) are gone. The README's "New in 3.6" leads with
+  what limits the server.
+
+## 3.6.0-rc.22 — 2026-12-05
+
+### What limits this server
+
+- **mlxtop says what limits the server and what to change.** A ranked list
+  of what this session measured, each with its cost (seconds waited, answer
+  time lost), what was measured and the one step it supports: requests
+  waiting for a first token, weights read from disk while answering (with
+  the model size that would fit), memory episodes (how long, what was
+  compressed, the prompt being read), lost cache, heat, and sessions sharing
+  the model. Under a healthy verdict the Overview names the biggest
+  (`Biggest limit this session: … · b for all`); `b` opens the list; `u`,
+  `--once` and `limits[]` in `stream`/`serve` carry it. mlxtop now finds a
+  GGUF model's size on disk (`runtime.model_size_bytes`).
+- **A memory verdict says what is measured:** the room left for models and
+  the prompt being read, instead of `Free memory; stop unused models or
+  apps`.
+
+### Sessions
+
+- **A one-off request starts its own session.** A request continues a
+  session only when its prompt is at most twice that session's last plus
+  16,000 tokens: a 261.9k test prompt no longer takes over session A and
+  pushes A's next requests into B. Two days of the oMLX log: four requests
+  re-filed, no conversation broken.
+- **One row a session:** letter, context, `answering 110 tok/s`, `reading
+  prompt 86%`, `waiting 36s` or `idle 4m`, then its last ten minutes on the
+  same row. Prompt and answer marks no longer merge between rows; sessions
+  idle for two minutes are dimmed; the footer says `sessions`.
+
+### Paging
+
+- **The title says what memory is doing now** (the last 10 s): `memory not
+  tight`, or the OS's level and what moves, `pressure watch · compressing
+  865.0 MiB/s`. It no longer shows a red `swapping · memory is short` a
+  minute after an event, for 0.6 MiB/s of swap.
+- **Each lane's bars are coloured by their own rate**, and a one-second
+  compression blip is not heavy compression (3 s at the warning rate, or
+  1 GiB in a spike).
+- **One Journal story per memory episode:** a `MEMORY` row when it begins
+  (`pressure watch · 2.1 GiB left for models · GPU memory 27.8 GiB, +1.2 GiB
+  in 4m · while a 261.9k prompt is read`) and one when it ends (`normal again
+  after 1m 45s · compressed 1.6 GiB · swap peak 614.4 KiB/s`), instead of
+  seven rows in the preview.
+
+### Prompt load
+
+- **One huge prompt does not set the scale:** it covers the prompts shown up
+  to three times their median; a larger one is drawn to the top with `↑` and
+  its own size.
+- **Quieter rows:** the change and the prefill progress share a row on a
+  wide panel; the speed row shows only when most bars have one; `cached
+  unknown` only where the runtime reports cached counts per request.
+- **Empty charts say what is in hand:** the KV cache chart `reading a 261.9k
+  prompt · hit counted when it ends`, generation `no answer yet · first
+  token in about 30s`.
+
+## 3.6.0-rc.21 — 2026-12-05
+
+- **A model read from disk while it answers is named.** On the owner's
+  server the model's files are 42 GiB on a 36 GiB Mac: three answering
+  seconds in four read weights from disk, at 118 tok/s against 172 without,
+  and the verdict said `Healthy · no bottleneck`. When half or more of the
+  answering seconds read weights from disk and the answers are at least 15%
+  slower in them, the verdict is `▲ Weights read from disk while answering ·
+  118 vs 172 tok/s`, with the share of answering time and the step that
+  follows (a smaller model or quantisation). `verdict.state` gains
+  `weights_from_disk`.
+- **GPU power draws no gaps between samples** on a wide panel: under the
+  GPU's unbroken load line they read as missing samples.
+
+## 3.6.0-rc.20 — 2026-12-04
+
+- **A quick way back to the default layout.** `L` (or `l`, without Shift) on
+  the Overview puts every panel back and removes the saved layout. While the
+  panels are arranged by hand the footer shows it, `L reset layout`, and over
+  a border, `L resets all` beside the double-click that resets that border.
+
+## 3.6.0-rc.19 — 2026-12-04
+
+### What caused a memory spike
+
+- **Compressor spikes are put on the processes they moved** (macOS). mlxtop
+  reads every process's compressed memory with `top` every 5 s, and at once
+  when the compressor moves 16 MiB/s or more; a spike is compared before
+  and after. Pages read back: the processes whose compressed memory fell
+  (`WindowServer read back 140 MiB`). Pages compressed: the processes that
+  were squeezed and the one that grew (`Safari, Notes squeezed · splash grew
+  2.1 GiB`); `no single process` when none stands out.
+- **Decompression alone is not tight memory.** It is drawn in blue, changes
+  no state and is never titled "memory is tight"; orange and `heavy
+  compression` are for pages being compressed.
+- **Paging title:** `decompression up to 67.0 MiB/s · WindowServer read back
+  140.0 MiB`; the names go on the panel's bottom edge when the title has no
+  room.
+- **Journal:** one `COMPRESSION` row when a spike ends, with its size, time
+  and names, instead of `compression churn` and the `LLM READY` after it.
+- **Processes:** a `COMPRESSED` column and sort order, and the machine's
+  largest holders on the table's edge.
+- **Switch and cost:** `compressed_processes` ("Name memory spikes" in
+  Settings), on by default; about 3 points of one core on the M4 Max server.
+  A reading that takes 0.5 s or more backs off. Names stay on screen and in
+  the Journal: not in exports, recordings or the log.
+
+## 3.6.0-rc.18 — 2026-12-04
+
+- **The border to drag is unmistakable.** Over a border between panels, the
+  line a press grabs is drawn heavy and white with arrows at the pointer
+  (`◀▶` across a column border, `↕` on a row border), and only that line:
+  the selected chart's cyan frame steps back until the pointer leaves, and
+  the title row under a row border, which selects a chart, is no longer
+  marked. The footer says which way it resizes (`drag ◀▶ to resize columns`,
+  `drag ↕ to resize rows`).
+
+## 3.6.0-rc.17 — 2026-12-04
+
+### Waiting for a first token
+
+- **Waiting is told apart from reading.** A request in the prompt phase whose
+  count of tokens read has not moved for 5 s is waiting, not reading. On the
+  owner's server with five sessions, requests spent 82% of their time that
+  way (first token: median 44 s, worst 112 s) while mlxtop said `healthy`.
+- **Verdict:** `▲ Waiting for first token · C 1m 8s · E 1m 6s`, with what the
+  sample shows (`2 prompts waiting while 1 answer is written`, or `The GPU is
+  idle while the runtime reads 36.3 MiB/s from disk`) and `Fewer sessions at
+  once shortens the wait`. `verdict.state` gains `first_token_wait`.
+- **Sessions panel:** `waiting 1m 8s` (yellow from 10 s) and yellow dots on
+  the timeline for those seconds; `reading prompt 42%` only while tokens are
+  read. Requests whose size the runtime has not reported yet share a `?`
+  line. Every session is listed: one line each when two do not fit. The
+  bottom edge leads with `first token: median 10s · worst 37s`.
+- **Journal:** the time column reads `waited 39s → prompt 2s → answer 3s`;
+  one `FIRST TOKEN` row when waits begin and one when they are over.
+- **Sharing:** a slowdown with no other reason and a prompt-phase request
+  beside the answers is sharing the model, said calmly.
+
+### Small terminals
+
+- **A digest instead of a refusal.** Below the charts' minimum (now 72×22,
+  was 72×24) mlxtop shows the verdict, the speeds, a line per session, the
+  memory headline and GPU, KV cache and paging in words; from 14 rows, small
+  histories of generation and GPU and the newest Journal rows. It works down
+  to 30×6.
+
+### Overview
+
+- The header names no session: the sessions panel does, and the machine's
+  facts keep their place.
+- From 40 rows the host row keeps 11 rows by default.
+- The Journal preview leaves out a state that returns within 30 s (paging,
+  compression, status, GPU load); no tag is cut.
+- Generation lanes are equal in height and ordered by letter.
+- Prompt load names the rows under its bars (`prompt`, `tok/s`, `out`) and
+  counts requests awaiting their size as one (`+3 awaiting size`).
+- The footer calls the paging panel `paging`.
+
+## 3.6.0-rc.16 — 2026-12-04
+
+- **"Memory is tight" follows the OS.** A Mac serving a model that fills most
+  of its RAM runs at 10–16% free with macOS pressure normal; mlxtop called
+  that tight because of its 10%-free rule, beside a memory panel saying
+  `3.7 GiB for models before swapping`. With pressure normal, memory is now
+  tight only at 5% free or less, or at 10% while file paging is heavy (16
+  MiB/s, pages evicted and read straight back). Warning and critical
+  pressure count as before.
+- **The paging title gives the file paging it means:** `file paging up to
+  8.0 MiB/s · memory is tight`, since file paging has no lane.
+
+## 3.6.0-rc.15 — 2026-12-04
+
+### Several sessions at once
+
+- **Every panel knows the sessions.** With two sessions or more, each has a
+  letter and a colour of its own (none of them a warning colour), and a
+  request is named `A·16` on every panel: prompt load's headline and bars, the
+  generation lanes (one per session), the sessions panel and the Journal. The
+  header gives one status per session: `A answering 63.9k · B reading 45.7k`.
+- **Sharing the model is said calmly.** A slowdown whose reason is a new
+  prompt read beside an answer is `● Sharing the model · A's answer beside
+  B's prompt`, in cyan; nothing is painted and no panel is tagged. Real
+  causes stay warnings. The generation title gives each session's speed when
+  the runtime reports every answer's.
+- **Journal:** finished requests carry their session; the full Journal's
+  filter steps through each session; a request is long against its own
+  session's usual; a cache miss says whose prompt took the room
+  (`after B's 9.9k prompt`); status and GPU rows that flip back within 30 s
+  stay out of the Overview's preview.
+- **Export:** `sessions[]` in the JSON snapshot; `mlxtop_sessions_active` and
+  `mlxtop_sessions_running` in Prometheus.
+- **A conversation's first prompt is not graded:** it is new to the cache,
+  so prompt load says `cached 14% · new conversation` in cyan and the KV
+  cache chart does not draw that interval red.
+
+### Arrange the Overview
+
+- **Drag a border** between rows or columns to resize panels, or the line
+  between GPU and GPU power, or KV cache and runtime disk; drag a corner to
+  move both. Double-click a border to reset it, `L` resets everything. With a
+  chart selected, Ctrl (or Alt) + arrows grow and shrink it. The layout is
+  kept in `config.json` as proportions, so it fits any window size.
+- **The pointer shows what it can do** in terminals that support OSC 22
+  (kitty, Ghostty, foot): resize arrows over borders and corners, a hand over
+  charts. In every terminal a border under the pointer turns cyan and the
+  footer says `drag to resize · double-click resets`. `pointer_shapes`
+  turns the shapes off.
+- **Short windows:** throughput keeps 8 rows at 100×30 (it had 4), and a
+  resize redraws the whole screen.
+
+### Smaller changes
+
+- The GPU chart has no load word on its edge; its colour says it.
+- `cached unknown this request` appears only where other requests' cached
+  counts are known; the baseline status is said once.
+
+## 3.6.0-rc.14 — 2026-12-04
+
+### Overview
+
+- **Sessions say what they are doing.** Each session takes two lines: its
+  letter, context, what it is doing now (`answering`, `reading prompt 42%`,
+  `waiting` or `client's turn 38s`), its speed and how many requests it sent;
+  then its last ten minutes on the panel's own time axis, with a minute scale
+  under them: waiting as yellow dots, the prompt in blue, the answer in cyan,
+  blank while the client works. A session stays listed for ten minutes after
+  its last request, so one between requests no longer disappears. The bottom
+  edge gives the server's measured speed with requests together and alone
+  (`together 177 · alone 121 tok/s`) once both have been seen.
+- **GPU power marks a slowdown put on the GPU:** its samples take the
+  slowdown's colour, so a drop in power lines up with the slow generation.
+
+## 3.6.0-rc.13 — 2026-12-04
+
+### Overview
+
+- **The queue shows your sessions.** Runtimes report no session, so mlxtop
+  infers one: a request joins the session whose context it continues (its
+  prompt is at least that session's last one; 10 minutes idle ends a
+  session). Each session has a lane on the shared time axis: waiting `░`,
+  reading its prompt `▒`, writing its answer, blank while the client works.
+  The gutter gives its letter and context; small one-off calls share an
+  `other` lane. On the oMLX server's log the rule split two concurrent agent
+  sessions cleanly.
+- **Prompt load compares within a session:** `Δ +692 vs previous in B`,
+  instead of against whichever session asked last.
+- **Memory says how much models can still use before swapping:** `3.8 GiB
+  for models before swapping` (free memory plus file cache), with `GPU limit
+  allows 6.2 GiB` beneath when the limit is further; `2.0 GiB for models ·
+  GPU limit` when the limit comes first. The Journal, `--once`, the advice
+  and the new `host.memory.model_room_bytes` / `mlxtop_memory_model_room_bytes`
+  use the same figure.
+- **GPU load is graded again** (green, orange from 75%, red from 90%), and
+  **GPU power is a chart of its own** under it, with a watts axis; `clock held
+  1204/1578 MHz` in red only while the GPU is busy below its top clock.
+- **The KV cache hit chart and the runtime's disk traffic are separate
+  charts** in the same column.
+- **Row heights:** memory, KV cache and paging take a fixed share; generation,
+  prefill and the GPU get the rest; the recent Journal is shorter.
+- **Space pauses and resumes**, and the footer says so on every view.
+
+## 3.6.0-rc.12 — 2026-12-04
+
+### Overview
+
+- **The Apple GPU is one chart again.** The rc.11 lanes ran together. The
+  busy area keeps its 0/50/100% axis, and the GPU's power is a second line of
+  white dots on its own scale; the title reads `100% · 44 W` and the bottom
+  edge keys both, `━ busy · • power 0–50 W`. The clock is not drawn: while
+  the GPU is at least 90% busy below 90% of its top clock, the edge leads with
+  `clock held 1204/1578 MHz` in red and the power dots turn red.
+- **Paging has no file I/O lane.** Outside tight memory it showed every
+  process's ordinary file reads; the KV cache panel's `weights` row shows the
+  runtime's own reads from disk. Heavy file paging while memory is tight
+  still names the panel's title, `file paging · memory is tight`.
+
+## 3.6.0-rc.11 — 2026-12-04
+
+### Overview
+
+- **The Apple GPU as three lanes.** On Apple silicon the GPU panel draws
+  busy, power and clock as lanes, the way the paging panel draws its own:
+  a clock held below its top shows as a dip in its lane. The changing
+  `GPU 33 W 1577 MHz` text is gone from the header and the chart's edge.
+- **The queue splits each request into waited and running.** One-second polls
+  cannot see a short prompt being read, so the old prompt/answer split
+  mostly showed a whole request as answer. A wait of 2 s or more, and at
+  least a quarter of the request's time, is yellow.
+- **The recent Journal shows what changed.** Slowdowns, pressure, paging and
+  engine changes always show. A finished request shows only when it stands
+  out: it ended without an answer, waited 2 s or more, took twice the
+  recent median, or ended during a slowdown. The full Journal (`3`) keeps
+  every request.
+- **A busy GPU is not an alarm.** GPU load is drawn in the chart's own
+  colour at every level; red comes only from a slowdown linked to the GPU.
+- **Labels are lowercase** (`live`, `last`, `median`, `cached`, `out`,
+  `pressure`, `recent journal`). The Journal's event tags stay in capitals.
+- **Memory:** the history chart's axis is a plain scale (`5.0 GiB`), and
+  every part in the legend has its unit.
+- **Generation lanes** name the request alone; the scale is given once on
+  the bottom edge.
 
 ### Fixes
+
+- The Journal and the queue now give a request the same time: the Journal
+  counted only the gaps between sightings and missed the poll a request
+  ended in.
+- The recent Journal kept a finished request's time in its own column only
+  in the full view; the Overview's preview rewrapped the row and lost it.
+
+## 3.6.0-rc.10 — 2026-12-04
+
+### Apple silicon
+
+- **The Apple GPU's own power and clock, without sudo.** The header gives
+  `GPU 8.5 W 1577 MHz` beside the machine's power, and the GPU chart's bottom
+  edge gives the clock against its highest (`saturated · 8.5 W · 1204/1578
+  MHz`), so a GPU held below its top clock while the model slows shows where
+  the slowdown does. The clock shows once the GPU works a fifth of the time.
+  mlxtop reads the kernel's IOReport channels through public IOKit calls,
+  not Apple's private IOReport library: the GPU driver's energy counter, and
+  the time the GPU and each CPU cluster spend at each clock step, priced at
+  the clocks the device tree lists.
+- **CPU clusters:** how busy the efficiency and performance cores were and at
+  what clock, in `--json`, `stream` and `serve`.
+- **Export:** `host.gpus[].power_w`, `clock_mhz` and `clock_max_mhz` (an
+  NVIDIA or AMD card's board power and graphics clock too), `host.cpu_clusters`,
+  and the Prometheus metrics `mlxtop_gpu_power_watts`,
+  `mlxtop_gpu_clock_hertz`, `mlxtop_gpu_clock_max_hertz` and
+  `mlxtop_cpu_cluster_*` labelled `cluster="efficiency"|"performance"`.
+- **The diagnostics log** ends each `event=sample` line with `gpu_mw=`,
+  `gpu_mhz=` and `gpu_active=`, for judging a later held-clock rule against
+  real sessions.
+
+The power manager's CPU, Neural Engine and memory energy counters do not
+update for a process without root, so mlxtop shows no power for them.
+
+## 3.6.0-rc.9 — 2026-12-03
+
+### Overview
+
+- **The queue is a bar for each request.** rc.8's timeline scrolled with
+  the clock, so a request slid away while you read it. Each request in the
+  window is now one vertical bar, in the order they arrived, newest on the
+  right: its height is its time, stacked as waited `░`, prompt (blue) and
+  answer (cyan), with its number and total seconds under it. A bar moves only
+  when a new request arrives. The bottom edge keeps the most at once and the
+  longest wait.
+- **Paging is one panel.** Swap, file I/O and compression are lanes of one
+  panel, each scaled to its own peak and coloured by how much it can hurt.
+  A quiet lane shrinks to a baseline (swap keeps `1.1 GiB of 2.0 GiB held`),
+  and the title says whether any of it can slow the model: `light swapping ·
+  memory not tight`, `file paging · memory is tight`, `swapping · memory is
+  short`.
+- **Memory is a bar, a headroom line and a chart of what is left.** Under
+  the RAM bar, one line gives what is left before the GPU limit (or RAM runs
+  out) and the context forecast; below it a chart of that margin over time
+  shows it shrinking. The kinds of memory and their sizes moved to the bottom
+  edge. The GPU % line and the by-app list are gone: the header and Processes
+  show them.
+- **KV cache charts its hit rate.** SSD read and write lanes appear under it
+  only while the disk moved in the window. The bottom edge gives the RAM and
+  SSD shares, the prefill time the cache saved, what the SSD is doing and its
+  size. A model reading its weights from disk still gets its warning row at
+  the top.
+
+## 3.6.0-rc.8 — 2026-12-03
+
+### Overview
+
+- **The queue is a timeline of the requests.** With one request running it
+  was a flat line at 1 across most of the panel. It now draws each request
+  in the window on the same time axis as generation and GPU, a lane each:
+  `░` while it waited, `▒` while its prompt was read, `█` while it answered,
+  named under its start by its number, prompt size and where its time went
+  (`#13 3.0k · waited 6s · prompt 4s · answer 30s`). The bottom edge gives
+  the window's most at once and longest wait. Enlarged, the requests running
+  now are listed above it. With more at once than rows, or a runtime that
+  lists none, the counts over time stay.
+- **Requests have numbers instead of ids.** `#14` names a request in prompt
+  load's headline, the queue, the generation lanes and Journal, counted as
+  they arrive. Journal showed an id's first eight characters and the queue
+  its last six, so the same request had two names nobody could relate to.
+- **Prompt load shows the cached share of prompts that hit oMLX's cache.**
+  Those were the grey `unknown` bars: oMLX sizes a cached prompt by its
+  uncached part while reading it, so its totals as it ended never matched.
+  A blue bar with no green is a prompt the cache held none of, as oMLX's own
+  totals say.
+
+## 3.6.0-rc.7 — 2026-12-02
+
+### Overview
+
+- **The host row is back.** 3.6.0-rc.6 replaced the memory chart,
+  the KV cache chart and the swap and file I/O charts with two text panels
+  and three one-line rows, so when a model slowed, memory, paging and the
+  cache could no longer be compared with it over time. Overview again leads
+  with memory (pressure, GPU and RAM meters, what is left and its history),
+  the KV cache's hit rate or disk traffic, and swap above file I/O above
+  compression, as in rc.5. The fixes that came with that change stay: pending
+  prompt sizes, "prefilling + generating", waits that keep showing during a
+  prefill, and stall recoveries that stay visible.
+- **The queue lists each running request with its own speed again**, in
+  place of a table of past timings with columns that could not fill.
+- **The GPU chart is a line again, with no grey fill under it.** A busy GPU
+  filled the plot, and the fill read as a grey background.
+- **Swap and file I/O stop flipping their words.** A closed panel's one-line
+  state now describes its window, not the last poll, with a small history of
+  the traffic beside it.
+- **The footer names `Shift+↑↓` (requests) and `{ / }` (interval) again.**
+
+### Journal
+
+- **The runtime's lifetime average reads `SERVER AVG GEN`**, not `AVG GEN`,
+  and a GPU BUSY row gives a speed only when it is measured live. On the
+  owner's server a row read "GPU 93% busy · AVG GEN 73.4 tok/s" while
+  answers ran at 121 tok/s.
+- **Request times read `4s`, not `4.0s`**, when polls measured whole seconds.
+
+## 3.6.0-rc.6 — 2026-12-01
+
+### Overview
+
+- **Generation draws its usual speed while all is well**, as a grey dashed
+  line with its value on the axis, so a fall shows before it is called a
+  slowdown. During a slowdown it is the solid yellow line as before.
+- **Answers sharing the model get a lane each.** While more than one
+  request generated at once in the window, the generation chart draws each
+  request's own speed in a lane, on one scale, named by its id's tail.
+  The summed speed hid which answer got less of the model.
+- **A saturated GPU's load word is red**, as its line and reading are; it
+  was drawn in the panel's blue.
+
+### Keys
+
+- **`q` quits from the help screen**, as the help itself says; it was
+  swallowed until help closed. **`Q` (Shift or Caps Lock) quits** as `q`
+  does, except in the process filter and Settings fields, where it is typed.
+
+## 3.6.0-rc.5 — 2026-11-30
+
+### Overview
+
+- **One answer's fast stretch is no longer a usual speed to fall from.**
+  On the owner's server one answer from a drafting model ran at 55, then
+  115, then 55 tok/s at the same depth on a busy GPU; mlxtop learned the
+  115 and called the return a 48% slowdown. Where speed is not judged per
+  verify pass, a usual speed must now come from more than one request, or
+  from earlier sessions. Replaying that day's log, flagged samples fell
+  from 23 to 4.
+- **Prompt load no longer calls an unseen cache share "computed".** A
+  request whose prefill ran before mlxtop started drew all blue; its bar
+  is now grey, `CACHED unknown`, with an `unknown` swatch in the legend,
+  until oMLX's totals give its cached count as it ends.
+- **An empty prefill chart says why**, `No prompt read since mlxtop
+  started`, and its title no longer shows the server's lifetime average,
+  which read as a reading of the empty chart.
+- **A GPU busy with the model is cyan, not red.** Load is a warning only
+  when something other than the model keeps the GPU busy.
+
+- **Swap and file I/O chart only what can slow the model.** Swap draws its
+  lanes while something is swapped in the window, file I/O while memory is
+  tight; otherwise each says its state on one row. Compression moves up
+  beside them and takes the rows, and the queue has its slot to itself.
+- **One Journal row per request, when it ends.** A short ID, prompt, cached
+  share and output, then where its time went in a column of its own
+  (`prompt 5.0s → answer 25s`). The two PROMPT rows each request had, one
+  reading `0 prompt` before the engine counted it, are gone, as are status
+  rows flipping between untracked and prefilling.
+
+- **Disk traffic reads as two lanes.** Swap, file I/O and the KV cache
+  panel's disk work draw `read` above `write`, each a bar chart on its own
+  baseline, named and scaled at its left; a lane with nothing in the window
+  keeps one line, `write · none`. The mirrored charts of rc.1 and rc.2, read
+  above a zero line and write hanging below it, were hard to read.
+
+- **The queue's bars count requests.** One running request is one row, not
+  a full panel; a queue taller than the panel is scaled to it.
+
+- **Prefill is charted on a well-cached session.** oMLX publishes a live
+  prefill rate only after two chunks; a prompt mostly restored from its
+  cache finishes sooner, so the chart stayed empty. Each prefill is now
+  charted when it ends, at the tokens it computed over the time it took.
+- **A prefill is judged at the depth it has reached.** Every chunk attends
+  over all before it, so a long prompt reads slower as it goes; judged by
+  prompt size, its first chunks became its usual speed and the rest a
+  slowdown. And the blocks a prefill saves to the SSD cache are no longer a
+  reason it slowed: they are its work showing.
+- **The KV cache panel draws the engine's reads and writes**, as the
+  paging panels do, and drops its "last" row, which
+  repeated prompt load's CACHED reading. Its weights row shows only once a
+  model is really read from disk while decoding.
+- **The memory history uses the bar's own colours**, and the legend spaces
+  each swatch from its name, so a band is matched to its name at a glance.
+- **The queue panel** puts its counts on the edge (`1 active · 0 waiting`)
+  over stacked bars of the window, running under waiting.
+- **The GPU chart is a line**, without the grey body a busy GPU filled the
+  plot with. **The top bar keeps only the heartbeat.**
+- **The terminal theme** keeps the terminal's own background and text
+  colour: information is its text colour, secondary text is dimmed, grades
+  are its red, yellow and green, and impact is magenta. It reads on a blue
+  or white terminal as well as a black one.
+
+- **Swap and file I/O are two panels.** "paging / I/O" drew swap and file
+  paging as one bar, so a model reading its files looked like swapping. Now
+  **swap** and **file I/O** stand one above the other, each with what was
+  read and what was written. Swap is graded always; file paging only while memory is
+  tight, and is blue otherwise. A panel with no traffic keeps one line.
+- **Charts name what their bars are made of.** The KV cache chart's bars
+  show the model's weights under KV cache traffic, and prompt load's show
+  cached under computed tokens, each with a legend in its title.
+- **The top takes three rows, not five.** The runtime card's box is gone:
+  one row names the runtime, model and state (`● idle · live`) with the
+  machine at the right, and the assessment's row carries GPU memory, the
+  runtime's memory and CPU. The state is a quiet dot and word; only an
+  unreachable runtime keeps a filled badge. The rows go to the charts.
+- **Themes.** Settings has a **Theme**: dark, light, contrast, colorblind
+  (Okabe–Ito) or terminal (your terminal's own colours). Every frame is
+  drawn in the dark palette and recoloured, so no view is left out.
+
+### Fixes
+
+- **An idle GPU is no longer blamed for slowdowns it had no part in.** Apple
+  Silicon's GPU counter reads 0% in about a third of the samples of a model
+  decoding at full speed; replayed against a Mac Studio's log, 9 of 15
+  slowdown samples named "GPU underused · GPU 0%" as the reason. While a
+  model generates on unified memory, a 0% reading now keeps the last real
+  one. The GPU chart stops flickering to 0% for the same reason.
 
 - **The Homebrew upgrade hint works on Homebrew 7.** `mlxtop update` and the
   docs now say `brew upgrade maximpri/tap/mlxtop`. Homebrew 7 refuses the

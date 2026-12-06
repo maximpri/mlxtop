@@ -7,9 +7,9 @@
     "state": "generation_slowed",
     "severity": "critical",
     "title": "Generation slowed",
-    "evidence": "GEN ↓49.8% (123.0→61.8 tok/s) for 12s",
+    "evidence": "gen ↓49.8% (123.0→61.8 tok/s) for 12s",
     "context": "WITH paging 8.0 MiB/s (usual none)",
-    "next": "The model no longer fits in RAM (9.0 GiB of RAM left): close other apps or models, or use a smaller quant.",
+    "next": "The model no longer fits in RAM (9.0 GiB before swapping): close other apps or models, or use a smaller quant.",
     "actionable": true
   },
   "host": {
@@ -26,6 +26,7 @@
       "pressure": "normal",
       "tight": false,
       "available_ratio": 0.24,
+      "model_room_bytes": 9663676416,
       "ram": {
         "used_bytes": 28991029248,
         "left_bytes": 9663676416,
@@ -69,6 +70,9 @@
         "memory_used_bytes": null,
         "memory_total_bytes": null,
         "temperature_celsius": null,
+        "power_w": 21.4,
+        "clock_mhz": 1578,
+        "clock_max_mhz": 1578,
         "throttle": null
       }
     ],
@@ -79,6 +83,20 @@
       "hottest_celsius": null
     },
     "system_power_w": 35.712,
+    "cpu_clusters": [
+      {
+        "kind": "efficiency",
+        "busy_ratio": 0.12,
+        "clock_mhz": 1020,
+        "clock_max_mhz": 2892
+      },
+      {
+        "kind": "performance",
+        "busy_ratio": 0.31,
+        "clock_mhz": 3912,
+        "clock_max_mhz": 4512
+      }
+    ],
     "runtime_process": {
       "count": 1,
       "memory_bytes": 20401094656,
@@ -117,7 +135,11 @@
       "kv_bytes_per_token_source": "estimate",
       "state_bytes_per_sequence": 160038912,
       "context_trained_tokens": 262144,
-      "draft_weight_bytes": 3848808960
+      "draft_weight_bytes": 3848808960,
+      "engram_type": "Q8_0",
+      "engram_bytes": 21760487424,
+      "engram_cache_bytes": 352845824,
+      "loop_adapter_passes": 3
     },
     "mlx": null,
     "generation": {
@@ -218,5 +240,16 @@
     "model_loads_s": 6.5,
     "overlap_s": 40.0,
     "overlap_told": true
-  }
+  },
+  "sessions": [],
+  "limits": [
+    {
+      "source": "estimate",
+      "id": "lost_cache",
+      "lost_s": 124.0,
+      "informational": false,
+      "what": "1 long prompt was read in full right after cached ones.",
+      "step": "Their cached context was pushed out: more memory for the KV cache, or fewer sessions sharing it."
+    }
+  ]
 }

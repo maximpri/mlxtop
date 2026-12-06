@@ -7,8 +7,8 @@
 //! that of similar work, compared like with like: per verify pass when a
 //! draft's tokens per pass are counted, and at the same depth when the
 //! model's facts say what a pass reads. Where usual speeds are kept across
-//! sessions (`crate::baseline_store`), work this session has not yet done
-//! is judged against earlier sessions' from its first sample, until it has
+//! runs (`crate::baseline_store`), work this run has not yet done
+//! is judged against earlier runs' from its first sample, until it has
 //! a usual speed of its own.
 use crate::anomaly::{median, Usual, LEARN_SAMPLES, WINDOW};
 use crate::baseline_store::{Band, Baselines, BelowEarlier, Follow, Kind, Per, Seed};
@@ -43,8 +43,6 @@ pub(crate) const SAME_STORY_SECONDS: f64 = 60.0;
 
 #[derive(Clone, Default)]
 pub(crate) struct CorrelationObservation {
-    pub(crate) provider: String,
-    pub(crate) model: String,
     pub(crate) generation_tps: Option<f64>,
     pub(crate) gpu_util: Option<u8>,
     pub(crate) renderer_util: Option<u8>,
@@ -69,7 +67,7 @@ pub(crate) struct CorrelationObservation {
     /// The largest prompt among requests prefilling.
     pub(crate) prefill_prompt: Option<u64>,
     pub(crate) at: Option<SystemTime>,
-    /// The longest a generating request has gone without a token, in seconds.
+    /// Time since any listed writer produced a token, when every writer reports its age.
     pub(crate) stalled_for: Option<f64>,
     /// Tokens written so far, when one request is generating.
     pub(crate) output_tokens: Option<u64>,
@@ -77,6 +75,7 @@ pub(crate) struct CorrelationObservation {
     /// blocks it loaded, saved and evicted since the previous sample.
     pub(crate) disk: DiskActivity,
     pub(crate) ssd_full: bool,
+    disk_counters_available: bool,
     /// CPU the runtime's processes use, in percent of one core.
     pub(crate) cpu: Option<f64>,
     /// The share of draft tokens accepted since the last poll.
@@ -134,6 +133,22 @@ impl CorrelationObservation {
             parts.push("SSD cache full".into());
         }
         Some(parts.join(" · "))
+    }
+
+    /// Which requests wrote this sample, when the runtime lists them: a
+    /// count of active requests says nothing about which ones.
+    pub(crate) fn requests(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let listed = match self.writers.as_slice() {
+            [] => false,
+            [only] => !only.ends_with(" active"),
+            _ => true,
+        };
+        listed.then(|| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            self.writers.hash(&mut hasher);
+            hasher.finish()
+        })
     }
 }
 
@@ -247,6 +262,14 @@ impl Signal {
             Self::KvPreemption => o.preempted,
             // Cache blocks moved count as disk work whatever the byte rate.
             Self::Disk => {
+                if !o.disk_counters_available
+                    && o.disk.read.is_none()
+                    && o.disk.write.is_none()
+                    && o.disk.loads == 0
+                    && o.disk.saves == 0
+                {
+                    return None;
+                }
                 let traffic = o.disk.read.unwrap_or(0).max(o.disk.write.unwrap_or(0));
                 Some(if o.disk.loads.saturating_add(o.disk.saves) > 0 {
                     traffic.max(DISK_ACTIVE_RATE) as f64
@@ -376,7 +399,6 @@ pub(crate) fn threshold_with_hysteresis(
 pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, thresholds: Thresholds) {
     // Swap always counts; file paging counts while memory is tight.
     let swap_churn = sample.paging_churn();
-    let comp_churn = sample.compress.saturating_add(sample.decompress);
     let llm = llm_is_observed(sample);
     let previous_impact = previous.map(|sample| sample.impact.as_str());
     // Watch paging is below "Paging active": it must not lower the entry
@@ -394,12 +416,15 @@ pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, threshold
         PAGING_ACTIVE_ENTER_RATE,
         thresholds.swap_warn_exit,
     );
-    let compression_active = threshold_with_hysteresis(
-        comp_churn,
-        was_compressing,
-        thresholds.compression_warn_rate,
-        thresholds.compression_warn_exit,
-    );
+    // Compression is memory being squeezed, once it is heavy: at the
+    // warning rate for three seconds or more, or a gibibyte compressed in
+    // one spike (`compression_heavy`, which the collector's spike tracker
+    // sets). A second of compression is a blip and raises nothing; the
+    // state then holds until the rate falls under the exit rate. Pages read
+    // back are a process waking with its memory in the compressor, not a
+    // shortage, so decompression neither raises the state nor holds it.
+    let compression_active = sample.compression_heavy
+        || (was_compressing && sample.compress >= thresholds.compression_warn_exit);
     let watch_paging = swap_churn >= thresholds.swap_warn_rate;
     let swap_thrashing =
         sample.swap_in >= swap_critical_rate && sample.swap_out >= swap_critical_rate;
@@ -558,11 +583,14 @@ pub(crate) fn signal_summary(sample: &Sample) -> String {
             sample.gpu_issue.as_ref().unwrap().evidence()
         }
         "GPU BUSY" if !sample.correlation.summary.is_empty() => sample.correlation.summary.clone(),
-        "GPU BUSY" => format!(
+        // The speed beside the load only while it is measured live: the
+        // server's lifetime average says nothing about this load.
+        "GPU BUSY" if sample.llm_generation_tps_live => format!(
             "GPU {}% busy · {}",
             sample.gpu_util.unwrap_or(0),
             llm_generation_rate_label(sample)
         ),
+        "GPU BUSY" => format!("GPU {}% busy", sample.gpu_util.unwrap_or(0)),
         "LLM READY" => format!(
             "{} process{} · {} · {} · cache {}",
             sample.llm_count,
@@ -637,7 +665,7 @@ impl Work {
         }
     }
 
-    /// The kind of work its speeds are kept across sessions as.
+    /// The kind of work its speeds are kept across runs as.
     fn kind(self) -> Kind {
         Kind {
             band: Band::of(self.context),
@@ -666,7 +694,7 @@ impl Work {
         }
     }
 
-    /// `speed`, measured on this work, as it is kept across sessions: per
+    /// `speed`, measured on this work, as it is kept across runs: per
     /// verify pass where the passes are counted, at its band's depth.
     fn kept(self, speed: f64) -> f64 {
         speed / self.tokens_per_pass.unwrap_or(1.0)
@@ -721,7 +749,7 @@ impl Work {
     }
 }
 
-/// Whether speeds kept across sessions are of `work`'s kind: as many
+/// Whether speeds kept across runs are of `work`'s kind: as many
 /// requests writing, and a context in the same band.
 fn kept_for(seed: &Seed, work: Work) -> bool {
     seed.kind.requests == work.requests && seed.kind.band == Band::of(work.context)
@@ -743,18 +771,19 @@ fn kept_at(seed: &Seed, work: Work) -> Option<f64> {
 /// speed is judged against earlier samples of similar work.
 #[derive(Clone, Default)]
 pub(crate) struct Speeds {
-    samples: VecDeque<(f64, Work)>,
-    /// Usual speeds kept from earlier sessions, a window per kind of work:
-    /// what the work this session has not yet done is judged against.
+    /// Each speed with its work and the requests that wrote it.
+    samples: VecDeque<(f64, Work, Option<u64>)>,
+    /// Usual speeds kept from earlier runs, a window per kind of work:
+    /// what the work this run has not yet done is judged against.
     earlier: Vec<Seed>,
 }
 
 impl Speeds {
-    fn learn(&mut self, speed: f64, work: Work) {
+    fn learn(&mut self, speed: f64, work: Work, requests: Option<u64>) {
         if !speed.is_finite() {
             return;
         }
-        self.samples.push_back((speed, work));
+        self.samples.push_back((speed, work, requests));
         while self.samples.len() > SPEED_HISTORY {
             self.samples.pop_front();
         }
@@ -768,18 +797,47 @@ impl Speeds {
         self.judged(work).0
     }
 
+    /// Whether the usual speed for `work` was learned on one request
+    /// alone. One answer's speed swings with its text, most of all with a
+    /// draft: on one server a single answer ran at 55, then 115, then 55
+    /// tok/s at the same depth on a busy GPU. Its fast stretch is not what
+    /// the work usually runs at, so it judges nothing until a second
+    /// request, or earlier runs, say what is usual. Speed judged per
+    /// verify pass has the draft's share taken out already.
+    fn one_request(&self, work: Work) -> bool {
+        if work.tokens_per_pass.is_some()
+            || self
+                .earlier
+                .iter()
+                .any(|seed| kept_for(seed, work) && kept_at(seed, work).is_some())
+        {
+            return false;
+        }
+        let mut requests = self
+            .samples
+            .iter()
+            .rev()
+            .filter(|(_, earlier, _)| earlier.like(work))
+            .take(WINDOW)
+            .map(|(_, _, requests)| *requests);
+        match requests.next() {
+            Some(Some(first)) => requests.all(|other| other == Some(first)),
+            _ => false,
+        }
+    }
+
     /// The usual speed for `work`, as `usual` gives it; and the earlier
-    /// sessions' speeds it was taken with, if any. Until this session has a
-    /// usual speed of its own for the work, earlier sessions' speeds of its
+    /// runs' speeds it was taken with, if any. Until this run has a
+    /// usual speed of its own for the work, earlier runs' speeds of its
     /// kind stand in for it, after the few of its own; from then on it is
-    /// judged against itself alone, as a session that keeps none is.
+    /// judged against itself alone, as a run that keeps none is.
     fn judged(&self, work: Work) -> (Usual, Option<&Seed>) {
         let mut speeds: Vec<f64> = self
             .samples
             .iter()
             .rev()
-            .filter(|(_, earlier)| earlier.like(work))
-            .filter_map(|(speed, earlier)| earlier.speed_at(*speed, work))
+            .filter(|(_, earlier, _)| earlier.like(work))
+            .filter_map(|(speed, earlier, _)| earlier.speed_at(*speed, work))
             .take(WINDOW)
             .collect();
         let here = speeds.len();
@@ -805,18 +863,18 @@ impl Speeds {
 
     /// A slower speed for this work has held with nothing else unusual: it
     /// is how this work now runs. Earlier samples of the same work go, and
-    /// so do earlier sessions'.
-    fn settle(&mut self, quiet: &[(f64, Work)]) {
+    /// so do earlier runs'.
+    fn settle(&mut self, quiet: &[(f64, Work, Option<u64>)]) {
         self.samples
-            .retain(|(_, earlier)| !quiet.iter().any(|(_, work)| earlier.like(*work)));
+            .retain(|(_, earlier, _)| !quiet.iter().any(|(_, work, _)| earlier.like(*work)));
         self.earlier
-            .retain(|seed| !quiet.iter().any(|(_, work)| kept_for(seed, *work)));
-        for (speed, work) in quiet {
-            self.learn(*speed, *work);
+            .retain(|seed| !quiet.iter().any(|(_, work, _)| kept_for(seed, *work)));
+        for (speed, work, requests) in quiet {
+            self.learn(*speed, *work, *requests);
         }
     }
 
-    /// Judge against this session's speeds alone from now on.
+    /// Judge against this run's speeds alone from now on.
     pub(crate) fn forget_earlier(&mut self) {
         self.earlier.clear();
     }
@@ -853,13 +911,18 @@ pub(crate) struct CorrelationEngine {
     prefill: Option<Box<CorrelationEngine>>,
     /// The reason last journaled, and when it was last seen.
     told: Option<(CorrelationCause, Option<SystemTime>)>,
-    /// Usual speeds kept across sessions, when they are: what the engine
+    /// Usual speeds kept across runs, when they are: what the engine
     /// judges against before it has learned its own, and where what it
     /// learns is saved. A reset keeps it.
     pub(crate) baselines: Option<Box<Baselines>>,
     /// The runtime's count of requests recomputed for want of KV cache,
     /// as last read.
     preemptions: Option<u64>,
+    /// A live provider poll can be retained across several faster host polls.
+    last_reading: Option<(SystemTime, CorrelationInsight)>,
+    /// Judges prompts being read: no draft or text moves their speed, so
+    /// one prompt's usual speed may judge it.
+    prompts: bool,
 }
 
 /// A slowdown from its first slow sample. The speed it fell from is fixed
@@ -883,10 +946,10 @@ struct Episode {
     /// The latest reason found in it, in words: once that reason passes
     /// while speed is still down, the slowdown is still its doing.
     reason: Option<(CorrelationCause, String)>,
-    /// Told as below earlier sessions' usual. Once it ends, earlier
-    /// sessions are not judged against again until the next one: the
-    /// finding is told once a session, and a session that ended slow runs
-    /// otherwise.
+    /// Told as below earlier runs' usual. Once it ends, earlier
+    /// runs are not judged against again until the next one: the
+    /// finding is told once a run, and a run that ended slow differs
+    /// from them.
     earlier: bool,
 }
 
@@ -900,14 +963,43 @@ impl CorrelationEngine {
             self.reset();
             return CorrelationInsight::default();
         }
-        let mut current = CorrelationObservation::from_sample(sample);
-        // Usual values belong to one model on one runtime.
-        let model = (current.provider.clone(), current.model.clone());
+        let model = (sample.llm_provider.clone(), sample.llm_model.clone());
         if self.model.as_ref() != Some(&model) {
             self.reset();
             self.model = Some(model);
         }
+        if sample.llm_status == "stale" {
+            self.interrupt_run();
+            if let Some(track) = self.prefill.as_deref_mut() {
+                track.interrupt_run();
+            }
+            self.preemptions = None;
+            return CorrelationInsight::default();
+        }
+        let observed = sample.llm_observed_at.filter(|_| sample.llm_fresh());
+        if let Some((_, last)) = self
+            .last_reading
+            .as_ref()
+            .filter(|(at, _)| Some(*at) == observed)
+        {
+            let mut held = last.clone();
+            held.ended = None;
+            held.repeat = true;
+            return held;
+        }
+        let current = CorrelationObservation::from_sample(sample);
         self.follow_baselines(sample, current.at);
+        let insight = self.observe_phases(sample, current, thresholds);
+        self.last_reading = observed.map(|at| (at, insight.clone()));
+        insight
+    }
+
+    fn observe_phases(
+        &mut self,
+        sample: &Sample,
+        mut current: CorrelationObservation,
+        thresholds: Thresholds,
+    ) -> CorrelationInsight {
         // A count that went back is a runtime that restarted: no rise.
         let total = sample.llm_preemptions_total;
         current.preempted = self
@@ -915,9 +1007,7 @@ impl CorrelationEngine {
             .zip(total)
             .and_then(|(before, now)| now.checked_sub(before))
             .map(|rise| rise as f64);
-        if total.is_some() {
-            self.preemptions = total;
-        }
+        self.preemptions = total;
         // With no answer being written, a prompt being read is the work to
         // judge. Beside an answer it is a reason, not a subject.
         let writing = current.stalled_for.is_some()
@@ -926,8 +1016,17 @@ impl CorrelationEngine {
                 .is_some_and(|tps| tps.is_finite() && tps > 0.0);
         if !writing {
             if let Some(reading) = current.reading(sample) {
-                let track = self.prefill.get_or_insert_with(Default::default);
+                self.interrupt_run();
+                let track = self.prefill.get_or_insert_with(|| {
+                    Box::new(CorrelationEngine {
+                        prompts: true,
+                        ..Default::default()
+                    })
+                });
                 let mut insight = track.judge(reading, thresholds);
+                if insight.ended.is_none() {
+                    insight.ended = track.finished.take();
+                }
                 insight.phase = Phase::Prefill;
                 insight.summary =
                     insight
@@ -936,6 +1035,9 @@ impl CorrelationEngine {
                 return insight;
             }
         }
+        if let Some(track) = self.prefill.as_deref_mut() {
+            track.interrupt_run();
+        }
         let mut insight = self.judge(current, thresholds);
         // A slowdown dropped because its request ended is closed on the
         // sample that notices, unless that sample already ends something.
@@ -943,6 +1045,16 @@ impl CorrelationEngine {
             insight.ended = self.finished.take();
         }
         insight
+    }
+
+    /// Confirmation and recovery require consecutive comparable intervals.
+    fn interrupt_run(&mut self) {
+        self.writers.clear();
+        self.pending.clear();
+        if let Some(open) = &mut self.episode {
+            open.back.clear();
+            open.quiet.clear();
+        }
     }
 
     /// Judge one observation of a speed against earlier ones of similar work.
@@ -956,6 +1068,9 @@ impl CorrelationEngine {
         // shown, never judged or learned. The same writers at both ends of
         // the interval make it whole.
         let whole = !current.writers.is_empty() && current.writers == self.writers;
+        if !whole {
+            self.interrupt_run();
+        }
         self.writers = current.writers.clone();
         let stalled = current.stalled_for.filter(|idle| *idle >= STALL_SECONDS);
         // A zero speed counts only beside a listed request that is writing:
@@ -965,6 +1080,7 @@ impl CorrelationEngine {
             .generation_tps
             .filter(|tps| tps.is_finite() && (*tps > 0.0 || current.generating > 0));
         if stalled.is_none() && speed.is_none() {
+            self.interrupt_run();
             // Nothing is generating: there is no speed to judge. A slowdown
             // waits for its next sample.
             return CorrelationInsight {
@@ -978,8 +1094,8 @@ impl CorrelationEngine {
         if gap >= SETTLE_SECONDS.max(3.0 * self.cadence) {
             self.keep_pending(thresholds);
             if let Some(open) = self.episode.take() {
-                // Ended below earlier sessions' usual: this session runs
-                // otherwise, and is judged against itself from now on.
+                // Ended below earlier runs' usual: this run differs from
+                // them, and is judged against itself from now on.
                 if open.earlier {
                     self.speed.forget_earlier();
                 }
@@ -1011,18 +1127,18 @@ impl CorrelationEngine {
         // or another request writing beside it is expected to be slower.
         let work = Work::of(&current);
         self.work = work;
-        let (expected, sessions) = self.speed.judged(work);
-        // Work this session has no usual speed for yet is judged against
-        // earlier sessions': the runtime version they were measured on.
-        let sessions = sessions.map(|seed| seed.runtime.clone());
+        let (expected, earlier_runs) = self.speed.judged(work);
+        // Work this run has no usual speed for yet is judged against
+        // earlier runs': the runtime version they were measured on.
+        let earlier_runs = earlier_runs.map(|seed| seed.runtime.clone());
         let usual_for = work.label();
         let usual = slow_range(&expected);
         let low = expected
             .below(speed, SLOW_SHARE, SLOW_MIN_TPS)
-            .filter(|_| !quiet);
-        // A sample clearly below earlier sessions' usual says so from the
+            .filter(|_| !quiet && (self.prompts || !self.speed.one_request(work)));
+        // A sample clearly below earlier runs' usual says so from the
         // first: a slowdown it becomes only as any other does.
-        let against = sessions
+        let against = earlier_runs
             .as_ref()
             .zip(low.filter(|level| *level > 0.0))
             .map(|(then, level)| self.below_earlier((level - speed) / level * 100.0, then));
@@ -1034,7 +1150,7 @@ impl CorrelationEngine {
                     watched.iter().map(|found| found.signal.cause()).collect();
                 let mut notes: Vec<String> = watched.into_iter().map(|found| found.text).collect();
                 if let Some(below) = &against {
-                    unusual.insert(0, CorrelationCause::EarlierSessions);
+                    unusual.insert(0, CorrelationCause::EarlierRuns);
                     notes.insert(0, below.sentence());
                 }
                 CorrelationInsight {
@@ -1124,7 +1240,7 @@ impl CorrelationEngine {
 
         // Back at its usual speed for three samples: it recovered.
         if open.back.len() >= SLOW_SAMPLES {
-            // Told below earlier sessions once: the session judges itself.
+            // Told below earlier runs once: the run judges itself.
             if open.earlier {
                 self.speed.forget_earlier();
             }
@@ -1151,14 +1267,17 @@ impl CorrelationEngine {
         if seconds_between(open.quiet.first().and_then(|o| o.at), current.at) >= SETTLE_SECONDS {
             // Nothing else is unusual and it has held: this is how fast
             // generation now runs.
-            let quiet: Vec<(f64, Work)> = open
+            let quiet: Vec<(f64, Work, Option<u64>)> = open
                 .quiet
                 .iter()
-                .filter_map(|o| o.generation_tps.map(|speed| (speed, Work::of(o))))
+                .filter_map(|o| {
+                    o.generation_tps
+                        .map(|speed| (speed, Work::of(o), o.requests()))
+                })
                 .collect();
             self.speed.settle(&quiet);
-            // Settled below earlier sessions' usual: this session runs
-            // otherwise, and is judged against itself from now on.
+            // Settled below earlier runs' usual: this run differs from
+            // them, and is judged against itself from now on.
             if open.earlier {
                 self.speed.forget_earlier();
             }
@@ -1178,7 +1297,7 @@ impl CorrelationEngine {
         let shown = median(open.lows.iter().copied().collect());
         let percent = (shown - open.reference) / open.reference * 100.0;
         let rate_label = format!(
-            "GEN ↓{:.1}% ({:.1}→{shown:.1} tok/s)",
+            "gen ↓{:.1}% ({:.1}→{shown:.1} tok/s)",
             percent.abs(),
             open.reference
         );
@@ -1202,11 +1321,11 @@ impl CorrelationEngine {
         if let Some((was, _)) = &earlier {
             cause = *was;
         }
-        // Judged against earlier sessions alone, with nothing else unusual:
+        // Judged against earlier runs alone, with nothing else unusual:
         // that this work now runs below them is the finding.
-        let below = match &sessions {
+        let below = match &earlier_runs {
             Some(then) if cause == CorrelationCause::None => {
-                cause = CorrelationCause::EarlierSessions;
+                cause = CorrelationCause::EarlierRuns;
                 open.earlier = true;
                 Some(self.below_earlier(-percent, then))
             }
@@ -1238,7 +1357,7 @@ impl CorrelationEngine {
             cause,
             summary: if let Some((_, text)) = &earlier {
                 format!("{rate_label} · {text}")
-            } else if cause == CorrelationCause::EarlierSessions {
+            } else if cause == CorrelationCause::EarlierRuns {
                 format!("{rate_label} · {}", cause.label())
             } else if texts.is_empty() {
                 format!("{rate_label} · nothing else unusual")
@@ -1289,7 +1408,7 @@ impl CorrelationEngine {
         insight
     }
 
-    /// The finding against earlier sessions' usual, `percent` below it,
+    /// The finding against earlier runs' usual, `percent` below it,
     /// with the runtime's version `then`, when they were measured, and now.
     fn below_earlier(&self, percent: f64, then: &Option<String>) -> BelowEarlier {
         BelowEarlier {
@@ -1339,6 +1458,18 @@ impl CorrelationEngine {
         if current.tokens_per_pass.is_some() {
             findings.retain(|found| found.signal != Signal::DraftRejection);
         }
+        // A request in the prompt phase beside the answers shares the model
+        // with them whether or not that is unusual here. With several
+        // conversations one is there most of the time, so its count is the usual
+        // one and the rule above never names it: the slowdown read "nothing
+        // on the machine explains it". With no other reason, it is the
+        // reason.
+        if findings.is_empty() && current.generating > 0 && current.prefilling > 0 {
+            findings.push(Finding {
+                signal: Signal::Prefill,
+                text: Signal::Prefill.describe(current, 0.0),
+            });
+        }
         findings
     }
 
@@ -1349,8 +1480,8 @@ impl CorrelationEngine {
     fn learn(&mut self, observation: &CorrelationObservation, thresholds: Thresholds) {
         if let Some(speed) = observation.generation_tps {
             let work = Work::of(observation);
-            self.speed.learn(speed, work);
-            // What is learned outside a slowdown is what later sessions
+            self.speed.learn(speed, work, observation.requests());
+            // What is learned outside a slowdown is what later runs
             // judge against; what the settle rule adopts never is.
             if let Some(baselines) = self.baselines.as_deref_mut() {
                 baselines.learned(work.kind(), work.kept(speed), observation.at);
@@ -1482,7 +1613,7 @@ impl CorrelationEngine {
             phase: Phase::Generation,
             direction: ThroughputDirection::Down,
             cause: CorrelationCause::Stall,
-            summary: format!("GEN stalled · {evidence}"),
+            summary: format!("gen stalled · {evidence}"),
             details: format!("{} · {evidence}", CorrelationCause::Stall.label()),
             lead: evidence,
             stall_seconds: Some(idle),
@@ -1529,18 +1660,20 @@ impl CorrelationEngine {
     }
 
     /// Start over: everything learned goes, saved first where usual speeds
-    /// are kept across sessions, which stay kept.
+    /// are kept across runs, which stay kept.
     pub(crate) fn reset(&mut self) {
         let mut baselines = self.baselines.take();
         if let Some(baselines) = baselines.as_deref_mut() {
             baselines.restart();
         }
+        let prompts = self.prompts;
         *self = Self::default();
         self.baselines = baselines;
+        self.prompts = prompts;
     }
 
-    /// An engine that judges what this session has not yet learned against
-    /// usual speeds kept across sessions in `baselines`.
+    /// An engine that judges what this run has not yet learned against
+    /// usual speeds kept across runs in `baselines`.
     pub(crate) fn with_baselines(baselines: Baselines) -> Self {
         Self {
             baselines: Some(Box::new(baselines)),
@@ -1549,7 +1682,7 @@ impl CorrelationEngine {
     }
 
     /// Follow the model being served in the kept speeds: judge against
-    /// earlier sessions' when it is first seen or better known, start over
+    /// earlier runs' when it is first seen or better known, start over
     /// when the runtime or model changed under the same name, and save what
     /// was learned when it is due.
     fn follow_baselines(&mut self, sample: &Sample, at: Option<SystemTime>) {
@@ -1606,7 +1739,24 @@ impl CorrelationObservation {
             tokens_per_pass: None,
             pass_weights: None,
             kv_per_token: None,
-            context: (!readers.is_empty()).then(|| readers.iter().map(|r| r.prompt).sum()),
+            // How deep the prompts have been read, not how long they are:
+            // each chunk attends over all before it, so a prefill slows as
+            // it goes. Judged by prompt size, a long prompt's first chunks
+            // became its usual speed and its later ones a slowdown.
+            context: (!readers.is_empty()).then(|| {
+                readers
+                    .iter()
+                    .map(|r| r.prefilled.unwrap_or(0).min(r.prompt))
+                    .sum()
+            }),
+            // A prefill saves the blocks it computes to the SSD cache: that
+            // writing is its work showing, not a reason it slowed. Blocks
+            // loaded back are.
+            disk: crate::domain::DiskActivity {
+                write: None,
+                saves: 0,
+                ..self.disk
+            },
             writers: if readers.is_empty() {
                 self.writers.clone()
             } else {
@@ -1634,8 +1784,6 @@ impl CorrelationObservation {
             || sample.llm_draft_acceptance.is_some()
             || tokens_per_pass.is_some_and(|tokens| tokens > 1.0);
         Self {
-            provider: sample.llm_provider.clone(),
-            model: sample.llm_model.clone(),
             generation_tps: sample
                 .llm_generation_tps_live
                 .then_some(sample.llm_generation_tps)
@@ -1664,17 +1812,18 @@ impl CorrelationObservation {
             generating: (running.len() - prefilling.len()) as u64,
             prefill_prompt: prefilling.iter().map(|r| r.prompt).max(),
             at: sample.llm_observed_at.or_else(|| Some(SystemTime::now())),
-            stalled_for: running
+            stalled_for: generating
                 .iter()
-                .filter(|r| r.prefilled.is_none())
-                .filter_map(|r| r.idle_for)
-                .map(|idle| idle.as_secs_f64())
-                .reduce(f64::max),
+                .map(|r| r.idle_for)
+                .reduce(|left, right| left.zip(right).map(|(a, b)| a.min(b)))
+                .flatten()
+                .map(|idle| idle.as_secs_f64()),
             output_tokens: match generating.as_slice() {
                 [only] => only.output,
                 _ => None,
             },
             disk: sample.disk,
+            disk_counters_available: sample.ssd_cache.is_some(),
             ssd_full: sample.ssd_cache.is_some_and(|cache| cache.full()),
             cpu: (sample.llm_count > 0).then_some(sample.llm_cpu),
             draft_acceptance: sample.llm_draft_acceptance,

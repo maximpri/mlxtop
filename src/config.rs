@@ -61,10 +61,24 @@ pub(crate) struct Config {
     pub(crate) gpu_warn_exit: Option<u64>,
     /// `false` silences the critical-condition bell and banner.
     pub(crate) alarms: Option<bool>,
-    /// `false` keeps no usual speeds across sessions: the baseline file is
+    /// `false` keeps no usual speeds across runs: the baseline file is
     /// neither read nor written. Unset keeps them.
     pub(crate) baselines: Option<bool>,
+    /// The colour scheme: dark, light, contrast, colorblind or terminal.
+    pub(crate) theme: Option<String>,
+    /// `false` never asks the terminal to change the mouse pointer's shape
+    /// (OSC 22) over the Overview's borders and charts. Unset changes it.
+    pub(crate) pointer_shapes: Option<bool>,
+    /// `false` never reads each process's compressed memory (`top`, every
+    /// few seconds on macOS): a compressor spike is then told without the
+    /// processes it moved, and Processes has no compressed column. Unset
+    /// reads it.
+    pub(crate) compressed_processes: Option<bool>,
     pub(crate) journal: Option<JournalConfig>,
+    /// Which Overview dashboards are shown: one key per dashboard, `false`
+    /// to hide it. Read by `panels::Selection`, which ignores a key that is
+    /// not a dashboard's; kept here so the file's shape is known.
+    pub(crate) panels: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Which routine events the Journal records; unset means recorded. System

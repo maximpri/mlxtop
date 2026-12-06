@@ -181,7 +181,7 @@ pub(crate) fn replay(samples: &mut [Sample], thresholds: Thresholds) -> Replay {
 }
 
 /// Run `samples` through `engine` and the Journal: a fresh engine, or one
-/// that judges against usual speeds kept across sessions.
+/// that judges against usual speeds kept across runs.
 pub(crate) fn replay_with(
     samples: &mut [Sample],
     thresholds: Thresholds,
@@ -231,10 +231,18 @@ pub(crate) fn replay_with(
             if let Some(finding) = told {
                 replay.told(finding).rows += 1;
             }
+            // Waits for a first token: the row they begin with and the one
+            // they end with.
             if told.is_some()
                 || matches!(
                     event.state.as_str(),
-                    "SLOWDOWN" | "STALL" | "RESUMED" | "RECOVERED" | "SETTLED" | "ENDED"
+                    "SLOWDOWN"
+                        | "STALL"
+                        | "RESUMED"
+                        | "RECOVERED"
+                        | "SETTLED"
+                        | "ENDED"
+                        | "FIRST TOKEN"
                 )
             {
                 replay.findings.push((
@@ -244,12 +252,12 @@ pub(crate) fn replay_with(
                 ));
             }
         }
-        journal.session.observe(sample);
+        journal.run.observe(sample);
         previous = Some(sample.clone());
     }
-    replay.generating_seconds = journal.session.generating;
+    replay.generating_seconds = journal.run.generating;
     for told in &mut replay.before_first_token {
-        told.lost = journal.session.request_findings.lost_to(told.state);
+        told.lost = journal.run.request_findings.lost_to(told.state);
     }
     replay
 }
@@ -344,8 +352,11 @@ pub(crate) fn write_report(out: &mut dyn Write, replay: &Replay) -> io::Result<(
     let started = replay
         .findings
         .iter()
-        .filter(|(_, state, _)| {
-            matches!(state.as_str(), "SLOWDOWN" | "STALL") || before_first_token(state).is_some()
+        .filter(|(_, state, summary)| {
+            matches!(state.as_str(), "SLOWDOWN" | "STALL")
+                || before_first_token(state).is_some()
+                // A wait for a first token that began; its end is not one.
+                || (state == "FIRST TOKEN" && !summary.starts_with("waits over"))
         })
         .count();
     if replay.skipped > 0 {
@@ -372,7 +383,7 @@ pub(crate) fn write_report(out: &mut dyn Write, replay: &Replay) -> io::Result<(
 
 /// `mlxtop replay FILE [--baselines KEPT]`: with a baseline file, work the
 /// recording has not yet done is judged against the usual speeds kept in
-/// it, as a live session would be; the file is read, never written.
+/// it, as a live run would be; the file is read, never written.
 pub(crate) fn run(
     path: &Path,
     thresholds: Thresholds,

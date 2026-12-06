@@ -42,16 +42,16 @@ fn work_parts(sample: &Sample, history: &request_history::History) -> Vec<String
     if sample.llm_prompt_tokens.is_none() && sample.llm_active_requests == Some(0) {
         if let Some((request, observed)) = history.latest_for(sample) {
             return vec![
-                format!("LAST PROMPT {}", compact_tokens(request.prompt)),
+                format!("last prompt {}", compact_tokens(request.prompt)),
                 telemetry_age(Some(observed)),
-                format!("OUT {}", optional_tokens(request.output)),
+                format!("out {}", optional_tokens(request.output)),
             ];
         }
     }
     vec![
-        format!("PROMPT {}", optional_tokens(sample.llm_prompt_tokens)),
-        format!("OUT {}", optional_tokens(sample.llm_output_tokens)),
-        format!("CONTEXT {}", llm_context_label(sample)),
+        format!("prompt {}", optional_tokens(sample.llm_prompt_tokens)),
+        format!("out {}", optional_tokens(sample.llm_output_tokens)),
+        format!("context {}", llm_context_label(sample)),
     ]
 }
 
@@ -63,6 +63,18 @@ fn prompt_panel_covers(sample: &Sample, history: &request_history::History) -> b
             .llm_prompt_tokens
             .is_none_or(|prompt| prompt == request.prompt)
     })
+}
+
+/// Whether the runtime lists more than one request in the server now. One
+/// request's prompt, output and context would then describe only one of
+/// them, so the strip says none: the sessions panel names who does what.
+fn several_requests(sample: &Sample) -> bool {
+    sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed)
+        .count()
+        > 1
 }
 
 fn hardware_parts(sample: &Sample) -> Vec<String> {
@@ -136,7 +148,7 @@ fn rss(sample: &Sample) -> String {
 fn thermal_note(sample: &Sample) -> Option<String> {
     sample
         .thermal_news()
-        .then(|| format!("THERMAL {}", sample.thermal))
+        .then(|| format!("thermal {}", sample.thermal))
 }
 
 /// Thermal state, always, with the power the machine draws beside it.
@@ -178,7 +190,12 @@ fn identity(sample: &Sample, width: usize) -> Line<'static> {
     let text = if matches!(sample.llm_provider.as_str(), "not detected" | "none") {
         "No LLM runtime detected".to_owned()
     } else {
-        format!("{} · {}", llm_runtime_label(sample), sample.llm_model)
+        // What sets this serving apart: `engram Q8_0 · loop ×3`.
+        std::iter::once(llm_runtime_label(sample))
+            .chain(std::iter::once(sample.llm_model.clone()))
+            .chain(crate::model_variant::labels(&sample.model))
+            .collect::<Vec<_>>()
+            .join(" · ")
     };
     Line::from(Span::styled(
         compact_label(&text, width),
@@ -202,21 +219,191 @@ fn state(sample: &Sample) -> Line<'static> {
             ),
         ]);
     }
-    let status = sample.llm_status.to_ascii_uppercase();
-    let badge = if llm_is_working(&sample.llm_status) {
-        format!("{} {status}", activity_frame(sample))
+    // A quiet state: a dot, or the spinner while work is under way, and the
+    // word in the state's colour. Filled badges are kept for trouble.
+    let tone = llm_status_tone(&sample.llm_status);
+    let glyph = if llm_is_working(&sample.llm_status) {
+        activity_frame(sample)
     } else {
-        status
+        '●'
     };
-    let mut line = Line::from(tone_badge(llm_status_tone(&sample.llm_status), &badge));
-    let source = telemetry_source(sample);
+    let mut line = Line::from(vec![
+        Span::styled(format!("{glyph} "), Style::default().fg(tone.color())),
+        Span::styled(
+            if sample.llm_status == "prefilling"
+                && sample.llm_requests.iter().any(|r| {
+                    !r.queued
+                        && !r.completed
+                        && r.prefilled.is_none()
+                        && r.output.is_some_and(|n| n > 0)
+                })
+            {
+                "prefilling + generating".into()
+            } else {
+                sample.llm_status.to_ascii_lowercase()
+            },
+            Style::default()
+                .fg(tone.color())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    let source = telemetry_source(sample).to_ascii_lowercase();
     if !source.is_empty() {
         line.spans.push(Span::styled(
-            format!("  {source}"),
+            format!(" · {source}"),
             Style::default().fg(MUTED),
         ));
     }
     line
+}
+
+/// The machine, for the strip's right edge: chip and GPU, its bandwidth,
+/// then thermal state and power. Whole fields fit or drop, bandwidth first.
+fn machine(sample: &Sample, width: usize) -> Line<'static> {
+    let chip = Some(Span::styled(
+        hardware_parts(sample).join(" · "),
+        Style::default().fg(MUTED),
+    ));
+    let bandwidth = crate::chip_facts::of_sample(sample)
+        .map(|bandwidth| Span::styled(bandwidth.label(), Style::default().fg(MUTED)));
+    let news = thermal_note(sample).is_some();
+    let thermal = thermal_reading(sample).map(|thermal| {
+        let color = if sample
+            .correlation
+            .impact(CorrelationCause::Thermal)
+            .is_some()
+        {
+            Tone::Unusual.color()
+        } else if news {
+            YELLOW
+        } else {
+            MUTED
+        };
+        Span::styled(thermal, Style::default().fg(color))
+    });
+    let join = |fields: &[&Option<Span<'static>>]| {
+        let mut line = Line::default();
+        for field in fields.iter().filter_map(|field| field.as_ref()) {
+            if !line.spans.is_empty() {
+                line.spans
+                    .push(Span::styled(" · ", Style::default().fg(DIM)));
+            }
+            line.spans.push(field.clone());
+        }
+        line
+    };
+    // The fullest set that fits. Thermal news outranks everything; a normal
+    // reading goes before the chip's bandwidth, which goes before the chip.
+    // The bandwidth never shows without the chip it belongs to.
+    let none = None;
+    let candidates: Vec<Vec<&Option<Span<'static>>>> = if news {
+        vec![
+            vec![&chip, &bandwidth, &thermal],
+            vec![&chip, &thermal],
+            vec![&thermal],
+        ]
+    } else {
+        vec![
+            vec![&chip, &bandwidth, &thermal],
+            vec![&chip, &bandwidth],
+            vec![&chip],
+            // A normal reading alone says nothing worth the room.
+            vec![&none],
+        ]
+    };
+    candidates
+        .iter()
+        .map(|fields| join(fields))
+        .find(|line| line.width() <= width)
+        .unwrap_or_default()
+}
+
+/// What the runtime uses of the machine, for the verdict row's right edge:
+/// GPU memory against its limit, the runtime's memory and its CPU.
+pub(crate) fn usage(sample: &Sample, width: usize) -> Line<'static> {
+    let insight = &sample.correlation;
+    let mut fields: Vec<Vec<Span<'static>>> = gpu_memory_meter(sample).into_iter().collect();
+    if sample.llm_count > 0 {
+        fields.push(vec![
+            Span::styled("LLM ", Style::default().fg(MUTED)),
+            Span::styled(
+                bytes(sample.runtime_memory()),
+                Style::default().fg(Color::White),
+            ),
+        ]);
+        fields.push(match insight.impact(CorrelationCause::Cpu) {
+            Some(note) => vec![Span::styled(
+                note.trim_start_matches("runtime ").to_owned(),
+                Style::default().fg(Tone::Unusual.color()),
+            )],
+            None => vec![
+                Span::styled("CPU ", Style::default().fg(MUTED)),
+                Span::styled(
+                    format!("{:.0}%", sample.llm_cpu),
+                    Style::default().fg(Color::White),
+                ),
+            ],
+        });
+    }
+    // The least telling field goes first: CPU, then the runtime's memory.
+    let mut line = Line::default();
+    for field in fields {
+        let separator = usize::from(!line.spans.is_empty()) * 3;
+        let field_width: usize = field.iter().map(Span::width).sum();
+        if line.width() + separator + field_width > width {
+            break;
+        }
+        if separator > 0 {
+            line.spans
+                .push(Span::styled(" · ", Style::default().fg(DIM)));
+        }
+        line.spans.extend(field);
+    }
+    line
+}
+
+/// The runtime strip: one row with what runs and its state at the left and
+/// the machine it runs on at the right. No box: the panels below have theirs.
+fn strip(frame: &mut Frame, area: Rect, sample: &Sample, history: &request_history::History) {
+    let width = usize::from(area.width);
+    // State and provenance are reserved before even a long model name.
+    let status = state(sample);
+    let mut left_width = width.saturating_sub(status.width() + 3);
+    let name = identity(sample, left_width.saturating_sub(1));
+    let mut left = Line::from(Span::raw(" "));
+    left.spans.extend(name.spans);
+    left.spans.push(Span::raw("  "));
+    left.spans.extend(status.spans);
+    // Counters the prompt panel lacks, whole fields only: they are about the
+    // one request in the server, so they outrank the machine's name for the
+    // room. With several requests the strip names none of them: who does
+    // what is the sessions panel's, and the machine keeps its place.
+    if !several_requests(sample) && !prompt_panel_covers(sample, history) {
+        for part in work_parts(sample, history)
+            .into_iter()
+            .filter(|part| !part.ends_with('—'))
+        {
+            let field = format!(" · {part}");
+            if left.width() + Line::from(field.as_str()).width() + 2 > width {
+                break;
+            }
+            left.spans
+                .push(Span::styled(field, Style::default().fg(MUTED)));
+        }
+    }
+    left_width = left.width();
+    let right = machine(sample, width.saturating_sub(left_width + 3));
+    frame.render_widget(
+        Paragraph::new(left),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    let right_width = right.width() as u16 + 1;
+    if right_width > 1 {
+        frame.render_widget(
+            Paragraph::new(right),
+            Rect::new(area.right() - right_width, area.y, right_width - 1, 1),
+        );
+    }
 }
 
 /// GPU memory against its limit as a small meter, graded as it nears full:
@@ -270,99 +457,20 @@ fn gpu_memory_meter(sample: &Sample) -> Option<Vec<Span<'static>>> {
     ])
 }
 
-/// The card's bottom edge: the machine, then what the runtime uses of it.
-/// Whole fields fit or drop, least important last; thermal only when it is
-/// not normal. The chip's peak bandwidth sits beside the chip and is the
-/// first field to go.
-fn host_footer(sample: &Sample, width: usize) -> Line<'static> {
-    let muted = |text: String| vec![Span::styled(text, Style::default().fg(MUTED))];
-    let hardware = muted(hardware_parts(sample).join(" · "));
-    let after_hardware =
-        (hardware.iter().map(Span::width).sum::<usize>() <= width).then_some(hardware.len());
-    let mut fields: Vec<Vec<Span<'static>>> = vec![hardware];
-    // A reading that is unusual takes the anomaly colour here, where it is
-    // shown, with its usual value.
-    let insight = &sample.correlation;
-    if let Some(thermal) = thermal_reading(sample) {
-        let color = if insight.impact(CorrelationCause::Thermal).is_some() {
-            Tone::Unusual.color()
-        } else if thermal_note(sample).is_some() {
-            YELLOW
-        } else {
-            MUTED
-        };
-        fields.push(vec![Span::styled(thermal, Style::default().fg(color))]);
-    }
-    fields.extend(gpu_memory_meter(sample));
-    if sample.llm_count > 0 {
-        let mut field = muted(format!("LLM {} · ", bytes(sample.runtime_memory())));
-        field.push(match insight.impact(CorrelationCause::Cpu) {
-            Some(note) => Span::styled(
-                note.trim_start_matches("runtime ").to_owned(),
-                Style::default().fg(Tone::Unusual.color()),
-            ),
-            None => Span::styled(
-                format!("CPU {:.0}%", sample.llm_cpu),
-                Style::default().fg(MUTED),
-            ),
-        });
-        fields.push(field);
-    }
-    let mut line = Line::default();
-    for field in fields {
-        let separator = usize::from(!line.spans.is_empty()) * 3;
-        let field_width: usize = field.iter().map(Span::width).sum();
-        if line.width() + separator + field_width > width {
-            continue;
-        }
-        if separator > 0 {
-            line.spans
-                .push(Span::styled(" · ", Style::default().fg(DIM)));
-        }
-        line.spans.extend(field);
-    }
-    // A fact about the hardware, so muted: it goes in only where every other
-    // field still fits.
-    if let (Some(at), Some(bandwidth)) = (after_hardware, crate::chip_facts::of_sample(sample)) {
-        let bandwidth = bandwidth.label();
-        if line.width() + 3 + Line::from(bandwidth.as_str()).width() <= width {
-            line.spans.splice(
-                at..at,
-                [
-                    Span::styled(" · ", Style::default().fg(DIM)),
-                    Span::styled(bandwidth, Style::default().fg(MUTED)),
-                ],
-            );
-        }
-    }
-    line
-}
-
 pub(super) fn draw(
     frame: &mut Frame,
     area: Rect,
     sample: &Sample,
     history: &request_history::History,
 ) {
+    if area.height < 5 {
+        strip(frame, area, sample, history);
+        return;
+    }
     let width = usize::from(area.width.saturating_sub(2));
-    let compact = area.height < 5;
     let wide = width >= 130;
     let tone = llm_status_tone(&sample.llm_status);
-    // Work counters only when they have values the prompt panel lacks.
-    let title = fitted_parts(
-        if compact && !prompt_panel_covers(sample, history) {
-            work_parts(sample, history)
-                .into_iter()
-                .filter(|part| !part.ends_with('—'))
-                .collect()
-        } else {
-            Vec::new()
-        },
-        width.saturating_sub(2),
-    );
-    let footer = if compact {
-        String::new()
-    } else if wide {
+    let footer = if wide {
         let mut parts = Vec::new();
         if let Some(memory) = &sample.process_memory {
             parts.push(format!("OS peak {}", bytes(memory.peak)));
@@ -378,62 +486,21 @@ pub(super) fn draw(
         fitted_parts(
             gpu_memory(sample)
                 .into_iter()
-                .chain([format!("COMP {}", compressed_memory_label(sample))])
+                .chain([format!("comp {}", compressed_memory_label(sample))])
                 .chain(
                     (sample.llm_count > 0)
-                        .then(|| format!("LOCAL {}", process_count_label(sample))),
+                        .then(|| format!("local {}", process_count_label(sample))),
                 ),
             width.saturating_sub(2),
         )
     };
-    let mut block = card_block(
-        if title.is_empty() {
-            Line::default()
-        } else {
-            Line::from(Span::styled(
-                format!(" {title} "),
-                Style::default()
-                    .fg(tone.color())
-                    .add_modifier(Modifier::BOLD),
-            ))
-        },
-        tone,
-    );
-    if compact {
-        let mut host = host_footer(sample, width.saturating_sub(2));
-        if !host.spans.is_empty() {
-            host.spans.insert(0, Span::raw(" "));
-            host.spans.push(Span::raw(" "));
-            block = block.title_bottom(host);
-        }
-    } else if !footer.is_empty() {
+    let mut block = card_block(Line::default(), tone);
+    if !footer.is_empty() {
         block = block.title_bottom(plain(format!(" {footer} "), MUTED));
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.is_empty() {
-        return;
-    }
-
-    if compact {
-        // Reserve state and provenance before fitting even an unusually long
-        // model name; a clipped identity must never conceal stale/offline state.
-        let status = state(sample);
-        let status_width = status.width().min(usize::from(inner.width));
-        let identity_width = usize::from(inner.width).saturating_sub(status_width + 2);
-        frame.render_widget(
-            Paragraph::new(identity(sample, identity_width)),
-            Rect::new(inner.x, inner.y, identity_width as u16, 1),
-        );
-        frame.render_widget(
-            Paragraph::new(status),
-            Rect::new(
-                inner.right() - status_width as u16,
-                inner.y,
-                status_width as u16,
-                1,
-            ),
-        );
         return;
     }
 
@@ -473,7 +540,7 @@ pub(super) fn draw(
                 fitted_parts(
                     [
                         ram(sample),
-                        format!("COMP {}", compressed_memory_label(sample)),
+                        format!("comp {}", compressed_memory_label(sample)),
                     ],
                     hardware_width,
                 ),
@@ -519,7 +586,7 @@ pub(super) fn draw(
                 plain(
                     fitted_parts(
                         [
-                            format!("LOCAL {}", process_count_label(sample)),
+                            format!("local {}", process_count_label(sample)),
                             cpu(sample),
                             rss(sample),
                         ],

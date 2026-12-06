@@ -518,7 +518,7 @@ fn static_report_lists_memory_paging_runtime_and_diagnosis() {
     assert!(text.contains("LLM          oMLX · ready"));
     assert!(text.contains("PROVIDER     remote API · context capacity 8192 tokens"));
     assert!(text.contains("active 1"));
-    assert!(text.contains("TOKENS       PROMPT 1.2k · OUT 30"));
+    assert!(text.contains("TOKENS       prompt 1.2k · out 30"));
     assert!(text.contains("REQUEST      "));
     assert!(text.contains("PROCESS OS   pid 42 · footprint 3.0 GiB · lifetime peak 4.0 GiB"));
     assert!(text.contains("growth +1.0 KiB/s"));
@@ -545,7 +545,7 @@ fn the_static_report_carries_the_prefill_progress() {
     };
     let text = report(&sample, Platform::MacOs);
     assert!(
-        text.contains("PREFILL 4100.0 tok/s · 41.0k / 61.5k · 66%"),
+        text.contains("prefill 4100.0 tok/s · 41.0k / 61.5k · 66%"),
         "{text}"
     );
     // An idle prefill gauge is not progress.
@@ -555,7 +555,7 @@ fn the_static_report_carries_the_prefill_progress() {
         ..Sample::default()
     };
     assert!(
-        report(&idle, Platform::MacOs).contains("SERVING      GEN — · PREFILL — · active —"),
+        report(&idle, Platform::MacOs).contains("SERVING      gen — · prefill — · active —"),
         "progress needs a target, and an idle gauge has none"
     );
 }
@@ -708,8 +708,10 @@ fn help_overlay_swallows_keys_until_dismissed() {
     let mut app = test_app(0);
     press(&mut app, &[KeyCode::Char('?')]);
     assert!(app.help);
-    press(&mut app, &[KeyCode::Char('2'), KeyCode::Char('q')]);
-    assert!(app.help && !app.quit && app.tab == 0);
+    // Other keys wait until help closes; q quits, as help says it does
+    // (`q_quits_while_help_is_open`).
+    press(&mut app, &[KeyCode::Char('2'), KeyCode::Char('r')]);
+    assert!(app.help && !app.quit && app.tab == 0 && !app.reset_prompt);
     press(&mut app, &[KeyCode::Esc]);
     assert!(!app.help);
     press(&mut app, &[KeyCode::Char('h')]);
@@ -732,6 +734,50 @@ fn ctrl_c_quits_while_help_is_open() {
     assert!(app.help);
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert!(app.quit);
+}
+
+/// Help lists `q / Ctrl-C quit`: q quits from it as from any view.
+#[test]
+fn q_quits_while_help_is_open() {
+    let mut app = test_app(0);
+    press(&mut app, &[KeyCode::Char('?')]);
+    assert!(app.help);
+    press(&mut app, &[KeyCode::Char('q')]);
+    assert!(app.quit);
+}
+
+/// Caps Lock or Shift: Q quits as q does, on every view and overlay, but
+/// is a letter where text is typed.
+#[test]
+fn capital_q_quits_except_where_text_is_typed() {
+    let shifted = KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT);
+    for opened in [
+        vec![],
+        vec![KeyCode::Char('?')],
+        vec![KeyCode::Char('d')],
+        vec![KeyCode::Char('u')],
+        vec![KeyCode::Char('2')],
+        vec![KeyCode::Char('3')],
+        vec![KeyCode::Char('4')],
+        vec![KeyCode::Enter],
+    ] {
+        let mut app = test_app(0);
+        press(&mut app, &opened);
+        app.handle_key(shifted);
+        assert!(app.quit, "after {opened:?}");
+    }
+    // Esc's prompt takes Q as its answer too.
+    let mut app = test_app(0);
+    press(&mut app, &[KeyCode::Esc]);
+    app.handle_key(shifted);
+    assert!(app.quit);
+    // The process filter is typed: Q is a letter of it.
+    let mut app = test_app(1);
+    press(&mut app, &[KeyCode::Char('/')]);
+    assert!(app.top_filtering);
+    app.handle_key(shifted);
+    assert!(!app.quit);
+    assert_eq!(app.top_filter, "Q");
 }
 
 fn process(pid: u32, name: &str, rss: u64, cpu: f64) -> LlmProcess {
@@ -837,6 +883,8 @@ fn journal_keys_scroll_newest_first_and_cycle_filters() {
             .into(),
             summary: format!("event {index}"),
             tone: Tone::Yellow,
+            preview: true,
+            conversation: None,
         });
     }
     press(&mut app, &[KeyCode::Down, KeyCode::PageDown]);
@@ -916,7 +964,7 @@ fn global_keys_pause_resize_interval_switch_tabs_and_reset() {
     press(&mut app, &[KeyCode::Char('p')]);
     assert!(app.paused);
     let paused = render_app(&app, 120, 32);
-    assert!(paused.contains("PAUSED every 1s"), "{paused}");
+    assert!(paused.contains("PAUSED"), "{paused}");
     press(&mut app, &[KeyCode::Char(' ')]);
     assert!(!app.paused);
     press(
@@ -1075,7 +1123,8 @@ fn expanded_charts_render_each_metric_with_its_own_title() {
         (Chart::Cache, "CACHE"),
         (Chart::Gpu, "GPU"),
         (Chart::Memory, "MEMORY"),
-        (Chart::Paging, "PAGING"),
+        (Chart::Paging, "SWAP"),
+        (Chart::FileIo, "FILE I/O"),
         (Chart::Queue, "QUEUE"),
         (Chart::Latency, "FIRST TOKEN"),
     ] {
@@ -1202,10 +1251,16 @@ fn help_and_controls_describe_the_active_view() {
 }
 
 #[test]
-fn tiny_terminals_get_a_resize_message_and_narrow_alerts_are_skipped() {
+fn tiny_terminals_get_the_digest_and_narrow_alerts_are_skipped() {
+    // No refusal: the verdict and what the host has, and on the last row
+    // the keys and the size the charts need.
     let screen = render_app(&test_app(0), 60, 20);
-    assert!(screen.contains("This dashboard needs at least 72×24 terminal cells."));
-    assert!(screen.contains("Current size: 60×20"));
+    assert!(!screen.contains("needs at least"), "{screen}");
+    assert!(screen.contains("Collecting system baseline"), "{screen}");
+    assert!(
+        screen.contains("q quit · Space pause · charts from 72×22"),
+        "{screen}"
+    );
     let mut app = test_app(0);
     app.alert = Some(ActiveAlert {
         state: "MEMORY BOTTLENECK".into(),
@@ -1407,9 +1462,13 @@ fn gpu_and_llm_summaries_prefer_correlation_and_rates() {
         gpu_util: Some(91),
         ..Sample::default()
     };
-    assert!(signal_summary(&busy).starts_with("GPU 91% busy · "));
-    busy.correlation.summary = "GEN ↓20% · GPU".into();
-    assert_eq!(signal_summary(&busy), "GEN ↓20% · GPU");
+    // The server's lifetime average says nothing about this load.
+    assert_eq!(signal_summary(&busy), "GPU 91% busy");
+    busy.llm_generation_tps = Some(61.0);
+    busy.llm_generation_tps_live = true;
+    assert_eq!(signal_summary(&busy), "GPU 91% busy · gen 61.0 tok/s");
+    busy.correlation.summary = "gen ↓20% · GPU".into();
+    assert_eq!(signal_summary(&busy), "gen ↓20% · GPU");
     let ready = Sample {
         impact: "LLM READY".into(),
         llm_count: 2,

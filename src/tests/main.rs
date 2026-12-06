@@ -9,6 +9,7 @@ impl ChartPoint {
             value,
             tone,
             observed_at: SystemTime::now(),
+            split: None,
         }
     }
 }
@@ -65,10 +66,14 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "compression_warn_exit": 50331648,
     "alarms": false,
     "baselines": false,
+    "theme": "light",
+    "pointer_shapes": false,
+    "compressed_processes": false,
     "journal": {
         "prompts": false, "llm": false, "queue": false, "memory": false,
         "paging": false, "gpu": false, "thermal": false
-    }
+    },
+    "panels": { "gpu": false, "journal": false }
 }"#;
 
 pub(super) fn test_app(tab: usize) -> App {
@@ -107,6 +112,8 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         gpu_selected: 0,
         help: false,
         summary_open: false,
+        limits_open: false,
+        limits_scroll: 0,
         diagnostics_open: false,
         diagnostics_scroll: 0,
         diagnostics_max_scroll: Default::default(),
@@ -117,6 +124,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         quit_prompt: false,
         reset_prompt: false,
         baselines: true,
+        theme: crate::theme::Theme::Dark,
         sampler_disconnected: false,
         last_view_at: Instant::now(),
         alert: None,
@@ -300,6 +308,13 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
             point.observed_at = now - Duration::from_secs(119 - index);
             history.push_back(point);
         }
+        // What RAM held over time, as the collector records each sample.
+        app.collector
+            .composition_history
+            .push_back(crate::memory_composition::segments(&app.collector.current));
+        app.collector
+            .gpu_memory_history
+            .push_back(app.collector.current.gpu_in_use);
         let mut historical = app.collector.current.clone();
         if let Some(memory) = historical.process_memory.as_mut() {
             memory.footprint = 17 * 1024 * MIB + (index.min(80) * 2 * 1024 * MIB / 80);
@@ -556,7 +571,9 @@ fn render_zoomed_chart(
 }
 
 /// One poll of a lone oMLX request, as the decode tracker leaves it: its
-/// speed since the last poll and how long since it produced a token.
+/// speed since the last poll and how long since it produced a token. The
+/// first `EARLIER_REQUEST_SECONDS` are another request's: a usual speed
+/// learned on one request alone judges nothing.
 fn decoding(second: u64, tps: f64, out: u64, idle: f64, gpu: u8) -> Sample {
     Sample {
         llm_provider: "oMLX".into(),
@@ -573,7 +590,11 @@ fn decoding(second: u64, tps: f64, out: u64, idle: f64, gpu: u8) -> Sample {
         llm_requests: vec![domain::RequestUsage {
             provider: "oMLX".into(),
             model: "Qwen3.8-27B-oQ4e-mtp".into(),
-            id: "e28cde".into(),
+            id: if second < EARLIER_REQUEST_SECONDS {
+                "earlier".into()
+            } else {
+                "e28cde".into()
+            },
             prompt: 67_793,
             cached: Some(67_776),
             output: Some(out),
@@ -588,6 +609,9 @@ fn decoding(second: u64, tps: f64, out: u64, idle: f64, gpu: u8) -> Sample {
         ..Sample::default()
     }
 }
+
+/// Seconds of `decoding` written by an earlier request.
+const EARLIER_REQUEST_SECONDS: u64 = 4;
 
 /// Per-second speeds of one captured oMLX request (speculative decoding):
 /// normal for this model, and never a slowdown on their own.
@@ -648,7 +672,7 @@ fn slowed_by_paging() -> Sample {
     sample.correlation = CorrelationInsight {
         direction: ThroughputDirection::Down,
         cause: CorrelationCause::Paging,
-        summary: "GEN ↓50.0% (50.0→25.0 tok/s) · unusual: paging 2.0 MiB/s (usual none)".into(),
+        summary: "gen ↓50.0% (50.0→25.0 tok/s) · unusual: paging 2.0 MiB/s (usual none)".into(),
         lead: "paging 2.0 MiB/s (usual none)".into(),
         delta_percent: Some(-50.0),
         slow: true,
@@ -731,8 +755,12 @@ mod detection_baselines;
 mod detection_kv;
 #[path = "main_detection_per_pass.rs"]
 mod detection_per_pass;
+#[path = "main_digest.rs"]
+mod digest;
 #[path = "main_journal.rs"]
 mod journal;
+#[path = "main_layout.rs"]
+mod layout;
 #[path = "main_other.rs"]
 mod other;
 #[path = "main_qa.rs"]

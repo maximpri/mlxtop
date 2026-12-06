@@ -261,6 +261,7 @@ impl RuntimeReport {
         }
         lines.extend(sample.native_runtime_lines());
         lines.extend(crate::model_facts::lines(&sample.model));
+        lines.extend(crate::model_variant::lines(&sample.model));
         lines.extend(crate::omlx::draft_lines(sample));
         lines.extend(crate::providers::llama::lines(sample));
         // How much more context fits, worked out from those facts.
@@ -381,11 +382,11 @@ impl Capability {
             return format!(
                 "{} · {}",
                 if sample.llm_source != TelemetrySource::Live {
-                    "LAST result"
+                    "last result"
                 } else if live {
-                    "LIVE"
+                    "live"
                 } else {
-                    "SERVER AVG"
+                    "server avg"
                 },
                 telemetry_age(sample.llm_observed_at)
             );
@@ -514,7 +515,7 @@ fn setup(provider: &str) -> &'static [&'static str] {
         "llama.cpp" => &["Enable the server's --metrics endpoint: mlxtop then reads /slots only while a request runs, so it never wakes a sleeping server or keeps an idle one awake. Without it, each /slots read counts as activity.", "Select with MLXTOP_PROVIDER=llama.cpp; mlxtop tries port 9931, then 8080. Set MLXTOP_PROVIDER_PORT for a custom port.", "For full request history, integrate the client usage recorder and set MLXTOP_USAGE_FILE to its JSONL file."],
         "vLLM" | "SGLang" => &["Expose /metrics (SGLang requires --enable-metrics); rates need two matching counter samples.", "Set MLXTOP_PROVIDER=vllm or MLXTOP_PROVIDER=sglang and MLXTOP_PROVIDER_URL for a custom server root.", "Aggregate first-token timing is not individual request latency; request history requires client recording."],
         "mlx-serve" => &["Start mlx-serve with --metrics; mlxtop reads /metrics for rates and queues and /metrics.json for running requests. Sushi serves the same endpoints under `sushi:` gauge names and needs no flag.", "Select with MLXTOP_PROVIDER=mlx-serve (default port 11234, then sushi's 12345); set MLXTOP_PROVIDER_PORT for a custom port.", "Bearer keys use MLXTOP_PROVIDER_API_KEY. Sessions that only hold a prefix cache are not listed as requests."],
-        "Splash" => &["mlxtop reads Splash's /status: running requests, decode and prefill counters, Metal memory and prefix-cache reuse.", "Select with MLXTOP_PROVIDER=splash (default port 8000); set MLXTOP_PROVIDER_PORT to match splash serve --port.", "With splash serve --api-key or SPLASH_API_KEY, set the same key in MLXTOP_PROVIDER_API_KEY."],
+        "Splash" => &["mlxtop reads Splash's /status: running requests, decode and prefill counters, Metal memory and prefix-cache reuse.", "Select with MLXTOP_PROVIDER=splash. The port is the one Splash's launcher recorded for its server (splash serve --port or SPLASH_PORT), else 8000; MLXTOP_PROVIDER_PORT overrides it.", "With splash serve --api-key or SPLASH_API_KEY, set the same key in MLXTOP_PROVIDER_API_KEY."],
         "TensorFold" => &["mlxtop reads /metrics and /v1/models; no dashboard flag is needed.", "Select with MLXTOP_PROVIDER=tensorfold (default port 8080); bearer keys use MLXTOP_PROVIDER_API_KEY.", "Decode is read live from the running requests' generated tokens; prompt counters advance at request completion. Individual request history requires the client usage recorder."],
         "Strata" => &["mlxtop reads /metrics?format=prometheus (vLLM's gauge names plus Strata's own live rates) and /v1/models; no dashboard flag is needed.", "Select with MLXTOP_PROVIDER=strata (default port 8080 through the launcher, 8095 for a bare strata serve); set MLXTOP_PROVIDER_PORT or MLXTOP_PROVIDER_URL for a custom server root.", "Bearer keys use MLXTOP_PROVIDER_API_KEY. Individual request history requires the client usage recorder."],
         "Basalt" => &["mlxtop reads /metrics?format=prometheus (Basalt's basalt_* gauges, counters and live rates) and /v1/models; no dashboard flag is needed.", "Select with MLXTOP_PROVIDER=basalt (default port 8080); set MLXTOP_PROVIDER_PORT to match the server port in basalt_config.json, or MLXTOP_PROVIDER_URL for a custom server root.", "With an API key configured, set the same key in MLXTOP_PROVIDER_API_KEY. Individual request history requires the client usage recorder."],

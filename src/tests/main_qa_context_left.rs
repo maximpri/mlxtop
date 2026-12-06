@@ -120,41 +120,41 @@ fn cases() -> Vec<(Case, Option<&'static str>)> {
         sample.llm_model = model.into();
         sample.llm_rss = gib * GIB;
         sample.process_memory = None;
-        summary.collector.session.observe(&sample);
+        summary.collector.run.observe(&sample);
     }
     summary.summary_open = true;
     vec![
         (
             case("context-left-splash", splash(&[63_673])),
-            Some("≈67k tokens at 1 request"),
+            Some("≈67k more tokens of context"),
         ),
         (
             case("context-left-two-long", splash(&[63_673, 63_673])),
-            Some("≈1k tokens at 2 requests"),
+            Some("≈1k more tokens of context each · 2 requests"),
         ),
         (
             case("context-left-median", splash(&[1_932])),
-            Some("≈129k tokens at 1 request"),
+            Some("≈129k more tokens of context"),
         ),
         (
             case("context-left-idle", splash(&[])),
-            Some("≈131k tokens at 1 request"),
+            Some("≈131k more tokens of context"),
         ),
         (
             case("context-left-growing", growing(18 * GIB)),
-            Some("≈97k tokens at 1 request"),
+            Some("≈97k more tokens of context"),
         ),
         (
             case("context-left-near-limit", growing(25 * GIB)),
-            Some("≈32k tokens at 1 request"),
+            Some("≈32k more tokens of context"),
         ),
         (
             case("context-left-llama", llama()),
-            Some("≈20k tokens at 1 request"),
+            Some("≈20k more tokens of context"),
         ),
         (
             case("context-left-history", with_history(splash(&[63_673]))),
-            Some("≈67k tokens at 1 request"),
+            Some("≈67k more tokens of context"),
         ),
         (case("context-left-unknown", unknown), None),
         (case("context-left-diagnostics", diagnostics), None),
@@ -163,6 +163,17 @@ fn cases() -> Vec<(Case, Option<&'static str>)> {
 }
 
 /// The memory panel's rows, as text, after drawing `app`.
+/// The history chart's top row: its scale, a plain size such as
+/// `10.0 GiB`, with nothing but the plot after it (no "left", no "to GPU
+/// limit": those are the readings above).
+fn scale_row(row: &str) -> bool {
+    row.split_once(" GiB")
+        .or_else(|| row.split_once(" MiB"))
+        .is_some_and(|(size, rest)| {
+            size.trim().parse::<f64>().is_ok() && !rest.chars().any(char::is_alphabetic)
+        })
+}
+
 fn memory_rows(app: &App, width: u16, height: u16) -> Vec<String> {
     let screen = render_app(app, width, height);
     let rows: Vec<Vec<char>> = screen.lines().map(|row| row.chars().collect()).collect();
@@ -194,7 +205,10 @@ fn context_left_passes_the_qa_judge_at_every_size() {
                 failures.push(format!("{} at {width}×{height}: {problem}", case.name));
             }
             let screen = render_app(&case.app, width, height);
-            let shown = screen.matches("tokens at ").count();
+            // The panel's row; Diagnostics words its own ("for the request").
+            let shown = screen.matches(" more token").count()
+                - screen.matches(" more tokens for ").count()
+                - screen.matches(" more token for ").count();
             // Whole or not at all, and once. At 80×24 only where a row is
             // free (the_forecast_takes_no_row_from_anything_else); the
             // summary's popup leaves the panel in view on large screens.
@@ -207,8 +221,10 @@ fn context_left_passes_the_qa_judge_at_every_size() {
             } else {
                 &[1]
             };
+            // The count and its noun whole; "of context" may give way on a
+            // narrow panel.
             if !expected.contains(&shown)
-                || label.is_some_and(|label| shown > 0 && !screen.contains(label))
+                || label.is_some_and(|label| shown > 0 && !screen.contains(whole(label)))
             {
                 failures.push(format!(
                     "{} at {width}×{height}: forecast shown {shown} times, expected {expected:?} ({label:?})\n{screen}",
@@ -222,8 +238,8 @@ fn context_left_passes_the_qa_judge_at_every_size() {
 
 #[test]
 fn the_forecast_takes_no_row_from_anything_else() {
-    // The history chart starts at its top label: all of RAM.
-    let chart = |rows: &[String]| rows.iter().position(|row| row.starts_with("36.0 GiB"));
+    // The history chart starts at its top label, its scale.
+    let chart = |rows: &[String]| rows.iter().position(|row| scale_row(row));
     for (case, label) in cases() {
         let Some(label) = label else {
             continue;
@@ -236,12 +252,14 @@ fn the_forecast_takes_no_row_from_anything_else() {
         for (width, height) in SIZES {
             let mut with = memory_rows(&case.app, width, height);
             let without = memory_rows(&blind, width, height);
-            let at = with.iter().position(|row| row.contains(label));
+            let at = with.iter().position(|row| row.contains(whole(label)));
             if let Some(at) = at {
-                // Right under what is left, and right-aligned like it.
+                // Right under the room before swapping (or the GPU limit's
+                // line), and right-aligned like it.
                 assert!(
-                    with[at].ends_with(label)
-                        && (with[at - 1].ends_with(" left") || with[at - 1].ends_with("GPU limit")),
+                    with[at].trim_end() == with[at]
+                        && (with[at - 1].ends_with("before swapping")
+                            || with[at - 1].contains("GPU limit")),
                     "{} at {width}×{height}: {with:#?}",
                     case.name
                 );
@@ -275,21 +293,23 @@ fn the_forecast_takes_no_row_from_anything_else() {
 }
 
 #[test]
-fn at_80_by_24_the_forecast_goes_first() {
-    // The owner's Overview at 80×24: the panel's rows go to RAM, what is
-    // left, the GPU note and the legend; the forecast is the one dropped.
-    for app in [splash(&[63_673]), splash(&[63_673, 63_673]), splash(&[])] {
-        let rows = memory_rows(&app, 80, 24);
-        assert_eq!(
-            rows.iter().map(|row| row.trim()).collect::<Vec<_>>(),
-            [
-                "RAM       17.2 / 36.0 GiB",
-                "9.0 GiB to GPU limit",
-                "GPU 67% of 27.0 GiB",
-                "█wired █app █comp █cache",
-            ]
-        );
-    }
+fn at_80_by_24_the_forecast_fits_beside_ram_and_the_legend() {
+    // The owner's Overview at 80×24: with the runtime strip one row, the
+    // panel keeps RAM, the room for models (the limit is the cap, in its
+    // short wording) and the forecast without "of context", then the room
+    // over time; the kinds are on the bottom edge.
+    let rows = memory_rows(&splash(&[63_673]), 80, 24);
+    let rows: Vec<&str> = rows.iter().map(|row| row.trim()).collect();
+    assert_eq!(
+        rows[..3],
+        [
+            "RAM       17.2 / 36.0 GiB",
+            "9.0 GiB to GPU limit",
+            "≈67k more tokens",
+        ],
+        "{rows:#?}"
+    );
+    assert!(rows[3..].iter().any(|row| scale_row(row)), "{rows:#?}");
 }
 
 #[test]
@@ -303,7 +323,7 @@ fn the_forecast_colours_nothing() {
             (0..160)
                 .map(|x| buffer[(x, *y)].symbol())
                 .collect::<String>()
-                .contains("≈1k tokens at 2 requests")
+                .contains("≈1k more tokens of context each · 2 requests")
         })
         .expect("forecast drawn");
     let line: String = (0..160).map(|x| buffer[(x, row)].symbol()).collect();
@@ -417,24 +437,14 @@ fn the_forecast_yields_at_every_panel_height() {
         let mut blind = sample.clone();
         blind.model.context_configured = None;
         blind.model.context_trained = None;
-        // Where the history starts: its top label, VRAM's or RAM's.
-        let chart = |rows: &[String]| {
-            rows.iter()
-                .position(|row| row.starts_with("24.0 GiB") || row.starts_with("36.0 GiB"))
-        };
-        let charts = |rows: &[String]| {
-            rows.iter()
-                .filter(|row| row.starts_with("24.0 GiB") || row.starts_with("36.0 GiB"))
-                .count()
-        };
+        // Where the history starts: its top label, the row above its name.
+        let chart = |rows: &[String]| rows.iter().position(|row| scale_row(row));
+        let charts = |rows: &[String]| rows.iter().filter(|row| scale_row(row)).count();
         for width in [26, 40, 66] {
             for height in 1..=14 {
                 let mut with = panel(&sample, memory, width, height);
                 let without = panel(&blind, memory, width, height);
-                if let Some(at) = with
-                    .iter()
-                    .position(|row| row.ends_with("tokens at 1 request"))
-                {
+                if let Some(at) = with.iter().position(|row| row.contains(" more token")) {
                     seen[usize::from(memory != gpu::Memory::Shared)] = true;
                     with.remove(at);
                     with.push(" ".repeat(usize::from(width)));
@@ -465,9 +475,9 @@ fn small_forecasts_and_stateless_models_read_plainly() {
     let mut app = splash(&[131_071]);
     assert_eq!(
         crate::context_left::forecast_for(&app.collector.current, gpu::Memory::Shared)
-            .map(|forecast| forecast.label())
+            .map(|forecast| forecast.labels()[0].clone())
             .as_deref(),
-        Some("≈1 token at 1 request"),
+        Some("≈1 more token of context"),
         "the window's last token"
     );
     let sample = &mut app.collector.current;
@@ -483,4 +493,10 @@ fn small_forecasts_and_stateless_models_read_plainly() {
             "Held: 131.1k tokens in 1 request: 4.1 GiB of KV cache, 99% of the KV cache Splash's plan has (4.1 GiB)",
         ]
     );
+}
+
+/// The forecast's count and noun, which are never cut: `≈67k more tokens`
+/// of `≈67k more tokens of context each · 2 requests`.
+fn whole(label: &str) -> &str {
+    label.split(" of context").next().unwrap_or(label)
 }

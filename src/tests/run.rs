@@ -19,9 +19,9 @@ fn writing(second: u64, tps: f64) -> Sample {
 
 #[test]
 fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
-    let mut session = Session::default();
+    let mut run = Run::default();
     for second in 0..10 {
-        session.observe(&writing(second, 50.0));
+        run.observe(&writing(second, 50.0));
     }
     // Four seconds at half the usual speed, with paging beside it.
     for second in 10..14 {
@@ -35,7 +35,7 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
             }),
             ..CorrelationInsight::default()
         };
-        session.observe(&sample);
+        run.observe(&sample);
     }
     // A stall costs its whole interval.
     let mut stalled = writing(14, 0.0);
@@ -45,16 +45,16 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
         cause: CorrelationCause::Stall,
         ..CorrelationInsight::default()
     };
-    session.observe(&stalled);
+    run.observe(&stalled);
     // A gap longer than polling is not counted.
-    session.observe(&writing(100, 50.0));
+    run.observe(&writing(100, 50.0));
 
-    assert_eq!(session.generating, 14.0);
-    assert_eq!(session.tokens, 9.0 * 50.0 + 4.0 * 25.0);
-    assert_eq!(session.lost.get("paging"), Some(&2.0));
-    assert_eq!(session.lost.get("generation stalled"), Some(&1.0));
-    assert_eq!(session.joules, 14.0 * 60.0);
-    let per_token = session.joules_per_token().unwrap();
+    assert_eq!(run.generating, 14.0);
+    assert_eq!(run.tokens, 9.0 * 50.0 + 4.0 * 25.0);
+    assert_eq!(run.lost.get("paging"), Some(&2.0));
+    assert_eq!(run.lost.get("generation stalled"), Some(&1.0));
+    assert_eq!(run.joules, 14.0 * 60.0);
+    let per_token = run.joules_per_token().unwrap();
     assert!((per_token - 840.0 / 550.0).abs() < 1e-9);
 
     let mut requests = History::default();
@@ -81,20 +81,20 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
     assert_eq!(timing.first_token(), 12.0);
     assert_eq!(
         crate::collector::timing_label(&timing),
-        "queued 2.0s → prompt 10s → answer 10s"
+        "waited 2s → prompt 10s → answer 10s"
     );
 
     let sample = Sample {
         llm_cache_efficiency: Some(91.0),
         ..Sample::default()
     };
-    let text = lines(&session, &requests, &sample, Some(300.0)).join("\n");
+    let text = lines(&run, &requests, &sample, Some(300.0)).join("\n");
     for expected in [
         "Watched 1m 40s · writing 14s",
         "Speed lost: 3s of work",
         "paging",
         "generation stalled",
-        "Requests: 1 · time went to queue 9% · prompt 45% · answer 45%",
+        "Requests: 1 · time went to waiting 9% · prompt 45% · answer 45%",
         "first token: median 12s · slowest 12s",
         "slowest: a · 40 tok/s · 30.0k prompt",
         "KV cache: 91% of prompt tokens served from cache since the runtime started · ≈5m 0s of prefill saved while watched",
@@ -106,7 +106,7 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
     assert!(text.find("paging").unwrap() < text.find("generation stalled").unwrap());
 
     let quiet = lines(
-        &Session::default(),
+        &Run::default(),
         &History::default(),
         &Sample::default(),
         None,
@@ -136,26 +136,26 @@ fn energy_counts_the_gpus_own_power_where_the_machine_reports_none() {
         },
     };
     let on_cards = |gpus: Vec<Device>, system: Option<u64>| {
-        let mut session = Session::default();
+        let mut run = Run::default();
         for second in 0..10 {
             let mut sample = writing(second, 50.0);
             sample.system_power_mw = system;
             sample.gpus = gpus.clone();
-            session.observe(&sample);
+            run.observe(&sample);
         }
-        session
+        run
     };
     // Linux and Windows: the cards' own power, every card's.
     let cards = vec![card("GPU-a", Some(180_000)), card("GPU-b", Some(20_000))];
-    let session = on_cards(cards.clone(), None);
-    assert_eq!(session.joules, 9.0 * 200.0);
-    assert!(session.gpu_power);
-    assert_eq!(session.joules_per_token(), Some(1800.0 / 450.0));
+    let run = on_cards(cards.clone(), None);
+    assert_eq!(run.joules, 9.0 * 200.0);
+    assert!(run.gpu_power);
+    assert_eq!(run.joules_per_token(), Some(1800.0 / 450.0));
     let sample = Sample {
         gpus: cards.clone(),
         ..Sample::default()
     };
-    let text = lines(&session, &History::default(), &sample, None).join("\n");
+    let text = lines(&run, &History::default(), &sample, None).join("\n");
     assert!(
         text.contains("Energy: 4.00 J per token written · 0.5 Wh while working · GPU power only"),
         "{text}"
@@ -164,9 +164,9 @@ fn energy_counts_the_gpus_own_power_where_the_machine_reports_none() {
     let mut apu = card("AMD-apu", Some(86_000));
     apu.vendor = Vendor::Amd;
     apu.unified = true;
-    let apu_session = on_cards(vec![apu.clone()], None);
+    let apu_run = on_cards(vec![apu.clone()], None);
     let text = lines(
-        &apu_session,
+        &apu_run,
         &History::default(),
         &Sample {
             gpus: vec![apu],
@@ -177,23 +177,23 @@ fn energy_counts_the_gpus_own_power_where_the_machine_reports_none() {
     .join("\n");
     assert!(text.contains("· APU power only"), "{text}");
     // The whole machine, where the OS reports it, wins.
-    let session = on_cards(cards, Some(60_000));
-    assert_eq!(session.joules, 9.0 * 60.0);
-    assert!(!session.gpu_power);
-    let text = lines(&session, &History::default(), &Sample::default(), None).join("\n");
+    let run = on_cards(cards, Some(60_000));
+    assert_eq!(run.joules, 9.0 * 60.0);
+    assert!(!run.gpu_power);
+    let text = lines(&run, &History::default(), &Sample::default(), None).join("\n");
     assert!(
         text.contains("Wh while working\n") || text.ends_with("Wh while working"),
         "{text}"
     );
     // One card without a reading: unknown, not the other card's share.
-    let session = on_cards(
+    let run = on_cards(
         vec![card("GPU-a", Some(180_000)), card("GPU-b", None)],
         None,
     );
-    assert_eq!(session.joules, 0.0);
-    assert_eq!(session.joules_per_token(), None);
+    assert_eq!(run.joules, 0.0);
+    assert_eq!(run.joules_per_token(), None);
 }
 
 // Peak memory per model load, in a file of its own.
-#[path = "session_loads.rs"]
+#[path = "run_loads.rs"]
 mod loads;

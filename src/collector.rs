@@ -15,8 +15,8 @@ use crate::formatting::{
     llm_prefill_rate_label, pressure_state_label, rate,
 };
 use crate::history::{
-    compression_tone, delta, paging_tone, push_history, push_history_with_tone, rate_bytes,
-    signed_rate_bytes,
+    compression_tone, delta, push_history, push_history_with_tone, push_split_history, rate_bytes,
+    signed_rate_bytes, swap_tone,
 };
 use crate::host::{now_clock, Host, Platform};
 use crate::logging::{
@@ -91,6 +91,10 @@ const PROCESS_READ_RETRIES: u32 = 3;
 pub(crate) struct CollectorView {
     pub(crate) current: Sample,
     pub(crate) generation_history: VecDeque<ChartPoint>,
+    /// Each generating request's speed (tok/s × 10) for every generation
+    /// sample, aligned one to one with `generation_history`: the lanes the
+    /// chart draws while more than one request shares the model.
+    pub(crate) generation_requests: VecDeque<Vec<(String, u64)>>,
     pub(crate) prefill_history: VecDeque<ChartPoint>,
     pub(crate) cache_history: VecDeque<ChartPoint>,
     pub(crate) disk_history: VecDeque<ChartPoint>,
@@ -102,15 +106,140 @@ pub(crate) struct CollectorView {
     /// GPU memory in use for each memory sample, the cards' own or the
     /// GPU's part of RAM: aligned one to one with `load_history`.
     pub(crate) gpu_memory_history: VecDeque<Option<u64>>,
+    /// Swap traffic: swap-ins at the bottom of each bar, swap-outs above.
     pub(crate) swap_history: VecDeque<ChartPoint>,
+    /// File paging: page-ins at the bottom of each bar, page-outs above.
+    pub(crate) file_history: VecDeque<ChartPoint>,
     pub(crate) compression_history: VecDeque<ChartPoint>,
+    /// Who holds compressed memory, and the compressor spike being followed
+    /// or last told with the processes it moved (macOS).
+    pub(crate) compressed: crate::compressed_memory::View,
     /// Which host counters exist; Linux has no compressor counters to chart.
     pub(crate) platform: Platform,
     pub(crate) gpu_history: VecDeque<ChartPoint>,
+    /// The Apple GPU's own power in mW, aligned with `gpu_history`: red
+    /// where its clock was held back (`SocReading::held_clock`).
+    pub(crate) gpu_power_history: VecDeque<ChartPoint>,
     pub(crate) signals: VecDeque<SignalEvent>,
     pub(crate) request_history: request_history::History,
     pub(crate) operator_history: operator_history::History,
-    pub(crate) session: crate::session::Session,
+    /// What this run amounted to: work, energy, speed lost, findings,
+    /// limits and model loads ([`crate::run`]).
+    pub(crate) run: crate::run::Run,
+    pub(crate) stall_recovery: Option<StallRecovery>,
+}
+
+#[derive(Clone)]
+pub(crate) struct StallRecovery {
+    at: SystemTime,
+    time: String,
+    provider: String,
+    model: String,
+    summary: String,
+}
+
+/// The speed of each request writing its answer in `sample`, in tok/s × 10
+/// as the generation chart stores it. Empty unless the runtime is live and
+/// every generating request has a measured speed: a lane missing one would
+/// read as a request that stopped.
+fn generating_speeds(sample: &Sample) -> Vec<(String, u64)> {
+    if !sample.llm_fresh() {
+        return Vec::new();
+    }
+    let generating = sample
+        .llm_requests
+        .iter()
+        .filter(|request| !request.completed && !request.queued && request.prefilled.is_none())
+        .filter(|request| request.output.is_some());
+    let mut speeds = Vec::new();
+    for request in generating {
+        match request
+            .output_tps
+            .filter(|tps| tps.is_finite() && *tps >= 0.0)
+        {
+            Some(tps) => speeds.push((request.id.clone(), (tps * 10.0).round() as u64)),
+            None => return Vec::new(),
+        }
+    }
+    speeds
+}
+
+impl CollectorView {
+    pub(crate) fn recovery_line(&self) -> Option<String> {
+        let recovery = self.stall_recovery.as_ref()?;
+        let now = sample_time(&self.current)?;
+        (self.current.llm_fresh()
+            && recovery.provider == self.current.llm_provider
+            && recovery.model == self.current.llm_model
+            && now
+                .duration_since(recovery.at)
+                .is_ok_and(|age| age < Duration::from_secs(30)))
+        .then(|| format!("{} · {}", recovery.time, recovery.summary))
+    }
+}
+
+fn sample_time(sample: &Sample) -> Option<SystemTime> {
+    sample
+        .ts
+        .and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+        .or(sample.llm_observed_at)
+}
+
+fn stall_recovery(previous: &Sample, sample: &Sample, seconds: f64) -> Option<String> {
+    if !sample.llm_fresh()
+        || previous.llm_provider != sample.llm_provider
+        || previous.llm_model != sample.llm_model
+        || previous
+            .llm_observed_at
+            .zip(sample.llm_observed_at)
+            .is_some_and(|(old, new)| new <= old)
+    {
+        return None;
+    }
+    let writers = sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed && !r.queued && r.prefilled.is_none() && r.output.is_some());
+    let mut resumed = 0;
+    let mut rate = Some(0.0);
+    let mut same_batch = true;
+    for writer in writers {
+        let before = previous.llm_requests.iter().find(|r| {
+            !r.completed
+                && !r.queued
+                && r.prefilled.is_none()
+                && request_history::same_request(r, writer)
+        });
+        same_batch &= before.is_some();
+        if before
+            .and_then(|r| r.output)
+            .zip(writer.output)
+            .is_some_and(|(old, new)| new > old)
+        {
+            resumed += 1;
+            rate = rate
+                .zip(
+                    writer
+                        .output_tps
+                        .filter(|tps| tps.is_finite() && *tps > 0.0),
+                )
+                .map(|(sum, tps)| sum + tps);
+        }
+    }
+    if resumed == 0 {
+        return None;
+    }
+    let rate = rate.or_else(|| {
+        (same_batch && sample.llm_generation_tps_live)
+            .then_some(sample.llm_generation_tps)
+            .flatten()
+            .filter(|tps| tps.is_finite() && *tps > 0.0)
+    });
+    let paused = format!("No output for {seconds:.0}s");
+    Some(match rate {
+        Some(rate) => format!("{paused} · resumed at {rate:.1} tok/s"),
+        None => format!("{paused} · output resumed"),
+    })
 }
 
 #[derive(Clone)]
@@ -129,6 +258,9 @@ pub(crate) struct Collector {
     pub(crate) metal: MetalTelemetry,
     pub(crate) llm_client: LlmTelemetryClient,
     pub(crate) seen_requests: VecDeque<(String, u64)>,
+    /// Each prefilling request's progress when first seen: the tokens the
+    /// prefix cache restored, or what was read before mlxtop looked.
+    pub(crate) prefill_starts: Vec<(String, u64)>,
     pub(crate) correlation: CorrelationEngine,
     pub(crate) previous: Option<PreviousCounters>,
     pub(crate) previous_llm_cache: Option<CacheCounters>,
@@ -137,18 +269,36 @@ pub(crate) struct Collector {
     pub(crate) cached_at_start: Option<(String, u64)>,
     /// When thermal state and power were last read.
     pub(crate) slow_read_at: Option<Instant>,
+    /// The Apple chip's counters at the last poll, which the next is
+    /// compared with.
+    pub(crate) previous_soc: Option<crate::ioreport::Snapshot>,
     /// The last process listing read, and how many reads have failed since.
     pub(crate) last_processes: Option<(crate::domain::ProcessSnapshot, u32)>,
+    /// Each process's compressed memory from reading to reading, and the
+    /// compressor spike being followed: what names the processes a spike
+    /// moved.
+    pub(crate) compressed: crate::compressed_memory::Tracker,
+    /// The Engram table types and loop adapters found for the models served.
+    pub(crate) variants: crate::model_variant::Variants,
     /// Runtime and model of the last sample that produced a rate.
     pub(crate) rate_identity: Option<(String, String)>,
     /// Host state and paging as the Journal last told them: a change is
     /// told once it has held for a few samples, so flapping is one story.
     pub(crate) journal_impact: Held,
     pub(crate) journal_paging: Held,
+    /// The last change of each state the Journal follows, to tell a state
+    /// that flip-flops from one that holds.
+    pub(crate) journal_turns: crate::journal_turns::Turns,
     /// When a stall row was last written; a stall that comes back within the
     /// same-story window is the same stall.
     pub(crate) last_stall_row: Option<std::time::SystemTime>,
     pub(crate) stall_row_skipped: bool,
+    /// The stretch of long first-token waits the Journal has told, until
+    /// it has been over for [`WAITS_OVER`].
+    pub(crate) first_token_wait: Option<WaitEpisode>,
+    /// The stretch of tight memory the Journal is telling as one story:
+    /// one row when it begins, one when it is over.
+    pub(crate) memory: crate::memory_episode::Episodes,
     /// The runtime connection state last written to the log.
     pub(crate) runtime_logged: Option<String>,
     /// Why config.json was ignored at start, told once in the Journal.
@@ -209,6 +359,15 @@ impl Collector {
         collector
     }
 
+    /// A collector for output with no screen: `--once`, `stream`, `serve`
+    /// and `doctor`. The processes a compressor spike moved are named on
+    /// screen and in the Journal only, so here nothing reads them.
+    pub(crate) fn headless(history_limit: usize, config: Config) -> Self {
+        let mut collector = Self::new(history_limit, config);
+        collector.compressed.shown = false;
+        collector
+    }
+
     pub(crate) fn with_host(
         history_limit: usize,
         config: Config,
@@ -266,19 +425,26 @@ impl Collector {
             total_memory,
             metal,
             seen_requests: VecDeque::new(),
+            prefill_starts: Vec::new(),
             correlation: CorrelationEngine::default(),
             previous: None,
             previous_llm_cache: None,
             cached_at_start: None,
             last_processes: None,
+            compressed: crate::compressed_memory::Tracker::from_config(&config),
+            variants: crate::model_variant::Variants::default(),
             rate_identity: None,
             journal_impact: Held::default(),
             journal_paging: Held::default(),
+            journal_turns: crate::journal_turns::Turns::default(),
             last_stall_row: None,
             stall_row_skipped: false,
+            first_token_wait: None,
+            memory: crate::memory_episode::Episodes::default(),
             runtime_logged: None,
             config_ignored: None,
             slow_read_at: None,
+            previous_soc: None,
             view: CollectorView {
                 platform,
                 ..CollectorView::default()
@@ -298,7 +464,8 @@ impl Collector {
     pub(crate) fn apply_config(&mut self, config: &Config) {
         self.thresholds = Thresholds::from_config(config);
         self.journal = config.journal.clone().unwrap_or_default();
-        // A new endpoint or key starts the client over: the old session
+        self.compressed.apply(config);
+        // A new endpoint or key starts the client over: the old login session
         // and a remembered refusal belong to what was configured before.
         if config.omx != self.omx || config.api_key != self.api_key {
             self.omx = config.omx.clone();
@@ -335,7 +502,7 @@ impl Collector {
             ),
         }
         // On macOS total memory and page size are read once; if that first
-        // read failed, try again rather than run a session without them.
+        // read failed, try again rather than go on without them.
         if self.platform == Platform::MacOs && self.total_memory == 0 {
             if let Some(total) = host.command_u64("/usr/sbin/sysctl", &["-n", "hw.memsize"]) {
                 self.total_memory = total;
@@ -423,6 +590,14 @@ impl Collector {
                     .slow_read_at
                     .is_none_or(|at| now.duration_since(at) >= SLOW_READ_INTERVAL);
                 sample_macos_gpu_thermal(host, &mut sample, slow);
+                // GPU power and clocks: one IOKit call a poll, compared with
+                // the counters of the poll before.
+                let soc = host.apple_soc();
+                sample.soc = soc
+                    .as_ref()
+                    .zip(self.previous_soc.as_ref())
+                    .and_then(|(current, previous)| crate::ioreport::reading(previous, current));
+                self.previous_soc = soc;
                 if slow {
                     self.slow_read_at = Some(now);
                 } else {
@@ -450,6 +625,15 @@ impl Collector {
         }
         // `ps` always lists itself: empty output is a failed read too.
         .filter(|text| !text.trim().is_empty());
+        // Who holds compressed memory: read every few seconds, and at once
+        // while the compressor moves, so a spike can be put on the processes
+        // whose memory it moved. The listing names them in full.
+        if self.platform == Platform::MacOs {
+            let trigger = crate::compressed_memory::trigger(self.thresholds);
+            let moving =
+                sample.rate_ready && (sample.compress >= trigger || sample.decompress >= trigger);
+            self.compressed.read(host, now, moving, listing.as_deref());
+        }
         let process_snapshot = match (self.platform, listing) {
             (Platform::Windows, _) => {
                 snapshot(windows.map(|reading| reading.processes).unwrap_or_default())
@@ -670,6 +854,17 @@ impl Collector {
         sample.llm_model_offloaded = llm_stats.and_then(|stats| stats.model_offloaded);
         sample.llm_model_size = llm_stats.and_then(|stats| stats.model_size);
         sample.model = llm_stats.map_or_else(Default::default, |stats| stats.model_facts.clone());
+        // What its files say of a model a local Splash serves: its Engram
+        // table's type, and the loop adapter its engine was started with.
+        if sample.llm_provider == "Splash" && !sample.llm_remote {
+            let commands: Vec<&str> = sample
+                .llm_processes
+                .iter()
+                .map(|process| process.command.as_str())
+                .collect();
+            self.variants
+                .complete(&mut sample.model, &commands, self.host.as_ref());
+        }
         sample.llama = prefill_progress.map_or_else(Default::default, |stats| stats.llama.clone());
         sample.llm_request_timings =
             llm_stats.map_or_else(Vec::new, |stats| stats.request_timings.clone());
@@ -682,7 +877,7 @@ impl Collector {
     }
 
     /// What becomes of a sample once it is read: it is judged against
-    /// earlier ones, drawn, told in the Journal, counted in the session,
+    /// earlier ones, drawn, told in the Journal, counted in the run,
     /// recorded and logged, and becomes the current sample. Nothing here
     /// reads the machine, so a sample taken elsewhere goes the same way.
     pub(crate) fn conclude(&mut self, mut sample: Sample, sample_started: Instant) -> Sample {
@@ -691,7 +886,26 @@ impl Collector {
         } else {
             Some(self.current.clone())
         };
+        steady_gpu_reading(&mut sample, previous.as_ref());
         sample.correlation = self.correlation.observe(&sample, self.thresholds);
+        // The compressor spike this sample belongs to, and what the
+        // readings say it moved. Followed before the sample is judged:
+        // whether compression is heavy (three seconds at the warning rate,
+        // or a gibibyte in one spike) is the spike's to say, and the host's
+        // state, the lane's colour and the Journal all go by it. Only macOS
+        // counts compressor traffic, so elsewhere nothing ever moves.
+        if sample.vm_available && sample.rate_ready {
+            self.compressed.follow(
+                sample
+                    .ts
+                    .or_else(|| epoch_millis(SystemTime::now()))
+                    .unwrap_or_default(),
+                sample.compress,
+                sample.decompress,
+                self.thresholds,
+            );
+        }
+        sample.compression_heavy = self.compressed.heavy_now();
         classify(&mut sample, previous.as_ref(), self.thresholds);
 
         // A rate chart restarts when a different runtime or model produces a
@@ -704,6 +918,7 @@ impl Collector {
                 .is_some_and(|last| *last != identity)
             {
                 self.view.generation_history.clear();
+                self.view.generation_requests.clear();
                 self.view.prefill_history.clear();
             }
             self.rate_identity = Some(identity);
@@ -716,6 +931,12 @@ impl Collector {
             self.history_limit,
             self.thresholds,
         );
+        self.view
+            .generation_requests
+            .push_back(generating_speeds(&sample));
+        while self.view.generation_requests.len() > self.history_limit {
+            self.view.generation_requests.pop_front();
+        }
         // A prefill speed has no threshold and no grade: it is a reading.
         let prefill = chart_rate_value(&sample, ChartMetric::Prefill);
         push_history_with_tone(
@@ -724,24 +945,46 @@ impl Collector {
             Tone::Green,
             self.history_limit,
         );
-        push_history(
-            &mut self.view.cache_history,
-            sample
-                .llm_cache_interval_efficiency
-                .filter(|value| value.is_finite() && *value >= 0.0)
-                .map(|value| value.round() as u64),
-            ChartMetric::Cache,
-            self.history_limit,
-            self.thresholds,
-        );
-        // Weight reads are blue, prompt-cache traffic cyan.
+        // An interval whose prompts all open their conversations reads them
+        // for the first time: its low reuse is expected, so it is not graded.
+        let reuse = sample
+            .llm_cache_interval_efficiency
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| value.round() as u64);
+        let reading: Vec<&crate::domain::RequestUsage> = sample
+            .llm_requests
+            .iter()
+            .filter(|request| request.prefilled.is_some() && !request.queued)
+            .collect();
+        let opening = !reading.is_empty()
+            && reading
+                .iter()
+                .all(|request| self.view.request_history.opens_conversation(request));
         push_history_with_tone(
+            &mut self.view.cache_history,
+            reuse,
+            match reuse {
+                Some(_) if opening => Tone::Cyan,
+                Some(value) => ChartMetric::Cache.tone(value, self.thresholds),
+                None => Tone::Muted,
+            },
+            self.history_limit,
+        );
+        // The engine's reads and writes (cache saves), each in its own lane;
+        // a sample that read weights is blue, cache traffic cyan.
+        let tone = if sample.disk.weights > 0 {
+            Tone::Blue
+        } else {
+            Tone::Cyan
+        };
+        push_split_history(
             &mut self.view.disk_history,
             sample.disk.rate(),
-            if sample.disk.weights > 0 {
-                Tone::Blue
-            } else {
-                Tone::Cyan
+            tone,
+            crate::domain::Split {
+                lower: sample.disk.read.unwrap_or(0),
+                lower_tone: tone,
+                upper_tone: tone,
             },
             self.history_limit,
         );
@@ -795,31 +1038,104 @@ impl Collector {
         // shows a severity the headline does not report.
         // The chart plots all disk paging; its grade is what counted against
         // the system (swap, and file paging while memory is tight).
-        let paging = sample.paging_measured().then_some(sample.disk_paging());
-        push_history_with_tone(
+        // Swap and file paging are charted apart, each with what was read
+        // and what was written in lanes of their own. Swap is graded
+        // always, by its own rate and nothing else; file paging only while
+        // memory is tight, when it counts against the system, and is blue
+        // otherwise: the file cache at work.
+        let measured = sample.paging_measured();
+        let swap = measured.then_some(sample.swap_in.saturating_add(sample.swap_out));
+        let swap_tone = swap
+            .map(|churn| swap_tone(churn, self.thresholds))
+            .unwrap_or(Tone::Muted);
+        push_split_history(
             &mut self.view.swap_history,
-            paging,
-            paging
-                .map(|_| paging_tone(sample.paging_churn(), &sample.impact, self.thresholds))
-                .unwrap_or(Tone::Muted),
+            swap,
+            swap_tone,
+            crate::domain::Split {
+                lower: sample.swap_in,
+                lower_tone: swap_tone,
+                upper_tone: swap_tone,
+            },
             self.history_limit,
         );
+        let files = measured.then_some(sample.page_in.saturating_add(sample.page_out));
+        let file_tone = match files {
+            None => Tone::Muted,
+            Some(churn) if sample.memory_tight() => {
+                ChartMetric::FileIo.tone(churn, self.thresholds)
+            }
+            Some(_) => Tone::Blue,
+        };
+        push_split_history(
+            &mut self.view.file_history,
+            files,
+            file_tone,
+            crate::domain::Split {
+                lower: sample.page_in,
+                lower_tone: file_tone,
+                upper_tone: file_tone,
+            },
+            self.history_limit,
+        );
+        // The lane plots all compressor traffic; its grade is heavy
+        // compression: pages compressed at the warning rate for three
+        // seconds or more, or a gibibyte in one spike. A second of
+        // compression is a blip and keeps the lane's own colour. Pages read
+        // back at that rate with none compressed are a process waking, not
+        // memory running short: blue, as file reads are while memory is not
+        // tight. Each bar carries how much of it was compression.
         let compression = (sample.vm_available && sample.rate_ready)
             .then_some(sample.compress.saturating_add(sample.decompress));
-        let previous_tone = self
-            .view
-            .compression_history
-            .back()
-            .filter(|point| point.value.is_some())
-            .map(|point| point.tone);
-        push_history_with_tone(
+        let compression_tone = match compression {
+            None => Tone::Muted,
+            Some(_) => {
+                compression_tone(sample.decompress, sample.compression_heavy, self.thresholds)
+            }
+        };
+        // The samples of a spike drawn before it counted as heavy were part
+        // of it: they take its colour once it does.
+        if let Some(samples) = self.compressed.turned_heavy() {
+            let exit = self.thresholds.compression_warn_exit;
+            for point in self
+                .view
+                .compression_history
+                .iter_mut()
+                .rev()
+                .take(samples.saturating_sub(1))
+                .filter(|point| matches!(point.tone, Tone::Green | Tone::Blue))
+                .filter(|point| point.split.is_some_and(|split| split.lower >= exit))
+            {
+                point.tone = Tone::Yellow;
+            }
+        }
+        push_split_history(
             &mut self.view.compression_history,
             compression,
-            compression
-                .map(|churn| compression_tone(churn, previous_tone, self.thresholds))
-                .unwrap_or(Tone::Muted),
+            compression_tone,
+            crate::domain::Split {
+                lower: sample.compress,
+                lower_tone: compression_tone,
+                upper_tone: compression_tone,
+            },
             self.history_limit,
         );
+        // The paging panel's title is about the last ten seconds, by the
+        // samples' own clock: a sample taken elsewhere (a recording, a test)
+        // is as old as it says, not as old as when it was drawn.
+        if let Some(at) = sample_time(&sample) {
+            let view = &mut self.view;
+            for history in [
+                &mut view.swap_history,
+                &mut view.file_history,
+                &mut view.compression_history,
+            ] {
+                if let Some(point) = history.back_mut() {
+                    point.observed_at = at;
+                }
+            }
+        }
+        self.view.compressed = self.compressed.view();
         push_history(
             &mut self.view.gpu_history,
             sample.gpu_util.map(u64::from),
@@ -827,11 +1143,29 @@ impl Collector {
             self.history_limit,
             self.thresholds,
         );
+        // What the GPU draws: the Apple GPU's own power, or the cards'
+        // board power summed; red where the Apple GPU's clock was held back.
+        let soc = sample.soc;
+        push_history_with_tone(
+            &mut self.view.gpu_power_history,
+            soc.and_then(|soc| soc.gpu_mw)
+                .or_else(|| crate::gpu::board_power_mw(&sample.gpus)),
+            if soc.and_then(|soc| soc.held_clock()).is_some() {
+                Tone::Red
+            } else {
+                Tone::Blue
+            },
+            self.history_limit,
+        );
 
         self.mark_unusual(&sample);
         self.record_journal_events(previous.as_ref(), &sample);
-        sample.request_findings = self.view.session.request_findings.evidence();
-        self.view.session.observe(&sample);
+        sample.request_findings = self.view.run.request_findings.evidence();
+        self.view.run.observe(&sample);
+        self.view
+            .run
+            .limits
+            .observe(&sample, &self.view.request_history);
         crate::recording::write(&sample);
         diagnostics_log(
             "INFO",
@@ -849,8 +1183,9 @@ impl Collector {
     pub(crate) fn mark_unusual(&mut self, sample: &Sample) {
         let insight = &sample.correlation;
         // Colour means impact: nothing is painted while the model keeps
-        // its speed, however unusual a reading is.
-        if !insight.is_material_drop() {
+        // its speed, however unusual a reading is; nor while it is shared,
+        // which is expected.
+        if !insight.is_material_drop() || insight.is_sharing() {
             return;
         }
         let span = insight.marked_samples();
@@ -860,6 +1195,16 @@ impl Collector {
             .filter_map(|cause| crate::drop_marks::chart_of(*cause))
             .chain(crate::drop_marks::linked(insight))
             .collect();
+        // Paging counts file paging while memory is tight: then both of
+        // its panels show the traffic behind the slowdown.
+        if charts.contains(&Chart::Paging) && sample.memory_tight() {
+            charts.push(Chart::FileIo);
+        }
+        // A slowdown put on the GPU marks its power too, so a drop in watts
+        // lines up with the slow samples.
+        if charts.contains(&Chart::Gpu) && !charts.contains(&Chart::GpuPower) {
+            charts.push(Chart::GpuPower);
+        }
         if insight.slow {
             charts.push(match insight.phase {
                 crate::domain::Phase::Generation => Chart::Generation,
@@ -870,9 +1215,12 @@ impl Collector {
             let history = match chart {
                 Chart::Generation => &mut self.view.generation_history,
                 Chart::Prefill => &mut self.view.prefill_history,
-                Chart::Cache => &mut self.view.disk_history,
+                Chart::Cache => &mut self.view.cache_history,
+                Chart::RuntimeDisk => &mut self.view.disk_history,
+                Chart::GpuPower => &mut self.view.gpu_power_history,
                 Chart::Memory => &mut self.view.load_history,
                 Chart::Paging => &mut self.view.swap_history,
+                Chart::FileIo => &mut self.view.file_history,
                 Chart::Compression => &mut self.view.compression_history,
                 Chart::Gpu => &mut self.view.gpu_history,
                 // Drawn per request, not per sample: the panel is tagged.
@@ -883,8 +1231,14 @@ impl Collector {
                 .rev()
                 .take(span)
                 .filter(|point| point.value.is_some())
+                // A power sample whose clock was held keeps its red.
+                .filter(|point| chart != Chart::GpuPower || point.tone != Tone::Red)
             {
                 point.tone = Tone::Unusual;
+                if let Some(split) = &mut point.split {
+                    split.lower_tone = Tone::Unusual;
+                    split.upper_tone = Tone::Unusual;
+                }
             }
         }
     }
@@ -921,36 +1275,185 @@ impl Collector {
         }
     }
 
+    /// A prefill that ended since the last sample, charted at its own
+    /// speed: the tokens it computed over the time the polls saw it read.
+    /// A runtime that restores most of a prompt from its cache finishes the
+    /// rest within a poll or two, too soon to publish a live rate (oMLX's
+    /// stays at its zero sentinel until two chunks are done), so without
+    /// this the prefill chart of a well-cached run stays empty.
+    pub(crate) fn chart_finished_prefills(&mut self, previous: Option<&Sample>, sample: &Sample) {
+        for request in &sample.llm_requests {
+            if let Some(done) = request.prefilled {
+                if !self.prefill_starts.iter().any(|(id, _)| *id == request.id) {
+                    self.prefill_starts.push((request.id.clone(), done));
+                }
+            }
+        }
+        let Some(previous) = previous else {
+            return;
+        };
+        let (mut tokens, mut seconds) = (0_u64, 0.0_f64);
+        for request in previous
+            .llm_requests
+            .iter()
+            .filter(|r| r.prefilled.is_some())
+        {
+            let now = sample
+                .llm_requests
+                .iter()
+                .find(|now| crate::request_history::same_request(now, request));
+            if now.is_some_and(|now| now.prefilled.is_some()) {
+                continue;
+            }
+            let Some(at) = self
+                .prefill_starts
+                .iter()
+                .position(|(id, _)| *id == request.id)
+            else {
+                continue;
+            };
+            let (_, start) = self.prefill_starts.remove(at);
+            let Some(timing) = self.view.request_history.timing(now.unwrap_or(request)) else {
+                continue;
+            };
+            let computed = request.prompt.saturating_sub(start);
+            // The whole prompt phase, as before the phase told waiting from
+            // reading: a prompt whose count sat at zero and then jumped
+            // would otherwise chart at tens of thousands of tokens a second.
+            let phase = timing.prefill + timing.stalled;
+            if computed > 0 && phase > 0.0 {
+                // Overlapping prefills share the machine: their tokens over
+                // the longest of their times.
+                tokens = tokens.saturating_add(computed);
+                seconds = seconds.max(phase);
+            }
+        }
+        // Requests that vanished unseen leave no start behind.
+        self.prefill_starts
+            .retain(|(id, _)| sample.llm_requests.iter().any(|request| request.id == *id));
+        // A live rate this sample is charted already.
+        if tokens == 0 || sample.llm_prefill_tps_live {
+            return;
+        }
+        if let Some(point) = self
+            .view
+            .prefill_history
+            .back_mut()
+            .filter(|point| point.value.is_none())
+        {
+            point.value = Some((tokens as f64 / seconds * 10.0).round() as u64);
+            point.tone = Tone::Green;
+        }
+    }
+
     pub(crate) fn record_journal_events(&mut self, previous: Option<&Sample>, sample: &Sample) {
         let mut events = Vec::new();
+        // Finished requests that do not stand out: the full Journal keeps
+        // their rows, the Overview's recent Journal leaves them out.
+        let mut ordinary: Vec<String> = Vec::new();
+        // The conversation each finished request's row is about, by its summary.
+        let mut done_conversations: Vec<(String, String)> = Vec::new();
         let mut add = |state: &str, summary: String, tone: Tone| {
             events.push((state.to_string(), summary, tone));
         };
 
-        self.view.request_history.observe(&sample.llm_requests);
+        self.view.request_history.observe_sample(previous, sample);
+        self.chart_finished_prefills(previous, sample);
         self.view
             .operator_history
             .observe(sample, self.history_limit);
+        let names = &self.view.request_history;
+        self.view
+            .operator_history
+            .name_requests(|id| names.name_of_id(id));
+        // The conversations' timelines run to this sample's moment.
+        let now = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
+        let in_server = |usage: &crate::domain::RequestUsage| {
+            sample.llm_fresh()
+                && sample.llm_requests.iter().any(|request| {
+                    !request.completed && request_history::same_request(request, usage)
+                })
+        };
+        let stretches = names.stretches(now, in_server);
+        self.view.operator_history.mark_conversations(
+            |id| names.conversation_of_id(id),
+            &names.conversations,
+            stretches,
+            now,
+        );
         // What requests lost before their first tokens: cache misses, model
         // loads, overlap that bought nothing, a full KV cache. Told after
         // the requests' own rows; none of it colours anything.
         let view = &mut self.view;
         let found = view
-            .session
+            .run
             .request_findings
             .observe(previous, sample, &view.request_history);
-        for request in &sample.llm_requests {
+        // What the runtime's totals settled for a request whose prefill no
+        // poll saw: prompt load's bar for it is cached and computed again.
+        for entry in view.request_history.entries.iter_mut().rev().take(8) {
+            if entry.usage.cached.is_none() {
+                entry.usage.cached = view.run.request_findings.cached(&entry.usage);
+            }
+        }
+        // A request the runtime lists gets one row, when it finishes (DONE,
+        // below): prompt load shows it while it runs. One known only from
+        // the usage recorder arrives finished, and its row is this one.
+        for request in sample.llm_requests.iter().filter(|r| r.completed) {
             if let Some(summary) = providers::new_request_summary(&mut self.seen_requests, request)
             {
                 add("PROMPT", summary, Tone::Cyan);
             }
         }
 
+        // A stretch of tight memory is one story: a `MEMORY` row when it
+        // begins and one when it is over. The rows it would otherwise write
+        // one by one stay out of the preview while it lasts.
+        let heavy_spike = self.compressed.heavy_spike().and_then(|(started, bytes)| {
+            Some((
+                SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(started))?,
+                bytes,
+            ))
+        });
+        let memory_row = self.memory.observe(
+            sample,
+            sample_time(sample).unwrap_or_else(SystemTime::now),
+            self.thresholds,
+            heavy_spike,
+        );
+        let in_memory_episode = self.memory.active() || memory_row.is_some();
+        let mut memory_row = memory_row;
+
         let previous_gpu_band = self.gpu_band;
         // Saturation that begins with GPU BUSY goes on that row, not its own.
         let mut saturated_with_busy = false;
         let gpu_transition =
             gpu_journal_transition(&mut self.gpu_band, sample.gpu_util, self.thresholds);
+        // The states the Journal follows are watched for flip-flops, whether
+        // or not a change gets a row: the tracks that turned in this sample,
+        // and those whose own row stays out of the preview.
+        let turn_at = sample_time(sample).unwrap_or_else(SystemTime::now);
+        let mut turned: Vec<&'static str> = Vec::new();
+        let mut flip_flops: Vec<&'static str> = Vec::new();
+        let mut follow = |turns: &mut crate::journal_turns::Turns,
+                          signals: &mut VecDeque<SignalEvent>,
+                          track: &'static str,
+                          from: &str,
+                          to: &str| {
+            turned.push(track);
+            if follow_turn(turns, signals, track, from, to, turn_at) {
+                flip_flops.push(track);
+            }
+        };
+        if gpu_transition.is_some() {
+            follow(
+                &mut self.journal_turns,
+                &mut self.view.signals,
+                crate::journal_turns::GPU,
+                gpu_band_name(previous_gpu_band),
+                gpu_band_name(self.gpu_band),
+            );
+        }
         // A server that went away and came back is online again.
         if sample.llm_provider == "none" || sample.llm_source == TelemetrySource::None {
             self.telemetry_online = None;
@@ -964,10 +1467,26 @@ impl Collector {
             // A state told within the last few samples is not told again.
             self.journal_impact.tick();
             self.journal_paging.tick();
+            // A compressor spike is one row, written when it ends, with what
+            // it moved (below): not a row when it starts and another, for
+            // the state it returns to, when it stops.
+            let compression = |impact: &str| impact == "COMPRESSION ACTIVE";
+            let spike_edge = compression(&sample.impact)
+                || (compression(&previous.impact) && routine(&sample.impact));
             let impact_changed = previous.impact != sample.impact
                 && sample.impact != "SAMPLING"
                 && !(serving && routine(&previous.impact) && routine(&sample.impact))
+                && !spike_edge
                 && self.journal_impact.tell(&sample.impact);
+            if previous.impact != sample.impact && sample.impact != "SAMPLING" {
+                follow(
+                    &mut self.journal_turns,
+                    &mut self.view.signals,
+                    crate::journal_turns::HOST,
+                    &previous.impact,
+                    &sample.impact,
+                );
+            }
             if impact_changed {
                 add(&sample.impact, signal_summary(sample), sample.impact_tone);
             }
@@ -992,12 +1511,25 @@ impl Collector {
             let working = |status: &str| {
                 matches!(
                     status,
-                    "idle" | "active" | "generating" | "prefilling" | "processing" | "waiting"
+                    "idle"
+                        | "active"
+                        | "generating"
+                        | "prefilling"
+                        | "processing"
+                        | "waiting"
+                        | "untracked"
                 )
             };
             if previous.llm_status != sample.llm_status
                 && !(serving && working(&previous.llm_status) && working(&sample.llm_status))
             {
+                follow(
+                    &mut self.journal_turns,
+                    &mut self.view.signals,
+                    crate::journal_turns::STATUS,
+                    &previous.llm_status,
+                    &sample.llm_status,
+                );
                 add(
                     "LLM",
                     format!(
@@ -1038,16 +1570,20 @@ impl Collector {
                         .iter()
                         .any(|now| now.id == request.id && now.provider == request.provider)
             }) {
-                let mut summary = match done.output.filter(|out| *out > 0) {
-                    Some(out) => format!("{} · {} out", done.id, compact_tokens(out)),
-                    None if done.prefilled.is_some() => {
-                        format!("{} · ended while prefilling", done.id)
-                    }
-                    None => format!("{} · no output", done.id),
-                };
-                // Where its time went: what to shorten to answer sooner.
-                if let Some(timing) = self.request_history.timing(done) {
-                    summary.push_str(&format!(" · {}", timing_label(&timing)));
+                let history = &self.view.request_history;
+                let timing = history.timing(done);
+                let summary = done_summary(done, &history.name(done), timing);
+                if !stands_out(
+                    done,
+                    timing,
+                    &history.conversation_totals(&sample.llm_requests, done),
+                    &history.conversation_waits(&sample.llm_requests, done),
+                    sample.correlation.is_material_drop(),
+                ) {
+                    ordinary.push(summary.clone());
+                }
+                if let Some(letter) = history.conversation_letter(done) {
+                    done_conversations.push((summary.clone(), letter));
                 }
                 add("DONE", summary, Tone::Cyan);
             }
@@ -1065,6 +1601,61 @@ impl Collector {
                     },
                     Tone::Cyan,
                 );
+            }
+
+            // Requests waiting ten seconds or more for a first token: one
+            // row when it starts, one when it has been over for half a
+            // minute. Conversations sharing a model wait request after request;
+            // that is one story, not a row each.
+            let waits = crate::diagnosis::first_token_waits(sample, &self.view.request_history);
+            let at = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
+            let longest = waits.first().map_or(0.0, |wait| wait.seconds);
+            match &mut self.first_token_wait {
+                None if !waits.is_empty() => {
+                    add(
+                        "FIRST TOKEN",
+                        format!(
+                            "{} waiting · longest {}",
+                            if waits.len() == 1 {
+                                "1 request".to_owned()
+                            } else {
+                                format!("{} requests", waits.len())
+                            },
+                            crate::formatting::duration_label(longest)
+                        ),
+                        Tone::Yellow,
+                    );
+                    self.first_token_wait = Some(WaitEpisode {
+                        began: at,
+                        last: at,
+                        worst: longest,
+                    });
+                }
+                Some(episode) if !waits.is_empty() => {
+                    episode.last = at;
+                    episode.worst = episode.worst.max(longest);
+                }
+                Some(episode)
+                    if at
+                        .duration_since(episode.last)
+                        .is_ok_and(|quiet| quiet >= WAITS_OVER) =>
+                {
+                    let lasted = episode
+                        .last
+                        .duration_since(episode.began)
+                        .map_or(0.0, |lasted| lasted.as_secs_f64());
+                    add(
+                        "FIRST TOKEN",
+                        format!(
+                            "waits over after {} · worst {}",
+                            crate::formatting::duration_label(lasted),
+                            crate::formatting::duration_label(episode.worst)
+                        ),
+                        Tone::Green,
+                    );
+                    self.first_token_wait = None;
+                }
+                _ => {}
             }
 
             let previous_waiting = previous.llm_waiting_requests.unwrap_or(0);
@@ -1160,19 +1751,22 @@ impl Collector {
                 .stall_seconds
                 .filter(|_| sample.correlation.stall_seconds.is_none() && !quiet_stall)
             {
-                add(
-                    "RESUMED",
-                    match sample
-                        .llm_generation_tps
-                        .filter(|_| sample.llm_generation_tps_live)
-                    {
-                        Some(rate) => {
-                            format!("generation resumed at {rate:.1} tok/s after {stalled:.0}s")
-                        }
-                        None => format!("stall ended after {stalled:.0}s"),
-                    },
-                    Tone::Green,
-                );
+                if let Some(summary) = stall_recovery(previous, sample, stalled) {
+                    self.view.stall_recovery = sample_time(sample).map(|at| StallRecovery {
+                        at,
+                        time: sample.updated.clone(),
+                        provider: sample.llm_provider.clone(),
+                        model: sample.llm_model.clone(),
+                        summary: summary.clone(),
+                    });
+                    add("RESUMED", summary, Tone::Green);
+                } else {
+                    add(
+                        "ENDED",
+                        format!("Stall ended after {stalled:.0}s · recovery unconfirmed"),
+                        Tone::Muted,
+                    );
+                }
             }
 
             // One row when a slowdown ends: how long it lasted and how deep
@@ -1214,6 +1808,11 @@ impl Collector {
                 }
             }
 
+            // The episode's own row first: the rows after it, in the full
+            // Journal, are its details.
+            if let Some(row) = memory_row.take() {
+                add("MEMORY", row.summary, row.tone);
+            }
             if previous.pressure != sample.pressure && !sample.pressure.is_empty() {
                 add(
                     "PRESSURE",
@@ -1224,6 +1823,22 @@ impl Collector {
 
             let previous_paging = previous.paging_churn() > 0;
             let paging = sample.paging_churn() > 0;
+            if previous_paging != paging {
+                let state = |on| {
+                    if on {
+                        crate::journal_turns::PAGING_ON
+                    } else {
+                        crate::journal_turns::PAGING_OFF
+                    }
+                };
+                follow(
+                    &mut self.journal_turns,
+                    &mut self.view.signals,
+                    crate::journal_turns::PAGING,
+                    state(previous_paging),
+                    state(paging),
+                );
+            }
             if previous_paging != paging
                 && self
                     .journal_paging
@@ -1294,7 +1909,7 @@ impl Collector {
                 Tone::Cyan,
             );
             // A config that did not parse is ignored; say so once, where
-            // the session starts.
+            // the run starts.
             if let Some(reason) = self.config_ignored.clone() {
                 add(
                     "SYSTEM",
@@ -1316,6 +1931,20 @@ impl Collector {
                     Tone::Cyan,
                 );
             }
+            // A run that starts while memory is already short says so
+            // after it has said it started.
+            if let Some(row) = memory_row.take() {
+                add("MEMORY", row.summary, row.tone);
+            }
+        }
+
+        // A compressor spike that ended with this sample: how much it moved,
+        // for how long, and the processes whose memory it was.
+        if let Some(spike) = self.compressed.ended.take() {
+            if spike.kind == crate::compressed_memory::Kind::Compression {
+                self.memory.spike(spike.who());
+            }
+            add("COMPRESSION", spike.journal(), spike.tone());
         }
 
         for (state, mut summary, tone) in events {
@@ -1326,14 +1955,86 @@ impl Collector {
                 continue;
             }
             let kind = EventKind::from_state(&state);
+            let mut preview = !(state == "DONE" && ordinary.contains(&summary));
+            let conversation = (state == "DONE")
+                .then(|| {
+                    done_conversations
+                        .iter()
+                        .find(|(row, _)| *row == summary)
+                        .map(|(_, letter)| letter.clone())
+                })
+                .flatten();
+            let recorded_at = SystemTime::now();
+            // A state that went back to the one it left within half a
+            // minute was flip-flopping: its rows are not news for the
+            // preview. A row in red is, however brief.
+            if let Some(track) =
+                flip_flop_key(&state, &summary).filter(|track| turned.contains(track))
+            {
+                if flip_flops.contains(&track) && tone != Tone::Red {
+                    preview = false;
+                }
+                self.journal_turns.told(track, recorded_at);
+            }
+            // Inside a memory episode its own row tells the story: the
+            // pressure, paging and compression rows, and the host states it
+            // passes through, are kept for the full Journal only.
+            if in_memory_episode
+                && crate::memory_episode::belongs(
+                    &state,
+                    tone,
+                    previous.is_some_and(|previous| {
+                        crate::memory_episode::memory_state(&previous.impact)
+                    }),
+                )
+            {
+                preview = false;
+                self.memory.hide(recorded_at);
+            }
             self.view.signals.push_back(SignalEvent {
                 time: sample.updated.clone(),
-                recorded_at: SystemTime::now(),
+                recorded_at,
                 kind,
                 state,
                 summary,
                 tone,
+                preview,
+                conversation,
             });
+        }
+        // A state that flip-flopping ended in and that has held since is
+        // told after all, unless the newest row showing already says so.
+        for stuck in self.journal_turns.held(turn_at) {
+            let on_track = |event: &SignalEvent| {
+                flip_flop_key(&event.state, &event.summary) == Some(stuck.track)
+            };
+            let tells = |event: &SignalEvent| {
+                crate::journal_turns::tells(stuck.track, &event.state, &event.summary, &stuck.state)
+            };
+            let signals = &mut self.view.signals;
+            if signals
+                .iter()
+                .rev()
+                .find(|event| event.preview && on_track(event))
+                .is_some_and(tells)
+            {
+                continue;
+            }
+            let told = signals
+                .iter()
+                .rposition(|event| on_track(event) && Some(event.recorded_at) == stuck.row)
+                .or_else(|| {
+                    signals
+                        .iter()
+                        .rposition(|event| on_track(event) && tells(event))
+                });
+            if let Some(event) = told
+                .and_then(|index| signals.get_mut(index))
+                // A memory episode's rows stay out: its own row told it.
+                .filter(|event| !self.memory.hidden(event.recorded_at))
+            {
+                event.preview = true;
+            }
         }
         let journal_limit = self.history_limit.clamp(40, 240);
         while self.view.signals.len() > journal_limit {
@@ -1341,7 +2042,7 @@ impl Collector {
         }
     }
 
-    /// Start the session over: everything drawn and learned goes; the
+    /// Start the run over: everything drawn and learned goes; the
     /// machine, the runtime client and the settings stay.
     pub(crate) fn reset(&mut self) {
         self.view = CollectorView {
@@ -1353,11 +2054,15 @@ impl Collector {
         self.rate_identity = None;
         self.journal_impact = Held::default();
         self.journal_paging = Held::default();
+        self.journal_turns = crate::journal_turns::Turns::default();
         self.last_stall_row = None;
         self.stall_row_skipped = false;
+        self.first_token_wait = None;
+        self.memory = crate::memory_episode::Episodes::default();
         self.previous_llm_cache = None;
         self.gpu_band = None;
         self.telemetry_online = None;
+        self.compressed.reset();
         self.seen_requests.clear();
         self.correlation.reset();
     }
@@ -1392,7 +2097,25 @@ pub(crate) fn apply_hosted_splash(sample: &mut Sample, thresholds: Thresholds) {
     }
 }
 
-/// Return a live request rate for a chart. Aggregate session rates and
+/// Apple Silicon's GPU counter reads 0% in about a third of the samples of a
+/// model decoding at full speed: on one Mac Studio, 509 of 1,498, at the
+/// same speed as the samples reading 92–100%. A GPU that generates is not
+/// idle, so while generation runs on unified memory a 0% reading is not
+/// taken: the last real one stands, or none. Charted, it would flicker;
+/// judged, it named an idle GPU as the reason for slowdowns it had no part in.
+pub(crate) fn steady_gpu_reading(sample: &mut Sample, previous: Option<&Sample>) {
+    let generating = sample.llm_generation_tps_live
+        && sample
+            .llm_generation_tps
+            .is_some_and(|speed| speed.is_finite() && speed > 0.0);
+    if generating && !sample.has_discrete_gpus() && sample.gpu_util == Some(0) {
+        sample.gpu_util = previous
+            .and_then(|previous| previous.gpu_util)
+            .filter(|load| *load > 0);
+    }
+}
+
+/// Return a live request rate for a chart. Rates from the runtime's totals and
 /// completion-log values are deliberately excluded because they are not
 /// measurements of the current sample.
 /// The runtime and model a sample's rate belongs to, when it has a rate. From
@@ -1472,18 +2195,144 @@ pub(crate) fn weight_reads(sample: &Sample) -> u64 {
     }
 }
 
-/// A request's time in order: `queued 2s → prompt 18s → answer 12s`. Parts
-/// it spent no time in are left out.
-pub(crate) fn timing_label(timing: &crate::request_history::Timing) -> String {
-    let seconds = |value: f64| {
-        if value < 10.0 {
-            format!("{value:.1}s")
-        } else {
-            crate::formatting::duration_label(value)
+/// A stretch in which requests waited ten seconds or more for a first
+/// token, as the Journal tells it: one row when it begins, one when it ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WaitEpisode {
+    pub(crate) began: SystemTime,
+    /// The latest sample in which a request had waited that long.
+    pub(crate) last: SystemTime,
+    /// The longest any request in it has waited for its first token.
+    pub(crate) worst: f64,
+}
+
+/// How long no request must have waited long for the waits to be over:
+/// with conversations taking turns the next one is seconds away.
+pub(crate) const WAITS_OVER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How soon a status or GPU load must change again to count as flip-flopping.
+pub(crate) const FLIP_FLOP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The track a row reports a change of, for rows that can flip-flop: the
+/// host's state (`COMPRESSION ACTIVE`, `LLM READY`, `GPU BUSY` …), paging on
+/// or off, the runtime's status (`status idle → untracked`) and the GPU's
+/// load band (`GPU load saturated`, `eased`). A track that goes back to the
+/// state it left within [`FLIP_FLOP`] keeps that excursion's rows out of the
+/// Overview's preview; a change that holds still shows (see
+/// `journal_turns`). `None` for every other row.
+pub(crate) fn flip_flop_key(state: &str, summary: &str) -> Option<&'static str> {
+    crate::journal_turns::track_of(state, summary)
+}
+
+/// Follows one change of a track; true when it undid the change before it
+/// within [`FLIP_FLOP`], so its own row stays out of the preview. The row
+/// that told the change it undid leaves the preview with it, unless that
+/// row was red: an excursion told in red is news however brief, and then
+/// both rows show.
+fn follow_turn(
+    turns: &mut crate::journal_turns::Turns,
+    signals: &mut VecDeque<SignalEvent>,
+    track: &'static str,
+    from: &str,
+    to: &str,
+    at: SystemTime,
+) -> bool {
+    let turned = turns.turn(track, from, to, at);
+    if !turned.reversal {
+        return false;
+    }
+    let undone = turned.undone.and_then(|row| {
+        signals.iter_mut().rev().find(|event| {
+            event.recorded_at == row && flip_flop_key(&event.state, &event.summary) == Some(track)
+        })
+    });
+    match undone {
+        Some(event) if event.tone == Tone::Red => false,
+        Some(event) => {
+            event.preview = false;
+            true
         }
-    };
+        None => true,
+    }
+}
+
+/// The GPU's load band as a state of its track.
+fn gpu_band_name(band: Option<GpuBand>) -> &'static str {
+    match band {
+        Some(band) if band.saturated => "saturated",
+        Some(band) if band.busy => "busy",
+        _ => "calm",
+    }
+}
+
+/// Whether a finished request belongs on the Overview's recent Journal,
+/// which is for what changed: a request stands out when it ended without
+/// an answer (or while still reading its prompt), waited ten seconds or
+/// more for the model and at least twice what the requests before it
+/// waited, took at least twice the median of the requests before it (once
+/// five are known), or ended during a slowdown. Ordinary requests stay in
+/// the full Journal only, so a steady stream of them cannot push the
+/// changes out.
+pub(crate) fn stands_out(
+    done: &crate::domain::RequestUsage,
+    timing: Option<crate::request_history::Timing>,
+    earlier_totals: &[f64],
+    earlier_waits: &[f64],
+    slowdown: bool,
+) -> bool {
+    let no_answer = done.output.filter(|out| *out > 0).is_none();
+    // Waited: ten seconds or more for the model, and at least twice what
+    // the requests before it waited. Where conversations share a model most
+    // requests wait; one row each would fill the preview again.
+    let waited = timing.is_some_and(|timing| {
+        let usual = crate::conversations::median(earlier_waits).unwrap_or(0.0);
+        timing.waited() >= crate::request_history::LONG_WAIT && timing.waited() >= 2.0 * usual
+    });
+    let long = timing.is_some_and(|timing| {
+        if earlier_totals.len() < 5 {
+            return false;
+        }
+        crate::conversations::median(earlier_totals)
+            .is_some_and(|median| median > 0.0 && timing.total() >= 2.0 * median)
+    });
+    no_answer || waited || long || slowdown
+}
+
+/// A finished request's row: what it was (its number, as every panel names
+/// it, its prompt, the share the cache held and what it wrote) and, in a
+/// column of its own, where its time went, so a long prompt or answer
+/// stands out by place.
+pub(crate) fn done_summary(
+    done: &crate::domain::RequestUsage,
+    name: &str,
+    timing: Option<crate::request_history::Timing>,
+) -> String {
+    let mut what = Vec::new();
+    if done.prompt > 0 {
+        what.push(format!("{} prompt", compact_tokens(done.prompt)));
+        if let Some(cached) = done.cached.filter(|cached| *cached <= done.prompt) {
+            what.push(format!("{}% cached", cached * 100 / done.prompt));
+        }
+    }
+    what.push(match done.output.filter(|out| *out > 0) {
+        Some(out) => format!("{} out", compact_tokens(out)),
+        None if done.prefilled.is_some() => "ended while prefilling".into(),
+        None => "no output".into(),
+    });
+    let left = format!("{name:<5} {}", what.join(" · "));
+    match timing {
+        Some(timing) => format!("{left:<46}  {}", timing_label(&timing)),
+        None => left,
+    }
+}
+
+/// A request's time in order: `waited 34s → prompt 2s → answer 12s`. Parts
+/// it spent no time in are left out. Waited is the runtime's queue and the
+/// prompt phase while no token was read.
+pub(crate) fn timing_label(timing: &crate::request_history::Timing) -> String {
+    let seconds = crate::formatting::phase_seconds;
     [
-        ("queued", timing.queued),
+        ("waited", timing.waited()),
         ("prompt", timing.prefill),
         ("answer", timing.decode),
     ]
@@ -1529,7 +2378,7 @@ pub(crate) fn sample_log_details(sample: &Sample, duration_ms: u128) -> String {
         }
     };
     format!(
-        "duration_ms={} status={} provider={} model={} source={} gen_live={} gen_tps={} prefill_live={} prefill_tps={} cache={} active={} waiting={} gpu={} renderer={} tiler={} ram_resident_percent={} vm_availability={} paging_in={} paging_out={} compress={} decompress={} generating={} context={} writers={} disk_read={} disk_write={} disk_weights={} ssd_loads={} ssd_saves={} pressure={} thermal={} power_mw={} draft={} ts={}",
+        "duration_ms={} status={} provider={} model={} source={} gen_live={} gen_tps={} prefill_live={} prefill_tps={} cache={} active={} waiting={} gpu={} renderer={} tiler={} ram_resident_percent={} vm_availability={} paging_in={} paging_out={} compress={} decompress={} generating={} context={} writers={} disk_read={} disk_write={} disk_weights={} ssd_loads={} ssd_saves={} pressure={} thermal={} power_mw={} draft={} ts={} gpu_mw={} gpu_mhz={} gpu_active={}",
         duration_ms,
         log_field(&sample.llm_status),
         log_field(&sample.llm_provider),
@@ -1570,6 +2419,16 @@ pub(crate) fn sample_log_details(sample: &Sample, duration_ms: u128) -> String {
         // runtime reports about speculative decoding.
         log_optional_f64(sample.llm_draft_acceptance),
         log_optional_u64(sample.ts),
+        // The Apple GPU's own power, its clock while it works, and the
+        // share of the poll it worked.
+        log_optional_u64(sample.soc.and_then(|soc| soc.gpu_mw)),
+        log_optional_u64(
+            sample
+                .soc
+                .and_then(|soc| soc.gpu_clock())
+                .map(|(mhz, _)| u64::from(mhz))
+        ),
+        log_optional_u8(sample.soc.and_then(|soc| soc.gpu).map(|gpu| gpu.busy)),
     )
 }
 
@@ -1624,8 +2483,8 @@ pub(crate) fn journal_records(
     let toggle = match state {
         "PROMPT" | "DONE" => journal.prompts,
         "LLM" => journal.llm,
-        "QUEUE" => journal.queue,
-        "PRESSURE" if !critical_pressure => journal.memory,
+        "QUEUE" | "FIRST TOKEN" => journal.queue,
+        "PRESSURE" | "MEMORY" if !critical_pressure => journal.memory,
         "PAGING" => journal.paging,
         "GPU" | "GPU BUSY" => journal.gpu,
         "THERMAL" => journal.thermal,

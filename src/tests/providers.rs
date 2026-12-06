@@ -1749,3 +1749,32 @@ fn usage_files_keep_each_request_s_timing_with_its_last_record() {
     assert_eq!(merged.requests.len(), 3);
     assert_eq!(merged.request_timings.len(), 1);
 }
+
+#[test]
+fn splash_on_a_port_of_its_own_is_found_from_its_launchers_record() {
+    // `splash serve --port 8080 --api-key …`: the port from Splash's own
+    // lock, and its refusal still finds it, so Settings can ask for the key.
+    let (port, server) = serve(vec![reply("GET /status", 401, "{}")]);
+    let dir = env::temp_dir().join(format!("mlxtop-splash-port-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("serve-{port}.lock")), "{}").unwrap();
+    let mut adapter = diagnostic_adapter("splash", 1);
+    adapter.port = None;
+    adapter.selected = Some("Splash".into());
+    assert_eq!(adapter.splash_port_in(Some(&dir)), port);
+    assert!(adapter
+        .diagnostics
+        .borrow()
+        .endpoint
+        .ends_with(&format!(":{port}")));
+    assert_eq!(adapter.answered.get(), Some(port), "remembered");
+    server.join().unwrap();
+    // Without a record, the default; a configured port is used as given.
+    adapter.answered.set(None);
+    let empty = dir.join("none");
+    assert_eq!(adapter.splash_port_in(Some(&empty)), SPLASH_PORT);
+    adapter.port = Some(4242);
+    assert_eq!(adapter.splash_port_in(Some(&dir)), SPLASH_PORT);
+    fs::remove_dir_all(&dir).unwrap();
+}
