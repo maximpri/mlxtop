@@ -217,7 +217,9 @@ fn activity(previous: &[States], current: &[States], table: &[u32]) -> Option<Ac
 /// 10 GHz, nor falls under 10 MHz, so the size tells them apart.
 pub(crate) fn clock_table(bytes: &[u8]) -> Vec<u32> {
     let clocks: Vec<u32> = bytes
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|pair| u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]))
         .filter(|clock| *clock > 0)
         .collect();
