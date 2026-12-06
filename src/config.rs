@@ -75,6 +75,10 @@ pub(crate) struct Config {
     /// reads it.
     pub(crate) compressed_processes: Option<bool>,
     pub(crate) journal: Option<JournalConfig>,
+    /// Which Overview dashboards are shown: one key per dashboard, `false`
+    /// to hide it. Read by `panels::Selection`, which ignores a key that is
+    /// not a dashboard's; kept here so the file's shape is known.
+    pub(crate) panels: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Which routine events the Journal records; unset means recorded. System

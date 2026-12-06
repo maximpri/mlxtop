@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.6.0-rc.28 — 2026-12-05
+
+- **The queue no longer disappears.** The sessions panel keeps the queue
+  under it: three rows whose title carries `N active · M waiting` and one row
+  of bars for the window's shape. The border reads `sessions · queue`.
+- **Dashboards can be hidden and shown.** `x` hides the dashboard the
+  selected chart is in, `X` shows them all again, and Settings lists the nine
+  under **Overview** (`panels` in `config.json`). A row lays out without what
+  is hidden — the dashboards left share its columns — and a row with none
+  left takes no rows, its height going to the rows that do.
+
 ## 3.6.0-rc.27 — 2026-12-05
 
 - **The GGUF's quant is named.** The identity line reads `Splash ·

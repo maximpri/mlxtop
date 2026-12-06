@@ -364,6 +364,15 @@ fn sessionize(history: &mut History) {
 
 /// The panel at `width` × `height` on the Overview, and its buffer for
 /// colours.
+/// The sessions panel's own rows: the queue strip under it is the panel's
+/// last three rows, and the sessions keep what is above.
+fn sessions_of(text: &str) -> String {
+    text.lines()
+        .take_while(|row| !row.contains("┌ queue"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn panel_at(history: &History, width: u16, height: u16) -> (String, ratatui::buffer::Buffer) {
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
     terminal
@@ -476,7 +485,9 @@ fn marks(buffer: &ratatui::buffer::Buffer, y: usize, from: u16) -> Vec<(String, 
 fn the_sessions_panel_gives_each_session_one_row_with_its_last_ten_minutes() {
     let history = two_sessions();
     let (text, buffer) = panel_at(&history, 100, 9);
-    let rows: Vec<&str> = text.lines().collect();
+    // The sessions panel, with the queue strip under it.
+    let sessions = sessions_of(&text);
+    let rows: Vec<&str> = sessions.lines().collect();
     assert!(
         rows[0].contains("sessions") && rows[0].contains("2 sessions · 1 answering"),
         "{text}"
@@ -497,6 +508,12 @@ fn the_sessions_panel_gives_each_session_one_row_with_its_last_ten_minutes() {
     // The time scale, ten minutes back to now.
     let scale = rows[rows.len() - 2];
     assert!(scale.contains("-10m") && scale.contains("now"), "{text}");
+    // Under the sessions, the queue: its counts and its window's bars.
+    let strip: Vec<&str> = text.lines().skip(rows.len()).collect();
+    assert!(
+        strip[0].contains("┌ queue") && strip[0].contains("1 active"),
+        "{text}"
+    );
     // The bottom edge keys the marks, then says how long requests took to
     // their first token (5 s, 0.5 s, 7 s and 3 s here): it comes before the
     // measured trade-off, which goes first when room is short.
@@ -509,7 +526,8 @@ fn the_sessions_panel_gives_each_session_one_row_with_its_last_ten_minutes() {
     assert!(!bottom.contains("together"), "{text}");
     // With room, the trade-off and B's 3 s wait follow.
     let (wide, _) = panel_at(&history, 140, 9);
-    let bottom = wide.lines().last().unwrap();
+    let wide_sessions = sessions_of(&wide);
+    let bottom = wide_sessions.lines().last().unwrap();
     assert!(
         bottom.contains("first token: median 4s · worst 7s · together 177 · alone 121 tok/s"),
         "{wide}"
@@ -610,7 +628,8 @@ fn five_sessions() -> History {
 #[test]
 fn idle_sessions_are_listed_by_last_activity_and_dim_after_two_minutes() {
     let history = five_sessions();
-    let (text, buffer) = panel_at(&history, 70, 10);
+    // Ten rows of sessions, the queue strip's three under them.
+    let (text, buffer) = panel_at(&history, 70, 13);
     // The most recently active first; minutes alone once it is minutes.
     let listed: Vec<usize> = [
         "│E  10.0k  idle 1m 0s",
@@ -664,8 +683,9 @@ fn idle_sessions_are_listed_by_last_activity_and_dim_after_two_minutes() {
 #[test]
 fn short_of_rows_the_one_off_calls_go_first_then_the_sessions_idle_longest() {
     let history = five_sessions();
-    // Five rows inside and the scale: the one-off calls give way.
-    let (text, _) = panel_at(&history, 70, 8);
+    // Five rows inside and the scale: the one-off calls give way. Eleven
+    // rows leave them after the queue strip's three.
+    let (text, _) = panel_at(&history, 70, 11);
     assert!(!text.contains("one-off"), "{text}");
     assert!(text.contains("│A ") && text.contains("│E "), "{text}");
     assert!(!text.contains("more"), "{text}");
@@ -962,7 +982,7 @@ fn after_a_one_off_at_full_context() -> History {
 #[test]
 fn a_one_off_at_full_context_is_its_own_session_and_the_others_keep_their_letters() {
     let history = after_a_one_off_at_full_context();
-    let (text, buffer) = panel_at(&history, 79, 10);
+    let (text, buffer) = panel_at(&history, 79, 11);
     if let Some(path) = std::env::var_os("MLXTOP_SESSIONS_PANEL_OUT") {
         std::fs::write(path, &text).unwrap();
     }

@@ -351,6 +351,14 @@ pub(super) fn queue_plot_width(history: &History, width: u16) -> u16 {
     inner.saturating_sub(gutter)
 }
 
+/// The queue strip under the sessions panel: its title carries the counts
+/// and one row of bars holds the window's shape. Three rows, so the
+/// conversations keep the rows above it.
+const QUEUE_STRIP: u16 = 3;
+/// Shorter than this the panel is the sessions alone: a strip would leave
+/// the conversations no row of their own.
+const STRIP_FROM: u16 = 8;
+
 pub(super) fn queue(
     frame: &mut Frame,
     area: Rect,
@@ -359,8 +367,10 @@ pub(super) fn queue(
     zoom: u16,
     window: Option<usize>,
 ) {
-    // When the runtime lists its requests, the panel is the sessions
-    // panel. Enlarged, the requests in the server now are listed above.
+    // When the runtime lists its requests, the panel is the sessions panel
+    // with the queue under it: the counts and the window's bars never leave
+    // the screen, whichever the runtime reports. Enlarged, the requests in
+    // the server now are listed above instead.
     if lists_requests(history) {
         if window.is_none() && !history.running.is_empty() && area.height >= 16 {
             let rows = (history.running.len() as u16 + 2).min(area.height / 3);
@@ -372,6 +382,19 @@ pub(super) fn queue(
             );
             let below = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
             conversation_panel(frame, below, history);
+            return;
+        }
+        if area.height >= STRIP_FROM {
+            let split = area.height - QUEUE_STRIP;
+            conversation_panel(frame, Rect::new(area.x, area.y, area.width, split), history);
+            queue_history(
+                frame,
+                Rect::new(area.x, area.y + split, area.width, QUEUE_STRIP),
+                history,
+                interval,
+                zoom,
+                window,
+            );
             return;
         }
         if area.height > 3 {

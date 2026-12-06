@@ -1384,6 +1384,7 @@ space. The complete Journal remains accessible with `3`.
 | Double-click a border | Reset that border to its default |
 | `Ctrl` or `Alt` + arrow | Widen (→), narrow (←), heighten (↓) or shorten (↑) the selected chart by one cell |
 | `L` or `l` | Reset the whole layout to the default; shown on the footer (`L reset layout`) while the panels are arranged by hand |
+| `x` | Hide the dashboard the selected chart is in; `X` shows every dashboard again |
 
 #### Arrange the Overview
 
@@ -1420,6 +1421,22 @@ rather than cells, in `config.json`'s `layout` object, so it applies at any
 terminal size; it comes back the next time mlxtop starts. Terminals under 32
 rows keep their own compact rows. `L` puts everything back, and removes the
 key from the file.
+
+#### Show or hide a dashboard
+
+Every dashboard is on: memory, KV cache, paging, prompt load, sessions,
+generation, prefill, GPU and the recent Journal. `x` hides the one the
+selected chart is in and `X` shows them all again; Settings lists them under
+**Overview** (`panels` in `config.json`, one key per dashboard, `false` to
+hide it).
+
+A row lays out without what is hidden: the dashboards left share its
+columns, prompt load's two becoming the row's whole width when the sessions
+are the only ones left. A row with none left takes no rows at all, and what
+it had goes to the rows that do. The selection moves off a chart that is no
+longer drawn, and the last dashboard stays: an empty Overview tells nothing.
+What is kept is which dashboards are off, not where anything was, so it
+applies at any terminal size and comes back next time mlxtop starts.
 
 Time-series charts share zoom. Prompt and latency bars retain their own zoom. Zoom widens captured observations and shows a
 shorter history range; it does not change the sampling interval or the values.
@@ -1746,7 +1763,7 @@ back to all.
 ### Settings
 
 Settings lists every [configuration](#configuration) option, grouped into
-General, Journal, oMLX server and Thresholds. A value set in `config.json` is shown in
+General, Overview, Journal, oMLX server and Thresholds. A value set in `config.json` is shown in
 white beside its default; an unset one shows the default in grey. Rates are
 entered in MiB/s and stored in bytes per second.
 
@@ -1778,6 +1795,10 @@ Space steps to the next; it is `"theme"` in `config.json`.
 across sessions (see [Usual speeds across sessions](#usual-speeds-across-sessions));
 off, the file is neither read nor written, and what was learned and not yet
 saved is dropped.
+
+**Overview** lists the nine dashboards, each on or off (see
+[Show or hide a dashboard](#show-or-hide-a-dashboard)); turning one off
+takes its panel off the Overview at once and writes `panels` to the file.
 
 **Pointer shapes** (`pointer_shapes`) asks the terminal to change the mouse
 pointer over the Overview's borders and charts (see
@@ -2701,8 +2722,8 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; what the disk is doing |
 | paging | a lane each for swap and (macOS) compression, bars from zero, each lane on its own peak | what memory is doing now: the pressure level and what moves |
 | prompt load | one bar per request | the selected request |
-| sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
-| queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact | active and waiting counts |
+| sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
+| queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
 | GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |

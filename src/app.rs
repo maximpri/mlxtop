@@ -716,6 +716,10 @@ impl App {
                         self.charts.move_focus(direction);
                     }
                 }
+                // Hide the dashboard the selected chart is in; X shows
+                // every dashboard again.
+                KeyCode::Char('x') => self.toggle_dashboard(false),
+                KeyCode::Char('X') => self.toggle_dashboard(true),
                 KeyCode::Char('+') | KeyCode::Char('=') => self.charts.change_zoom(true),
                 KeyCode::Char('-') => self.charts.change_zoom(false),
                 KeyCode::Char('0') => self.charts.reset_zoom(),
@@ -1046,6 +1050,62 @@ impl App {
         let arranged =
             crate::overview_layout::Arrangement::from_value(self.settings.doc.get("layout"));
         self.charts.arrangement.set(arranged);
+        self.focus_a_shown_chart();
+    }
+
+    /// `x` hides the dashboard the selected chart belongs to; `X` shows
+    /// every dashboard again. The choice is kept in the config file's
+    /// `panels` and applies at once: the row lays out without it, and a row
+    /// with none left takes no rows. The last dashboard stays, since an
+    /// empty Overview tells nothing.
+    pub(crate) fn toggle_dashboard(&mut self, show: bool) {
+        use crate::panels::{Dashboard, Selection, ALL};
+        let mut selection = self.panels();
+        if show {
+            if selection.is_default() {
+                return;
+            }
+            selection = Selection::default();
+        } else {
+            let dashboard = Dashboard::of(self.charts.focused);
+            if !selection.shown(dashboard) {
+                return;
+            }
+            selection.toggle(dashboard.id());
+            if ALL.iter().filter(|shown| selection.shown(**shown)).count() < 2 {
+                return;
+            }
+            // Enlarged, the chart being hidden is the one on screen: back
+            // to the Overview, which has somewhere else to look.
+            self.charts.expanded = false;
+        }
+        self.settings.reload();
+        let value = selection.to_value();
+        if value.is_none() && !self.settings.doc.contains_key("panels") {
+            return;
+        }
+        if let Err(message) = self.settings.store_key("panels", value) {
+            diagnostics_log("WARN", "panels_not_saved", log_field(&message));
+            return;
+        }
+        let off: Vec<&str> = selection
+            .hidden()
+            .iter()
+            .map(|dashboard| dashboard.id())
+            .collect();
+        diagnostics_log("INFO", "panels_changed", format!("off={}", off.join(",")));
+        self.focus_a_shown_chart();
+    }
+
+    /// The selection off a chart whose dashboard is turned off, so the
+    /// footer names a panel that is drawn and not one that is not.
+    pub(crate) fn focus_a_shown_chart(&mut self) {
+        use crate::panels::Dashboard;
+        if !self.panels().shown(Dashboard::of(self.charts.focused)) {
+            if let Some(chart) = self.panels().shown_chart() {
+                self.charts.focused = chart;
+            }
+        }
     }
 
     /// Write the arrangement to the config file, as Settings writes it: the
@@ -1096,6 +1156,8 @@ impl App {
             }
             "baselines" => self.baselines = config.baselines.unwrap_or(true),
             "theme" => self.theme = theme_of(config),
+            // A dashboard turned off here is not drawn either.
+            key if key.starts_with("panels") => self.focus_a_shown_chart(),
             _ => {}
         }
         self.thresholds = Thresholds::from_config(config);

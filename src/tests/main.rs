@@ -72,7 +72,8 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "journal": {
         "prompts": false, "llm": false, "queue": false, "memory": false,
         "paging": false, "gpu": false, "thermal": false
-    }
+    },
+    "panels": { "gpu": false, "journal": false }
 }"#;
 
 pub(super) fn test_app(tab: usize) -> App {

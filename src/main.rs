@@ -52,6 +52,7 @@ mod omlx;
 mod operator_charts;
 mod operator_history;
 mod overview_layout;
+mod panels;
 mod parsing;
 mod platform;
 mod process_memory;

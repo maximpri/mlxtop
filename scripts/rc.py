@@ -104,7 +104,10 @@ def install(payload, checksum, root):
 
 def build():
     manifest = (PROJECT / "Cargo.toml").read_text()
-    version = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE).group(1)
+    declared = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE)
+    if declared is None:
+        raise ValueError("No version = \"X.Y.Z-rc.N\" line in Cargo.toml")
+    version = declared.group(1)
     if not re.fullmatch(RC_VERSION, version):
         raise ValueError("Set an X.Y.Z-rc.N version in Cargo.toml and Cargo.lock first")
     build_env = os.environ.copy()

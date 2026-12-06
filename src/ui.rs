@@ -772,6 +772,15 @@ impl App {
         let available = area
             .height
             .saturating_sub(info_height + summary_height + device_height);
+        // Which dashboards are on (`panels` in the config): a row with none
+        // left in it takes no rows, and what it had goes to the rest.
+        let panels = self.panels();
+        let shown = [
+            panels.row_shown(0),
+            panels.row_shown(1),
+            panels.row_shown(2),
+            panels.row_shown(3),
+        ];
         let [mut host_height, mut request_height, mut rates_height, mut journal_height] =
             default_rows(
                 available,
@@ -786,6 +795,17 @@ impl App {
             [host_height, request_height, rates_height, journal_height] =
                 crate::overview_layout::apportion(total, shares, crate::overview_layout::ROW_MIN);
         }
+        [host_height, request_height, rates_height, journal_height] =
+            crate::overview_layout::drop_hidden(
+                [host_height, request_height, rates_height, journal_height],
+                shown,
+            );
+        // A dashboard turned off is not drawn, and so not focusable: its
+        // charts leave the regions the pointer and the arrow keys walk.
+        self.charts
+            .regions
+            .borrow_mut()
+            .retain(|(chart, _)| panels.shown(crate::panels::Dashboard::of(*chart)));
         // Fit every captured observation into even the narrowest plot, then
         // widen those same observations across larger panels. No decimation.
         let host = self.host_columns(area);
@@ -849,10 +869,10 @@ impl App {
         geometry.rows = (!compact).then_some([rows[3], rows[4], rows[5], rows[6]]);
         geometry.columns = Some(self.grid(area));
         self.charts.geometry.set(geometry);
-        self.draw_resource_charts(frame, rows[3]);
-        self.draw_supporting_charts(frame, rows[4]);
-        self.draw_workload_charts(frame, rows[5]);
-        if rows[6].height > 0 {
+        self.draw_resource_charts(frame, rows[3], &panels.row(0));
+        self.draw_supporting_charts(frame, rows[4], &panels.row(1));
+        self.draw_workload_charts(frame, rows[5], &panels.row(2));
+        if rows[6].height > 0 && shown[3] {
             if self.collector.operator_history.has_latency() && area.width >= 120 {
                 let columns =
                     Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
@@ -956,17 +976,27 @@ impl App {
 
     /// Memory, the runtime's cache and paging: what the model's memory holds,
     /// what the cache saves and costs on disk, and what the OS pages.
-    pub(crate) fn draw_resource_charts(&self, frame: &mut Frame, area: Rect) {
-        let columns = self.host_columns(area);
-        self.render_indicator_chart(
-            frame,
-            columns[0],
-            "memory",
-            &self.collector.load_history,
-            ChartMetric::Memory,
-        );
-        self.draw_cache_column(frame, columns[1]);
-        self.draw_paging_charts(frame, columns[2]);
+    pub(crate) fn draw_resource_charts(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        shown: &[crate::panels::Dashboard],
+    ) {
+        let columns = crate::panels::row_columns(self.grid(area), shown);
+        for (column, dashboard) in columns.iter().zip(shown) {
+            match dashboard {
+                crate::panels::Dashboard::Memory => self.render_indicator_chart(
+                    frame,
+                    *column,
+                    "memory",
+                    &self.collector.load_history,
+                    ChartMetric::Memory,
+                ),
+                crate::panels::Dashboard::KvCache => self.draw_cache_column(frame, *column),
+                crate::panels::Dashboard::Paging => self.draw_paging_charts(frame, *column),
+                _ => {}
+            }
+        }
     }
 
     /// Whether the runtime reports its own disk traffic, or weights read
@@ -1269,10 +1299,22 @@ impl App {
     /// Prompt load spans two grid columns for its bars; the queue takes the
     /// third, with room to list each running request. Compression is with
     /// the host's memory charts above.
-    pub(crate) fn draw_supporting_charts(&self, frame: &mut Frame, area: Rect) {
-        let [first, second, third] = self.grid(area);
-        self.draw_request_chart(frame, first.union(second));
-        self.draw_operator_chart(frame, third, Chart::Queue);
+    pub(crate) fn draw_supporting_charts(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        shown: &[crate::panels::Dashboard],
+    ) {
+        let columns = crate::panels::row_columns(self.grid(area), shown);
+        for (column, dashboard) in columns.iter().zip(shown) {
+            match dashboard {
+                crate::panels::Dashboard::PromptLoad => self.draw_request_chart(frame, *column),
+                crate::panels::Dashboard::Sessions => {
+                    self.draw_operator_chart(frame, *column, Chart::Queue)
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The cache panel plots the runtime's own disk traffic where the OS
@@ -1286,23 +1328,38 @@ impl App {
         )
     }
 
-    pub(crate) fn draw_workload_charts(&self, frame: &mut Frame, area: Rect) {
-        let columns = self.grid(area);
-        self.render_indicator_chart(
-            frame,
-            columns[0],
-            "generation",
-            &self.collector.generation_history,
-            ChartMetric::Generation,
-        );
-        self.render_indicator_chart(
-            frame,
-            columns[1],
-            "prefill",
-            &self.collector.prefill_history,
-            ChartMetric::Prefill,
-        );
-        self.draw_gpu_chart(frame, columns[2]);
+    pub(crate) fn draw_workload_charts(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        shown: &[crate::panels::Dashboard],
+    ) {
+        let columns = crate::panels::row_columns(self.grid(area), shown);
+        for (column, dashboard) in columns.iter().zip(shown) {
+            match dashboard {
+                crate::panels::Dashboard::Generation => self.render_indicator_chart(
+                    frame,
+                    *column,
+                    "generation",
+                    &self.collector.generation_history,
+                    ChartMetric::Generation,
+                ),
+                crate::panels::Dashboard::Prefill => self.render_indicator_chart(
+                    frame,
+                    *column,
+                    "prefill",
+                    &self.collector.prefill_history,
+                    ChartMetric::Prefill,
+                ),
+                crate::panels::Dashboard::Gpu => self.draw_gpu_chart(frame, *column),
+                _ => {}
+            }
+        }
+    }
+
+    /// Which dashboards the Overview shows (`panels` in the config).
+    pub(crate) fn panels(&self) -> crate::panels::Selection {
+        crate::panels::Selection::from_value(self.settings.doc.get("panels"))
     }
 
     /// The GPU column: its load, and under it what it draws while there is

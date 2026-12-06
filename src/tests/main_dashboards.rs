@@ -4318,12 +4318,13 @@ fn the_overview_queue_draws_a_lane_for_each_client_session() {
     );
     // Prompt load compares the newest request with its own session's.
     assert!(screen.contains("vs previous in B"), "{screen}");
-    // Selected, the footer calls the panel what it shows, on its own axis.
+    // Selected, the footer names both halves of the panel: the sessions on
+    // their own axis, the queue under them.
     app.charts.focused = Chart::Queue;
     let screen = render_app(&app, 180, 42);
     let footer = screen.lines().last().unwrap();
-    assert!(footer.contains(" sessions · 10m "), "{footer}");
-    assert!(!footer.contains("queue"), "{footer}");
+    assert!(footer.contains(" sessions · queue "), "{footer}");
+    assert!(screen.contains("┌ queue "), "{screen}");
 }
 
 /// The owner's server on 2026-12-05, through the collector: their agent
@@ -4416,14 +4417,21 @@ fn a_one_off_prompt_at_full_context_does_not_take_over_a_session() {
     assert_eq!(d, a + 1, "{screen}");
     assert!(row("│B  11.3k   idle").is_some(), "{screen}");
     assert!(row("│C  11.1k   idle").is_some(), "{screen}");
-    assert!(row("│one-off calls").is_some(), "{screen}");
+    // The queue strip under the sessions leaves four conversation rows at
+    // 42 rows: the one-off calls give way first, as they always do.
+    assert!(row("│one-off calls").is_none(), "{screen}");
+    assert!(screen.contains("┌ queue "), "{screen}");
     assert!(screen.contains("4 sessions · 1 answering"), "{screen}");
     assert!(!screen.contains("client's turn"), "{screen}");
     // Prompt load names A's newest request as A's, against A's last one:
     // 55.1k after 54.6k, not after the test prompt.
     assert!(screen.contains("vs previous in A"), "{screen}");
     assert!(screen.contains("Δ +500 (+0.9%)"), "{screen}");
-    assert!(screen.lines().last().unwrap().contains(" sessions · 10m "));
+    assert!(screen
+        .lines()
+        .last()
+        .unwrap()
+        .contains(" sessions · queue "));
 }
 
 /// Two agent sessions answering at once, as the collector would see them,

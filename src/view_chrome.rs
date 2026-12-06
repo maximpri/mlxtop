@@ -84,10 +84,11 @@ impl App {
             if self.diagnostics_open {
                 " Diagnostics ".into()
             } else if self.tab == 0 && self.shows_conversations() {
-                // The queue's panel is the sessions panel while the
-                // runtime lists its requests, on its own ten-minute axis:
-                // the charts' zoom does not apply to it.
-                " sessions · 10m ".into()
+                // The queue's panel holds the sessions and the queue under
+                // them while the runtime lists its requests. The sessions
+                // are on their own ten-minute axis, which the charts' zoom
+                // does not touch.
+                " sessions · queue ".into()
             } else if self.tab == 0 {
                 format!(
                     " {} · {}× ",
@@ -364,7 +365,7 @@ impl App {
                 Line::from("Mouse click     select chart; double / right-click enlarge"),
                 Line::from("Drag a border   resize panels; double-click it resets"),
                 Line::from("Ctrl/Alt-arrows widen, narrow, heighten, shorten the chart"),
-                Line::from("L               reset the panels' layout to the default"),
+                Line::from("L / x / X       reset layout · hide this dashboard · show all"),
                 Line::from("Shift-↑↓        newer / older prompt"),
                 Line::from("Home / End      newest / oldest prompt"),
                 Line::from("PgUp / PgDn     move by ten requests"),

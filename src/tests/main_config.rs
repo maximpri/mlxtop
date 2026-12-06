@@ -118,6 +118,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         pointer_shapes,
         compressed_processes,
         journal,
+        panels,
     } = config.clone();
     let OmxConfig { host, port } = omx.expect("the fixture sets omx");
 
@@ -193,6 +194,20 @@ fn every_config_field_reaches_the_resolved_settings() {
     assert_eq!(
         crate::compressed_memory::Tracker::from_config(&config).enabled,
         compressed_processes.expect("the fixture sets compressed_processes")
+    );
+
+    // The dashboards the file hides reach the Overview's selection.
+    let hidden_in_file = panels
+        .as_ref()
+        .map(|panels| serde_json::Value::Object(panels.clone()));
+    let selection = crate::panels::Selection::from_value(hidden_in_file.as_ref());
+    assert_eq!(
+        selection.hidden(),
+        [
+            crate::panels::Dashboard::Gpu,
+            crate::panels::Dashboard::Journal
+        ],
+        "a Config field was parsed but never reaches the Overview"
     );
 
     let journal = journal.expect("the fixture sets journal");

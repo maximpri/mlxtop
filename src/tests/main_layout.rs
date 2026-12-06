@@ -501,3 +501,91 @@ fn the_overview_fits_every_terminal_size_arranged_or_not() {
         }
     }
 }
+
+#[test]
+fn x_hides_the_selected_dashboards_panel_and_capital_x_shows_them_all() {
+    let dir = TempDir::new("panels-x");
+    let mut app = arranged_app(&dir);
+    app.charts.focused = Chart::Gpu;
+    render_app(&app, 160, 42);
+    assert!(region(&app, Chart::Gpu).width > 20);
+    let whole = region(&app, Chart::Gpu);
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    let screen = render_app(&app, 160, 42);
+    assert!(!screen.contains("┌ GPU "), "{screen}");
+    // Its charts are no longer focusable, and the selection moved off one.
+    assert_ne!(app.charts.focused, Chart::Gpu);
+    assert_ne!(app.charts.focused, Chart::GpuPower);
+    // The row's other charts take the width the GPU left.
+    let prefill = region(&app, Chart::Prefill);
+    assert!(prefill.width > whole.width / 2, "{whole:?} {prefill:?}");
+    assert_eq!(saved(&dir)["panels"], serde_json::json!({"gpu": false}));
+
+    // Hiding another leaves the file with both.
+    app.charts.focused = Chart::Prefill;
+    app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    assert_eq!(
+        saved(&dir)["panels"],
+        serde_json::json!({"gpu": false, "prefill": false})
+    );
+
+    // Capital X shows every dashboard again, and the key goes away.
+    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT));
+    let screen = render_app(&app, 160, 42);
+    assert!(screen.contains("┌ GPU "), "{screen}");
+    assert!(saved(&dir).get("panels").is_none(), "{}", saved(&dir));
+    // And again, with nothing hidden, writes nothing.
+    app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT));
+    assert!(saved(&dir).get("panels").is_none());
+}
+
+#[test]
+fn a_row_with_no_dashboard_left_takes_no_rows_and_the_rest_grow() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    render_app(&app, 160, 42);
+    let before = rows(&app);
+    // The whole throughput row off: generation, prefill and the GPU.
+    app.settings.doc.insert(
+        "panels".into(),
+        serde_json::json!({"generation": false, "prefill": false, "gpu": false}),
+    );
+    let screen = render_app(&app, 160, 42);
+    for panel in ["┌ generation", "┌ prefill", "┌ GPU "] {
+        assert!(!screen.contains(panel), "{panel} is still drawn\n{screen}");
+    }
+    let after = rows(&app);
+    assert_eq!(after[2].height, 0, "{after:?}");
+    // What it had went to the rows that do have dashboards.
+    let kept: u16 = before[0..3].iter().map(|row| row.height).sum();
+    let grown: u16 = [after[0], after[1], after[3]]
+        .iter()
+        .map(|row| row.height)
+        .sum();
+    assert!(grown > kept, "{before:?} {after:?}");
+    // The host row's three panels still fill it.
+    assert!(region(&app, Chart::Memory).width > 20);
+    assert!(region(&app, Chart::Cache).width > 20);
+}
+
+#[test]
+fn a_hidden_dashboard_leaves_the_rest_of_its_row_to_fill_the_columns() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.settings
+        .doc
+        .insert("panels".into(), serde_json::json!({"prompt_load": false}));
+    // As a change to the file does: the selection moves off a chart that is
+    // no longer drawn, so the footer names what is on screen.
+    app.focus_a_shown_chart();
+    let screen = render_app(&app, 160, 42);
+    assert!(!screen.contains("prompt load ·"), "{screen}");
+    // The queue panel takes the whole row, not a third of it.
+    let sessions = region(&app, Chart::Queue);
+    assert!(sessions.width > 100, "{sessions:?}");
+    assert!(
+        screen.contains("queue") || screen.contains("now"),
+        "{screen}"
+    );
+}

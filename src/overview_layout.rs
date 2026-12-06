@@ -248,6 +248,27 @@ pub(crate) fn columns(area: Rect, arranged: Option<[f64; 3]>) -> [Rect; 3] {
     })
 }
 
+/// The four rows with the hidden ones' height handed to the rows that have
+/// a dashboard left in them, by their shares. A row with none left takes no
+/// rows at all; with every row hidden there is nothing to draw.
+pub(crate) fn drop_hidden(rows: [u16; ROWS], shown: [bool; ROWS]) -> [u16; ROWS] {
+    if shown.iter().all(|shown| *shown) {
+        return rows;
+    }
+    let total: u16 = rows.iter().sum();
+    if total == 0 {
+        return rows;
+    }
+    let shares: [f64; ROWS] = std::array::from_fn(|index| {
+        if shown[index] {
+            f64::from(rows[index])
+        } else {
+            0.0
+        }
+    });
+    apportion(total, shares, [0; ROWS])
+}
+
 /// `area` split into two stacked charts: halves by default, else the top
 /// chart's arranged share, each at least `STACK_MIN` rows.
 pub(crate) fn stacked(area: Rect, top_share: Option<f64>) -> [Rect; 2] {
