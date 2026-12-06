@@ -47,7 +47,10 @@ which one changed when the model slowed, and what to change.
   by the seconds it cost, each with the one step that would change it.
 - **Built for several sessions:** each client session is told apart, with
   its own state, speed and timeline, and a slowdown that is only sessions
-  sharing the model is said calmly.
+  sharing the model is said calmly. The queue stays under them, so the
+  reading that says whether work is piling up never leaves the screen.
+- **The Overview is yours:** drag the borders between panels, hide the
+  dashboards you don't watch, and `L` puts the layout back.
 - **Local and read-only:** no account, no usage tracking. It never sends
   prompts or touches your models or engine settings.
 
@@ -61,7 +64,14 @@ which one changed when the model slowed, and what to change.
 - **Several sessions at once.** Concurrent agent sessions are told apart:
   each has a row with what it is doing now (answering, reading its prompt,
   waiting, idle), its context size and its last ten minutes on a timeline.
-  Two sessions sharing the model is said calmly, not as a fault.
+  Two sessions sharing the model is said calmly, not as a fault. The queue
+  stays under them — `N active · M waiting` and the window's shape — so the
+  reading that says whether work is piling up is always on screen.
+- **Hide the dashboards you don't watch.** `x` hides the one you are on, `X`
+  shows them all, and pointing at a panel puts an `X` in its corner to close
+  it. The row lays out without what is hidden and a row with none left takes
+  no rows; Settings lists the nine under **Overview**, and the choice is kept
+  in `config.json`.
 - **Verdicts that name the cost.** `Waiting for first token · C 1m 8s`, with
   what the machine did meanwhile; `Weights read from disk while answering ·
   118 vs 172 tok/s` when the model does not fit in memory.
@@ -74,8 +84,13 @@ which one changed when the model slowed, and what to change.
 - **Apple GPU power and clock, without sudo:** the GPU's own watts on a chart
   under its load, and `clock held` when it is busy below its top speed.
 - **Arrange the Overview:** drag the borders between panels; the layout is
-  saved as proportions and scales to any window, and `L` resets it. A small
-  window gets a digest instead of a refusal.
+  saved as proportions and scales to any window, and `L` resets it — the
+  borders and the dashboards you hid. A small window gets a digest instead of
+  a refusal.
+- **The model, named in full.** Under Splash the quant, the engram table's
+  type and a loop adapter are read from the file and the engine
+  (`UD-Q4_K_XL · engram Q8_0 · loop ×3`), Splash on a port of its own is
+  found, and prompt bars split cached tokens from computed.
 
 [All changes →](CHANGELOG.md)
 
