@@ -56,6 +56,15 @@ which one changed when the model slowed, and what to change.
 
 ### New in 3.6
 
+- **Splash, read all the way down.** 3.6 adds no new engine; it goes deeper
+  into the ones it reads. Splash on a port of its own is found from the
+  launcher's lock files rather than a hardcoded 8000, so `splash serve --port
+  8080` gives its model and telemetry instead of nothing. The model is named
+  in full — the GGUF's quant, the engram table's type and a loop adapter,
+  read from the file and the engine (`UD-Q4_K_XL · engram Q8_0 · loop ×3`) —
+  and prompt bars split cached tokens from computed, from Splash's running
+  totals, since Splash reports no per-request cached count. oMLX serving
+  through Splash is followed the same way.
 - **What limits this server, and what to change.** mlxtop ranks what held
   the session back by the time it cost (requests waiting for a first token,
   a model read from disk while it answers, memory running short, lost
@@ -87,10 +96,6 @@ which one changed when the model slowed, and what to change.
   saved as proportions and scales to any window, and `L` resets it — the
   borders and the dashboards you hid. A small window gets a digest instead of
   a refusal.
-- **The model, named in full.** Under Splash the quant, the engram table's
-  type and a loop adapter are read from the file and the engine
-  (`UD-Q4_K_XL · engram Q8_0 · loop ×3`), Splash on a port of its own is
-  found, and prompt bars split cached tokens from computed.
 
 [All changes →](CHANGELOG.md)
 
@@ -190,7 +195,7 @@ what each engine adds.
 | Engine | Speed | Queue | Cache reuse | Engine memory | Also shows |
 | --- | :---: | :---: | :---: | :---: | --- |
 | [oMLX](https://github.com/jundot/omlx) | live | ✓ | ✓ | ✓ | Requests with prefill progress; follows oMLX serving through Splash |
-| [Splash](https://github.com/incoai/splash) | live | ✓ | ✓ | ✓ | Prefill progress, DFlash acceptance, first-token time |
+| [Splash](https://github.com/incoai/splash) | live | ✓ | ✓ | ✓ | Prefill progress, DFlash acceptance, first-token time; the model's quant, engram table and loop adapter; found on the port its launcher recorded |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | live | ✓ | ✓ | ✓ | Each running request's own speed (mlx-serve needs `--metrics`) |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | live | ✓ | ✓ | — | Active slots; queue, cache and averages need `--metrics` |
 | [vLLM](https://github.com/vllm-project/vllm) | live | ✓ | ✓ | — | KV-cache room, preemptions, draft tokens per pass, first-token time |
