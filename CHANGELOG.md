@@ -1,5 +1,75 @@
 # Changelog
 
+## 3.6.0 — 2026-12-06
+
+### The Overview is yours to arrange and trim
+
+- **Drag any border** between Overview panels; the layout is saved as
+  proportions and scales to any window. `L` puts it back — the borders and the
+  dashboards you hid — and is on the footer whenever the layout differs from
+  the default. A window too small for the panels gets a digest instead of a
+  refusal.
+- **Hide the dashboards you don't watch.** `x` hides the one the selected
+  chart is in, `X` shows them all, and pointing at a panel puts an `X` in its
+  top-right corner to close it. Settings lists the nine under **Overview**
+  (`panels` in `config.json`). A row lays out without what is hidden, and a
+  row with none left takes no rows, its height going to the rows that do. What
+  is kept is which dashboards are off, not where anything was, so the choice
+  applies at any terminal size.
+
+### Sessions and the queue
+
+- **One row a session, timelines that stay apart.** A one-off request starts
+  its own session; each row says what it is doing now — answering, reading its
+  prompt, waiting, idle — with its context size and its last ten minutes. Two
+  sessions sharing the model is said calmly, not as a fault.
+- **The queue never leaves the screen.** The sessions panel keeps the queue
+  under it: `N active · M waiting`, and one row of bars for the window's shape.
+
+### What limits this server
+
+- **`b` ranks what held the session back** by the time it cost — requests
+  waiting for a first token, a model read from disk while it answers, memory
+  running short, lost cache, heat — each with the one step that measurement
+  supports. The biggest shows under the verdict.
+- **Verdicts name the cost:** `Waiting for first token · C 1m 8s`, and
+  `Weights read from disk while answering · 118 vs 172 tok/s` when the model
+  does not fit in memory.
+
+### Memory and paging
+
+- **Memory in the model's terms:** `3.8 GiB for models before swapping`, and a
+  verdict that says what is measured.
+- **One Journal story per memory episode:** when it began, what grew, the
+  prompt being read, and how long until it was normal again.
+- **A compression or decompression spike is put on the processes behind it**
+  (macOS), and decompression alone is not tight memory.
+
+### Splash, and the model's identity
+
+- **The GGUF's quant is named** from the file or folder name, keeping
+  unsloth's `UD-` prefix; the engram table's type is read from the header of
+  the file holding it, and a loop adapter from the engine's command line:
+  `Splash · unsloth/Qwen4-35B-A3B-GGUF · UD-Q4_K_XL · engram Q8_0 · loop ×3`.
+- **Splash on a port of its own is found** from its launcher's lock files,
+  rather than a hardcoded port.
+- **Prompt-load bars split cached from computed** under Splash, from its
+  running totals, since Splash reports no per-request cached count.
+
+### Prompt load reads cleanly
+
+- **One arrow per cut bar,** in the middle column, and at most two — or a
+  quarter of — prompts are cut at the top: more than that means two
+  conversations of different sizes rather than outliers, so the largest sets
+  the scale and the rest keep their heights.
+
+### Code
+
+- **One word for each kind of session:** a run is one mlxtop process, a
+  conversation an inferred client session. On-screen text, JSON keys and
+  metric names keep the word "session".
+
+
 ## 3.6.0-rc.31 — 2026-12-05
 
 - **`L reset layout` is on the Overview footer always**, not only once the
