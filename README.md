@@ -57,9 +57,9 @@ which one changed when the model slowed, and what to change.
 ### New in 3.6
 
 - **What limits this server, and what to change.** mlxtop ranks what held
-  the session back by the time it cost — requests waiting for a first token,
+  the session back by the time it cost (requests waiting for a first token,
   a model read from disk while it answers, memory running short, lost cache,
-  heat — and gives the one step each measurement supports. The biggest shows
+  heat) and gives the one step each measurement supports. The biggest shows
   under the verdict; `b` lists them all. Verdicts name the cost:
   `Waiting for first token · C 1m 8s`, and `Weights read from disk while
   answering · 118 vs 172 tok/s` when the model does not fit in memory.
@@ -68,10 +68,10 @@ which one changed when the model slowed, and what to change.
   its own, and each row says what it is doing now (answering, reading its
   prompt, waiting, idle), its context size and its last ten minutes. Waiting
   for a first token is told apart from reading one, and a conversation's
-  first prompt is not graded against its own. The queue stays under them —
-  `N active · M waiting` and the window's shape — so the reading that says
-  whether work is piling up never leaves the screen. Two sessions sharing the
-  model is said calmly, not as a fault.
+  first prompt is not graded against its own. The queue stays under them,
+  with `N active · M waiting` and the window's shape, so the reading that
+  says whether work is piling up never leaves the screen. Two sessions
+  sharing the model is said calmly, not as a fault.
 - **The Apple GPU's own power and clock, without sudo.** Read from IOReport
   over public IOKit, with no private libraries and no Apple code to sign: the
   GPU's watts on a chart under its load, and `clock held` when it is busy
@@ -91,7 +91,7 @@ which one changed when the model slowed, and what to change.
   serving of a model apart from another of the same weights, and 3.6 reads
   both, so the identity line says which one you are watching: the engine, the
   model, its quant, then `engram Q8_0` and `loop ×3`. Qwen4's per-layer n-gram
-  embedding — 20.5B values, looked up a few rows a token — is streamed from
+  embedding (20.5B values, looked up a few rows a token) is streamed from
   disk rather than held in memory, and its rows can be stored as BF16, Q8_0,
   Q5_1 or IQ4_NL whatever the model's own quant, so swapping the table file
   swaps the type. mlxtop reads the type from the GGUF header of the file that
@@ -206,16 +206,16 @@ what each engine adds.
 | [oMLX](https://github.com/jundot/omlx) | live | ✓ | ✓ | ✓ | Requests with prefill progress; follows oMLX serving through Splash |
 | [Splash](https://github.com/incoai/splash) | live | ✓ | ✓ | ✓ | Prefill progress, DFlash acceptance, first-token time; the model's quant, engram table and loop adapter; found on the port its launcher recorded |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | live | ✓ | ✓ | ✓ | Each running request's own speed (mlx-serve needs `--metrics`) |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | live | ✓ | ✓ | — | Active slots; queue, cache and averages need `--metrics` |
-| [vLLM](https://github.com/vllm-project/vllm) | live | ✓ | ✓ | — | KV-cache room, preemptions, draft tokens per pass, first-token time |
-| [SGLang](https://github.com/sgl-project/sglang) | live | ✓ | ✓ | — | KV-cache room, retractions, where the scheduler's time goes |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | live | ✓ | ✓ | no | Active slots; queue, cache and averages need `--metrics` |
+| [vLLM](https://github.com/vllm-project/vllm) | live | ✓ | ✓ | no | KV-cache room, preemptions, draft tokens per pass, first-token time |
+| [SGLang](https://github.com/sgl-project/sglang) | live | ✓ | ✓ | no | KV-cache room, retractions, where the scheduler's time goes |
 | [TensorFold](https://github.com/ashhart/TensorFold) | live | ✓ | ✓ | ✓ | Draft tokens per pass, preemptions, refused requests |
 | [Strata](https://github.com/niko1221/strata) | live | ✓ | ✓ | ✓ | KV-cache occupancy, first-token time |
 | [Basalt](https://github.com/jesdga95/basalt) | live | ✓ | ✓ | ✓ | First-token time; loading, asleep and unloaded models |
-| [KoboldCpp](https://github.com/LostRuins/koboldcpp) | last request | ✓ | — | — | Model name, the last request's token counts |
-| [Ollama](https://github.com/ollama/ollama) | after | — | after | ✓ | Loaded models, CPU/GPU placement, quantization, context size |
-| [LM Studio](https://lmstudio.ai) | after | — | after | — | Loaded instances, quantization, context size, parallel requests |
-| [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | after | — | after | — | Model catalogue |
+| [KoboldCpp](https://github.com/LostRuins/koboldcpp) | last request | ✓ | no | no | Model name, the last request's token counts |
+| [Ollama](https://github.com/ollama/ollama) | after | no | after | ✓ | Loaded models, CPU/GPU placement, quantization, context size |
+| [LM Studio](https://lmstudio.ai) | after | no | after | no | Loaded instances, quantization, context size, parallel requests |
+| [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | after | no | after | no | Model catalogue |
 
 **live** is the speed while a request runs. **after** is the speed and cached
 tokens of each finished request, recorded by the
@@ -230,7 +230,7 @@ ports, custom URLs and authentication, and the
 | | macOS (Apple Silicon) | Linux (x86_64, ARM64) | Windows (x86_64) |
 | --- | --- | --- | --- |
 | Memory pressure | Native | `MemAvailable` and PSI | Commit charge |
-| Compression | ✓ | — | — |
+| Compression | ✓ | no | no |
 | Paging | ✓ | ✓ | Not available from Windows |
 | GPU | Apple GPU | NVIDIA via `nvidia-smi`, AMD via amdgpu sysfs | NVIDIA via `nvidia-smi` |
 
@@ -337,9 +337,9 @@ so it can tell a slow model from a busy machine.
 | --- | --- | --- | --- | --- | --- |
 | Runs on | macOS, Linux, Windows | Apple Silicon Macs | Linux; macOS experimental | Linux, Windows | Linux, macOS, BSD |
 | Watches | The machine and the inference engine | CPU, GPU, memory, power | GPUs of most vendors and their processes | NVIDIA GPUs and their processes | CPU, memory, disks, network, GPU |
-| Tokens per second, queue and cache from the engine | ✓ | — | — | — | — |
-| Names what slowed the model | ✓ | — | — | — | — |
-| Works without sudo | ✓ | — | ✓ | ✓ | ✓ |
+| Tokens per second, queue and cache from the engine | ✓ | no | no | no | no |
+| Names what slowed the model | ✓ | no | no | no | no |
+| Works without sudo | ✓ | no | ✓ | ✓ | ✓ |
 
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference it is the only one of these that reads the engine.
@@ -399,19 +399,19 @@ mlxtop was developed with the Duet coding agent.
 
 External contributions are credited here, with thanks.
 
-- [Samuel Reed](https://github.com/STRML) (@STRML) — the mlx-serve runtime
+- [Samuel Reed](https://github.com/STRML) (@STRML): the mlx-serve runtime
   support, per-request decode speeds, prefill progress with time left, sushi
   gauge support, the Journal recording overhaul, and runtimes on this
   machine's own LAN or Thunderbolt addresses counted as local (#15, #37, #38,
   #43, #44, #65).
-- David ([@sandbranch](https://github.com/sandbranch)) — AMD GPU monitoring on
+- David ([@sandbranch](https://github.com/sandbranch)): AMD GPU monitoring on
   Linux from amdgpu sysfs, and live llama.cpp generation rate and slot
   readings (#40, #41, #42).
-- Minoru Mizutani ([@mmizutani](https://github.com/mmizutani)) — the TensorFold
+- Minoru Mizutani ([@mmizutani](https://github.com/mmizutani)): the TensorFold
   runtime support (#45).
-- Sumit Chaudhary ([@EduardoSaverin](https://github.com/EduardoSaverin)) — the
+- Sumit Chaudhary ([@EduardoSaverin](https://github.com/EduardoSaverin)): the
   configuration file support (#1).
-- Prashant ([@prashant11235](https://github.com/prashant11235)) — Linux
+- Prashant ([@prashant11235](https://github.com/prashant11235)): Linux
   monitoring via nvidia-smi (#2).
 
 ## License
