@@ -638,9 +638,22 @@ fn golden_json(name: &str, snapshot: &super::Snapshot) {
 fn the_snapshot_matches_the_golden_schema_field_by_field() {
     // A sample with a value in every field the others leave null: Splash's
     // own counts, and a session that knows the best decode reached here.
+    // Its model with a streamed Q8_0 Engram table and a 3-pass loop adapter.
+    let mut sample = splash_slowdown();
+    sample.model.engram = Some(crate::model_variant::Engram {
+        tensor: crate::model_variant::ENGRAM_TENSOR.into(),
+        table_type: Some("Q8_0".into()),
+        bytes: Some(21_760_487_424),
+        cache_bytes: Some(352_845_824),
+        answer_hit_rate: Some(0.66),
+    });
+    sample.model.loop_adapter = Some(crate::model_variant::LoopAdapter {
+        passes: 3,
+        layers: Some((12, 27)),
+    });
     golden_json(
         "export_v1.json",
-        &super::run_snapshot(&watching(watched()), &splash_slowdown(), 1),
+        &super::run_snapshot(&watching(watched()), &sample, 1),
     );
 }
 
@@ -652,13 +665,13 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["schema_version"], SCHEMA_VERSION);
     assert_eq!(value["ts_ms"], TS);
-    // About 2.5–4.2 KB: more while a slowdown and its requests are named,
+    // About 2.5–4.3 KB: more while a slowdown and its requests are named,
     // less with no runtime and no model facts to report on.
     let busy = text.len();
     let idle = line(&mac_studio_idle(), Platform::MacOs).len();
     let quiet = line(&mac_no_runtime(), Platform::MacOs).len();
     assert!(
-        (2_500..=3_600).contains(&idle) && busy <= 4_200 && quiet < idle && idle < busy,
+        (2_500..=3_700).contains(&idle) && busy <= 4_300 && quiet < idle && idle < busy,
         "busy {busy}, idle {idle}, quiet {quiet} bytes"
     );
     // The fullest line has its own bound, about 5 KB: on top of the busy

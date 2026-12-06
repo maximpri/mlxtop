@@ -190,7 +190,12 @@ fn identity(sample: &Sample, width: usize) -> Line<'static> {
     let text = if matches!(sample.llm_provider.as_str(), "not detected" | "none") {
         "No LLM runtime detected".to_owned()
     } else {
-        format!("{} · {}", llm_runtime_label(sample), sample.llm_model)
+        // What sets this serving apart: `engram Q8_0 · loop ×3`.
+        std::iter::once(llm_runtime_label(sample))
+            .chain(std::iter::once(sample.llm_model.clone()))
+            .chain(crate::model_variant::labels(&sample.model))
+            .collect::<Vec<_>>()
+            .join(" · ")
     };
     Line::from(Span::styled(
         compact_label(&text, width),

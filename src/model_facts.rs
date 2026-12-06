@@ -90,6 +90,16 @@ pub(crate) struct ModelFacts {
     pub(crate) loaded_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) estimated_bytes: Option<u64>,
+    /// Its Engram table, and the loop adapter it runs with
+    /// ([`crate::model_variant`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) engram: Option<crate::model_variant::Engram>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) loop_adapter: Option<crate::model_variant::LoopAdapter>,
+    /// The weights file the runtime loaded, where it names one: where the
+    /// Engram table's type is read. Not recorded.
+    #[serde(skip)]
+    pub(crate) weights_file: Option<PathBuf>,
 }
 
 impl ModelFacts {

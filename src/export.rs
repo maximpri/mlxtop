@@ -983,6 +983,16 @@ pub(crate) struct ModelFacts {
     pub(crate) context_trained_tokens: Option<u64>,
     /// The draft's weight bytes as stored, where speculative decoding drafts.
     pub(crate) draft_weight_bytes: Option<u64>,
+    /// The type the model's Engram table (its per-layer n-gram embedding)
+    /// is stored as, from the GGUF that holds it: `Q8_0`, `IQ4_NL`, `BF16`.
+    pub(crate) engram_type: Option<String>,
+    pub(crate) engram_bytes: Option<u64>,
+    /// Where the runtime streams the table from disk: the bytes of it it
+    /// keeps in memory.
+    pub(crate) engram_cache_bytes: Option<u64>,
+    /// Where a loop adapter runs a span of the layers more than once a
+    /// token: the passes.
+    pub(crate) loop_adapter_passes: Option<u32>,
 }
 
 impl ModelFacts {
@@ -1006,13 +1016,22 @@ impl ModelFacts {
             state_bytes_per_sequence: facts.fixed_state_bytes,
             context_trained_tokens: facts.context_trained,
             draft_weight_bytes: facts.draft_bytes,
+            engram_type: facts
+                .engram
+                .as_ref()
+                .and_then(|engram| engram.table_type.clone()),
+            engram_bytes: facts.engram.as_ref().and_then(|engram| engram.bytes),
+            engram_cache_bytes: facts.engram.as_ref().and_then(|engram| engram.cache_bytes),
+            loop_adapter_passes: facts.loop_adapter.as_ref().map(|adapter| adapter.passes),
         };
         let known = model.weight_bytes_per_pass.is_some()
             || model.bits_per_weight.is_some()
             || model.kv_bytes_per_token.is_some()
             || model.state_bytes_per_sequence.is_some()
             || model.context_trained_tokens.is_some()
-            || model.draft_weight_bytes.is_some();
+            || model.draft_weight_bytes.is_some()
+            || model.engram_bytes.is_some()
+            || model.loop_adapter_passes.is_some();
         known.then_some(model)
     }
 }

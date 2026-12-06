@@ -261,6 +261,7 @@ impl RuntimeReport {
         }
         lines.extend(sample.native_runtime_lines());
         lines.extend(crate::model_facts::lines(&sample.model));
+        lines.extend(crate::model_variant::lines(&sample.model));
         lines.extend(crate::omlx::draft_lines(sample));
         lines.extend(crate::providers::llama::lines(sample));
         // How much more context fits, worked out from those facts.

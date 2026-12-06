@@ -47,6 +47,7 @@ mod memory_episode;
 mod memory_headroom;
 mod model_dashboard;
 mod model_facts;
+mod model_variant;
 mod omlx;
 mod operator_charts;
 mod operator_history;

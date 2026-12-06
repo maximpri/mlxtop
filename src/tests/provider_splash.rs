@@ -900,3 +900,47 @@ fn the_ports_splash_recorded_servers_on_are_tried_newest_first() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(recorded_ports(&dir).is_empty(), "no Splash, no ports");
 }
+
+#[test]
+fn a_streamed_engram_table_and_the_gguf_it_is_read_from_come_from_status() {
+    // Splash 1.7.7 serving Qwen4-35B-A3B UD-Q4_K_XL with the Q8_0 table.
+    let mut value = owner_status();
+    value["memory_plan"]["model"]["model_name"] =
+        json!("/m/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+    value["streamed_table"] = json!({
+        "table": "per_layer_token_embd.weight",
+        "table_bytes": 21_760_487_424_u64,
+        "cache_bytes": 352_845_824,
+        "cached_rows": 140_528,
+        "prefill": {"hit_rate": 0.761117523},
+        "decode": {"hit_rate": 0.6636439071},
+    });
+    let facts = SplashHistory::default()
+        .observe(&value, Instant::now())
+        .unwrap()
+        .model_facts;
+    assert_eq!(
+        facts.engram,
+        Some(crate::model_variant::Engram {
+            tensor: "per_layer_token_embd.weight".into(),
+            table_type: None,
+            bytes: Some(21_760_487_424),
+            cache_bytes: Some(352_845_824),
+            answer_hit_rate: Some(0.6636439071),
+        })
+    );
+    assert_eq!(
+        facts.weights_file.as_deref(),
+        Some(std::path::Path::new(
+            "/m/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+        ))
+    );
+    // Another table streamed is no Engram; a model named by id is no file.
+    value["streamed_table"]["table"] = json!("token_embd.weight");
+    value["memory_plan"]["model"]["model_name"] = json!("unsloth/Qwen4-35B-A3B-GGUF");
+    let facts = SplashHistory::default()
+        .observe(&value, Instant::now())
+        .unwrap()
+        .model_facts;
+    assert_eq!((facts.engram, facts.weights_file), (None, None));
+}

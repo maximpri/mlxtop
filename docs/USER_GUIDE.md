@@ -970,6 +970,28 @@ token, the state each request holds, whether it drafts and the contexts in its
 `/status` memory plan, and mlxtop shows those; it names neither the bytes a pass
 reads nor the parameters.
 
+Two things set one serving of a model apart from another of the same weights,
+and the identity line names both after the model (`Splash ·
+unsloth/Qwen4-35B-A3B-GGUF · engram Q8_0 · loop ×3`):
+
+- **The Engram table's type.** Qwen4's per-layer n-gram embedding
+  (`per_layer_token_embd.weight`, 20.5B values) is looked up a few rows a token,
+  so Splash streams it from disk, and its rows can be stored as BF16, Q8_0, Q5_1
+  or IQ4_NL whatever the model's own quant: swapping the table file swaps the
+  type. mlxtop reads the type from the GGUF header of the file that holds the
+  table (a split model's last file), never its data, and again when the file
+  changes. Diagnostics says `Engram: Q8_0 n-gram table, 20.3 GiB · streamed
+  from disk, 336.5 MiB cached, 66% of answer lookups hit`, the cache and its
+  hits as Splash's `/status` counts them since the engine started.
+- **A loop adapter.** Looped-Qwen4's adapter (`splash serve --loop-adapter
+  DIRECTORY`) runs a span of the layers more than once a token. mlxtop reads the
+  folder from Splash's engine command line and the passes and layers from its
+  `loop_adapter_mlx.json`: `Loop adapter: 3 passes over layers 12–27`.
+
+Both are read only for a Splash on this machine, and the JSON snapshot carries
+them as `runtime.model_facts.engram_type`, `engram_bytes`, `engram_cache_bytes`
+and `loop_adapter_passes`.
+
 The model's directory comes from oMLX's `/v1/models/status` and oMLX's version
 from `/api/status`, asked once a minute and sent the same API key as the admin
 login, under the same rules (the key alone, as a bearer token: no admin
@@ -2030,6 +2052,10 @@ Every field follows the same rules:
 | `runtime.model_facts.state_bytes_per_sequence` | What a sequence holds whatever its length: linear-attention state, full sliding windows, a draft's context window; 0 for a model with none |
 | `runtime.model_facts.context_trained_tokens` | The context the model was trained for, as its `config.json` (else the runtime) declares it |
 | `runtime.model_facts.draft_weight_bytes` | The draft's weight bytes as stored, where speculative decoding drafts |
+| `runtime.model_facts.engram_type` | The type the model's Engram table (its per-layer n-gram embedding) is stored as, from the GGUF that holds it: `Q8_0`, `IQ4_NL`, `BF16` |
+| `runtime.model_facts.engram_bytes` | The Engram table's bytes |
+| `runtime.model_facts.engram_cache_bytes` | Where the runtime streams the Engram table from disk: the bytes of it it keeps in memory |
+| `runtime.model_facts.loop_adapter_passes` | Where a loop adapter runs a span of the model's layers more than once a token: the passes |
 | `runtime.mlx` | The MLX allocator inside it, where it reports one; else `null` |
 | `runtime.mlx.version` | Its MLX version |
 | `runtime.mlx.active_bytes` | MLX's active memory |

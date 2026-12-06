@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.6.0-rc.26 — 2026-12-05
+
+- **The Engram table's type and a loop adapter are named.** Under Splash,
+  the identity line reads `… · engram Q8_0 · loop ×3`, and Diagnostics
+  gives the table's type and size, the cache Splash streams it through and
+  its hit rate while answering (`Engram: Q8_0 n-gram table, 20.3 GiB ·
+  streamed from disk, 336.5 MiB cached, 66% of answer lookups hit`), and the
+  loop adapter's passes and layers (`Loop adapter: 3 passes over layers
+  12–27`). The type comes from the GGUF header of the file that holds the
+  table, so a swapped table shows; the adapter from Splash's
+  `--loop-adapter` folder and its `loop_adapter_mlx.json`. The JSON snapshot
+  adds `engram_type`, `engram_bytes`, `engram_cache_bytes` and
+  `loop_adapter_passes` to `runtime.model_facts`.
+
 ## 3.6.0-rc.25 — 2026-12-05
 
 - **Splash on a port of its own is found.** mlxtop read Splash's `/status`

@@ -278,6 +278,8 @@ pub(crate) struct Collector {
     /// compressor spike being followed: what names the processes a spike
     /// moved.
     pub(crate) compressed: crate::compressed_memory::Tracker,
+    /// The Engram table types and loop adapters found for the models served.
+    pub(crate) variants: crate::model_variant::Variants,
     /// Runtime and model of the last sample that produced a rate.
     pub(crate) rate_identity: Option<(String, String)>,
     /// Host state and paging as the Journal last told them: a change is
@@ -430,6 +432,7 @@ impl Collector {
             cached_at_start: None,
             last_processes: None,
             compressed: crate::compressed_memory::Tracker::from_config(&config),
+            variants: crate::model_variant::Variants::default(),
             rate_identity: None,
             journal_impact: Held::default(),
             journal_paging: Held::default(),
@@ -851,6 +854,17 @@ impl Collector {
         sample.llm_model_offloaded = llm_stats.and_then(|stats| stats.model_offloaded);
         sample.llm_model_size = llm_stats.and_then(|stats| stats.model_size);
         sample.model = llm_stats.map_or_else(Default::default, |stats| stats.model_facts.clone());
+        // What its files say of a model a local Splash serves: its Engram
+        // table's type, and the loop adapter its engine was started with.
+        if sample.llm_provider == "Splash" && !sample.llm_remote {
+            let commands: Vec<&str> = sample
+                .llm_processes
+                .iter()
+                .map(|process| process.command.as_str())
+                .collect();
+            self.variants
+                .complete(&mut sample.model, &commands, self.host.as_ref());
+        }
         sample.llama = prefill_progress.map_or_else(Default::default, |stats| stats.llama.clone());
         sample.llm_request_timings =
             llm_stats.map_or_else(Vec::new, |stats| stats.request_timings.clone());

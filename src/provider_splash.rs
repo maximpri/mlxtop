@@ -367,8 +367,41 @@ fn splash_facts(status: &Value) -> ModelFacts {
             .filter(|tokens| *tokens > 0),
         context_trained: number(&["maximum_context_tokens"]).filter(|tokens| *tokens > 0),
         draft: number(&["memory", "draft_weights_bytes"]).map(|bytes| bytes > 0),
+        engram: streamed_engram(status),
+        // The GGUF a model is loaded from, where its Engram table's type is read.
+        weights_file: model(&["model_name"])
+            .and_then(Value::as_str)
+            .filter(|name| name.starts_with('/') && name.ends_with(".gguf"))
+            .map(PathBuf::from),
         ..ModelFacts::default()
     }
+}
+
+/// The Engram table Splash streams from disk: the tensor, its bytes, the
+/// bytes kept cached, and how many of the rows answers looked up were
+/// there. Another table Splash streams is no Engram.
+fn streamed_engram(status: &Value) -> Option<crate::model_variant::Engram> {
+    let table = status
+        .get("streamed_table")
+        .filter(|table| table.is_object())?;
+    let tensor: String = table
+        .get("table")?
+        .as_str()?
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+        .take(80)
+        .collect();
+    (tensor == crate::model_variant::ENGRAM_TENSOR || tensor.contains("ngram")).then(|| {
+        crate::model_variant::Engram {
+            tensor,
+            table_type: None,
+            bytes: counter(table, &["table_bytes"]).filter(|bytes| *bytes > 0),
+            cache_bytes: counter(table, &["cache_bytes"]),
+            answer_hit_rate: json_value(table, &["decode", "hit_rate"])
+                .and_then(Value::as_f64)
+                .filter(|rate| (0.0..=1.0).contains(rate)),
+        }
+    })
 }
 
 #[derive(Default)]

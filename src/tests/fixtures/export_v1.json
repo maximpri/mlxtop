@@ -135,7 +135,11 @@
       "kv_bytes_per_token_source": "estimate",
       "state_bytes_per_sequence": 160038912,
       "context_trained_tokens": 262144,
-      "draft_weight_bytes": 3848808960
+      "draft_weight_bytes": 3848808960,
+      "engram_type": "Q8_0",
+      "engram_bytes": 21760487424,
+      "engram_cache_bytes": 352845824,
+      "loop_adapter_passes": 3
     },
     "mlx": null,
     "generation": {
