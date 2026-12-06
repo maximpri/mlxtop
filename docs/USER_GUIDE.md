@@ -2634,6 +2634,10 @@ with no green is a prompt the cache held none of. oMLX lists no cached count
 beside a running request; mlxtop takes it from oMLX's totals as the request
 ends, which works whenever
 one request ends between two polls. Two ending within one poll leave theirs
+unknown. Splash lists none either, but adds each prompt token to its totals
+as it reads it, cached and computed: from its totals just before a request
+was first seen, a rise of exactly its prompt is that request's, so a prompt
+read while no other was gets its split; two read at once leave theirs
 unknown. A request still running therefore has no count until it ends, every
 time, and the headline does not say so on each one. The headline names the
 selected request by its number (`#14`), as the sessions panel and Journal do. Changes
@@ -2666,12 +2670,15 @@ range, not a context limit or pressure threshold.
 
 **One huge prompt does not set the scale.** The scale covers every prompt
 shown up to three times their median, rounded up to a round number. A
-larger prompt is drawn to the top of the plot with `↑` cut out of its top
-cells and its own size under it, and the title says so beside the range:
+larger prompt is drawn to the top of the plot with one `↑` cut out of the
+middle of its top cells and its own size under it, and the title says so beside the range:
 `prompt load · 0–60,000 tokens · ↑ above scale`. A session of 53k-token
 requests with one 262k-token request among them keeps its bars at their
 heights, where a scale of 0–300,000 would flatten each to a sliver until
 the large one scrolled out; the large one still reads as the tallest.
+Only a few are cut: two, or a quarter of the prompts shown. More are no
+outliers but a conversation of large prompts beside one of small ones (28k
+prompts in session A, 1.2k in B), and the largest sets the scale.
 Cache counts appear only when reported for the selected request. Aggregate cache
 statistics and prefill rates are never substituted for request-specific data.
 

@@ -119,6 +119,9 @@ struct Seen {
     cached: Option<u64>,
     /// The count is final: the runtime's totals or a finished request said it.
     settled: bool,
+    /// The runtime's prompt and cached totals just before it was first
+    /// seen, where its totals grow as prompts are read (Splash).
+    baseline: Option<(u64, u64)>,
     start: Start,
     /// Seen queued or reading its prompt, so its wait was watched.
     watched: bool,
@@ -436,6 +439,7 @@ impl Findings {
                             prompt: request.prompt,
                             cached: None,
                             settled: false,
+                            baseline: None,
                             start,
                             watched: false,
                             first_token: None,
@@ -493,7 +497,14 @@ impl Findings {
     /// it ends: a rise of exactly one recent request's prompt is that
     /// request's count, the cached part of it included.
     fn settle(&mut self, previous: &Sample, sample: &Sample) {
-        if sample.llm_provider != "oMLX" || previous.llm_provider != sample.llm_provider {
+        if previous.llm_provider != sample.llm_provider {
+            return;
+        }
+        if sample.llm_provider == "Splash" {
+            self.settle_since_seen(previous, sample);
+            return;
+        }
+        if sample.llm_provider != "oMLX" {
             return;
         }
         let rise = |now: Option<u64>, then: Option<u64>| now?.checked_sub(then?);
@@ -521,6 +532,46 @@ impl Findings {
         if let (Some(only), None) = (candidates.next(), candidates.next()) {
             only.cached = Some(cached);
             only.settled = true;
+        }
+    }
+
+    /// Splash adds each prompt token to its totals as it reads it: the
+    /// cached ones (`cache.reused_tokens`) and the computed ones (the
+    /// prefill's), which add up to the prompt. From the totals just before
+    /// a request was first seen, a rise of exactly its prompt is its own,
+    /// the cached part of it included. A rise past it means another prompt
+    /// was read too, and its count stays unknown.
+    fn settle_since_seen(&mut self, previous: &Sample, sample: &Sample) {
+        let (Some(read_then), Some(cached_then), Some(read_now), Some(cached_now)) = (
+            previous.llm_total_prompt_tokens,
+            previous.llm_total_cached_tokens,
+            sample.llm_total_prompt_tokens,
+            sample.llm_total_cached_tokens,
+        ) else {
+            return;
+        };
+        for seen in &mut self.requests {
+            if seen.settled
+                || seen.key.0 != sample.llm_provider
+                || seen.ended.is_some_and(|age| age > SETTLE_SAMPLES)
+            {
+                continue;
+            }
+            let (read_from, cached_from) = *seen.baseline.get_or_insert((read_then, cached_then));
+            // Totals that went back are an engine that restarted.
+            let (Some(read), Some(cached)) = (
+                read_now.checked_sub(read_from),
+                cached_now.checked_sub(cached_from),
+            ) else {
+                seen.settled = true;
+                continue;
+            };
+            if seen.prompt > 0 && read == seen.prompt && cached <= read {
+                seen.cached = Some(cached);
+                seen.settled = true;
+            } else if read > seen.prompt && seen.prompt > 0 {
+                seen.settled = true;
+            }
         }
     }
 

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! What makes one serving of a model differ from another of the same
-//! weights: the type its Engram table is stored as, and a loop adapter.
+//! What makes one serving of a model differ from another: the quant it was
+//! downloaded as, the type its Engram table is stored as, and a loop
+//! adapter.
+//!
+//! A GGUF's quant is the one its file (or its folder) is named for,
+//! `Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf`: the header's file type
+//! calls unsloth's UD-Q4_K_XL plain Q4_K_M.
 //!
 //! An Engram table (Qwen4's per-layer n-gram embedding,
 //! `per_layer_token_embd.weight`) is looked up a few rows a token, not read
@@ -51,8 +56,11 @@ pub(crate) struct LoopAdapter {
     pub(crate) layers: Option<(u32, u32)>,
 }
 
-/// The variant's words for the identity line: `engram Q8_0`, `loop ×3`.
+/// The variant's words for the identity line: `UD-Q4_K_XL`, `engram
+/// Q8_0`, `loop ×3`. The quant only of a GGUF named for one: an MLX model's
+/// `4-bit` says less than its name.
 pub(crate) fn labels(facts: &ModelFacts) -> Vec<String> {
+    let quant = facts.weights_file.as_ref().and(facts.quantization.clone());
     let engram = facts
         .engram
         .as_ref()
@@ -62,7 +70,51 @@ pub(crate) fn labels(facts: &ModelFacts) -> Vec<String> {
         .loop_adapter
         .as_ref()
         .map(|adapter| format!("loop ×{}", adapter.passes));
-    engram.into_iter().chain(looped).collect()
+    quant.into_iter().chain(engram).chain(looped).collect()
+}
+
+/// The quant a GGUF is named for: the last part of its file name (less a
+/// split's numbering), else of its folder's, that names one, with unsloth's
+/// `UD-` before it: `UD-Q4_K_XL`, `Q4_K_M`, `BF16`.
+pub(crate) fn gguf_quant(path: &Path) -> Option<String> {
+    let stem = path.file_name()?.to_str()?.strip_suffix(".gguf")?;
+    let stem = match stem.rsplit_once("-of-") {
+        Some((head, _)) => head.rsplit_once('-').map_or(head, |(base, _)| base),
+        None => stem,
+    };
+    let folder = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    [stem, folder].into_iter().find_map(|name| {
+        let parts: Vec<&str> = name.split(['-', '.']).collect();
+        let at = parts.iter().rposition(|part| is_quant(part))?;
+        let quant = parts[at].to_ascii_uppercase();
+        Some(match at.checked_sub(1).map(|before| parts[before]) {
+            Some(ud) if ud.eq_ignore_ascii_case("UD") => format!("UD-{quant}"),
+            _ => quant,
+        })
+    })
+}
+
+/// Whether a part of a file name is a GGUF quant: `Q4_K_XL`, `IQ4_NL`,
+/// `Q8_0`, `BF16`.
+fn is_quant(part: &str) -> bool {
+    let part = part.to_ascii_uppercase();
+    if matches!(
+        part.as_str(),
+        "BF16" | "F16" | "F32" | "MXFP4" | "TQ1_0" | "TQ2_0"
+    ) {
+        return true;
+    }
+    let Some(rest) = part.strip_prefix("IQ").or_else(|| part.strip_prefix('Q')) else {
+        return false;
+    };
+    let mut pieces = rest.split('_');
+    let bits = pieces.next().unwrap_or_default();
+    matches!(bits.as_bytes(), [b'1'..=b'8'])
+        && pieces.all(|piece| !piece.is_empty() && piece.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 /// What Diagnostics says of the variant, each line only when known.
@@ -462,6 +514,9 @@ impl Variants {
     /// one of `commands` (its engine's) was started with.
     pub(crate) fn complete(&mut self, facts: &mut ModelFacts, commands: &[&str], host: &dyn Host) {
         if let Some(file) = facts.weights_file.clone() {
+            if facts.quantization.is_none() {
+                facts.quantization = gguf_quant(&file);
+            }
             let tensor = facts
                 .engram
                 .as_ref()

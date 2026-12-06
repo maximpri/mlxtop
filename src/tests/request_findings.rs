@@ -879,3 +879,46 @@ fn what_is_kept_is_bounded() {
     assert_eq!(run.findings.prefill_speeds.len(), SPEEDS_KEPT);
     assert_eq!(run.findings.prefill_speeds.front(), Some(&101.0));
 }
+
+#[test]
+fn splash_counts_a_requests_cached_tokens_from_its_totals_since_it_was_seen() {
+    // Splash lists no cached count beside a request either, but adds each
+    // prompt token to its totals as it reads it: cached ones and computed
+    // ones add up to the prompt, over as many polls as the prefill takes.
+    let mut run = Run::default();
+    let totals = |sample: Sample, read: u64, cached: u64| {
+        let mut sample = from("Splash", sample);
+        sample.llm_total_prompt_tokens = Some(read);
+        sample.llm_total_cached_tokens = Some(cached);
+        sample
+    };
+    let a = |at| vec![request("a", 5_916, None, Phase::Reading, at)];
+    run.step(totals(sample(0, Vec::new()), 100_000, 80_000));
+    // Its cached 5,888 tokens at once, then 28 computed in a later poll.
+    run.step(totals(sample(1, a(1)), 105_888, 85_888));
+    run.step(totals(sample(2, a(2)), 105_916, 85_888));
+    let seen = |run: &Run, id: &str, prompt: u64| {
+        run.findings.cached(&RequestUsage {
+            provider: "Splash".into(),
+            model: MODEL.into(),
+            id: id.into(),
+            prompt,
+            ..RequestUsage::default()
+        })
+    };
+    assert_eq!(seen(&run, "a", 5_916), Some(5_888));
+    // Two read at once: neither's share can be told, and it stays unknown.
+    let both = |at| {
+        vec![
+            request("b", 1_200, None, Phase::Reading, at),
+            request("c", 1_100, None, Phase::Reading, at),
+        ]
+    };
+    run.step(totals(sample(3, both(3)), 105_916, 85_888));
+    run.step(totals(sample(4, both(4)), 108_216, 87_888));
+    run.step(totals(sample(5, Vec::new()), 108_216, 87_888));
+    assert_eq!(
+        (seen(&run, "b", 1_200), seen(&run, "c", 1_100)),
+        (None, None)
+    );
+}

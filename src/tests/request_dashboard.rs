@@ -571,6 +571,7 @@ fn cache_metadata_does_not_inflate_short_bars() {
                 &history.entries[0].usage,
                 BLUE,
                 TREND_CEILING,
+                true,
             );
             draw_bar(
                 frame,
@@ -578,6 +579,7 @@ fn cache_metadata_does_not_inflate_short_bars() {
                 &history.entries[1].usage,
                 BLUE,
                 TREND_CEILING,
+                true,
             );
         })
         .unwrap();
@@ -715,7 +717,7 @@ fn full_cell_stacks_preserve_both_segments_and_timestamp_rollover_is_explicit() 
     request.cached = Some(TREND_CEILING * 3 / 4);
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(1, 3)).unwrap();
     terminal
-        .draw(|f| draw_bar(f, f.area(), &request, BLUE, TREND_CEILING))
+        .draw(|f| draw_bar(f, f.area(), &request, BLUE, TREND_CEILING, true))
         .unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(0, 0)].fg, GREEN);
@@ -1228,6 +1230,19 @@ fn the_scale_covers_prompts_up_to_three_times_their_median() {
     assert_eq!(scale_peak([262_000].into_iter()), 262_000);
     assert_eq!(scale_peak([0, 0, 8_000].into_iter()), 8_000);
     assert_eq!(scale_peak([0, 0].into_iter()), 0);
+    // A conversation of large prompts beside one of small ones is no
+    // outlier: half the bars would stand cut, so the largest sets the scale.
+    let sessions = [
+        26_400, 27_000, 28_000, 28_400, 29_800, 1_200, 1_100, 1_200, 1_200, 1_300, 577,
+    ];
+    assert_eq!(scale_peak(sessions.into_iter()), 29_800);
+    // Two cut stay outliers at any count; a quarter of many do too.
+    assert_eq!(
+        scale_peak([1_000, 1_000, 1_000, 9_000, 9_000].into_iter()),
+        1_000
+    );
+    let many = std::iter::repeat_n(1_000, 12).chain(std::iter::repeat_n(9_000, 4));
+    assert_eq!(scale_peak(many), 1_000);
 }
 
 #[test]
@@ -1247,12 +1262,19 @@ fn one_huge_prompt_is_cut_at_the_top_and_the_others_keep_their_heights() {
     let labels = rows.iter().position(|row| row.contains("261.9k")).unwrap() as u16;
     assert_eq!(labels, 9, "{screen}");
     let plot = 3..labels;
-    // The test prompt, live and selected: full height, an arrow cut out of
-    // its top cell, its own size under it.
+    // The test prompt, live and selected: full height, one arrow cut out
+    // of its top cells, its own size under it.
     let big = bar_column(&buffer, labels, "261.9k");
     assert_eq!(bar_rows(&buffer, big, plot.clone()), 6, "{screen}");
-    let top = &buffer[(big, 3)];
-    assert_eq!(top.symbol(), "↑", "{screen}");
+    let marked: Vec<u16> = (0..110)
+        .filter(|x| buffer[(*x, 3)].symbol() == "↑")
+        .collect();
+    let [arrow] = marked.as_slice() else {
+        panic!("one arrow on the cut bar, not a row of them: {marked:?}\n{screen}");
+    };
+    assert_eq!(bar_rows(&buffer, *arrow, plot.clone()), 6, "{screen}");
+    assert!(arrow.abs_diff(big) <= 6, "{screen}");
+    let top = &buffer[(*arrow, 3)];
     assert_eq!((top.fg, top.bg), (PANEL, CYAN));
     assert!(rows[usize::from(labels)].contains("261.9k▲"), "{screen}");
     // The session's prompts stand nearly as tall, not a sliver each: 53.2k
@@ -1264,11 +1286,7 @@ fn one_huge_prompt_is_cut_at_the_top_and_the_others_keep_their_heights() {
             "{size}\n{screen}"
         );
     }
-    // Only the cut bar carries the mark: its columns, and the title's key.
-    let marked: Vec<u16> = (0..110)
-        .filter(|x| buffer[(*x, 3)].symbol() == "↑")
-        .collect();
-    assert!(marked.contains(&big) && marked.len() <= 12, "{screen}");
+    // Only the cut bar carries the mark, and the title's key.
     assert!((4..labels).all(|y| (0..110).all(|x| buffer[(x, y)].symbol() != "↑")));
 
     // Without an outlier the largest prompt sets the scale and nothing is

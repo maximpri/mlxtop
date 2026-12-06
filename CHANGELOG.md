@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.6.0-rc.27 — 2026-12-05
+
+- **The GGUF's quant is named.** The identity line reads `Splash ·
+  unsloth/Qwen4-35B-A3B-GGUF · UD-Q4_K_XL · engram Q8_0 · loop ×3`, and
+  Diagnostics' Model line leads with it: the quant the file (or its folder)
+  is named for, since the header calls unsloth's UD-Q4_K_XL plain Q4_K_M.
+- **Prompt load's bars under Splash are cached and computed, not grey.**
+  Splash adds each prompt token to its totals as it reads it; from its
+  totals just before a request was first seen, a rise of exactly its prompt
+  is its own, so a prompt read while no other was gets its split.
+- **A cut bar has one arrow**, in the middle of its top, not a row of them.
+- **Two conversations of different sizes are not outliers.** Only two
+  prompts, or a quarter of those shown, are cut at the top; with 28k
+  prompts in one session and 1.2k in another, the largest sets the scale
+  instead of half the bars standing cut.
+
 ## 3.6.0-rc.26 — 2026-12-05
 
 - **The Engram table's type and a loop adapter are named.** Under Splash,

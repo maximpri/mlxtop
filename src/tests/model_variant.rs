@@ -217,7 +217,8 @@ fn a_splash_model_gets_its_tables_type_and_its_loop_adapter_read_once() {
     let mut variants = Variants::default();
     let mut facts = streamed.clone();
     variants.complete(&mut facts, &[engine], &host);
-    assert_eq!(labels(&facts), ["engram Q8_0", "loop ×3"]);
+    assert_eq!(labels(&facts), ["UD-Q4_K_XL", "engram Q8_0", "loop ×3"]);
+    assert_eq!(facts.quantization.as_deref(), Some("UD-Q4_K_XL"));
     assert_eq!(
         lines(&facts),
         [
@@ -244,7 +245,7 @@ fn a_splash_model_gets_its_tables_type_and_its_loop_adapter_read_once() {
         ..ModelFacts::default()
     };
     variants.complete(&mut whole, &["splash serve-native /m auto auto"], &host);
-    assert_eq!(labels(&whole), ["engram Q8_0"]);
+    assert_eq!(labels(&whole), ["UD-Q4_K_XL", "engram Q8_0"]);
     assert_eq!(lines(&whole), ["Engram: Q8_0 n-gram table, 20.3 GiB"]);
     // A model without a table, or without a file to read, has none.
     let mut plain = ModelFacts {
@@ -252,7 +253,14 @@ fn a_splash_model_gets_its_tables_type_and_its_loop_adapter_read_once() {
         ..ModelFacts::default()
     };
     variants.complete(&mut plain, &[], &host);
-    assert!(lines(&plain).is_empty() && labels(&plain).is_empty());
+    assert!(lines(&plain).is_empty());
+    assert!(labels(&plain).is_empty(), "named for no quant");
+    // An MLX model's quantization is not a GGUF's quant.
+    let mlx = ModelFacts {
+        quantization: Some("4-bit".into()),
+        ..ModelFacts::default()
+    };
+    assert!(labels(&mlx).is_empty());
     let one = ModelFacts {
         loop_adapter: Some(LoopAdapter {
             passes: 1,
@@ -261,4 +269,25 @@ fn a_splash_model_gets_its_tables_type_and_its_loop_adapter_read_once() {
         ..ModelFacts::default()
     };
     assert_eq!(lines(&one), ["Loop adapter: 1 pass"]);
+}
+
+#[test]
+fn a_ggufs_quant_is_the_one_its_file_or_folder_is_named_for() {
+    for (path, quant) in [
+        (
+            "/m/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+            Some("UD-Q4_K_XL"),
+        ),
+        ("/m/gemma-3-27b-it-Q4_K_M.gguf", Some("Q4_K_M")),
+        ("/m/Llama-3.1-8B-Instruct-q8_0.gguf", Some("Q8_0")),
+        ("/m/Qwen3-8B-BF16.gguf", Some("BF16")),
+        ("/m/Qwen4-35B-A3B-UD-IQ1_S.gguf", Some("UD-IQ1_S")),
+        ("/m/UD-Q6_K_XL/model.gguf", Some("UD-Q6_K_XL")),
+        // Qwen4, 35B and A3B name no quant.
+        ("/m/Qwen4-35B-A3B.gguf", None),
+        ("/model.gguf", None),
+        ("/m/Qwen4-35B-A3B-Q4_K_M.safetensors", None),
+    ] {
+        assert_eq!(gguf_quant(Path::new(path)).as_deref(), quant, "{path}");
+    }
 }

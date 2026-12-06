@@ -138,9 +138,17 @@ fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
 /// huge prompt does not flatten every other bar until it scrolls out.
 const OUTLIER_FACTOR: u64 = 3;
 
+/// The most such prompts cut at the top: two, or a quarter of those shown.
+/// More are no outliers but a conversation of large prompts beside one of
+/// small ones, and set the scale themselves rather than stand cut.
+fn outliers_cut(shown: usize) -> usize {
+    (shown / 4).max(2)
+}
+
 /// The largest prompt the scale covers: every prompt shown up to three
-/// times their median. A prompt above that is an outlier, cut at the top.
-/// Prompts whose size is not known yet (zero) are not counted.
+/// times their median, while the prompts above that are few; those are
+/// outliers, cut at the top. Prompts whose size is not known yet (zero) are
+/// not counted.
 pub(crate) fn scale_peak(prompts: impl Iterator<Item = u64>) -> u64 {
     let mut sizes: Vec<u64> = prompts.filter(|prompt| *prompt > 0).collect();
     if sizes.is_empty() {
@@ -151,6 +159,10 @@ pub(crate) fn scale_peak(prompts: impl Iterator<Item = u64>) -> u64 {
     let sum = u128::from(sizes[middle]) + u128::from(sizes[(sizes.len() - 1) / 2]);
     let median = u64::try_from(sum.div_ceil(2)).unwrap_or(u64::MAX);
     let limit = median.saturating_mul(OUTLIER_FACTOR);
+    let above = sizes.iter().filter(|size| **size > limit).count();
+    if above > outliers_cut(sizes.len()) {
+        return sizes.last().copied().unwrap_or(0);
+    }
     sizes
         .into_iter()
         .rev()
@@ -612,6 +624,7 @@ fn draw_bar(
     usage: &domain::RequestUsage,
     color: Color,
     ceiling: u64,
+    cut_mark: bool,
 ) {
     let queued = usage.queued;
     if area.is_empty() {
@@ -663,9 +676,10 @@ fn draw_bar(
             .set_bg(bg);
     }
     // Above the scale: the bar is cut at the top of the plot, and says so
-    // with an arrow cut out of its top cell (in the bar's colour where that
-    // cell is not filled, as on a queued request's hatching).
-    if usage.prompt > ceiling {
+    // with one arrow cut out of its top cell, in its middle column (in the
+    // bar's colour where that cell is not filled, as on a queued request's
+    // hatching).
+    if cut_mark && usage.prompt > ceiling {
         let cell = &mut frame.buffer_mut()[(area.x, area.y)];
         let arrow = if cell.bg == PANEL { color } else { PANEL };
         cell.set_symbol("↑").set_fg(arrow);
@@ -1205,6 +1219,7 @@ pub(super) fn draw(
                 &old.usage,
                 color,
                 ceiling,
+                column == bar_width / 2,
             );
         }
         let selected = position == index;
