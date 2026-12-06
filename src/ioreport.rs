@@ -758,7 +758,7 @@ mod native {
             };
             // (block, cluster) → (element index, state name, ticks)
             let mut states: Vec<(Block, usize, i16, String, u64)> = Vec::new();
-            for element in bytes.chunks_exact(ELEMENT_BYTES) {
+            for element in bytes.as_chunks::<ELEMENT_BYTES>().0 {
                 let word = |at: usize| {
                     u64::from_le_bytes(element[at..at + 8].try_into().unwrap_or([0; 8]))
                 };
