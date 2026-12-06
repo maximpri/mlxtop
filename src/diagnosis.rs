@@ -213,7 +213,7 @@ pub(crate) fn wired_limit_step(sample: &Sample) -> Option<String> {
 pub(crate) fn assess(sample: &Sample) -> Finding {
     let mut finding = assess_observation(sample);
     if sample.llm_remote {
-        if finding.title.ends_with(" waiting") {
+        if finding.verdict == Verdict::RequestsWaiting {
             finding.title = format!("Remote runtime: {}", finding.title);
             finding.evidence = "Remote request queue".into();
         } else {
@@ -539,7 +539,10 @@ fn memory_step(finding: &mut Finding, sample: &Sample) {
 pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
     let mut finding = assess_now(view);
     memory_step(&mut finding, &view.current);
-    if finding.verdict == Verdict::Healthy && finding.tone == Tone::Green {
+    // A calm verdict leaves the line for what limits the server.
+    let calm = (finding.verdict == Verdict::Healthy && finding.tone == Tone::Green)
+        || (finding.verdict == Verdict::RequestsWaiting && finding.tone == Tone::Muted);
+    if calm {
         if let Some(line) = crate::limits::overview_line(&crate::limits::of(view)) {
             finding.next = line;
         }
@@ -882,10 +885,16 @@ fn assess_observation(sample: &Sample) -> Finding {
             .llm_waiting_requests
             .is_some_and(|waiting| waiting > 0)
     {
+        // A queue is the runtime sharing its slots, not a fault: on the
+        // owner's server total speed rose with more requests at once (114
+        // tok/s with one answering, 183 with four) while first tokens took
+        // a median 1.9 s. What a queue costs is the wait for a first token,
+        // which `first_token_wait` names once a request has waited ten
+        // seconds; until then the line stays calm and asks nothing.
         let waiting = sample.llm_waiting_requests.unwrap_or_default();
         finding.verdict = Verdict::RequestsWaiting;
         finding.title = format!(
-            "{} request{} waiting",
+            "{} request{} queued",
             count(sample.llm_waiting_requests),
             if waiting == 1 { "" } else { "s" }
         );
@@ -894,9 +903,9 @@ fn assess_observation(sample: &Sample) -> Finding {
             count(sample.llm_active_requests),
             llm_generation_rate_label(sample)
         );
-        finding.next = "Reduce concurrency; recheck queue length.".into();
-        finding.actionable = true;
-        finding.tone = Tone::Yellow;
+        finding.next = String::new();
+        finding.actionable = false;
+        finding.tone = Tone::Muted;
         return finding;
     }
     // Lead with the verdict. High GPU use stays evidence, never the headline.

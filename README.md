@@ -52,6 +52,17 @@ which one changed when the model slowed, and what to change.
 - **Local and read-only:** no account, no usage tracking. It never sends
   prompts or touches your models or engine settings.
 
+### New in 3.6.1
+
+- **Agents and subagents.** With Splash, the sessions panel tells a coding
+  agent from the subagents it starts, by the tools each request sends, and
+  its title counts them: `1 agent · 4 subagents`.
+- **Fewer false alarms.** Heavy paging needs file paging that lasts, and the
+  paging panel draws it when it counts. A queue reads as a calm `2 requests
+  queued` until a first token actually waits. Apple GPU load is the poll's
+  average, not a momentary reading that swung between 0 and 100%.
+- **A run whose terminal hung up ends** instead of holding a CPU core.
+
 ### New in 3.6
 
 - **`b`: what limits this server.** What slowed the model, ranked by the time
@@ -350,7 +361,8 @@ Every field and default is listed in the
   cause. Its findings say what was measured and how, so you can judge them.
 - Sessions are inferred from how each conversation's prompt grows: engines
   don't report them. After an agent compacts its context, its next request
-  can be counted as a new session.
+  can be counted as a new session. Agents are told from subagents only with
+  Splash on the same machine, whose log names each request's tool set.
 - Charts and the Journal cover the current run only; the usual speeds a
   slowdown is judged against are kept across runs.
 

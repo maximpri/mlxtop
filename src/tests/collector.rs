@@ -2351,6 +2351,9 @@ fn the_apple_gpu_s_power_and_clock_come_from_two_polls_of_its_counters() {
         line.ends_with(" gpu_mw=8500 gpu_mhz=1578 gpu_active=100"),
         "{line}"
     );
+    // The GPU's load is its busy share over the poll, not ioreg's
+    // moment's reading (which swings 0 → 100% within a second).
+    assert_eq!(sample.gpu_util, Some(100));
     // The GPU chart's power line gets a point each poll, empty before the
     // first comparison; at its top clock the GPU is not held back.
     let power = &collector.view.gpu_power_history;

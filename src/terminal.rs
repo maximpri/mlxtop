@@ -44,6 +44,98 @@ pub(crate) fn stop_on_signals() {
     }
 }
 
+/// Terminal polls started, and whether one is under way: what the
+/// [watchdog](watch_for_a_lost_terminal) reads.
+static POLLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static IN_POLL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Watchdog ticks one poll may span before the terminal counts as lost: three
+/// seconds, for a poll that waits at most 100 ms.
+pub(crate) const STUCK_TICKS: u32 = 12;
+const WATCH_TICK: Duration = Duration::from_millis(250);
+
+/// Whether the event loop is stuck in one terminal poll. crossterm 0.28 and
+/// 0.29 read a terminal that has hung up (its SSH session or window gone)
+/// in a loop that never returns: each read gives 0 bytes or EIO and is tried
+/// again. The run then held a core at 100% for weeks, and SIGTERM or SIGHUP
+/// only set a flag the stuck loop never read again. Counted in the
+/// watchdog's own ticks, so a run stopped (Ctrl-Z) and resumed is not
+/// taken for stuck; a loop blocked writing a frame (Ctrl-S) is not in a
+/// poll, and is not either.
+#[derive(Debug, Default)]
+pub(crate) struct PollWatch {
+    seen: Option<u64>,
+    stuck: u32,
+}
+
+impl PollWatch {
+    /// One tick: `in_poll` and the count of polls started. True once a
+    /// single poll has lasted [`STUCK_TICKS`] ticks.
+    pub(crate) fn tick(&mut self, in_poll: bool, polls: u64) -> bool {
+        if in_poll && self.seen == Some(polls) {
+            self.stuck += 1;
+        } else {
+            self.stuck = 0;
+            self.seen = Some(polls);
+        }
+        self.stuck >= STUCK_TICKS
+    }
+}
+
+/// Ends the run when its terminal is gone and the event loop is stuck
+/// reading it (see [`PollWatch`]): the terminal is restored as far as it
+/// still can be, and the process exits.
+pub(crate) fn watch_for_a_lost_terminal() {
+    let spawned = std::thread::Builder::new()
+        .name("terminal-watchdog".into())
+        .spawn(|| {
+            let mut watch = PollWatch::default();
+            loop {
+                std::thread::sleep(WATCH_TICK);
+                let in_poll = IN_POLL.load(std::sync::atomic::Ordering::SeqCst);
+                let polls = POLLS.load(std::sync::atomic::Ordering::SeqCst);
+                if watch.tick(in_poll, polls) {
+                    diagnostics_log(
+                        "WARN",
+                        "terminal_lost",
+                        format!(
+                            "stuck_in_poll_ms={} stop_requested={}",
+                            u128::from(STUCK_TICKS) * WATCH_TICK.as_millis(),
+                            stop_requested()
+                        ),
+                    );
+                    restore_terminal();
+                    std::process::exit(0);
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        diagnostics_log(
+            "WARN",
+            "terminal_watchdog_failed",
+            format!("error={}", log_field(&error.to_string())),
+        );
+    }
+}
+
+/// Gives the terminal back: cooked mode, the pointer, the cursor and the
+/// main screen. Errors are ignored: the terminal may be gone.
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let mut out = stdout();
+    // A run that ends abruptly still gives the pointer back.
+    if crate::overview_layout::POINTER_CHANGED.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = out.write_all(crate::overview_layout::pointer_shape_request("default").as_bytes());
+    }
+    let _ = execute!(
+        out,
+        crossterm::cursor::Show,
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
+    crate::logging::set_tui_active(false);
+}
+
 pub(crate) struct TerminalGuard {
     pub(crate) active: bool,
 }
@@ -61,20 +153,7 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         if self.active {
-            let _ = disable_raw_mode();
-            let mut out = stdout();
-            // A run that ends abruptly still gives the pointer back.
-            if crate::overview_layout::POINTER_CHANGED.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = out
-                    .write_all(crate::overview_layout::pointer_shape_request("default").as_bytes());
-            }
-            let _ = execute!(
-                out,
-                crossterm::cursor::Show,
-                DisableMouseCapture,
-                LeaveAlternateScreen
-            );
-            crate::logging::set_tui_active(false);
+            restore_terminal();
             crate::logging::report_deferred_panic();
         }
     }
@@ -90,6 +169,14 @@ fn write_pointer_request(request: &str) {
 
 /// Wait up to `timeout` for one terminal event.
 pub(crate) fn next_terminal_event(timeout: Duration) -> io::Result<Option<Event>> {
+    POLLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    IN_POLL.store(true, std::sync::atomic::Ordering::SeqCst);
+    let event = poll_terminal(timeout);
+    IN_POLL.store(false, std::sync::atomic::Ordering::SeqCst);
+    event
+}
+
+fn poll_terminal(timeout: Duration) -> io::Result<Option<Event>> {
     match event::poll(timeout) {
         Ok(false) => Ok(None),
         Ok(true) => event::read().map(Some).inspect_err(|error| {
@@ -184,3 +271,7 @@ pub(crate) fn run_app<B: Backend>(
     diagnostics_log("INFO", "tui_stop", "interactive_session_stopped");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/terminal.rs"]
+mod tests;

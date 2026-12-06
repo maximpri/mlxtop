@@ -37,6 +37,7 @@ fn request(id: &str, prompt: u64, cached: Option<u64>, phase: Phase, second: u64
         idle_for: None,
         ttft_ms: None,
         observed_at: Some(at(second)),
+        tools: None,
     }
 }
 

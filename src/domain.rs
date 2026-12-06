@@ -809,6 +809,13 @@ pub(crate) struct Sample {
     /// second of compression is a blip and is not heavy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compression_heavy: bool,
+    /// Samples in a row, this one included, with file pages read back at
+    /// the heavy rate while memory is tight. One second of it is a burst
+    /// (a process opening a large file), not a shortage; see
+    /// [`crate::config::FILE_THRASH_SAMPLES`]. Recomputed from the previous
+    /// sample, never recorded.
+    #[serde(skip)]
+    pub(crate) file_thrash_samples: u8,
     pub(crate) reactivated: u64,
     pub(crate) vm_available: bool,
     pub(crate) gpu_util: Option<u8>,
@@ -1111,6 +1118,7 @@ impl Default for Sample {
             compress: 0,
             decompress: 0,
             compression_heavy: false,
+            file_thrash_samples: 0,
             reactivated: 0,
             vm_available: false,
             gpu_util: None,
@@ -1230,6 +1238,11 @@ pub(crate) struct RequestUsage {
     /// runtime reports it. A generating request that stops is stalled.
     pub idle_for: Option<Duration>,
     pub observed_at: Option<SystemTime>,
+    /// The client's tool set, where the runtime's log names it: how many
+    /// tools and a fingerprint of them, `34·9569e382` (Splash's `Done` line).
+    /// An agent and its subagents send different sets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<String>,
 }
 
 /// What a finished request's runtime reported of its timing beyond its

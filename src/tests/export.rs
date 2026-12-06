@@ -186,6 +186,7 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             ttft_ms: Some(1_840),
             idle_for: None,
             observed_at: Some(at(TS - 250)),
+            tools: None,
         }],
         llm_cache_efficiency: Some(91.5),
         llm_total_prompt_tokens: Some(195_000_000),
@@ -843,7 +844,8 @@ fn the_verdict_is_the_one_the_screen_shows() {
     assert_eq!(state(&mac_studio_idle()), "healthy");
     assert_eq!(severity(&mac_studio_idle()), "ok");
     assert_eq!(state(&mac_remote_runtime()), "requests_waiting");
-    assert_eq!(severity(&mac_remote_runtime()), "warning");
+    // A queue is the runtime sharing its slots: calm until a first token waits.
+    assert_eq!(severity(&mac_remote_runtime()), "neutral");
     let mut prefill = mac_studio_slowdown();
     prefill.correlation.phase = Phase::Prefill;
     prefill.llm_prefill_tps_live = true;

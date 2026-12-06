@@ -51,6 +51,7 @@ fn latency_requires_explicit_measurement_and_deduplicates_requests() {
         idle_for: None,
         ttft_ms: None,
         output_tps: None,
+        tools: None,
     });
     let mut history = History::default();
     history.observe(&sample, 10);
@@ -258,6 +259,7 @@ fn running(provider: &str, waiting: u64, requests: &[(&str, u64, Option<f64>)]) 
             idle_for: None,
             ttft_ms: None,
             observed_at: Some(SystemTime::now()),
+            tools: None,
         })
         .collect();
     sample
@@ -335,6 +337,7 @@ fn doing(requests: &[(&str, u64, QPhase)]) -> Sample {
             idle_for: None,
             ttft_ms: None,
             observed_at: Some(SystemTime::now()),
+            tools: None,
         })
         .collect();
     sample
@@ -1454,6 +1457,7 @@ fn first_token_bars_are_solid_with_eighth_block_tops() {
             idle_for: None,
             ttft_ms: Some(ttft),
             output_tps: None,
+            tools: None,
         });
         history.observe(&sample, 10);
     }
@@ -1582,4 +1586,59 @@ fn together_and_alone_need_twenty_samples_each_and_are_medians() {
     history.observe(&reading, 60);
     assert_eq!(history.alone, [121.0]);
     assert_eq!(history.together, [177.0]);
+}
+
+/// Five sessions as the owner's server saw them: an agent (34 tools) idle
+/// longest, four subagents it started (8 tools), and a side call.
+fn agent_and_subagents() -> History {
+    let mut history = five_sessions();
+    let ids: Vec<u64> = history
+        .conversations
+        .conversations
+        .iter()
+        .map(|conversation| conversation.id)
+        .collect();
+    // A (the largest, idle five minutes) is the agent; B–E its subagents.
+    history.conversations.note_tools(ids[0], "34·9569e382");
+    for id in &ids[1..5] {
+        history.conversations.note_tools(*id, "8·a77cb447");
+    }
+    history
+}
+
+#[test]
+fn tool_sets_tell_the_agent_from_its_subagents() {
+    let history = agent_and_subagents();
+    let (text, _) = panel_at(&history, 80, 13);
+    let sessions = sessions_of(&text);
+    // The title counts them by kind, not as five sessions.
+    assert!(sessions.contains("1 agent · 4 subagents"), "{text}");
+    assert!(!sessions.contains("5 sessions"), "{text}");
+    // The agent leads though it is idle longest; each row says what it is.
+    let agent = row_of(&text, "│A  agent     50.0k").expect(&text);
+    let subagent = row_of(&text, "│E  subagent  10.0k").expect(&text);
+    assert!(agent < subagent, "{text}");
+    // Short of rows, what is not shown is told by kind.
+    let (text, _) = panel_at(&history, 80, 6);
+    assert!(text.contains("│A  agent"), "{text}");
+    assert!(text.contains("+3 more · 3 subagents"), "{text}");
+}
+
+#[test]
+fn without_tool_sets_the_panel_reads_as_before() {
+    let history = five_sessions();
+    let (text, _) = panel_at(&history, 80, 13);
+    assert!(sessions_of(&text).contains("5 sessions"), "{text}");
+    assert!(!text.contains("agent"), "{text}");
+}
+
+#[test]
+fn an_agent_is_the_largest_tool_set_and_a_subagent_half_it_or_less() {
+    use crate::conversations::{kind, Kind};
+    assert_eq!(kind(Some("34·a"), Some(34)), Kind::Agent);
+    assert_eq!(kind(Some("8·b"), Some(34)), Kind::Subagent);
+    assert_eq!(kind(Some("17·c"), Some(34)), Kind::Subagent);
+    // Two clients of similar size are two agents.
+    assert_eq!(kind(Some("30·d"), Some(34)), Kind::Agent);
+    assert_eq!(kind(None, Some(34)), Kind::Session);
 }

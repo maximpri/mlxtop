@@ -13,6 +13,5 @@ TOKENS       prompt 40.2k · out 812
 PROCESS OS   pid 4242 · footprint 19.0 GiB · lifetime peak 20.0 GiB · RSS 2.0 GiB · growth +1.0 MiB/s
 MLX          version — · active — · cache — · peak —
 USUAL SPEED   123.0 tok/s for 1 request · 41.0k context · slow below 98.4
-DIAGNOSIS    Remote runtime: 2 requests waiting
+DIAGNOSIS    Remote runtime: 2 requests queued
 EVIDENCE     Remote request queue · 4 active · gen 41.0 tok/s
-CHECK         Reduce concurrency; recheck queue length.

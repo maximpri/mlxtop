@@ -575,6 +575,11 @@ impl History {
                 }
                 None => {}
             }
+            if let Some((conversation, tools)) =
+                entry.conversation.zip(entry.usage.tools.as_deref())
+            {
+                self.conversations.note_tools(conversation, tools);
+            }
         } else {
             self.next_number = self.next_number.saturating_add(1);
             let last_seen = usage.observed_at.unwrap_or_else(SystemTime::now);
@@ -590,6 +595,13 @@ impl History {
                     .then(|| self.conversations.join(usage.prompt, last_seen)),
                 still: 0.0,
             });
+            if let Some((conversation, tools)) = self
+                .entries
+                .back()
+                .and_then(|entry| entry.conversation.zip(entry.usage.tools.clone()))
+            {
+                self.conversations.note_tools(conversation, &tools);
+            }
             while self.entries.len() > HISTORY_LIMIT {
                 self.entries.pop_front();
             }

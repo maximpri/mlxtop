@@ -1025,6 +1025,7 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
                 ttft_ms: None,
                 output_tps: None,
                 observed_at: Some(SystemTime::now()),
+                tools: None,
             }]);
     }
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
@@ -1511,10 +1512,32 @@ fn file_paging_counts_against_the_system_only_while_memory_is_tight() {
     assert!(full.memory_tight());
     assert_eq!(full.paging_in(), 900 * mib);
     assert_eq!(full.paging_churn(), 901 * mib);
-    classify(&mut full, None, defaults());
+    // One second of it is a burst, not yet heavy paging; three in a row are.
+    let mut previous: Option<Sample> = None;
+    use crate::config::FILE_THRASH_SAMPLES;
+    for second in 1..=FILE_THRASH_SAMPLES {
+        let mut next = full.clone();
+        classify(&mut next, previous.as_ref(), defaults());
+        assert_eq!(next.file_thrash_samples, second);
+        if second < FILE_THRASH_SAMPLES {
+            assert_ne!(next.impact, "HEAVY PAGING", "second {second} is a burst");
+        }
+        previous = Some(next);
+    }
+    full = previous.unwrap();
     assert_eq!(full.impact, "HEAVY PAGING");
     assert_eq!(full.impact_tone, Tone::Red);
     assert!(signal_summary(&full).starts_with("page-in 900.0 MiB/s"));
+    // A calm second ends the run: the next burst starts counting again.
+    let mut calm = Sample {
+        page_in: 0,
+        ..full.clone()
+    };
+    classify(&mut calm, Some(&full), defaults());
+    assert_eq!(calm.file_thrash_samples, 0);
+    let mut again = full.clone();
+    classify(&mut again, Some(&calm), defaults());
+    assert_ne!(again.impact, "HEAVY PAGING");
 
     // The owner's server: 10% free with pressure normal and light file
     // paging is a model filling RAM, not tight memory.
@@ -2580,6 +2603,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
         idle_for: None,
         ttft_ms: None,
         observed_at: Some(SystemTime::now()),
+        tools: None,
     };
     app.collector.current = Sample {
         llm_source: TelemetrySource::Live,
@@ -3485,6 +3509,7 @@ fn replay_server_log() {
                     ttft_ms: None,
                     idle_for: None,
                     observed_at: Some(at),
+                    tools: None,
                 })
                 .collect(),
             ..Sample::default()
@@ -3709,6 +3734,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     let paging = region(&app, Chart::Paging);
     assert!(screen.contains("memory not tight  ┐"), "{screen}");
     assert!(!screen.contains("file I/O"), "{screen}");
+    assert!(!screen.contains("│file paging"), "{screen}");
     assert_eq!(
         lane(&screen, "compression") - lane(&screen, "swap"),
         2,
@@ -3716,11 +3742,16 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     );
     assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
     assert!(paging.height > 6, "{screen}");
-    // File paging that counts, with no swapping: no lane, but the title
-    // still says so, with its rate.
+    // File paging that counts, with no swapping: the title says so, with
+    // its rate, and a lane of its own opens below compression, so a red
+    // HEAVY PAGING always has its samples on the chart.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
     assert!(screen.contains(" file paging 8.0 MiB/s  ┐"), "{screen}");
+    assert!(
+        lane(&screen, "file paging") > lane(&screen, "compression"),
+        "{screen}"
+    );
     // Swapping too: the title names the worst, with its rate, and swap's
     // lane opens.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);

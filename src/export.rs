@@ -220,6 +220,13 @@ pub(crate) struct ClientConversation {
     /// Seconds its requests spent waiting: in the runtime's queue, and in
     /// the prompt phase while no token was read.
     pub(crate) waited_s: f64,
+    /// `agent`, `subagent` or `session`, by its client's tool set where the
+    /// runtime's log gives tool sets (Splash), as the sessions panel says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<&'static str>,
+    /// The tool set its latest request named: `34·9569e382`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tools: Option<String>,
 }
 
 impl ClientConversation {
@@ -228,14 +235,29 @@ impl ClientConversation {
         let now = sample
             .llm_observed_at
             .unwrap_or_else(std::time::SystemTime::now);
+        let recent = |conversation: &&crate::conversations::Conversation| {
+            now.duration_since(conversation.last_active)
+                .map_or(true, |idle| idle < crate::conversations::IDLE)
+        };
+        // The largest tool set among them: what makes an agent.
+        let most = history
+            .conversations
+            .conversations
+            .iter()
+            .filter(recent)
+            .filter(|conversation| conversation.letter.is_some())
+            .filter_map(|conversation| {
+                conversation
+                    .tools
+                    .as_deref()
+                    .and_then(crate::splash_log::tool_count)
+            })
+            .max();
         history
             .conversations
             .conversations
             .iter()
-            .filter(|conversation| {
-                now.duration_since(conversation.last_active)
-                    .map_or(true, |idle| idle < crate::conversations::IDLE)
-            })
+            .filter(recent)
             .filter_map(|conversation| {
                 let letter = conversation.letter.clone()?;
                 let entries: Vec<_> = history
@@ -281,6 +303,10 @@ impl ClientConversation {
                     context_tokens: conversation.last_prompt,
                     state,
                     waited_s: round(entries.iter().map(|entry| entry.timing.waited()).sum(), 1),
+                    kind: most.map(|most| {
+                        crate::conversations::kind(conversation.tools.as_deref(), Some(most)).word()
+                    }),
+                    tools: conversation.tools.clone(),
                 })
             })
             .collect()

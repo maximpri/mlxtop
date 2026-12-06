@@ -67,6 +67,7 @@ mod run;
 mod runtime_diagnostics;
 mod sampler;
 mod settings;
+mod splash_log;
 mod swap_usage;
 mod terminal;
 mod theme;

@@ -508,6 +508,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     crate::terminal::stop_on_signals();
+    crate::terminal::watch_for_a_lost_terminal();
     enable_raw_mode()?;
     let mut terminal_guard = TerminalGuard::new();
     let mut out = stdout();

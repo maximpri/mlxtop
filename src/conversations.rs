@@ -84,6 +84,41 @@ pub(crate) struct Conversation {
     pub(crate) last_prompt: u64,
     pub(crate) requests: u32,
     pub(crate) last_active: SystemTime,
+    /// The tool set its latest request named, where the runtime's log gives
+    /// one (`34·9569e382`): what tells an agent from its subagents.
+    pub(crate) tools: Option<String>,
+}
+
+/// What a conversation is, by the tool set its client sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    /// The largest tool set in the window, or one near it: a coding agent.
+    Agent,
+    /// A tool set half the largest or smaller: what an agent starts for a
+    /// task of its own (Claude Code's subagents send 8 tools against 34).
+    Subagent,
+    /// No tool set known: a chat, or a runtime whose log says nothing.
+    Session,
+}
+
+impl Kind {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Subagent => "subagent",
+            Self::Session => "session",
+        }
+    }
+}
+
+/// The kind of a conversation with `tools`, among conversations whose
+/// largest tool set has `most` tools.
+pub(crate) fn kind(tools: Option<&str>, most: Option<u32>) -> Kind {
+    match (tools.and_then(crate::splash_log::tool_count), most) {
+        (Some(count), Some(most)) if count.saturating_mul(2) <= most => Kind::Subagent,
+        (Some(_), _) => Kind::Agent,
+        (None, _) => Kind::Session,
+    }
 }
 
 /// The row a conversation is drawn in: its own, or the one-off calls' (`Other`).
@@ -153,6 +188,7 @@ impl Tracker {
                     last_prompt: prompt,
                     requests: 1,
                     last_active: at,
+                    tools: None,
                 });
                 if self.conversations.len() > KEPT {
                     self.conversations.pop_front();
@@ -166,6 +202,15 @@ impl Tracker {
             self.letters += 1;
         }
         conversation.id
+    }
+
+    /// A request of conversation `id` named its client's tool set.
+    pub(crate) fn note_tools(&mut self, id: u64, tools: &str) {
+        if let Some(conversation) = self.conversations.iter_mut().find(|c| c.id == id) {
+            if conversation.tools.as_deref() != Some(tools) {
+                conversation.tools = Some(tools.to_owned());
+            }
+        }
     }
 
     /// A request of conversation `id` was still in the server at `at`.

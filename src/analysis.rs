@@ -429,8 +429,17 @@ pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, threshold
     let swap_thrashing =
         sample.swap_in >= swap_critical_rate && sample.swap_out >= swap_critical_rate;
     // With swap off, a full Mac drops file-backed pages (model weights too)
-    // and reads them straight back: that is its heavy paging.
-    let file_thrashing = sample.memory_tight() && sample.page_in >= 2 * swap_critical_rate;
+    // and reads them straight back: that is its heavy paging, once it lasts
+    // `FILE_THRASH_SAMPLES` samples. A single second of it is a burst.
+    let file_burst = sample.memory_tight() && sample.page_in >= 2 * swap_critical_rate;
+    sample.file_thrash_samples = if file_burst {
+        previous
+            .map_or(0, |previous| previous.file_thrash_samples)
+            .saturating_add(1)
+    } else {
+        0
+    };
+    let file_thrashing = sample.file_thrash_samples >= crate::config::FILE_THRASH_SAMPLES;
     let heavy_paging = sample.swap_out >= 2 * swap_critical_rate
         || sample.swap_growth >= (2 * swap_critical_rate) as i64
         || file_thrashing;

@@ -598,6 +598,15 @@ impl Collector {
                     .zip(self.previous_soc.as_ref())
                     .and_then(|(current, previous)| crate::ioreport::reading(previous, current));
                 self.previous_soc = soc;
+                // The GPU's busy share over the whole poll, where IOReport
+                // gives it. ioreg's `Device Utilization %` is a moment's
+                // reading: read ten times a second on the owner's M4 Max
+                // while it decoded, it swung 0 → 100% several times a second
+                // (median 100%, mean 72%), so one read a poll showed 25–56%
+                // for a GPU IOReport found busy 99–100% of the time.
+                if let Some(gpu) = sample.soc.and_then(|soc| soc.gpu) {
+                    sample.gpu_util = Some(gpu.busy);
+                }
                 if slow {
                     self.slow_read_at = Some(now);
                 } else {
@@ -1399,9 +1408,30 @@ impl Collector {
         // A request the runtime lists gets one row, when it finishes (DONE,
         // below): prompt load shows it while it runs. One known only from
         // the usage recorder arrives finished, and its row is this one.
-        for request in sample.llm_requests.iter().filter(|r| r.completed) {
+        //
+        // A runtime that reports a request once more as it finishes (Splash
+        // does) had it listed while it ran: the DONE row is that request's,
+        // and a PROMPT row as well would tell it twice, under the runtime's
+        // id. The row names the request as every panel does (`#N`, `A·N`).
+        let listed_running = |request: &crate::domain::RequestUsage| {
+            previous.is_some_and(|previous| {
+                previous.llm_requests.iter().any(|earlier| {
+                    !earlier.completed && request_history::same_request(earlier, request)
+                })
+            })
+        };
+        for request in sample
+            .llm_requests
+            .iter()
+            .filter(|r| r.completed && !listed_running(r))
+        {
             if let Some(summary) = providers::new_request_summary(&mut self.seen_requests, request)
             {
+                let history = &self.view.request_history;
+                let summary = match history.entry_for(request) {
+                    Some(entry) => summary.replacen(&request.id, &history.entry_name(entry), 1),
+                    None => summary,
+                };
                 add("PROMPT", summary, Tone::Cyan);
             }
         }
