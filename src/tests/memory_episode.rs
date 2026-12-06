@@ -61,6 +61,11 @@ fn mac(second: u64) -> Sample {
         }],
         ..Sample::default()
     };
+    // A Mac wherever the tests run: `apple_gpu()` is what makes the
+    // sample's GPU memory shared rather than unknown, and a fixture named
+    // for a Mac has to be one on Linux too, or the story loses its GPU
+    // clause there and only.
+    sample.metal.gpu_cores = Some(32);
     sample.metal.resource_limit = Some(32 * GIB);
     sample
 }
