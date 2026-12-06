@@ -1,6 +1,11 @@
 # Changelog
 
-## 3.6.1-rc.2 — 2026-12-06
+## 3.6.1 — 2026-12-06
+
+Fixes from watching 3.6.0 on a busy Splash server: five agent sessions,
+a 42 GiB model on a 36 GiB Mac.
+
+### Sessions
 
 - **Sessions say which is the agent.** With Splash on this machine, mlxtop
   reads each finished request's tool set from Splash's log (`tools
@@ -10,17 +15,14 @@
   `7 sessions`), and the rows that do not fit are counted by kind (`+3 more
   · 3 subagents`). `sessions[]` gains `kind` and `tools`. Without tool sets
   the panel reads as before. The user guide now says how sessions are found.
+
+### Fixes
+
 - **A run whose terminal hung up ends.** crossterm reads a hung-up terminal
   in a loop that never returns, so a run whose SSH session dropped held a
-  core at 100% and ignored SIGTERM and SIGHUP. Two such runs on the owner's
+  core at 100% and ignored SIGTERM and SIGHUP. Two such runs on a test
   server had done so for 11 and 20 days. A watchdog now ends the run 3 s
   after one terminal poll stops returning.
-
-## 3.6.1-rc.1 — 2026-12-06
-
-Fixes from watching 3.6.0 on a busy Splash server: five agent sessions,
-a 42 GiB model on a 36 GiB Mac.
-
 - **HEAVY PAGING needs file paging that lasts.** File pages read back at 32
   MiB/s while memory is tight are heavy paging after three samples in a row,
   not one. Six of nine alarms in an evening were single seconds at 45–87 MiB/s

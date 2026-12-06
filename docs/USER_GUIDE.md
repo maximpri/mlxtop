@@ -3431,7 +3431,8 @@ every five seconds, and per-process GPU memory where described above),
 the amdgpu files under `/sys/class/drm` and the system `pci.ids` (when present)
 and `ps`. On Windows it reads memory, commit charge and the process list
 through the Windows APIs (the `sysinfo` crate) and `nvidia-smi` when present. It reads configured provider endpoints and local logs only for
-supported adapters. For a model oMLX serves on this machine it reads the
+supported adapters; from Splash's log on this machine it takes only each
+finished request's number and tool set (a count and a hash), never a prompt. For a model oMLX serves on this machine it reads the
 model's `config.json`, the headers of its safetensors shards (never the
 weights) and oMLX's `model_settings.json`, once per model and change. Besides
 oMLX's admin login, the one runtime request that is not a GET is Ollama's
