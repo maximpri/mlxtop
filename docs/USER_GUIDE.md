@@ -2889,7 +2889,7 @@ sessions to monitor independent endpoints concurrently.
 | `llama.cpp` | 9931, then 8080 | `/metrics` (requires `--metrics`), `/props`, `/v1/models`, and `/slots` only while a request runs; builds from October 2026 listen on 9931 |
 | `koboldcpp` | 5001 | `/api/extra/perf`, `/api/v1/model` |
 | `mlx-serve` | 11234, then 12345 (sushi) | `/metrics` (requires `--metrics`; sushi serves it by default), `/metrics.json` |
-| `splash` | 8000 | `/status` |
+| `splash` | the port Splash's launcher recorded, else 8000 | `/status` |
 | `tensorfold` | 8080 | `/metrics`, `/v1/models` |
 | `strata` | 8080, then 8095 | `/metrics?format=prometheus`, `/v1/models`; 8095 is a bare `strata serve` |
 | `basalt` | 8080 | `/metrics?format=prometheus`, `/v1/models` |
@@ -3076,9 +3076,12 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   shown, not live, for three seconds, replaced by the finished request's own speed when
   it ends inside that time. A server without `/metrics.json` is asked once per restart. Cache reuse is tokens
   restored from the prefix cache over all prompt tokens. Sampling follows the vLLM rules.
-- **Splash:** polls `/status` (set `MLXTOP_PROVIDER_API_KEY` when the server runs with
-  `--api-key` or `SPLASH_API_KEY`, and `MLXTOP_PROVIDER_PORT` to match `splash serve --port`).
-  It is detected by its Metal engine process, `…/engine/splash`. Each request in prefill,
+- **Splash:** polls `/status` on the port Splash's launcher recorded for the server it
+  started (`serve-<port>.lock` in `~/Library/Application Support/Splash/runtime`, the
+  newest that answers), so `splash serve --port 8080` or `SPLASH_PORT` needs no setting;
+  else 8000, or `MLXTOP_PROVIDER_PORT`. A server run with `--api-key` or `SPLASH_API_KEY`
+  answers only with that key: mlxtop opens Settings on the API key, or set
+  `MLXTOP_PROVIDER_API_KEY`. It is detected by its Metal engine process, `…/engine/splash`. Each request in prefill,
   decode or waiting for a grammar mask is listed with its prompt and generated counts;
   queued requests and those waiting for memory or a prefix count as waiting. Generation
   rate is the growth of `metrics.decode_output_tokens` between captures; a busy engine

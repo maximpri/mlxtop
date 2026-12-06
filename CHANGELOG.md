@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.6.0-rc.25 — 2026-12-05
+
+- **Splash on a port of its own is found.** mlxtop read Splash's `/status`
+  on port 8000 only, so a server started with `splash serve --port 8080` (or
+  `SPLASH_PORT`) gave no model and no telemetry. It now tries the ports
+  Splash's launcher recorded for the servers it started, the newest first,
+  then 8000; `MLXTOP_PROVIDER_PORT` still overrides. A server that asks for
+  its API key is found too, and Settings opens on the key.
+
 ## 3.6.0-rc.24 — 2026-12-05
 
 - **Code: one word for each kind of session.** The screen says "session"

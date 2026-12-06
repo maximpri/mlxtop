@@ -544,9 +544,11 @@ impl Adapter {
                 }
                 Some("Basalt") => self.poll_strata("Basalt", 8080, now),
                 Some("mlx-serve") => self.poll_mlx_serve(now),
-                Some("Splash") => self
-                    .get_json(SPLASH_PORT, "/status")
-                    .and_then(|value| self.splash.observe(&value, now)),
+                Some("Splash") => {
+                    let port = self.splash_port();
+                    self.get_json(port, "/status")
+                        .and_then(|value| self.splash.observe(&value, now))
+                }
                 Some("Ollama") => self
                     .get_json(11434, "/api/ps")
                     .and_then(|value| native::ollama(&value)),
@@ -647,6 +649,30 @@ impl Adapter {
         if self.port.is_some() || self.endpoint.url.is_some() || ports.len() < 2 {
             return default_port(Some(provider));
         }
+        self.first_answering(ports, path)
+    }
+
+    /// Splash's port: as configured, else the first that answers `/status`
+    /// of the ports Splash's launcher recorded servers on, the newest first,
+    /// then its default.
+    fn splash_port(&self) -> u16 {
+        self.splash_port_in(splash::records_dir().as_deref())
+    }
+
+    fn splash_port_in(&self, records: Option<&Path>) -> u16 {
+        if self.port.is_some() || self.endpoint.url.is_some() {
+            return SPLASH_PORT;
+        }
+        let mut ports = records.map(splash::recorded_ports).unwrap_or_default();
+        if !ports.contains(&SPLASH_PORT) {
+            ports.push(SPLASH_PORT);
+        }
+        self.first_answering(&ports, "/status")
+    }
+
+    /// The first of `ports` that answers `path` (the first of them when none
+    /// does), remembered until a poll fails.
+    fn first_answering(&self, ports: &[u16], path: &str) -> u16 {
         let port = self
             .answered
             .get()

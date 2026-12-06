@@ -872,3 +872,31 @@ fn splash_1_6_says_what_held_decoding_and_first_tokens_up_between_polls() {
         .unwrap();
     assert!(!details.contains("first token"), "{details}");
 }
+
+#[test]
+fn the_ports_splash_recorded_servers_on_are_tried_newest_first() {
+    let dir = std::env::temp_dir().join(format!("mlxtop-splash-records-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    // Locks outlive their servers; each names the port it was started on.
+    for (name, age) in [
+        ("serve-49158.lock", 50),
+        ("serve-8000.lock", 40),
+        ("serve-51347.lock", 30),
+        ("serve-61715.lock", 20),
+        ("serve-8080.lock", 10),
+        // Not a server's lock: its record, the installation's, a build's.
+        ("serve-8080.json", 0),
+        ("serve.lock", 0),
+        ("build.lock", 0),
+        ("serve-0.lock", 0),
+        ("serve-socket.lock", 0),
+    ] {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        file.set_modified(base - Duration::from_secs(age)).unwrap();
+    }
+    assert_eq!(recorded_ports(&dir), [8080, 61715, 51347, 8000]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(recorded_ports(&dir).is_empty(), "no Splash, no ports");
+}

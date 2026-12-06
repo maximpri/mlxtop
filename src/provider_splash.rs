@@ -7,6 +7,7 @@ use crate::json::json_value;
 use crate::model_facts::ModelFacts;
 use crate::providers::{counter, identifier};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long the speed of a prefill that just finished stays shown once nothing is prefilling.
@@ -17,6 +18,44 @@ const MAX_RATE_SPAN: Duration = Duration::from_secs(30);
 /// engine counts a pass and its tokens a moment apart, so one pass on the other side of a
 /// capture moves the average of eight by an eighth.
 const MIN_PASSES: u64 = 8;
+/// The most of Splash's server records tried for its port, the newest first.
+const RECORDS_TRIED: usize = 4;
+
+/// Where Splash's launcher keeps a lock for each server it starts,
+/// `serve-<port>.lock` (`SPLASH_DATA_DIR` never moves it).
+pub(super) fn records_dir() -> Option<PathBuf> {
+    crate::config::home_dir().map(|home| home.join("Library/Application Support/Splash/runtime"))
+}
+
+/// The ports Splash's launcher has started servers on, the most recently
+/// started first: a server started with `--port` or `SPLASH_PORT` is not on
+/// the default 8000. A lock outlives its server, so a port here is a place to
+/// look, not proof that anything listens there.
+pub(super) fn recorded_ports(dir: &Path) -> Vec<u16> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut records: Vec<(SystemTime, u16)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let port = entry
+                .file_name()
+                .to_str()?
+                .strip_prefix("serve-")?
+                .strip_suffix(".lock")?
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)?;
+            Some((entry.metadata().ok()?.modified().ok()?, port))
+        })
+        .collect();
+    records.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    records
+        .into_iter()
+        .map(|(_, port)| port)
+        .take(RECORDS_TRIED)
+        .collect()
+}
 
 /// The engine's cumulative counters at the moment its status was captured.
 #[derive(Clone)]
