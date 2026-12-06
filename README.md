@@ -87,15 +87,20 @@ which one changed when the model slowed, and what to change.
   normal again. A compression or decompression spike is put on the processes
   behind it (`Safari, Notes squeezed · splash grew 2.1 GiB`), and
   decompression alone is not tight memory.
-- **Splash, read all the way down.** 3.6 adds no new engine; it goes deeper
-  into the ones it reads. Splash on a port of its own is found from the
-  launcher's lock files rather than a hardcoded 8000, so `splash serve --port
-  8080` gives its model and telemetry instead of nothing. The model is named
-  in full — the GGUF's quant, the engram table's type and a loop adapter,
-  read from the file and the engine (`UD-Q4_K_XL · engram Q8_0 · loop ×3`) —
-  and prompt bars split cached tokens from computed, from Splash's running
-  totals, since Splash reports no per-request cached count. oMLX serving
-  through Splash is followed the same way.
+- **A model's Engram table and loop adapter, named.** Two things set one
+  serving of a model apart from another of the same weights, and 3.6 reads
+  both, so the identity line says which one you are watching: the engine, the
+  model, its quant, then `engram Q8_0` and `loop ×3`. Qwen4's per-layer n-gram
+  embedding — 20.5B values, looked up a few rows a token — is streamed from
+  disk rather than held in memory, and its rows can be stored as BF16, Q8_0,
+  Q5_1 or IQ4_NL whatever the model's own quant, so swapping the table file
+  swaps the type. mlxtop reads the type from the GGUF header of the file that
+  holds it, never its data, and again when the file changes: `Engram: Q8_0
+  n-gram table, 20.3 GiB · streamed from disk, 336.5 MiB cached, 66% of answer
+  lookups hit`. A loop adapter runs a span of the layers more than once a
+  token: `Loop adapter: 3 passes over layers 12–27`, from the engine's command
+  line and the adapter's own settings. Both reach the JSON snapshot as
+  `runtime.model_facts.engram_type` and `loop_adapter_passes`.
 - **Prompt load that reads honestly.** One huge prompt does not set the scale
   and stand half the bars cut: at most two are cut at the top, and more than
   that means two conversations of different sizes rather than outliers, so
