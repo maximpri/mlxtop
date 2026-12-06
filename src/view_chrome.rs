@@ -126,10 +126,12 @@ impl App {
                 (false, true) => ("drag ◀▶", "to resize columns · double-click resets"),
                 _ => ("drag ↕", "to resize rows · double-click resets"),
             };
-            // While the panels are arranged by hand, the key that puts them
-            // back is on the footer; with the built-in arrangement it has
-            // nothing to do and stays in the help.
-            let arranged = !self.charts.arrangement.get().is_default();
+            // While the layout differs from the built-in one — borders
+            // dragged, or a dashboard hidden — the key that puts it back is
+            // on the footer; otherwise it has nothing to do and stays in the
+            // help.
+            let arranged =
+                !self.charts.arrangement.get().is_default() || !self.panels().is_default();
             match self.tab {
                 // Over a border, what it does there.
                 0 if on_border && arranged => vec![resize_hint, ("L", "resets all")],
@@ -148,13 +150,6 @@ impl App {
                         ("L", "reset layout")
                     } else {
                         ("", "")
-                    },
-                    // Empty unless a dashboard is hidden: the key that
-                    // brings them all back.
-                    if self.panels().is_default() {
-                        ("", "")
-                    } else {
-                        ("X", "show all")
                     },
                     ("↑↓←→", "chart"),
                     ("+/−", "zoom"),
@@ -374,7 +369,7 @@ impl App {
                 Line::from("Mouse click     select chart; double / right-click enlarge"),
                 Line::from("Drag a border   resize panels; double-click it resets"),
                 Line::from("Ctrl/Alt-arrows widen, narrow, heighten, shorten the chart"),
-                Line::from("L               reset the panels' layout to the default"),
+                Line::from("L               reset the layout to the default"),
                 Line::from("x / X           hide this dashboard / show all"),
                 Line::from("Shift-↑↓        newer / older prompt"),
                 Line::from("Home / End      newest / oldest prompt"),

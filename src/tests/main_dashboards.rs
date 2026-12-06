@@ -3707,7 +3707,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     fill(&mut app.collector.compression_history, 4 * MIB, Tone::Green);
     let screen = render_app(&app, 180, 50);
     let paging = region(&app, Chart::Paging);
-    assert!(screen.contains("memory not tight ┐"), "{screen}");
+    assert!(screen.contains("memory not tight  ┐"), "{screen}");
     assert!(!screen.contains("file I/O"), "{screen}");
     assert_eq!(
         lane(&screen, "compression") - lane(&screen, "swap"),
@@ -3720,12 +3720,12 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     // still says so, with its rate.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
-    assert!(screen.contains(" file paging 8.0 MiB/s ┐"), "{screen}");
+    assert!(screen.contains(" file paging 8.0 MiB/s  ┐"), "{screen}");
     // Swapping too: the title names the worst, with its rate, and swap's
     // lane opens.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
-    assert!(screen.contains(" swapping 2.0 MiB/s ┐"), "{screen}");
+    assert!(screen.contains(" swapping 2.0 MiB/s  ┐"), "{screen}");
     assert!(
         lane(&screen, "compression") - lane(&screen, "swap") > 2,
         "{screen}"
@@ -3734,7 +3734,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     app.collector.current.pressure = "YELLOW".into();
     let screen = render_app(&app, 180, 50);
     assert!(
-        screen.contains(" pressure watch · swapping 2.0 MiB/s ┐"),
+        screen.contains(" pressure watch · swapping 2.0 MiB/s  ┐"),
         "{screen}"
     );
     // A trickle of swap is not memory running short: with pressure normal
@@ -3744,19 +3744,19 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     fill(&mut app.collector.file_history, 0, Tone::Blue);
     let screen = render_app(&app, 180, 50);
     assert!(
-        screen.contains(" pressure watch · swapping 600.0 KiB/s ┐"),
+        screen.contains(" pressure watch · swapping 600.0 KiB/s  ┐"),
         "{screen}"
     );
     assert!(!screen.contains("memory is short"), "{screen}");
     app.collector.current.pressure = "RED".into();
     let screen = render_app(&app, 180, 50);
     assert!(
-        screen.contains(" pressure critical · swapping 600.0 KiB/s ┐"),
+        screen.contains(" pressure critical · swapping 600.0 KiB/s  ┐"),
         "{screen}"
     );
     app.collector.current.pressure = "GREEN".into();
     let screen = render_app(&app, 180, 50);
-    assert!(screen.contains(" memory not tight ┐"), "{screen}");
+    assert!(screen.contains(" memory not tight  ┐"), "{screen}");
     // What the lanes drew more than ten seconds ago is their history, not
     // the title's: an old swap storm leaves `memory not tight`.
     fill(&mut app.collector.swap_history, 20 * MIB, Tone::Red);
@@ -3770,7 +3770,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
         300,
     );
     let screen = render_app(&app, 180, 50);
-    assert!(screen.contains(" memory not tight ┐"), "{screen}");
+    assert!(screen.contains(" memory not tight  ┐"), "{screen}");
 }
 
 #[test]

@@ -387,7 +387,7 @@ fn the_owners_long_prompt_is_one_memory_story_and_swap_was_never_its_first_sign(
     // The build-up: a second of compression at a time, up to 110 MiB/s.
     run(&mut collector, 1..=215);
     let build_up = screen(&collector, "1_build_up");
-    assert!(build_up.contains(" memory not tight ┐"), "{build_up}");
+    assert!(build_up.contains(" memory not tight  ┐"), "{build_up}");
     assert!(!build_up.contains("heavy compression"), "{build_up}");
     run(&mut collector, 216..=240);
     // Blips are the lane's own colour, change no state and write nothing.
@@ -408,7 +408,7 @@ fn the_owners_long_prompt_is_one_memory_story_and_swap_was_never_its_first_sign(
     run(&mut collector, 241..=241);
     let first = screen(&collector, "2a_peak_first_second");
     assert!(
-        first.contains(" pressure watch · compressing 865.0 MiB/s ┐"),
+        first.contains(" pressure watch · compressing 865.0 MiB/s  ┐"),
         "{first}"
     );
     // One second of it is not yet heavy; the second takes it past a
@@ -420,7 +420,7 @@ fn the_owners_long_prompt_is_one_memory_story_and_swap_was_never_its_first_sign(
     assert_eq!(collector.current.impact, "MEMORY STRESS");
     let peak = screen(&collector, "2_peak");
     assert!(
-        peak.contains(" pressure watch · compressing 865.0 MiB/s ┐"),
+        peak.contains(" pressure watch · compressing 865.0 MiB/s  ┐"),
         "{peak}"
     );
     let memory: Vec<String> = collector
@@ -440,7 +440,7 @@ fn the_owners_long_prompt_is_one_memory_story_and_swap_was_never_its_first_sign(
     run(&mut collector, 244..=300);
     let trickle = screen(&collector, "3_swap_trickle");
     assert!(
-        trickle.contains(" pressure watch · swapping 614.4 KiB/s ┐"),
+        trickle.contains(" pressure watch · swapping 614.4 KiB/s  ┐"),
         "{trickle}"
     );
     assert!(!trickle.contains("memory is short"), "{trickle}");
@@ -452,7 +452,7 @@ fn the_owners_long_prompt_is_one_memory_story_and_swap_was_never_its_first_sign(
     // A minute after the OS's level is back to normal.
     run(&mut collector, 301..=407);
     let after = screen(&collector, "4_a_minute_after");
-    assert!(after.contains(" memory not tight ┐"), "{after}");
+    assert!(after.contains(" memory not tight  ┐"), "{after}");
     assert!(!after.contains("swapping 614.4"), "{after}");
 
     // The Journal: one row when it began and one when it was over, and the

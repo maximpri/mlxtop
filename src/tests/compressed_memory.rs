@@ -1073,7 +1073,7 @@ fn the_paging_title_says_memory_is_read_back_now_and_the_edge_names_who() {
     // The title is what moves now; the process is on the bottom edge.
     let (rows, buffer) = overview(&app, 180);
     let screen = rows.join("\n");
-    assert!(screen.contains(" decompressing 67.0 MiB/s ┐"), "{screen}");
+    assert!(screen.contains(" decompressing 67.0 MiB/s  ┐"), "{screen}");
     assert!(
         screen.contains("└ WindowServer read back 140.0 MiB ─"),
         "{screen}"
@@ -1091,7 +1091,7 @@ fn the_paging_title_says_memory_is_read_back_now_and_the_edge_names_who() {
     );
     // With more room the process still has the edge, once.
     let wide = overview(&app, 260).0.join("\n");
-    assert!(wide.contains(" decompressing 67.0 MiB/s ┐"), "{wide}");
+    assert!(wide.contains(" decompressing 67.0 MiB/s  ┐"), "{wide}");
     assert_eq!(wide.matches("WindowServer read back").count(), 1, "{wide}");
     // For a look at it: MLXTOP_SPIKE_RENDER_OUT=FILE writes this screen.
     if let Some(path) = std::env::var_os("MLXTOP_SPIKE_RENDER_OUT") {
@@ -1105,7 +1105,7 @@ fn the_paging_title_says_memory_is_read_back_now_and_the_edge_names_who() {
     assert!(!screen.contains("no single process"), "{screen}");
     app.collector.compressed.spike = Some(told_now(Kind::Decompression, Attribution::Unread));
     let screen = overview(&app, 180).0.join("\n");
-    assert!(screen.contains(" decompressing 67.0 MiB/s ┐"), "{screen}");
+    assert!(screen.contains(" decompressing 67.0 MiB/s  ┐"), "{screen}");
 
     // More than half a minute after a spike its processes leave the edge;
     // and what the lane drew more than ten seconds ago is not "now".
@@ -1125,7 +1125,7 @@ fn the_paging_title_says_memory_is_read_back_now_and_the_edge_names_who() {
     old.started_ms -= 45_000;
     app.collector.compressed.spike = Some(old);
     let screen = overview(&app, 180).0.join("\n");
-    assert!(screen.contains(" memory not tight ┐"), "{screen}");
+    assert!(screen.contains(" memory not tight  ┐"), "{screen}");
     assert!(!screen.contains("WindowServer read back"), "{screen}");
 }
 
@@ -1139,7 +1139,7 @@ fn the_paging_title_says_what_is_compressed_now_and_the_edge_names_who() {
     // No readings: the rate alone.
     let (rows, buffer) = overview(&app, 180);
     let screen = rows.join("\n");
-    assert!(screen.contains(" compressing 200.0 MiB/s ┐"), "{screen}");
+    assert!(screen.contains(" compressing 200.0 MiB/s  ┐"), "{screen}");
     // Graded, as the lane is.
     assert_eq!(
         colour_of(&rows, &buffer, "compressing 200.0"),
@@ -1154,7 +1154,7 @@ fn the_paging_title_says_what_is_compressed_now_and_the_edge_names_who() {
     ));
     let (rows, buffer) = overview(&app, 180);
     let screen = rows.join("\n");
-    assert!(screen.contains(" compressing 200.0 MiB/s ┐"), "{screen}");
+    assert!(screen.contains(" compressing 200.0 MiB/s  ┐"), "{screen}");
     assert!(
         screen.contains("└ Safari, Notes squeezed for splash ─"),
         "{screen}"
@@ -1167,7 +1167,7 @@ fn the_paging_title_says_what_is_compressed_now_and_the_edge_names_who() {
     app.collector.current.pressure = "YELLOW".into();
     let screen = overview(&app, 180).0.join("\n");
     assert!(
-        screen.contains(" pressure watch · compressing 200.0 MiB/s ┐"),
+        screen.contains(" pressure watch · compressing 200.0 MiB/s  ┐"),
         "{screen}"
     );
     app.collector.current.pressure = "GREEN".into();
@@ -1180,7 +1180,7 @@ fn the_paging_title_says_what_is_compressed_now_and_the_edge_names_who() {
         (0, 0, Tone::Green, 0),
     ]);
     let screen = overview(&app, 180).0.join("\n");
-    assert!(screen.contains(" memory not tight ┐"), "{screen}");
+    assert!(screen.contains(" memory not tight  ┐"), "{screen}");
     assert!(!screen.contains("compressing"), "{screen}");
 }
 

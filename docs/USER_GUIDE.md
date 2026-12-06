@@ -290,8 +290,7 @@ The bottom edge counts the events and the rows left to the full Journal
 The **footer** names the selected chart and its zoom (`prompt load · 1×`,
 `sessions · 10m`) and the keys that act on it. Over a border it says what a
 drag does there (`drag ↕ to resize rows · double-click resets`); while the
-panels are arranged by hand it shows `L reset layout`, and while a dashboard
-is hidden it shows `X show all`.
+layout differs from the default it shows `L reset layout`.
 
 ### How charts are drawn
 
@@ -1384,7 +1383,7 @@ space. The complete Journal remains accessible with `3`.
 | Drag a border | Resize the panels on either side of it; a corner, where a row border meets a column border, moves both |
 | Double-click a border | Reset that border to its default |
 | `Ctrl` or `Alt` + arrow | Widen (→), narrow (←), heighten (↓) or shorten (↑) the selected chart by one cell |
-| `L` or `l` | Reset the whole layout to the default; shown on the footer (`L reset layout`) while the panels are arranged by hand |
+| `L` or `l` | Reset the whole layout to the default — the borders where they were dragged, and every dashboard on; shown on the footer (`L reset layout`) while the layout differs from the default |
 | `x` | Hide the dashboard the selected chart is in; `X` shows every dashboard again |
 | Point at a dashboard, press its `X` | Hide that dashboard; the `X` is in the panel's top-right corner while the pointer is over it |
 
@@ -1434,8 +1433,8 @@ all again. Settings lists them under **Overview** (`panels` in `config.json`,
 one key per dashboard, `false` to hide it).
 
 The `X` is drawn only under the pointer, because a mark always there would
-sit against the panel titles that run to the corner and read as part of
-them.
+sit against the panel titles and read as part of them. Every panel's title
+leaves the corner free for it, so each dashboard has one.
 
 A row lays out without what is hidden: the dashboards left share its
 columns, prompt load's two becoming the row's whole width when the sessions

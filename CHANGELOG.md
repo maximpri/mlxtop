@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.6.0-rc.30 — 2026-12-05
+
+- **Every dashboard has its close mark.** A panel whose title ran into the
+  top-right corner — memory, KV cache, paging, the GPU, the recent Journal —
+  left no room for the `X`, so pointing at those showed none. Their titles now
+  leave the corner free, and every dashboard shows its mark under the pointer.
+- **`L` resets the whole layout**: the borders where they were dragged, and
+  every dashboard on. The footer shows `L reset layout` while the layout
+  differs from the default.
+
+
 ## 3.6.0-rc.29 — 2026-12-05
 
 - **A dashboard can be closed from its corner.** Point at one and an `X`

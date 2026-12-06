@@ -29,8 +29,10 @@ pub(crate) fn journal_tag(state: &str) -> &str {
 
 impl App {
     pub(crate) fn draw_signal_log(&self, frame: &mut Frame, area: Rect) {
+        // Two spaces after the count, so the last one is free for the
+        // dashboard's close mark.
         let mut block = panel("recent journal", Tone::Muted).title(
-            Line::from(Span::styled(" 3 full journal ", Style::default().fg(CYAN)))
+            Line::from(Span::styled(" 3 full journal  ", Style::default().fg(CYAN)))
                 .alignment(Alignment::Right),
         );
         // Changes, and only the finished requests that stand out: the rest

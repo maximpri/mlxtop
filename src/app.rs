@@ -704,9 +704,11 @@ impl App {
                 {
                     self.nudge_focused(direction);
                 }
-                // Either case: the arrangement back to the built-in one.
+                // Either case: the layout back to the built-in one — the
+                // borders where they were dragged, and every dashboard on.
                 KeyCode::Char('L') | KeyCode::Char('l') => {
                     self.set_arrangement(Default::default());
+                    self.show_every_dashboard();
                 }
                 direction @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
                     if self.charts.expanded {

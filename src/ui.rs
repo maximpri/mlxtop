@@ -1282,9 +1282,11 @@ impl App {
                 " paging ",
                 Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
             ))
+            // Two spaces after the verdict, so the last one is free for the
+            // dashboard's close mark.
             .title(
                 Line::from(Span::styled(
-                    format!(" {title} "),
+                    format!(" {title}  "),
                     Style::default().fg(tone.color()),
                 ))
                 .right_aligned(),
@@ -1740,8 +1742,11 @@ impl App {
         {
             title.spans.extend(legend);
         }
+        // Two spaces after the reading, so the last one is free for the
+        // dashboard's close mark: right-aligned, the reading would otherwise
+        // run into the corner and leave no room for it.
         let reading = Line::from(Span::styled(
-            format!(" {current_label} "),
+            format!(" {current_label}  "),
             Style::default()
                 .fg(current_tone.color())
                 .add_modifier(Modifier::BOLD),

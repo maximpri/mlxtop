@@ -540,6 +540,31 @@ fn x_hides_the_selected_dashboards_panel_and_capital_x_shows_them_all() {
     assert!(saved(&dir).get("panels").is_none());
 }
 
+/// Every dashboard gets the mark: pointing at one, its top-right corner
+/// carries an `X`, whichever panel it is. A panel whose title runs into the
+/// corner would leave none, and the marks would be uneven.
+#[test]
+fn every_dashboard_shows_its_close_mark_when_pointed_at() {
+    let dir = TempDir::new("panels-marks");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 160, 42);
+    let panels = app.charts.close.borrow().clone();
+    let ids: Vec<&str> = panels.iter().map(|(d, _)| d.id()).collect();
+    assert_eq!(ids.len(), 9, "{ids:?}");
+    let at_rest = render_app(&app, 160, 42).matches('X').count();
+    for (dashboard, panel) in &panels {
+        let mark = (panel.right() - 2, panel.y);
+        mouse(&mut app, MouseEventKind::Moved, mark.0, mark.1);
+        let screen = render_app(&app, 160, 42);
+        assert_eq!(
+            screen.matches('X').count(),
+            at_rest + 1,
+            "{} has no mark\n{screen}",
+            dashboard.id()
+        );
+    }
+}
+
 /// A dashboard's close mark: an `X` in its top-right corner while the
 /// pointer is over it, and a press on it hides that dashboard.
 #[test]
