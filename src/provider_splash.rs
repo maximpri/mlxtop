@@ -407,6 +407,7 @@ fn streamed_engram(status: &Value) -> Option<crate::model_variant::Engram> {
                 .and_then(Value::as_f64)
                 .filter(|rate| (0.0..=1.0).contains(rate)),
             read_bytes: counter(table, &["read_bytes"]),
+            reads: counter(table, &["read_ms", "samples"]),
         }
     })
 }

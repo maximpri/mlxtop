@@ -3020,6 +3020,18 @@ fn an_ngram_tables_reads_are_not_weights_and_have_a_lane_of_their_own() {
     sample.disk.table = table_reads(&sample, Some(&previous));
     assert_eq!(sample.disk.table, 30 * MIB);
     assert_eq!(weight_reads(&sample), 50 * MIB, "the rest is weights");
+    // Each row read costs the SSD a 16 KiB page: Splash read 161k rows as
+    // 1.8 GB, though it asked for 22 MB. 4,000 rows in 2 s are 31 MiB/s.
+    sample.model.engram.as_mut().unwrap().reads = Some(14_000);
+    previous.model.engram.as_mut().unwrap().reads = Some(10_000);
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!(sample.disk.table, 4_000 * 16 * 1024 / 2);
+    assert_eq!(weight_reads(&sample), 80 * MIB - 4_000 * 16 * 1024 / 2);
+    // Never more than the runtime read.
+    sample.model.engram.as_mut().unwrap().reads = Some(30_000);
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!((sample.disk.table, weight_reads(&sample)), (80 * MIB, 0));
+    sample.model.engram.as_mut().unwrap().reads = None;
     // All but a trickle the table's: no weights from disk.
     sample.model.engram = engram(Some(2_150 * MIB));
     sample.disk.table = table_reads(&sample, Some(&previous));

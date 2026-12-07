@@ -964,6 +964,7 @@ fn a_streamed_engram_table_and_the_gguf_it_is_read_from_come_from_status() {
         "prefill": {"hit_rate": 0.761117523},
         "decode": {"hit_rate": 0.6636439071},
         "read_bytes": 2_204_200_960_u64,
+        "read_ms": {"p50": 0.256, "samples": 16_207_360},
     });
     let facts = SplashHistory::default()
         .observe(&value, Instant::now())
@@ -978,6 +979,7 @@ fn a_streamed_engram_table_and_the_gguf_it_is_read_from_come_from_status() {
             cache_bytes: Some(352_845_824),
             answer_hit_rate: Some(0.6636439071),
             read_bytes: Some(2_204_200_960),
+            reads: Some(16_207_360),
         })
     );
     assert_eq!(

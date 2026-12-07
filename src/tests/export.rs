@@ -648,6 +648,7 @@ fn the_snapshot_matches_the_golden_schema_field_by_field() {
         cache_bytes: Some(352_845_824),
         answer_hit_rate: Some(0.66),
         read_bytes: Some(2_204_200_960),
+        reads: Some(16_207_360),
     });
     sample.model.loop_adapter = Some(crate::model_variant::LoopAdapter {
         passes: 3,

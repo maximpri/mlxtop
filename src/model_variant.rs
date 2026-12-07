@@ -48,6 +48,9 @@ pub(crate) struct Engram {
     /// it counts them (Splash's `streamed_table.read_bytes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_bytes: Option<u64>,
+    /// The reads it made of it, a row each (Splash's `read_ms.samples`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reads: Option<u64>,
 }
 
 /// A loop adapter: the passes a token makes over the layers it loops.

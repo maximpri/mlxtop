@@ -2249,11 +2249,22 @@ pub(crate) fn table_reads(sample: &Sample, previous: Option<&Sample>) -> u64 {
     let Some(engram) = sample.model.engram.as_ref() else {
         return 0;
     };
-    let counted = engram.read_bytes.zip(
-        previous
-            .and_then(|previous| previous.model.engram.as_ref())
-            .and_then(|engram| engram.read_bytes),
-    );
+    let before = previous.and_then(|previous| previous.model.engram.as_ref());
+    // What the table cost the disk: the bytes the runtime asked for, or a
+    // page for each row it read, whichever is more. A row is 136 bytes; the
+    // SSD reads the whole page it sits on (Splash: 161k rows read as 1.8 GB).
+    let counted = engram
+        .read_bytes
+        .zip(before.and_then(|engram| engram.read_bytes))
+        .filter(|(now, then)| now >= then)
+        .map(|(now, then)| {
+            let rows = engram
+                .reads
+                .zip(before.and_then(|engram| engram.reads))
+                .filter(|(now, then)| now >= then)
+                .map_or(0, |(now, then)| (now - then).saturating_mul(TABLE_PAGE));
+            (now - then).max(rows)
+        });
     // The same window the OS's disk rates cover; a recording keeps only
     // the samples' times.
     let elapsed = previous
@@ -2270,15 +2281,18 @@ pub(crate) fn table_reads(sample: &Sample, previous: Option<&Sample>) -> u64 {
             Some(now.saturating_sub(then) as f64 / 1000.0)
         })
         .filter(|seconds| *seconds > 0.0);
-    match (counted, elapsed) {
-        (Some((now, then)), Some(seconds)) if now >= then => {
-            ((now - then) as f64 / seconds).round() as u64
-        }
+    let rate = match (counted, elapsed) {
+        (Some(bytes), Some(seconds)) => (bytes as f64 / seconds).round() as u64,
         // No count of its own, or one that restarted: the table is what is
         // meant to be read from disk while decoding.
         _ => decoding_reads(sample).unwrap_or(0),
-    }
+    };
+    // Never more than the runtime read.
+    sample.disk.read.map_or(rate, |read| rate.min(read))
 }
+
+/// The page an SSD read of one table row costs on Apple silicon.
+const TABLE_PAGE: u64 = 16 * 1024;
 
 /// Reads the runtime made while decoding, with no prompt being prefilled and
 /// no prompt-cache block loaded, are its weights: an engine streaming MoE

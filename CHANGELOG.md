@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.7.0-rc.1 — 2026-12-07
+## 3.7.0-rc.2 — 2026-12-07
 
 Qwen4-35B-A3B support: what its n-gram table, its 256 experts, its MTP layer
 and its recurrent layers mean for what mlxtop measures, checked against the
@@ -11,11 +11,13 @@ UD-Q4_K_XL GGUF served by Splash 1.7.7.
 - **An n-gram table read from disk is not weights.** Qwen4 keeps a 20.3 GiB
   n-gram table (Engram, `per_layer_token_embd`) that Splash streams from SSD
   a few rows a token. Every decode read counted as weights, so the runtime
-  disk panel said `streaming weights from disk` and the weights-from-disk
-  finding could fire. Splash's own count of the table's reads is now taken
-  off the runtime's disk reads; with a model known to carry a table and no
-  count, what it reads while decoding is the table. Only reads beyond it are
-  weights, for the panel, the verdict and `b`.
+  disk panel said `streaming weights from disk` and `b` listed weights read
+  from disk. Splash's own count of the table's reads is now taken off the
+  runtime's disk reads, a 16 KiB page for each 136-byte row (on the server,
+  161k rows read cost the SSD 1.8 GB though Splash asked for 22 MB); with a
+  model known to carry a table and no count, what it reads while decoding is
+  the table. Only reads beyond it are weights, for the panel, the verdict and
+  `b`.
 - **The table has a lane of its own.** The runtime disk chart draws its reads
   in an `n-gram table` lane above the other reads, its edge says `reading its
   n-gram table`, and a slowdown's reasons say `n-gram table read` instead of
