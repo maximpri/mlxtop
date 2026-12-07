@@ -147,6 +147,44 @@ fn a_slowdown_judged_per_pass_is_never_put_down_to_the_draft() {
     );
 }
 
+/// The 2026-12-06 demo: a long prompt read beside the answers the whole
+/// time, so its count is the usual one, and the draft's acceptance falling
+/// as the answers slow. The prompt sharing the GPU is the reason named
+/// first; the draft's note follows.
+#[test]
+fn a_prompt_read_beside_the_answers_is_named_before_the_draft() {
+    let facts = server_facts();
+    // Answers one after another, so the usual speed is not one request's.
+    let poll = |second: u64, tps: f64, acceptance: f64| {
+        let id = format!("a{}", second / 8);
+        let mut sample = beside(writing(&id, second, tps, 1_500, &facts, None), 30_000, true);
+        sample.llm_draft_acceptance = Some(acceptance);
+        sample
+    };
+    let mut samples: Vec<Sample> = (0..20).map(|s| poll(s, 84.0, 0.97)).collect();
+    samples.extend((20..40).map(|s| poll(s, 29.0, 0.40)));
+    observe_all(&mut CorrelationEngine::default(), &mut samples);
+    let slowed = samples
+        .iter()
+        .map(|sample| &sample.correlation)
+        .find(|insight| insight.is_material_drop())
+        .expect("a 65% drop is a slowdown");
+    assert_eq!(slowed.cause, CorrelationCause::ConcurrentPrefill);
+    assert_eq!(
+        slowed.unusual.first(),
+        Some(&CorrelationCause::ConcurrentPrefill)
+    );
+    assert!(
+        slowed.unusual.contains(&CorrelationCause::DraftAcceptance),
+        "{:?}",
+        slowed.unusual
+    );
+    assert_eq!(
+        slowed.summary,
+        "gen ↓65.5% (84.0→29.0 tok/s) · unusual: 30.0k prefill beside generation + draft acceptance 40% (usual 97%)"
+    );
+}
+
 #[test]
 fn a_second_writer_halves_each_requests_passes_and_is_judged_in_its_own_bucket() {
     let facts = server_facts();

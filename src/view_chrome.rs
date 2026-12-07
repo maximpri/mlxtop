@@ -256,8 +256,12 @@ impl App {
         let limits = crate::limits::of(&self.collector);
         let mut text: Vec<Line> = Vec::new();
         if limits.is_empty() {
+            // The Journal's slowdowns are said even before a finding is
+            // ranked: the two must not disagree.
+            let lead = crate::limits::unranked_line(&self.collector.run)
+                .unwrap_or_else(|| "Nothing has limited this server so far.".into());
             text.push(Line::from(Span::styled(
-                "Nothing has limited this server so far.",
+                lead,
                 Style::default().fg(Color::White),
             )));
             text.push(Line::from(""));

@@ -401,6 +401,22 @@ pub(crate) fn biggest(limits: &[Limit]) -> Option<&Limit> {
 const LINE_LEAD: &str = "Biggest limit this session: ";
 const LINE_KEY: &str = " · b for all";
 
+/// With no finding ranked yet, what the run's slowdowns have cost so far,
+/// so `b` agrees with the Journal that holds them: a slowdown is news before
+/// any finding has enough samples to be ranked.
+pub(crate) fn unranked_line(run: &crate::run::Run) -> Option<String> {
+    let (cause, _) = run
+        .lost
+        .iter()
+        .filter(|(_, seconds)| **seconds >= 0.5)
+        .max_by(|a, b| a.1.total_cmp(b.1))?;
+    let total: f64 = run.lost.values().sum();
+    Some(format!(
+        "Slowdowns cost {} of work so far, most of it to {cause}; none has been measured long enough to rank yet.",
+        duration_label(total)
+    ))
+}
+
 /// The Overview's line under a calm verdict.
 pub(crate) fn overview_line(limits: &[Limit]) -> Option<String> {
     biggest(limits).map(|limit| format!("{LINE_LEAD}{}{LINE_KEY}", limit.headline))

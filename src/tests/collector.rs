@@ -462,6 +462,55 @@ fn reset_discards_baselines_history_and_journal() {
     assert!(journal(&collector)[0].1.starts_with("journal started"));
 }
 
+/// A slowdown put on a prompt read beside the answer is the model being
+/// shared: its SLOWDOWN tag takes the calm colour the header's "Sharing the
+/// model" has. One with an unexpected cause keeps the warning colour.
+#[test]
+fn a_slowdown_from_sharing_the_model_is_tagged_calmly_in_the_journal() {
+    let tag = |cause: CorrelationCause, lead: &str| {
+        let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+        let previous = Sample {
+            updated: "10:00:00".into(),
+            llm_provider: "Splash".into(),
+            llm_status: "generating".into(),
+            llm_source: TelemetrySource::Live,
+            ..Sample::default()
+        };
+        let current = Sample {
+            updated: "10:00:01".into(),
+            llm_status: "prefilling + generating".into(),
+            correlation: CorrelationInsight {
+                direction: ThroughputDirection::Down,
+                cause,
+                summary: "gen ↓57.5% (67.4→28.6 tok/s)".into(),
+                lead: lead.into(),
+                event_key: Some(CorrelationKey {
+                    direction: ThroughputDirection::Down,
+                    cause,
+                }),
+                delta_percent: Some(-57.5),
+                ..CorrelationInsight::default()
+            },
+            ..previous.clone()
+        };
+        collector.record_journal_events(Some(&previous), &current);
+        collector
+            .signals
+            .iter()
+            .find(|event| event.state == "SLOWDOWN")
+            .map(|event| event.tone)
+            .expect("a SLOWDOWN row")
+    };
+    let sharing = tag(
+        CorrelationCause::ConcurrentPrefill,
+        "30.1k prefill beside generation",
+    );
+    assert_eq!(sharing, Tone::Cyan);
+    let unexpected = tag(CorrelationCause::Thermal, "thermal limit");
+    assert_ne!(unexpected, Tone::Cyan);
+    assert!(matches!(unexpected, Tone::Yellow | Tone::Red));
+}
+
 #[test]
 fn journal_records_llm_queue_gpu_thermal_and_throughput_transitions() {
     let mut collector = collector(FakeHost::default(), Platform::Linux, None);
@@ -2090,19 +2139,20 @@ fn a_zero_gpu_reading_while_generating_on_unified_memory_is_not_taken() {
     assert_eq!(idle.gpu_util, Some(0));
 }
 
-/// The load bands describe utilization in every runtime phase.
+/// A model server's GPU is meant to be busy: every load is the chart's own
+/// colour in every runtime phase, whatever the configured bands.
 #[test]
-fn gpu_history_preserves_configured_load_bands_in_every_phase() {
+fn gpu_history_is_one_colour_at_every_load_in_every_phase() {
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
     collector.thresholds.gpu_warn_load = 65;
     collector.thresholds.gpu_critical_load = 85;
     for status in ["prefilling", "generating", "untracked", "idle"] {
         for (load, tone) in [
             (None, Tone::Muted),
-            (Some(64), Tone::Green),
-            (Some(65), Tone::Yellow),
-            (Some(85), Tone::Red),
-            (Some(99), Tone::Red),
+            (Some(64), Tone::Blue),
+            (Some(65), Tone::Blue),
+            (Some(85), Tone::Blue),
+            (Some(99), Tone::Blue),
         ] {
             collector.conclude(
                 Sample {
@@ -2210,9 +2260,9 @@ fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_tota
 }
 
 #[test]
-fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
+fn sustained_gpu_load_reaches_both_views_as_one_colour_without_fill() {
     use crate::chart_navigation::Chart;
-    use crate::theme::{Theme, AREA_FILL, RED};
+    use crate::theme::{Theme, AREA_FILL};
     use ratatui::{backend::TestBackend, Terminal};
 
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
@@ -2251,7 +2301,7 @@ fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
             let y = (area.top() + 1..area.bottom() - 1)
                 .find(|y| buffer[(x, *y)].symbol() == "━")
                 .expect("sustained 99% trace");
-            assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
+            assert_eq!(buffer[(x, y)].fg, theme.color(Tone::Blue.color(), false));
             // The terminal theme's fill is the terminal's own background.
             let fill = theme.color(AREA_FILL, true);
             if fill != ratatui::style::Color::Reset {
@@ -2362,4 +2412,61 @@ fn the_apple_gpu_s_power_and_clock_come_from_two_polls_of_its_counters() {
         [None, Some(8_500)]
     );
     assert_eq!(power.back().unwrap().tone, Tone::Blue);
+}
+
+/// Replays a recording (`--record`) through the collector and checks the
+/// Overview's title over it: a healthy title holds five seconds before
+/// another healthy title takes its place, and once a usual speed is known
+/// the host is not said to be learning it again. KEPT, optional, is the
+/// usual speeds the run was judged against.
+/// MLXTOP_TAKE=take.jsonl MLXTOP_KEPT=baselines.json cargo test replay_verdict_titles -- --ignored --nocapture
+#[test]
+#[ignore = "needs a recording: MLXTOP_TAKE"]
+fn replay_verdict_titles() {
+    let take = std::env::var("MLXTOP_TAKE").expect("MLXTOP_TAKE");
+    let (samples, _) =
+        crate::recording::read_counted(std::io::BufReader::new(std::fs::File::open(take).unwrap()))
+            .unwrap();
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    if let Some(kept) = std::env::var("MLXTOP_KEPT")
+        .ok()
+        .filter(|kept| !kept.is_empty())
+    {
+        collector.correlation = crate::analysis::CorrelationEngine::with_baselines(
+            crate::baseline_store::Baselines::read_only(std::path::Path::new(&kept)).unwrap(),
+        );
+    }
+    let healthy = |title: &str| {
+        title == "Healthy · no bottleneck"
+            || title == "Host healthy · learning usual speed"
+            || title.ends_with(" below usual · checking")
+    };
+    let (mut usual_known, mut switches, mut unheld_switches) = (false, 0, 0);
+    let mut last: Option<(String, String)> = None;
+    for sample in samples {
+        collector.conclude(sample, Instant::now());
+        let view = collector.view();
+        usual_known |= view.current.correlation.usual_speed.is_some();
+        let held = crate::diagnosis::assess_overview(&view).title;
+        let unheld = crate::diagnosis::assess_overview_unheld(&view).title;
+        eprintln!("{} {held:<45} {unheld}", view.current.updated);
+        if usual_known {
+            assert_ne!(
+                held, "Host healthy · learning usual speed",
+                "{}",
+                view.current.updated
+            );
+        }
+        if let Some((held_before, unheld_before)) = &last {
+            if healthy(held_before) && healthy(&held) && *held_before != held {
+                switches += 1;
+            }
+            if healthy(unheld_before) && healthy(&unheld) && *unheld_before != unheld {
+                unheld_switches += 1;
+            }
+        }
+        last = Some((held, unheld));
+    }
+    eprintln!("healthy title switches: {switches} held, {unheld_switches} unheld");
+    assert!(switches <= unheld_switches);
 }

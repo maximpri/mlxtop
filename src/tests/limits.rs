@@ -867,6 +867,22 @@ mod on_screen {
             screen.contains("Nothing has limited this server so far."),
             "{screen}"
         );
+        // A slowdown the Journal holds is said before any finding is ranked
+        // (2026-12-06: `b` said nothing limited the server beside a 65% drop).
+        fresh
+            .collector
+            .run
+            .lost
+            .insert("prefill beside generation", 9.4);
+        let screen = render_app(&fresh, 166, 42);
+        assert!(
+            !screen.contains("Nothing has limited this server so far."),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("Slowdowns cost 9s of work so far, most of it to prefill beside"),
+            "{screen}"
+        );
         // The help names the key.
         fresh.limits_open = false;
         fresh.help = true;

@@ -1,5 +1,59 @@
 # Changelog
 
+## 3.6.2 — 2026-12-07
+
+Fixes from recording the launch demo on a Splash server: two sessions
+answering, then a 30k-token prompt read beside them, the GPU at 99–100%.
+
+### A busy server stays calm
+
+- **A busy GPU is one colour again.** A model server's GPU is meant to be
+  busy, yet 90–100% turned its chart, reading, device meters and Journal rows
+  red under a header that said healthy. GPU load now keeps the chart's own
+  colour at every level; red and orange come only from a slowdown or finding
+  put on the GPU, a held clock (`clock held` stays red) or heat. The `busy`
+  and `saturated` words still follow `gpu_warn_load` and
+  `gpu_critical_load`, which keep working as before.
+- **No red "GPU is waiting on the runtime" after a shared slowdown.** As the
+  last answer of that slowdown ended, the polls after it still counted its
+  final tokens with the GPU at 40%, then 1%, and the header turned red:
+  `× Generation slowed … The GPU is waiting on the runtime`; it stayed so
+  while the next request ran at 249 tok/s. Now:
+  - a poll where no request is writing (none active, or only prompts being
+    read) is not judged, whatever the decode counters grew by;
+  - one idle GPU reading is not a reason: it must hold for two polls in a row;
+  - a prompt read beside the answers is the reason ahead of everything but
+    heat, memory pressure, paging and a full KV cache, and ahead of the
+    draft model's acceptance (a 65% drop, 84.4 → 29.4 tok/s, had been put on
+    the draft), so the slowdown reads calmly as `Sharing the model`;
+  - a slowdown put on such a prompt ends when the runtime goes idle.
+- **A slowdown from sharing the model is tagged calmly in the Journal.** Its
+  SLOWDOWN tag takes the colour the header's `Sharing the model` has; a
+  slowdown with an unexpected cause keeps the warning colour.
+- **The healthy verdict holds still.** Its titles (`Healthy · no
+  bottleneck`, `Host healthy · learning usual speed`, `Generation below usual
+  · checking`) followed each sample and could switch every second or two
+  while nothing was wrong. One now replaces another only once the samples
+  have given it for five seconds, and once a usual speed is known the host is
+  no longer said to be learning it.
+
+### Fixes
+
+- **An idle engine is not reading a prompt.** Splash reports its prefill
+  and decode rates live at 0 once its requests are done; the verdict took
+  that for prompt reading and kept `Reading prompt + generating · before
+  first token` under a header that said idle. A live rate counts only above 0.
+- **A request answered between two polls keeps its answer.** A 30k prompt
+  read beside two sessions, alone once they ended, wrote 200 tokens in about
+  a second and left the engine between polls; the Journal said `ended while
+  prefilling`. With nothing else running at its last poll or since, Splash's
+  decode counters are its own, so its output is counted. Where a poll cannot
+  tell, the row says `no answer seen` instead of claiming it was cut off.
+- **`b` agrees with the Journal.** With no finding ranked yet, it said
+  `Nothing has limited this server so far` beside that slowdown. It now says
+  what slowdowns have cost so far, and to what, until a finding has enough
+  samples to be ranked.
+
 ## 3.6.1 — 2026-12-06
 
 Fixes from watching 3.6.0 on a busy Splash server: five agent sessions,

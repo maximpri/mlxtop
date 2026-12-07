@@ -363,6 +363,48 @@ fn concurrent_requests_share_counters_so_get_no_per_request_speed() {
 }
 
 #[test]
+fn a_long_prompt_read_beside_others_and_answered_alone_between_polls_keeps_its_answer() {
+    // The 2026-12-06 demo: a 30k prompt read beside two sessions, alone once
+    // they finished, then answered (200 tokens in about a second) between two
+    // polls. The counters since its last capture are its own: it was answered,
+    // not cut off while reading.
+    let mut history = SplashHistory::default();
+    let now = Instant::now();
+    let at = |seconds| now + Duration::from_secs(seconds);
+    history
+        .observe(
+            &timed(
+                1000,
+                10_000.0,
+                json!([
+                    request(1, "decode", 6000, 6000, 300),
+                    request(2, "prefill", 30_000, 5000, 0)
+                ]),
+            ),
+            at(0),
+        )
+        .unwrap();
+    history
+        .observe(
+            &timed(
+                1100,
+                11_000.0,
+                json!([request(2, "prefill", 30_000, 29_000, 0)]),
+            ),
+            at(1),
+        )
+        .unwrap();
+    let result = history
+        .observe(&timed(1300, 12_300.0, json!([])), at(2))
+        .unwrap();
+    let done = result.requests.iter().find(|r| r.id == "2").unwrap();
+    assert!(done.completed);
+    assert_eq!(done.output, Some(200));
+    // It shared the engine while it ran, so no speed of its own is claimed.
+    assert_eq!(done.output_tps, None);
+}
+
+#[test]
 fn a_restarted_engine_forgets_its_requests_without_finishing_them() {
     let mut history = SplashHistory::default();
     let now = Instant::now();

@@ -323,7 +323,7 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
     }
     *app.collector.generation_history.back_mut().unwrap() = ChartPoint::new(Some(355), Tone::Green);
     *app.collector.prefill_history.back_mut().unwrap() = ChartPoint::new(None, Tone::Muted);
-    *app.collector.gpu_history.back_mut().unwrap() = ChartPoint::new(Some(95), Tone::Red);
+    *app.collector.gpu_history.back_mut().unwrap() = ChartPoint::new(Some(95), Tone::Blue);
     *app.collector.load_history.back_mut().unwrap() = ChartPoint::new(Some(57), Tone::Green);
     *app.collector.swap_history.back_mut().unwrap() = ChartPoint::new(Some(4096), Tone::Green);
     *app.collector.compression_history.back_mut().unwrap() =

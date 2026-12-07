@@ -134,6 +134,42 @@ fn long_prefill_with_only_historical_rates_explains_the_wait_before_first_token(
     assert!(!screen.contains("Prefill slowed"));
 }
 
+#[test]
+fn an_idle_engine_reporting_live_zero_rates_is_not_reading_a_prompt() {
+    use crate::diagnosis::assess_overview;
+    // The 2026-12-06 demo: Splash idle, its prefill and decode rates live at
+    // 0, no request listed. The verdict had kept `Reading prompt + generating
+    // · before first token` with the header saying idle.
+    let mut app = two_sessions_with(&[]);
+    let sample = &mut app.collector.current;
+    sample.llm_provider = "Splash".into();
+    sample.llm_status = "idle".into();
+    sample.llm_active_requests = Some(0);
+    sample.llm_prefill_tps = Some(0.0);
+    sample.llm_prefill_tps_live = true;
+    sample.llm_generation_tps = Some(0.0);
+    sample.llm_generation_tps_live = true;
+    let finding = assess_overview(&app.collector);
+    assert!(
+        !finding.title.contains("Reading prompt"),
+        "{}",
+        finding.title
+    );
+    assert!(
+        !finding.next.contains("Awaiting prompt size"),
+        "{}",
+        finding.next
+    );
+    // A live prefill rate above zero is a prompt being read.
+    app.collector.current.llm_prefill_tps = Some(1225.3);
+    let finding = assess_overview(&app.collector);
+    assert!(
+        finding.title.starts_with("Reading prompt"),
+        "{}",
+        finding.title
+    );
+}
+
 /// An app whose server has two sessions: A's and B's first requests done,
 /// and their next ones in the server as `now` lists them (id, prompt,
 /// tokens of the prompt read or `None` once answering, seconds stalled).
