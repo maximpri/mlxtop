@@ -23,6 +23,10 @@ pub(crate) struct Entry {
     /// Seconds its prompt phase has now gone without a token read; zero
     /// while it reads, answers or waits in the runtime's queue.
     pub(crate) still: f64,
+    /// Seconds reading its prompt would take with the model to itself: the
+    /// part the cache does not hold, at the speed this server reads prompts
+    /// ([`History::prefill_rate`]). Kept from before its first token.
+    pub(crate) alone: Option<f64>,
 }
 
 impl Entry {
@@ -37,7 +41,41 @@ impl Entry {
     pub(crate) fn waiting(&self) -> bool {
         !self.usage.completed && (self.usage.queued || self.stalled())
     }
+
+    /// Seconds its first token was held up: its wait in the queue or with
+    /// nothing read, or, where its prompt was read beside others, the time
+    /// to its first token beyond what reading it alone takes.
+    pub(crate) fn lost_before_first_token(&self) -> f64 {
+        let beyond = self
+            .alone
+            .map_or(0.0, |alone| (self.timing.first_token() - alone).max(0.0));
+        self.timing.waited().max(beyond)
+    }
+
+    /// Whether its first token has been held up long: ten seconds or more of
+    /// waiting, or ten seconds or more to it and `SHARED_FACTOR` times what
+    /// reading the prompt alone takes, its prompt read beside others.
+    pub(crate) fn long_first_token_wait(&self) -> bool {
+        let first = self.timing.first_token();
+        self.timing.waited() >= LONG_WAIT
+            || self
+                .alone
+                .is_some_and(|alone| first >= LONG_WAIT && first >= SHARED_FACTOR * alone)
+    }
 }
+
+/// A runtime id that numbers requests in arrival order, as Splash's do.
+fn arrival_number(id: &str) -> Option<u64> {
+    id.parse().ok()
+}
+
+/// How many times what reading a prompt alone takes its first token may
+/// take before the wait is news: up to twice is sharing the model.
+pub(crate) const SHARED_FACTOR: f64 = 2.0;
+
+/// Prompt-reading speeds kept for [`History::prefill_rate`]: two minutes of
+/// polls.
+const PREFILL_RATES: usize = 120;
 
 /// A request in the prompt phase whose count of tokens read has not moved
 /// for this many seconds is waiting, not reading.
@@ -136,6 +174,11 @@ pub(super) struct History {
     /// is the rule; only where running requests carry theirs is one without
     /// it a gap worth words in prompt load.
     pub(crate) cache_reported: bool,
+    /// Since when each request the runtime counts as waiting but does not
+    /// list has waited, the oldest first: its queue, as a queue serves it.
+    pub(crate) unlisted: VecDeque<SystemTime>,
+    /// The runtime's live prompt-reading speeds, the latest last.
+    prefill_rates: VecDeque<f64>,
 }
 
 pub(crate) fn same_request(a: &domain::RequestUsage, b: &domain::RequestUsage) -> bool {
@@ -368,6 +411,11 @@ impl History {
                 };
                 (end >= from).then(|| crate::conversations::Stretch {
                     waiting_now: running && entry.waiting(),
+                    held_back: (running
+                        && in_prompt(&entry.usage)
+                        && !entry.waiting()
+                        && entry.long_first_token_wait())
+                    .then(|| entry.timing.first_token()),
                     ..crate::conversations::Stretch::ending(
                         entry.conversation,
                         &entry.usage.id,
@@ -497,6 +545,157 @@ impl History {
                 entry.from_arrival = entry.usage.queued && entry.usage.observed_at.is_some();
             }
         }
+        self.observe_prefill_rate(sample);
+        self.observe_unlisted(sample, first_new);
+    }
+
+    /// Keeps the runtime's live prompt-reading speed, and gives each request
+    /// before its first token what reading its prompt alone would take.
+    fn observe_prefill_rate(&mut self, sample: &Sample) {
+        if let Some(rate) = sample
+            .llm_prefill_tps
+            .filter(|rate| sample.llm_prefill_tps_live && rate.is_finite() && *rate > 0.0)
+        {
+            self.prefill_rates.push_back(rate);
+            while self.prefill_rates.len() > PREFILL_RATES {
+                self.prefill_rates.pop_front();
+            }
+        }
+        let Some(rate) = self.prefill_rate() else {
+            return;
+        };
+        for usage in sample
+            .llm_requests
+            .iter()
+            .filter(|usage| !usage.completed && (usage.queued || usage.prefilled.is_some()))
+            .filter(|usage| usage.prompt > 0)
+        {
+            let read = usage.prompt.saturating_sub(usage.cached.unwrap_or(0));
+            if let Some(entry) = self
+                .entries
+                .iter_mut()
+                .rev()
+                .find(|entry| same_request(&entry.usage, usage))
+            {
+                entry.alone = Some(read as f64 / rate);
+            }
+        }
+    }
+
+    /// The speed this server reads prompts at: the upper quartile of its
+    /// live speeds over the last two minutes, once five are known. The
+    /// runtime's speed is its total over every prompt being read, so it is
+    /// what one prompt gets with the model to itself.
+    pub(crate) fn prefill_rate(&self) -> Option<f64> {
+        if self.prefill_rates.len() < 5 {
+            return None;
+        }
+        let mut rates: Vec<f64> = self.prefill_rates.iter().copied().collect();
+        rates.sort_by(f64::total_cmp);
+        rates.get(rates.len() * 3 / 4).copied()
+    }
+
+    /// Times the requests the runtime counts as waiting but does not list
+    /// (Splash lists only the requests it runs), oldest first. A new request
+    /// listed as one of them leaves gives that request its wait, so the wait
+    /// is neither lost nor counted twice. Which one it was: where the
+    /// runtime numbers its requests in arrival order, as many waited before
+    /// it as there are numbers below its own never listed; else the oldest.
+    /// A new request numbered below one already listed arrived before it,
+    /// so it was waiting, even where another took its place in the count.
+    fn observe_unlisted(&mut self, sample: &Sample, first_new: u64) {
+        let (Some(now), Some(waiting)) = (sample.llm_observed_at, sample.llm_waiting_requests)
+        else {
+            self.unlisted.clear();
+            return;
+        };
+        let listed = sample
+            .llm_requests
+            .iter()
+            .filter(|usage| usage.queued && !usage.completed)
+            .count() as u64;
+        let unlisted = usize::try_from(waiting.saturating_sub(listed)).unwrap_or(usize::MAX);
+        let listed_before = self
+            .entries
+            .iter()
+            .filter(|entry| entry.number <= first_new)
+            .filter_map(|entry| arrival_number(&entry.usage.id))
+            .max();
+        let overtaken = self
+            .entries
+            .iter()
+            .filter(|entry| entry.number > first_new && !entry.usage.completed)
+            .filter_map(|entry| arrival_number(&entry.usage.id))
+            .filter(|number| listed_before.is_some_and(|before| *number < before))
+            .count();
+        let mut leaving = self
+            .unlisted
+            .len()
+            .saturating_sub(unlisted)
+            .max(overtaken.min(self.unlisted.len()));
+        if leaving > 0 {
+            let seen: std::collections::BTreeSet<u64> = self
+                .entries
+                .iter()
+                .filter_map(|entry| arrival_number(&entry.usage.id))
+                .collect();
+            // The earliest request still listed from before: requests older
+            // than it are not waiting.
+            let oldest = sample
+                .llm_requests
+                .iter()
+                .filter(|usage| {
+                    self.entry_for(usage)
+                        .is_some_and(|entry| entry.number <= first_new)
+                })
+                .filter_map(|usage| arrival_number(&usage.id))
+                .min();
+            let mut new: Vec<(Option<u64>, usize)> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.number > first_new && !entry.usage.completed)
+                .map(|(index, entry)| (arrival_number(&entry.usage.id), index))
+                .collect();
+            new.sort();
+            for (number, index) in new {
+                if leaving == 0 || self.unlisted.is_empty() {
+                    break;
+                }
+                let ahead = match (number, oldest) {
+                    (Some(number), Some(oldest)) if number > oldest && number - oldest <= 1_000 => {
+                        (oldest + 1..number)
+                            .filter(|earlier| !seen.contains(earlier))
+                            .count()
+                    }
+                    _ => 0,
+                };
+                let at = ahead.min(self.unlisted.len() - 1);
+                if let Some(since) = self.unlisted.remove(at) {
+                    if let Ok(waited) = now.duration_since(since) {
+                        self.entries[index].timing.queued += waited.as_secs_f64();
+                    }
+                }
+                leaving -= 1;
+            }
+            // Those that left without being listed.
+            for _ in 0..leaving {
+                self.unlisted.pop_front();
+            }
+        }
+        while self.unlisted.len() < unlisted {
+            self.unlisted.push_back(now);
+        }
+    }
+
+    /// How long each request the runtime counts as waiting but does not
+    /// list has waited at `now`, the longest first.
+    pub(crate) fn unlisted_waits(&self, now: SystemTime) -> Vec<f64> {
+        self.unlisted
+            .iter()
+            .filter_map(|since| now.duration_since(*since).ok())
+            .map(|waited| waited.as_secs_f64())
+            .collect()
     }
 
     pub fn observe(&mut self, requests: &[domain::RequestUsage]) {
@@ -594,6 +793,7 @@ impl History {
                 conversation: (usage.prompt > 0)
                     .then(|| self.conversations.join(usage.prompt, last_seen)),
                 still: 0.0,
+                alone: None,
             });
             if let Some((conversation, tools)) = self
                 .entries

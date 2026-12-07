@@ -460,8 +460,10 @@ impl ConversationRow<'_> {
 #[derive(Clone, Debug, PartialEq)]
 enum Doing {
     Answering,
-    /// Tokens of its prompt are being read: how far, where the size is known.
-    Reading(Option<u64>),
+    /// Tokens of its prompt are being read: how far, where the size is known,
+    /// and the seconds to its first token so far once it is held up long by
+    /// the prompts read beside it.
+    Reading(Option<u64>, Option<f64>),
     /// Queued, or in its prompt phase with nothing read, for this long.
     Waiting(f64),
     /// No request in the server since this many seconds.
@@ -473,7 +475,7 @@ impl Doing {
     fn word(&self) -> &'static str {
         match self {
             Self::Answering => "answering",
-            Self::Reading(_) => "reading",
+            Self::Reading(..) => "reading",
             Self::Waiting(_) => "waiting",
             Self::Idle(_) => "idle",
         }
@@ -524,6 +526,7 @@ fn conversation_doing(
                 2,
                 Doing::Reading(
                     (request.prompt > 0).then(|| progress_percent(done, request.prompt)),
+                    stretch.held_back,
                 ),
             ),
             Phase::Queued => (1, Doing::Waiting(stretch.waiting)),
@@ -578,8 +581,18 @@ fn state_words(doing: &Doing, speed: Option<f64>) -> (String, Color) {
             },
             CYAN,
         ),
-        Doing::Reading(Some(percent)) => (format!("reading prompt {percent}%"), BLUE),
-        Doing::Reading(None) => ("reading prompt".to_owned(), BLUE),
+        // A prompt read beside others long enough to hold its first token
+        // up says for how long, in the wait's colour.
+        Doing::Reading(percent, Some(held)) => (
+            format!(
+                "reading prompt{} · {}",
+                percent.map_or_else(String::new, |percent| format!(" {percent}%")),
+                crate::formatting::duration_label(*held)
+            ),
+            YELLOW,
+        ),
+        Doing::Reading(Some(percent), None) => (format!("reading prompt {percent}%"), BLUE),
+        Doing::Reading(None, None) => ("reading prompt".to_owned(), BLUE),
         Doing::Waiting(waited) => (
             if *waited >= 1.0 {
                 format!("waiting {}", crate::formatting::duration_label(*waited))

@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.6.3 — 2026-12-07
+
+mlxtop names real first-token waits. Five sessions sent their first prompts
+to Splash at once. The 16k prompt took 47 s to a first token where reading
+it alone takes about 12 s, and one request waited 26 s in a queue Splash
+counts but does not list. 3.6.2 said `2 requests queued` and then nothing at
+all about the waits.
+
+- **A request the runtime does not list is timed.** Splash counts a queued
+  request (`waiting: 1`) without listing it. mlxtop now times that count
+  itself, from when it rose. Ten seconds of it is a wait for a first token:
+  `▲ Waiting for first token · queued 12s`. Once the request is listed, it
+  keeps the time it spent queued, so the wait is neither lost nor counted
+  twice. Splash numbers its requests in arrival order, which tells which
+  queued request was listed; with other ids, the oldest leaves first.
+- **A prompt read slowly beside others is a wait.** mlxtop compares each
+  prompt with how long reading it alone would take: the uncached part, at
+  the speed this server read prompts over the last two minutes. Once the
+  first token has taken ten seconds and twice that, the title says so:
+  `▲ Waiting for first token · A 26s (≈12s alone) · B 24s (≈8s alone) ·
+  queued 23s`. The line under it reads `3 sessions are sending prompts at
+  once; each waits for the others. Fewer at once, or a smaller first prompt,
+  gets first tokens sooner.` The session's row on the sessions panel says
+  `reading prompt 45% · 24s` in the wait's colour.
+- **`b` counts the time lost.** The limit is now `Requests waited for a
+  first token`, costed as the time lost: the wait, or the time to a first
+  token beyond reading the prompt alone (`2m 0s lost … Of that, 1m 8s is
+  prompts read beside each other`).
+- **One Journal row per episode** still, now naming the longest wait:
+  `2 requests waiting · longest B 11s (≈5s alone)`.
+- Calm stays calm: a queue under ten seconds is `N requests queued`, and
+  the launch demo's 30k prompt read beside two answers (later than alone,
+  not twice as late) is still `Reading prompt + generating`. Both takes are
+  now test fixtures.
+
 ## 3.6.2 — 2026-12-07
 
 Fixes from recording the launch demo on a Splash server: two sessions

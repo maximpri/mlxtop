@@ -273,6 +273,9 @@ pub(crate) struct Stretch {
     /// Running, before its first token and not being read now: queued, or
     /// in its prompt phase with no token read for five seconds.
     pub(crate) waiting_now: bool,
+    /// Running and reading its prompt, its first token held up long by the
+    /// prompts read beside it: the seconds to its first token so far.
+    pub(crate) held_back: Option<f64>,
 }
 
 impl Stretch {
@@ -297,6 +300,7 @@ impl Stretch {
             answer: timing.decode.max(0.0),
             running,
             waiting_now: false,
+            held_back: None,
         }
     }
 
