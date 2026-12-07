@@ -392,7 +392,7 @@ fn native_last_prefill_labels_itself_last_instead_of_live() {
 }
 
 #[test]
-fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
+fn consolidated_dashboard_keeps_metrics_once_and_gpu_load_in_one_colour() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
@@ -436,14 +436,8 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert!(!screen.contains("GPU / COMPUTE"));
         assert!(!screen.contains("0–100 log"));
     }
-    for (value, tone) in [
-        (74, Tone::Green),
-        (75, Tone::Yellow),
-        (89, Tone::Yellow),
-        (90, Tone::Red),
-        (100, Tone::Red),
-    ] {
-        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), tone);
+    for value in [74, 75, 89, 90, 100] {
+        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), Tone::Blue);
     }
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(90, 12)).unwrap();
     terminal
@@ -457,16 +451,18 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
             )
         })
         .unwrap();
+    // The trace runs from 40% to 95% busy, all of it in the chart's colour.
+    let trace: Vec<_> = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .filter(|cell| matches!(cell.symbol(), "━" | "┃"))
+        .map(|cell| cell.fg)
+        .collect();
+    assert!(!trace.is_empty());
     for color in [GREEN, YELLOW, RED] {
-        assert!(
-            terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .any(|cell| cell.fg == color && matches!(cell.symbol(), "━" | "┃")),
-            "missing GPU load band {color:?}"
-        );
+        assert!(!trace.contains(&color), "GPU load drawn in {color:?}");
     }
 }
 
@@ -2079,14 +2075,9 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
     // Pages read back at the warning rate, none compressed: blue.
     assert_eq!(compression_tone(64 * MIB, false, t), Tone::Blue);
     assert_eq!(compression_tone(63 * MIB, false, t), Tone::Green);
-    // GPU utilization uses its configured bands.
-    for (load, tone) in [
-        (74, Tone::Green),
-        (75, Tone::Yellow),
-        (89, Tone::Yellow),
-        (90, Tone::Red),
-    ] {
-        assert_eq!(ChartMetric::Gpu.tone(load, t), tone);
+    // GPU load is one colour at every level: a busy GPU is not a warning.
+    for load in [0, 74, 75, 89, 90, 100] {
+        assert_eq!(ChartMetric::Gpu.tone(load, t), Tone::Blue);
     }
 }
 
@@ -4111,8 +4102,8 @@ fn the_gpu_column_stacks_its_load_over_what_it_draws() {
             .any(|cell| cell.fg == RED && cell.symbol() != " "),
         "{text}"
     );
-    // The load keeps its grade: a saturated GPU is red on its own chart.
-    assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Red);
+    // A saturated GPU keeps the chart's own colour.
+    assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Blue);
     // The header gives no watts.
     let rendered = render_app(&app, 180, 50);
     let top: String = rendered.lines().take(3).collect();

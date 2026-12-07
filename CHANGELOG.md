@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.6.2-rc.3 — 2026-12-07
+
+- **A busy GPU is one colour again.** A model server's GPU is meant to be
+  busy, yet 90–100% turned its chart, reading, device meters and Journal rows
+  red under a header that said healthy. GPU load now keeps the chart's own
+  colour at every level; red and orange come only from a slowdown or finding
+  put on the GPU, a held clock (`clock held` stays red) or heat. The
+  `busy` and `saturated` words still follow `gpu_warn_load` and
+  `gpu_critical_load`, which keep working as before.
+- **A slowdown from sharing the model is tagged calmly in the Journal.** Its
+  SLOWDOWN tag takes the colour the header's `Sharing the model` has; a
+  slowdown with an unexpected cause keeps the warning colour.
+- **The healthy verdict holds still.** Its titles (`Healthy · no
+  bottleneck`, `Host healthy · learning usual speed`, `Generation below usual
+  · checking`) followed each sample and could switch every second or two
+  while nothing was wrong. One now replaces another only once the samples
+  have given it for five seconds, and once a usual speed is known the host is
+  no longer said to be learning it.
+
 ## 3.6.2-rc.2 — 2026-12-07
 
 - **No red "GPU is waiting on the runtime" after a shared slowdown.** In the

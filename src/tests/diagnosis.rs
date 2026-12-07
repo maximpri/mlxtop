@@ -29,8 +29,11 @@ fn high_gpu_usage_is_evidence_not_a_slowdown_or_alarm() {
     assert_eq!(finding.tone, Tone::Green);
     assert!(finding.evidence.contains("99%"));
     assert_eq!(finding.next, "", "nothing to say beyond Healthy");
-    // The chart grades saturation red; the finding still reports no bottleneck.
-    assert_eq!(ChartMetric::Gpu.tone(100, Thresholds::default()), Tone::Red);
+    // The chart keeps its own colour at saturation; nothing says alarm.
+    assert_eq!(
+        ChartMetric::Gpu.tone(100, Thresholds::default()),
+        Tone::Blue
+    );
     // Without normal OS pressure the verdict stays neutral.
     sample.pressure = "YELLOW".into();
     let finding = assess(&sample);
@@ -427,3 +430,104 @@ fn a_connected_omlx_without_a_key_says_what_is_missing() {
 // The wired-limit trigger, in a file of its own.
 #[path = "diagnosis_wired_limit.rs"]
 mod wired_limit;
+
+/// A healthy verdict with `title`, as the Overview gives it for a sample.
+fn healthy(title: &str, tone: Tone) -> Finding {
+    Finding {
+        verdict: Verdict::Healthy,
+        title: title.into(),
+        evidence: String::new(),
+        context: String::new(),
+        next: String::new(),
+        actionable: false,
+        tone,
+    }
+}
+
+/// The healthy titles a wobbling reading moves between hold: another takes
+/// the place of the one shown only once the samples have given it for five
+/// seconds; a title given for a second or two between them never shows.
+#[test]
+fn a_healthy_title_holds_until_another_has_lasted_five_seconds() {
+    let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    let at = |second: u64| start + std::time::Duration::from_secs(second);
+    let sample = Sample::default();
+    let mut hold = TitleHold::default();
+    let shown = |hold: &TitleHold, title: &str, tone: Tone| {
+        let mut finding = healthy(title, tone);
+        hold.apply(&mut finding);
+        (finding.title, finding.tone)
+    };
+    let checking = "Generation below usual · checking";
+    // Healthy, then a reading that flips every two seconds.
+    hold.observe(&healthy(HEALTHY_TITLE, Tone::Green), &sample, at(0));
+    for second in 1..12 {
+        let title = if second % 4 < 2 {
+            checking
+        } else {
+            HEALTHY_TITLE
+        };
+        let tone = if title == checking {
+            Tone::Muted
+        } else {
+            Tone::Green
+        };
+        hold.observe(&healthy(title, tone), &sample, at(second));
+        assert_eq!(
+            shown(&hold, title, tone),
+            (HEALTHY_TITLE.to_owned(), Tone::Green),
+            "second {second}"
+        );
+    }
+    // Below usual for five seconds in a row is said.
+    for second in 12..=17 {
+        hold.observe(&healthy(checking, Tone::Muted), &sample, at(second));
+    }
+    assert_eq!(
+        shown(&hold, checking, Tone::Muted),
+        (checking.to_owned(), Tone::Muted)
+    );
+    // Any other title shows at once, and the next healthy one with it.
+    let mut reading = healthy("Reading prompt · ≥1s observed", Tone::Cyan);
+    hold.observe(&reading, &sample, at(18));
+    hold.apply(&mut reading);
+    assert_eq!(reading.title, "Reading prompt · ≥1s observed");
+    hold.observe(&healthy(HEALTHY_TITLE, Tone::Green), &sample, at(19));
+    assert_eq!(
+        shown(&hold, HEALTHY_TITLE, Tone::Green),
+        (HEALTHY_TITLE.to_owned(), Tone::Green)
+    );
+}
+
+/// Once a usual speed is known for some work, the host is healthy: it does
+/// not go back to learning the usual speed when a sample has none.
+#[test]
+fn learning_the_usual_speed_is_not_said_again_once_one_is_known() {
+    let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    let mut hold = TitleHold::default();
+    // The first sample, before the runtime's first live rate, is healthy;
+    // learning begins with that rate, at once.
+    hold.observe(
+        &healthy(HEALTHY_TITLE, Tone::Green),
+        &Sample::default(),
+        start,
+    );
+    let mut learning = healthy(LEARNING_TITLE, Tone::Green);
+    hold.observe(&learning, &Sample::default(), start);
+    hold.apply(&mut learning);
+    assert_eq!(learning.title, LEARNING_TITLE, "nothing known yet");
+    let mut known = Sample::default();
+    known.correlation.usual_speed = Some((61.4, 12.0));
+    hold.observe(&healthy(HEALTHY_TITLE, Tone::Green), &known, start);
+    for second in 1..20 {
+        let at = start + std::time::Duration::from_secs(second);
+        hold.observe(
+            &healthy(LEARNING_TITLE, Tone::Green),
+            &Sample::default(),
+            at,
+        );
+        let mut finding = healthy(LEARNING_TITLE, Tone::Green);
+        hold.apply(&mut finding);
+        assert_eq!(finding.title, HEALTHY_TITLE, "second {second}");
+    }
+}

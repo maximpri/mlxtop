@@ -90,6 +90,8 @@ const PROCESS_READ_RETRIES: u32 = 3;
 #[derive(Clone, Default)]
 pub(crate) struct CollectorView {
     pub(crate) current: Sample,
+    /// The Overview's healthy title, held steady across samples.
+    pub(crate) title_hold: crate::diagnosis::TitleHold,
     pub(crate) generation_history: VecDeque<ChartPoint>,
     /// Each generating request's speed (tok/s × 10) for every generation
     /// sample, aligned one to one with `generation_history`: the lanes the
@@ -1182,6 +1184,11 @@ impl Collector {
             sample_log_details(&sample, sample_started.elapsed().as_millis()),
         );
         self.view.current = sample.clone();
+        // The verdict's title over time: a healthy title holds a few
+        // seconds before another healthy title takes its place.
+        let unheld = crate::diagnosis::assess_overview_unheld(&self.view);
+        let at = sample_time(&sample).unwrap_or_else(SystemTime::now);
+        self.view.title_hold.observe(&unheld, &sample, at);
         sample
     }
 

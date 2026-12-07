@@ -245,7 +245,7 @@ pub(crate) fn assess_run(sample: &Sample, decode: &crate::efficiency::Record) ->
             finding.tone = Tone::Muted;
         } else if insight.usual_speed.is_none() && insight.direction == ThroughputDirection::Unknown
         {
-            finding.title = "Host healthy · learning usual speed".into();
+            finding.title = LEARNING_TITLE.into();
             // The title says it: no second line repeating it.
             if finding.next == NO_BASELINE_YET {
                 finding.next.clear();
@@ -537,6 +537,108 @@ fn memory_step(finding: &mut Finding, sample: &Sample) {
 }
 
 pub(crate) fn assess_overview(view: &crate::collector::CollectorView) -> Finding {
+    let mut finding = assess_overview_unheld(view);
+    view.title_hold.apply(&mut finding);
+    finding
+}
+
+const HEALTHY_TITLE: &str = "Healthy · no bottleneck";
+const LEARNING_TITLE: &str = "Host healthy · learning usual speed";
+
+/// How long a different healthy title must be the sample's own before it
+/// takes the place of the one shown: the healthy titles follow each
+/// sample's reading, and a reading that wobbles would switch them every
+/// second or two while nothing is wrong.
+pub(crate) const HEALTHY_TITLE_HOLD_SECONDS: u64 = 5;
+
+/// The healthy titles a reading moves between while nothing is wrong:
+/// healthy, learning the usual speed, and a speed below usual being checked.
+fn healthy_variant(verdict: Verdict, title: &str) -> bool {
+    verdict == Verdict::Healthy
+        && (title == HEALTHY_TITLE
+            || title == LEARNING_TITLE
+            || title.ends_with(" below usual · checking"))
+}
+
+/// The healthy title the Overview shows, kept steady: another healthy
+/// title takes its place only once the samples have given it for
+/// `HEALTHY_TITLE_HOLD_SECONDS`, and once a usual speed is known the title
+/// no longer says it is being learned. Any other verdict shows at once.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TitleHold {
+    /// The healthy title shown, with its tone.
+    shown: Option<(String, Tone)>,
+    /// A different healthy title the samples give, and when they began to.
+    pending: Option<(String, Tone, std::time::SystemTime)>,
+    /// A usual speed has been known in this run.
+    usual_known: bool,
+}
+
+impl TitleHold {
+    /// Follows the verdict `unheld` the sample at `at` gives.
+    pub(crate) fn observe(&mut self, unheld: &Finding, sample: &Sample, at: std::time::SystemTime) {
+        self.usual_known |= sample.correlation.usual_speed.is_some();
+        // Learning ends with the first usual speed, not five seconds on.
+        if let Some((shown, _)) = &mut self.shown {
+            if self.usual_known && shown == LEARNING_TITLE {
+                *shown = HEALTHY_TITLE.into();
+            }
+        }
+        let title = self.unlearned(&unheld.title);
+        if !healthy_variant(unheld.verdict, title) {
+            self.shown = None;
+            self.pending = None;
+            return;
+        }
+        let title = (title.to_owned(), unheld.tone);
+        match &self.shown {
+            None => self.shown = Some(title),
+            Some(shown) if *shown == title => self.pending = None,
+            // Learning begins with the runtime's first live rate, which the
+            // first samples come before: news, not a wobble.
+            Some((shown, _)) if shown == HEALTHY_TITLE && title.0 == LEARNING_TITLE => {
+                self.shown = Some(title);
+                self.pending = None;
+            }
+            Some(_) => match &self.pending {
+                Some((pending, tone, since)) if (pending, tone) == (&title.0, &title.1) => {
+                    let held = at.duration_since(*since).unwrap_or_default();
+                    if held.as_secs() >= HEALTHY_TITLE_HOLD_SECONDS {
+                        self.shown = Some(title);
+                        self.pending = None;
+                    }
+                }
+                _ => self.pending = Some((title.0, title.1, at)),
+            },
+        }
+    }
+
+    /// Once a usual speed is known, a healthy host is said to be healthy,
+    /// not to be learning.
+    fn unlearned<'a>(&self, title: &'a str) -> &'a str {
+        if self.usual_known && title == LEARNING_TITLE {
+            HEALTHY_TITLE
+        } else {
+            title
+        }
+    }
+
+    /// Puts the title held on `finding`, when it is a healthy one.
+    pub(crate) fn apply(&self, finding: &mut Finding) {
+        finding.title = self.unlearned(&finding.title).to_owned();
+        if !healthy_variant(finding.verdict, &finding.title) {
+            return;
+        }
+        if let Some((title, tone)) = &self.shown {
+            finding.title.clone_from(title);
+            finding.tone = *tone;
+        }
+    }
+}
+
+/// The Overview's verdict for the sample `view` holds, before the healthy
+/// title is held steady.
+pub(crate) fn assess_overview_unheld(view: &crate::collector::CollectorView) -> Finding {
     let mut finding = assess_now(view);
     memory_step(&mut finding, &view.current);
     // A calm verdict leaves the line for what limits the server.
@@ -917,7 +1019,7 @@ fn assess_observation(sample: &Sample) -> Finding {
     // Lead with the verdict. High GPU use stays evidence, never the headline.
     if pressure_state_label(sample) == "normal" {
         finding.verdict = Verdict::Healthy;
-        finding.title = "Healthy · no bottleneck".into();
+        finding.title = HEALTHY_TITLE.into();
         finding.tone = Tone::Green;
     }
     if live && matches!(sample.correlation.direction, ThroughputDirection::Flat) {
