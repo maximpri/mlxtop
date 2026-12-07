@@ -1674,7 +1674,10 @@ impl Collector {
                             } else {
                                 format!("{} requests", waits.len())
                             },
-                            crate::formatting::duration_label(longest)
+                            waits.first().map_or_else(
+                                || crate::formatting::duration_label(longest),
+                                crate::diagnosis::Waiting::label
+                            )
                         ),
                         Tone::Yellow,
                     );

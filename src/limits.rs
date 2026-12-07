@@ -90,7 +90,7 @@ pub(crate) struct Limit {
     /// Its name for a program: `weights_from_disk`, `first_token_wait`,
     /// `memory_pressure`, `lost_cache`, `heat` or `sharing`.
     pub(crate) id: &'static str,
-    /// `Requests wait for the model`.
+    /// `Requests waited for a first token`.
     pub(crate) title: String,
     /// The Overview's phrase, after "Biggest limit this session:".
     pub(crate) headline: String,
@@ -591,12 +591,16 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
 }
 
 /// One finished request's wait: its time to a first token, the part of it
-/// spent waiting for the model, its whole time, and how many requests were
-/// in the server while it waited for that first token (itself included).
+/// lost waiting for the model (its wait, or where its prompt was read beside
+/// others, its time to a first token beyond what reading it alone takes),
+/// its whole time, and how many requests were in the server while it waited
+/// for that first token (itself included).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Wait {
     pub(crate) first_token: f64,
     pub(crate) waited: f64,
+    /// Seconds lost beyond its own wait, reading its prompt beside others.
+    pub(crate) shared: f64,
     pub(crate) total: f64,
     pub(crate) beside: usize,
 }
@@ -638,9 +642,11 @@ pub(crate) fn waits(requests: &History, listed: &[RequestUsage]) -> Vec<Wait> {
                 .enumerate()
                 .filter(|(other, (from, to))| *other != index && *from < until && *to > start)
                 .count();
+            let lost = entry.lost_before_first_token();
             Wait {
                 first_token,
-                waited: entry.timing.waited(),
+                waited: lost,
+                shared: (lost - entry.timing.waited()).max(0.0),
                 total: entry.timing.total(),
                 beside,
             }
@@ -743,6 +749,15 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
             ));
         }
     }
+    // The part lost to prompts read beside each other, against reading each
+    // alone at this server's own speed.
+    let shared: f64 = waits.iter().map(|wait| wait.shared).sum();
+    if shared >= 1.0 {
+        what.push_str(&format!(
+            " Of that, {} is prompts read beside each other, beyond what reading each alone takes.",
+            duration_label(shared)
+        ));
+    }
     let mut step = if crowd.is_some() {
         "Fewer sessions at once shortens the wait.".to_owned()
     } else {
@@ -755,17 +770,21 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
     }
     Some(Limit {
         id: "first_token_wait",
-        title: "Requests wait for the model".into(),
+        title: "Requests waited for a first token".into(),
         headline: format!(
-            "requests wait for the model, a median {} for a first token",
+            "requests waited for a first token, a median {}",
             seconds_label(typical)
         ),
         what,
-        cost: format!("{} waited", duration_label(waited)),
+        cost: format!(
+            "{} {}",
+            duration_label(waited),
+            if shared >= 1.0 { "lost" } else { "waited" }
+        ),
         lost_s: Some(waited),
         step,
         measured: format!(
-            "from {} finished requests: their time in the runtime's queue and in the prompt phase with no token read",
+            "from {} finished requests: their time in the runtime's queue and in the prompt phase with no token read, or to a first token beyond reading the prompt alone",
             waits.len()
         ),
         informational: false,

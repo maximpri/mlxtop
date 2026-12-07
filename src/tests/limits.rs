@@ -260,6 +260,7 @@ fn finished(number: u64, end: u64, waited: f64, prefill: f64, decode: f64) -> En
         finished_at: Some(at(end)),
         conversation: None,
         still: 0.0,
+        alone: None,
     }
 }
 
@@ -308,11 +309,11 @@ fn waiting_for_a_first_token_is_costed_and_set_against_the_crowd() {
     assert_eq!(limit.step, "Fewer sessions at once shortens the wait.");
     assert_eq!(
         limit.headline,
-        "requests wait for the model, a median 44s for a first token"
+        "requests waited for a first token, a median 44s"
     );
     assert_eq!(
         limit.measured,
-        "from 16 finished requests: their time in the runtime's queue and in the prompt phase with no token read"
+        "from 16 finished requests: their time in the runtime's queue and in the prompt phase with no token read, or to a first token beyond reading the prompt alone"
     );
 }
 
@@ -781,7 +782,7 @@ fn the_owners_server_reads_as_it_was_measured() {
     );
     assert_eq!(
         overview_line(&limits).unwrap(),
-        "Biggest limit this session: requests wait for the model, a median 44s for a first token · b for all"
+        "Biggest limit this session: requests waited for a first token, a median 44s · b for all"
     );
     if let Some(path) = std::env::var_os("MLXTOP_RENDER_FULL") {
         let mut text = Vec::new();
@@ -858,7 +859,7 @@ mod on_screen {
             std::fs::write(path, &screen).unwrap();
         }
         for text in [
-            "1. Requests wait for the model · 17m 54s waited",
+            "1. Requests waited for a first token · 17m 54s waited",
             "2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s",
             "3. Memory ran short",
             "4. Answers share the model",
@@ -872,7 +873,7 @@ mod on_screen {
             std::fs::write(path, &screen).unwrap();
         }
         assert!(
-            screen.contains("Biggest limit this session: requests wait for the model, a median 44s for a first token · b for all"),
+            screen.contains("Biggest limit this session: requests waited for a first token, a median 44s · b for all"),
             "{screen}"
         );
     }
@@ -886,7 +887,7 @@ mod on_screen {
         let screen = render_app(&app, 166, 42);
         for text in [
             "what limits this server",
-            "1. Requests wait for the model · 6m 42s waited",
+            "1. Requests waited for a first token · 6m 42s waited",
             "Requests waited for the model for 70% of their time",
             "→ Fewer sessions at once shortens the wait.",
             "2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s",

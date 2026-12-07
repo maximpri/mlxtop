@@ -478,7 +478,7 @@ fn the_overview_says_who_waits_for_a_first_token_on_every_panel() {
         .filter(|event| event.state == "FIRST TOKEN")
         .map(|event| event.summary.as_str())
         .collect();
-    assert_eq!(told, ["1 request waiting · longest 10s"]);
+    assert_eq!(told, ["1 request waiting · longest A 10s"]);
     assert!(screen.contains("FIRST TOKEN"), "{screen}");
 }
 
