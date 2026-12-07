@@ -11,7 +11,9 @@ See whether memory, paging or the GPU is what's slowing your model down.
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-![mlxtop 3.6 Overview: memory room for models, KV cache and runtime disk, an agent session answering, generation, GPU load and GPU power](docs/screenshots/overview-3.6.png)
+[![mlxtop on a real server: two sessions answering, then a 30k-token prompt arrives and is read at about 1,200 tok/s while generation slows](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
+
+<sub>A real run: Splash serving Qwen4-35B-A3B on an M4 Max. Two sessions answer, then a 30k-token prompt arrives. [Full video (40 s)](assets/demo/mlxtop-demo.mp4)</sub>
 
 [Install](#install) · [Quick start](#quick-start) · [Engines](#supported-inference-engines) · [Export](#export-and-integrations) · [Why mlxtop](#why-mlxtop) · [User guide](docs/USER_GUIDE.md) · [Changelog](CHANGELOG.md)
 
@@ -154,6 +156,8 @@ your engine, send it a prompt, and watch Overview while it answers. The
 charts need a terminal of at least 72×22; smaller, mlxtop shows a
 [digest](docs/USER_GUIDE.md#small-terminals) instead: the verdict, the speeds,
 a line per session, memory, the GPU and the cache.
+
+![mlxtop 3.6 Overview: memory room for models, KV cache and runtime disk, an agent session answering, generation, GPU load and GPU power](docs/screenshots/overview-3.6.png)
 
 Not seeing tokens per second? Run `mlxtop doctor`, or press `d` in the
 dashboard: it lists what your engine reports and how to turn on the rest.
