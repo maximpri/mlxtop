@@ -74,6 +74,9 @@ subagents it starts: `1 agent · 4 subagents`.
 - **Apple GPU power and clock without sudo**, charted under GPU load.
 - **Fewer false alarms**: lasting paging only, calm queues until a first token
   actually waits (3.6.1).
+- **A busy server stays calm**: a GPU at 100% is not painted red, and an
+  answer slowed by a prompt read beside it is said to be sharing the model,
+  not a fault (3.6.2).
 
 [All changes →](CHANGELOG.md)
 

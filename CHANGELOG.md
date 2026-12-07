@@ -1,14 +1,32 @@
 # Changelog
 
-## 3.6.2-rc.3 — 2026-12-07
+## 3.6.2 — 2026-12-07
+
+Fixes from recording the launch demo on a Splash server: two sessions
+answering, then a 30k-token prompt read beside them, the GPU at 99–100%.
+
+### A busy server stays calm
 
 - **A busy GPU is one colour again.** A model server's GPU is meant to be
   busy, yet 90–100% turned its chart, reading, device meters and Journal rows
   red under a header that said healthy. GPU load now keeps the chart's own
   colour at every level; red and orange come only from a slowdown or finding
-  put on the GPU, a held clock (`clock held` stays red) or heat. The
-  `busy` and `saturated` words still follow `gpu_warn_load` and
+  put on the GPU, a held clock (`clock held` stays red) or heat. The `busy`
+  and `saturated` words still follow `gpu_warn_load` and
   `gpu_critical_load`, which keep working as before.
+- **No red "GPU is waiting on the runtime" after a shared slowdown.** As the
+  last answer of that slowdown ended, the polls after it still counted its
+  final tokens with the GPU at 40%, then 1%, and the header turned red:
+  `× Generation slowed … The GPU is waiting on the runtime`; it stayed so
+  while the next request ran at 249 tok/s. Now:
+  - a poll where no request is writing (none active, or only prompts being
+    read) is not judged, whatever the decode counters grew by;
+  - one idle GPU reading is not a reason: it must hold for two polls in a row;
+  - a prompt read beside the answers is the reason ahead of everything but
+    heat, memory pressure, paging and a full KV cache, and ahead of the
+    draft model's acceptance (a 65% drop, 84.4 → 29.4 tok/s, had been put on
+    the draft), so the slowdown reads calmly as `Sharing the model`;
+  - a slowdown put on such a prompt ends when the runtime goes idle.
 - **A slowdown from sharing the model is tagged calmly in the Journal.** Its
   SLOWDOWN tag takes the colour the header's `Sharing the model` has; a
   slowdown with an unexpected cause keeps the warning colour.
@@ -19,26 +37,7 @@
   have given it for five seconds, and once a usual speed is known the host is
   no longer said to be learning it.
 
-## 3.6.2-rc.2 — 2026-12-07
-
-- **No red "GPU is waiting on the runtime" after a shared slowdown.** In the
-  demo, three sessions slowed to 35 tok/s while a 30k prompt was read beside
-  them, the GPU at 99–100% throughout. As the last answer ended, the polls
-  after it still counted its final tokens with the GPU at 40%, then 1%, and
-  the header turned red: `× Generation slowed … The GPU is waiting on the
-  runtime`; it stayed so while the next request ran at 249 tok/s. Now:
-  - a poll where no request is writing (none active, or only prompts being
-    read) is not judged, whatever the decode counters grew by;
-  - one idle GPU reading is not a reason: it must hold for two polls in a row;
-  - a prompt read beside the answers is the reason ahead of everything but
-    heat, memory pressure, paging and a full KV cache, so the slowdown reads
-    calmly as `Sharing the model`;
-  - a slowdown put on such a prompt ends when the runtime goes idle.
-
-## 3.6.2-rc.1 — 2026-12-07
-
-Fixes from recording the launch demo on a Splash server: two sessions
-answering, then a 30k-token prompt read beside them.
+### Fixes
 
 - **An idle engine is not reading a prompt.** Splash reports its prefill
   and decode rates live at 0 once its requests are done; the verdict took
@@ -50,11 +49,6 @@ answering, then a 30k-token prompt read beside them.
   prefilling`. With nothing else running at its last poll or since, Splash's
   decode counters are its own, so its output is counted. Where a poll cannot
   tell, the row says `no answer seen` instead of claiming it was cut off.
-- **A prompt read beside the answers is named before the draft.** A 65% drop
-  (84.4 → 29.4 tok/s) while that 30k prompt was read was put on the draft
-  model's acceptance. With no host reason, a prompt being read beside the
-  answers now leads the reasons, ahead of the draft and an idle GPU; the
-  draft's note follows it.
 - **`b` agrees with the Journal.** With no finding ranked yet, it said
   `Nothing has limited this server so far` beside that slowdown. It now says
   what slowdowns have cost so far, and to what, until a finding has enough
