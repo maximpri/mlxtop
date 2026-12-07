@@ -125,7 +125,13 @@ impl CorrelationObservation {
         let mut parts = Vec::new();
         let disk = &self.disk;
         if let Some(read) = disk.read.filter(|read| *read >= DISK_ACTIVE_RATE) {
-            parts.push(format!("disk read {}", rate(read)));
+            // Mostly an n-gram table the runtime streams by design.
+            let what = if disk.table.saturating_mul(2) >= read {
+                "n-gram table read"
+            } else {
+                "disk read"
+            };
+            parts.push(format!("{what} {}", rate(read)));
         }
         if let Some(write) = disk.write.filter(|write| *write >= DISK_ACTIVE_RATE) {
             parts.push(format!("disk write {}", rate(write)));

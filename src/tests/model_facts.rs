@@ -443,6 +443,8 @@ fn layer_kinds_set_what_a_sequence_keeps() {
     let facts = mlx_facts(&model, Engine::MlxLm, Some(&KvFormat::Activations));
     assert_eq!(facts.kv_bytes_per_token(), Some(2 * 2 * 2 * 64 * 2));
     assert_eq!(facts.fixed_state_bytes, Some(2 * 2 * 2 * 64 * 2 * 128));
+    // A window is state, not recurrent state.
+    assert_eq!(facts.recurrent, Some(false));
     // A window of unknown size, or Splash's own window pages: unknown.
     let unbounded = MlxModel {
         layout: Some(Layout {
@@ -480,9 +482,36 @@ fn layer_kinds_set_what_a_sequence_keeps() {
         json!({"num_hidden_layers": 1, "layer_types": [1]}),
         json!({"num_hidden_layers": 1, "layer_types": "full_attention"}),
         json!({"layer_types": []}),
+        // Qwen4: an interval without Qwen3-Next's linear heads, and keys
+        // kept compressed ×4. Never every layer counted full.
+        json!({"num_hidden_layers": 4, "num_attention_heads": 4, "hidden_size": 64,
+               "full_attention_interval": 4}),
+        json!({"num_hidden_layers": 2, "num_attention_heads": 4, "hidden_size": 64,
+               "ssm_state_size": 128}),
+        json!({"num_hidden_layers": 2, "num_attention_heads": 4, "hidden_size": 64,
+               "layer_types": ["full_attention", "full_attention"],
+               "compress_ratios": [0, 4]}),
     ] {
         assert_eq!(layout(text.clone()), None, "{text}");
     }
+}
+
+#[test]
+fn an_ngram_table_and_an_mtp_layer_are_not_read_every_pass() {
+    let tensors: [(&str, &str, &[u64]); 7] = [
+        ("model.embed_tokens.weight", "BF16", &[16, 8]),
+        ("model.per_layer_token_embd.weight", "BF16", &[4096, 8]),
+        ("model.layers.0.ple.weight", "BF16", &[4096, 8]),
+        ("model.layers.0.mlp.up_proj.weight", "BF16", &[8, 8]),
+        ("model.layers.1.mlp.up_proj.weight", "BF16", &[8, 8]),
+        ("model.nextn.eh_proj.weight", "BF16", &[8, 8]),
+        ("lm_head.weight", "BF16", &[16, 8]),
+    ];
+    // Layer 1 is past the one a pass runs: the MTP layer.
+    let config = json!({"num_hidden_layers": 1, "num_attention_heads": 2, "hidden_size": 8});
+    let model = model(config, &tensors);
+    assert_eq!(model.bytes_per_pass, Some(128 + 256));
+    assert_eq!(model.mtp_bytes, Some(128 * 2));
 }
 
 #[test]

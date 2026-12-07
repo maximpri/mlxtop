@@ -84,6 +84,9 @@ pub(crate) fn activity(sample: &Sample) -> Option<(&'static str, Tone)> {
     let traffic = disk.read.zip(disk.write).map(|(r, w)| r.saturating_add(w));
     Some(if disk.weights > 0 {
         ("streaming weights from disk", Tone::Blue)
+    } else if disk.table > 0 {
+        // A table streamed by design: rows looked up every token.
+        ("reading its n-gram table", Tone::Muted)
     } else if disk.evictions > 0 {
         ("evicting old prefixes", Tone::Muted)
     } else if disk.loads > 0 && disk.saves > 0 {

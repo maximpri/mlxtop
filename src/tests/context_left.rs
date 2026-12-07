@@ -264,6 +264,10 @@ fn a_sample_from_the_owners_server_gives_the_same_forecast() {
     // Splash holds two state cells for a request in flight: at least twice
     // the facts' state, 305 MiB of WP3's 340.
     assert_eq!(request_state(&one), Some(2 * FACTS_STATE));
+    // Splash's own lane state, cells and draft cache, wins where it says.
+    let mut lane = one.clone();
+    lane.model.sequence_state_bytes = Some(141_950_976);
+    assert_eq!(request_state(&lane), Some(141_950_976));
     let two = owner(Some(REMAINDER - 2 * (P90 * KV + ACTIVE_STATE)), &[P90, P90]);
     assert_eq!(
         forecast_for(&two, Memory::Shared).unwrap().labels()[0],

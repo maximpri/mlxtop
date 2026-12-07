@@ -2675,6 +2675,8 @@ fn disk_activity_is_storage_rates_and_cache_blocks_since_the_last_sample() {
             saves: 0,
             evictions: 1,
             weights: 0,
+            table: 0,
+            table_unmoved_ms: 0,
         }
     );
     assert_eq!(activity.rate(), Some(402 * MIB));
@@ -2926,7 +2928,11 @@ fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
     assert_eq!(crate::cache_impact::weights(&reads), None);
     // A few reads that coincided with decoding are not a streamed model.
     for (speed, from_disk) in [(42.0, false), (40.0, false), (18.0, true), (44.0, false)] {
-        reads.push_back(domain::DecodeRead { speed, from_disk });
+        reads.push_back(domain::DecodeRead {
+            speed,
+            from_disk,
+            from_table: false,
+        });
     }
     assert_eq!(crate::cache_impact::weights(&reads), None);
     for (speed, from_disk) in [(42.0, false), (40.0, false), (18.0, true), (44.0, false)]
@@ -2934,7 +2940,11 @@ fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
         .cycle()
         .take(16)
     {
-        reads.push_back(domain::DecodeRead { speed, from_disk });
+        reads.push_back(domain::DecodeRead {
+            speed,
+            from_disk,
+            from_table: false,
+        });
     }
     assert_eq!(
         crate::cache_impact::weights(&reads),
@@ -2976,6 +2986,130 @@ fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
         app.render_indicator_chart(frame, frame.area(), name, &history, metric)
     });
     assert!(narrow.contains("weights"), "{narrow}");
+}
+
+#[test]
+fn an_ngram_tables_reads_are_not_weights_and_have_a_lane_of_their_own() {
+    use crate::collector::{table_read, weight_reads};
+    let table_reads = |sample: &Sample, previous: Option<&Sample>| table_read(sample, previous).0;
+    // Qwen4-35B-A3B on Splash, its table streamed from SSD: 80 MiB/s read
+    // while decoding, of which Splash counted 30 MiB as the table's.
+    let engram = |read_bytes: Option<u64>| {
+        Some(crate::model_variant::Engram {
+            tensor: crate::model_variant::ENGRAM_TENSOR.into(),
+            bytes: Some(21_760_487_424),
+            cache_bytes: Some(352_845_824),
+            read_bytes,
+            ..Default::default()
+        })
+    };
+    let mut previous = Sample {
+        ts: Some(10_000),
+        ..Sample::default()
+    };
+    previous.model.engram = engram(Some(2_000 * MIB));
+    let mut sample = Sample {
+        ts: Some(12_000),
+        llm_generation_tps: Some(60.0),
+        disk: domain::DiskActivity {
+            read: Some(80 * MIB),
+            write: Some(0),
+            ..Default::default()
+        },
+        ..Sample::default()
+    };
+    sample.model.engram = engram(Some(2_060 * MIB));
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!(sample.disk.table, 30 * MIB);
+    assert_eq!(weight_reads(&sample), 50 * MIB, "the rest is weights");
+    // Each row read costs the SSD a 16 KiB page: Splash read 161k rows as
+    // 1.8 GB, though it asked for 22 MB. 4,000 rows in 2 s are 31 MiB/s.
+    sample.model.engram.as_mut().unwrap().reads = Some(14_000);
+    previous.model.engram.as_mut().unwrap().reads = Some(10_000);
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!(sample.disk.table, 4_000 * 16 * 1024 / 2);
+    assert_eq!(weight_reads(&sample), 80 * MIB - 4_000 * 16 * 1024 / 2);
+    // Never more than the runtime read.
+    sample.model.engram.as_mut().unwrap().reads = Some(30_000);
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!((sample.disk.table, weight_reads(&sample)), (80 * MIB, 0));
+    sample.model.engram.as_mut().unwrap().reads = None;
+    // A count not polled again since, decoding from rest: what decode read
+    // is the table's.
+    sample.model.engram = engram(Some(2_000 * MIB));
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!((sample.disk.table, weight_reads(&sample)), (80 * MIB, 0));
+    // Mid-answer, it reads at the rate it last did: weights streamed beside
+    // it still show.
+    let mut decoding = previous.clone();
+    decoding.llm_generation_tps = Some(60.0);
+    decoding.disk = domain::DiskActivity {
+        read: Some(80 * MIB),
+        table: 30 * MIB,
+        ..Default::default()
+    };
+    let (table, unmoved) = crate::collector::table_read(&sample, Some(&decoding));
+    sample.disk.table = table;
+    assert_eq!(
+        (sample.disk.table, weight_reads(&sample)),
+        (30 * MIB, 50 * MIB)
+    );
+    assert_eq!(unmoved, 2_000);
+    // A second count in a row that stayed is one that did: decode read
+    // weights.
+    decoding.disk.table_unmoved_ms = unmoved;
+    let (table, _) = crate::collector::table_read(&sample, Some(&decoding));
+    sample.disk.table = table;
+    assert_eq!((sample.disk.table, weight_reads(&sample)), (0, 80 * MIB));
+    // When it moves again, its rows count over all the time since it last
+    // did: 60 MiB in 4 s.
+    sample.model.engram = engram(Some(2_060 * MIB));
+    decoding.model.engram = engram(Some(2_000 * MIB));
+    decoding.disk.table_unmoved_ms = 2_000;
+    let (table, unmoved) = crate::collector::table_read(&sample, Some(&decoding));
+    assert_eq!((table, unmoved), (15 * MIB, 0));
+    // All but a trickle the table's: no weights from disk.
+    sample.model.engram = engram(Some(2_150 * MIB));
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!(weight_reads(&sample), 0);
+    // A table without a count of its own: what decode reads is the table.
+    sample.model.engram = engram(None);
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!((sample.disk.table, weight_reads(&sample)), (80 * MIB, 0));
+    assert_eq!(
+        crate::cache_impact::activity(&sample).map(|(state, _)| state),
+        Some("reading its n-gram table")
+    );
+    // A model without one: decode reads are weights, as before.
+    sample.model.engram = None;
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!((sample.disk.table, weight_reads(&sample)), (0, 80 * MIB));
+
+    // The runtime disk chart: the table's reads in their own lane.
+    let mut history = VecDeque::new();
+    for second in 0..20_u64 {
+        push_history_with_tone(&mut history, Some(40 * MIB), Tone::Cyan, 60);
+        history.back_mut().unwrap().split = Some(domain::Split {
+            lower: 40 * MIB,
+            lower_tone: Tone::Cyan,
+            upper_tone: Tone::Cyan,
+            table: if second % 2 == 0 { 30 * MIB } else { 40 * MIB },
+        });
+    }
+    let screen = render_view(60, 6, |frame| {
+        crate::lane_chart::draw(frame, frame.area(), &history, 20, 14, MIB)
+    });
+    for label in ["n-gram table", "read", "write · none"] {
+        assert!(screen.contains(label), "missing {label}\n{screen}");
+    }
+    // Without table reads, the two lanes as before.
+    for point in &mut history {
+        point.split.as_mut().unwrap().table = 0;
+    }
+    let screen = render_view(60, 6, |frame| {
+        crate::lane_chart::draw(frame, frame.area(), &history, 20, 14, MIB)
+    });
+    assert!(!screen.contains("n-gram"), "{screen}");
 }
 
 #[test]
@@ -3771,6 +3905,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
                     lower: value,
                     lower_tone: tone,
                     upper_tone: tone,
+                    table: 0,
                 },
                 300,
             );
@@ -4234,6 +4369,7 @@ fn the_kv_cache_and_the_runtimes_disk_are_charts_of_their_own() {
                 lower: point.value.unwrap_or(0),
                 lower_tone: Tone::Cyan,
                 upper_tone: Tone::Cyan,
+                table: 0,
             });
             point
         })

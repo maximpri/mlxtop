@@ -93,7 +93,20 @@ impl Run {
 /// llama.cpp lists it: whole counts while it writes. One ends before the
 /// next begins; a prompt read at 250 tok/s is measured on the way.
 fn two_in_a_row(first: (u64, u64), second: (u64, u64)) -> Run {
+    two_in_a_row_of(&crate::model_facts::ModelFacts::default(), first, second)
+}
+
+/// [`two_in_a_row`] for a model of these facts.
+fn two_in_a_row_of(
+    model: &crate::model_facts::ModelFacts,
+    first: (u64, u64),
+    second: (u64, u64),
+) -> Run {
     let mut run = Run::default();
+    let from = |provider, mut sample: Sample| {
+        sample.model = model.clone();
+        from(provider, sample)
+    };
     let writing = |id, (prompt, cached): (u64, u64), at| {
         from(
             "llama.cpp",
@@ -152,6 +165,30 @@ fn a_long_prompt_read_in_full_right_after_a_cached_one_is_told_with_its_cost() {
         })
     );
     assert_eq!(run.findings.lost()[0], ("cache misses", 124.0));
+}
+
+#[test]
+fn only_a_recurrent_model_is_told_its_earlier_text_changed() {
+    let told = |model: crate::model_facts::ModelFacts| {
+        two_in_a_row_of(&model, (30_000, 29_000), (31_000, 0)).rows[0]
+            .1
+            .contains("recurrent state can't roll back")
+    };
+    let recurrent = crate::model_facts::ModelFacts {
+        fixed_state_bytes: Some(20_709_376),
+        recurrent: Some(true),
+        ..Default::default()
+    };
+    assert!(told(recurrent.clone()));
+    let recurrent_facts = recurrent;
+    // A sliding window, or Splash's staging for a plain model, is state too,
+    // but rolls back: the cache was lost some other way.
+    for recurrent in [Some(false), None] {
+        assert!(!told(crate::model_facts::ModelFacts {
+            recurrent,
+            ..recurrent_facts.clone()
+        }));
+    }
 }
 
 #[test]

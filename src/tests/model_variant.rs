@@ -291,3 +291,23 @@ fn a_ggufs_quant_is_the_one_its_file_or_folder_is_named_for() {
         assert_eq!(gguf_quant(Path::new(path)).as_deref(), quant, "{path}");
     }
 }
+
+#[test]
+fn a_llama_servers_model_is_the_gguf_after_its_model_option() {
+    let path = |command: &str| model_file(command);
+    assert_eq!(
+        path("llama-server -m /m/Qwen4 GGUF/Qwen4-UD-Q4_K_XL-00001-of-00002.gguf --port 8080 -ot per_layer_token_embd=CPU"),
+        Some(PathBuf::from("/m/Qwen4 GGUF/Qwen4-UD-Q4_K_XL-00001-of-00002.gguf"))
+    );
+    assert_eq!(
+        path("llama-server --model=/m/a.gguf -c 8192"),
+        Some(PathBuf::from("/m/a.gguf"))
+    );
+    assert_eq!(
+        path("llama-server --model /m/a.gguf"),
+        Some(PathBuf::from("/m/a.gguf"))
+    );
+    // A model pulled by name, or a relative path, is no file to read here.
+    assert_eq!(path("llama-server -hf unsloth/Qwen4-35B-A3B-GGUF"), None);
+    assert_eq!(path("llama-server -m models/a.gguf"), None);
+}

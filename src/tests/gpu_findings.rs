@@ -28,6 +28,41 @@ fn with_cards(gpus: Vec<Device>) -> Sample {
 }
 
 #[test]
+fn an_ngram_table_on_the_cpu_is_no_offload_problem() {
+    let gib = 1 << 30;
+    // Qwen4-35B-A3B on Ollama: 44 GiB in all, 21 GiB of it (the table) on
+    // the CPU.
+    let mut sample = Sample {
+        llm_model_size: Some(44 * gib),
+        llm_model_offloaded: Some(21 * gib),
+        gpus: vec![card(0, 50, 1_000, None)],
+        ..Sample::default()
+    };
+    sample.model.engram = Some(crate::model_variant::Engram {
+        bytes: Some(21 * gib),
+        ..Default::default()
+    });
+    assert_eq!(offloaded_beyond_table(&sample), Some(0));
+    assert_eq!(detect(&sample, None), None);
+    // A table of a size not known: what is on the CPU may be it.
+    sample.model.engram.as_mut().unwrap().bytes = None;
+    assert_eq!(offloaded_beyond_table(&sample), None);
+    assert_eq!(detect(&sample, None), None);
+    // Layers beyond the table on the CPU are offloaded.
+    sample.model.engram.as_mut().unwrap().bytes = Some(11 * gib);
+    assert_eq!(offloaded_beyond_table(&sample), Some(10 * gib));
+    if cfg!(target_os = "macos") || sample.has_discrete_gpus() {
+        assert_eq!(
+            detect(&sample, None),
+            Some(GpuIssue::Offload {
+                offloaded: 10 * gib,
+                size: 44 * gib
+            })
+        );
+    }
+}
+
+#[test]
 fn offload_needs_a_local_gpu_and_ignores_small_buffers() {
     let mut sample = Sample {
         llm_model_size: Some(10_000),

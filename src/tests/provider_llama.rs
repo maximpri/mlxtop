@@ -653,6 +653,11 @@ fn model_facts_come_from_v1_models_meta_and_props() {
     let facts = server.poll(&mut llama, Instant::now()).unwrap().model_facts;
     assert_eq!(facts.parameters, Some(8_190_735_360));
     assert_eq!(facts.loaded_bytes, Some(5_027_783_488));
+    // The GGUF it serves, as its /props names it.
+    assert_eq!(
+        facts.weights_file.as_deref(),
+        Some(std::path::Path::new("/models/Qwen3-8B-Q4_K_M.gguf"))
+    );
     let bits = facts.bits_per_weight.unwrap();
     assert!((bits - 4.9107).abs() < 1e-3, "{bits}");
     assert_eq!(facts.quantization.as_deref(), Some("Q4_K - Medium"));

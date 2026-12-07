@@ -65,6 +65,17 @@ its own row, speed and last ten minutes, and sessions sharing a model aren't
 reported as a fault. With Splash, a coding agent is told apart from the
 subagents it starts: `1 agent · 4 subagents`.
 
+### New in 3.7
+
+- **Qwen4-35B-A3B**: its 20 GiB n-gram table, streamed from SSD, gets its own
+  lane on the runtime disk chart and is never taken for weights read from disk
+  or a model that doesn't fit.
+- **What a token reads, from the GGUF header**: bytes per pass, active
+  parameters and bits per weight for Splash and llama.cpp models (Qwen4: 2.9 GiB
+  a pass, 3.3B of 56.4B parameters).
+- **Recurrent models** that lose their cache are told to keep the prompt's
+  earlier text unchanged, not to give the cache more memory.
+
 ### New in 3.6
 
 - **`b`: what limits this server**, ranked by the time each limit cost, with

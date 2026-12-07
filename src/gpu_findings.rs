@@ -132,6 +132,18 @@ pub(crate) fn detect(sample: &Sample, previous_impact: Option<&str>) -> Option<G
         .or_else(|| throttled(sample))
 }
 
+/// What of the model sits in CPU memory beyond a lookup table it keeps
+/// there by design (an n-gram table: a few rows a token, read at no cost to
+/// the GPU). `None` while that is unknown: no placement, or a table whose
+/// size isn't known.
+pub(crate) fn offloaded_beyond_table(sample: &Sample) -> Option<u64> {
+    let offloaded = sample.llm_model_offloaded?;
+    match sample.model.engram.as_ref() {
+        None => Some(offloaded),
+        Some(engram) => engram.bytes.map(|table| offloaded.saturating_sub(table)),
+    }
+}
+
 fn offload(sample: &Sample) -> Option<GpuIssue> {
     // A remote runtime's placement says nothing about local cards, and a
     // CPU-only host has nowhere else to put the model.
@@ -140,7 +152,10 @@ fn offload(sample: &Sample) -> Option<GpuIssue> {
         return None;
     }
     let size = sample.llm_model_size.filter(|size| *size > 0)?;
-    let offloaded = sample.llm_model_offloaded?.min(size);
+    // A model with an n-gram table of unknown size: what is on the CPU may
+    // be that table, where the runtime is meant to keep it. Not a problem
+    // mlxtop can stand behind; Diagnostics says what is on the CPU.
+    let offloaded = offloaded_beyond_table(sample)?.min(size);
     (u128::from(offloaded) * 100 >= u128::from(size) * u128::from(OFFLOAD_MIN_PERCENT))
         .then_some(GpuIssue::Offload { offloaded, size })
 }

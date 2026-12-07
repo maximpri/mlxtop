@@ -45,6 +45,11 @@ pub(crate) struct ModelFacts {
     pub(crate) experts: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) experts_per_token: Option<u32>,
+    /// MoE: the bytes of every routed expert on the layers a pass runs. A
+    /// pass verifying several drafted tokens reads the experts any of them
+    /// routes to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) expert_bytes: Option<u64>,
     /// Layers whose keys and values grow with the context, their KV heads
     /// and head dimension (unknown for latent attention, MLA, which a
     /// runtime may cache compressed or expanded).
@@ -69,6 +74,16 @@ pub(crate) struct ModelFacts {
     /// beside them. Zero for a model with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fixed_state_bytes: Option<u64>,
+    /// Whether some layers keep a recurrent state (SSM, Gated DeltaNet,
+    /// linear attention), which runs forward only: a cached prefix that
+    /// changed can't be rolled back to. Not a sliding window or a draft's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recurrent: Option<bool>,
+    /// What one request in flight holds whatever its length, as the runtime
+    /// plans it: Splash's lane state (its state cells and its draft's
+    /// attention cache).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sequence_state_bytes: Option<u64>,
     /// Context the runtime is set to allow, and the context the model was
     /// trained for.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +103,12 @@ pub(crate) struct ModelFacts {
     /// estimated before loading it (oMLX's `actual_size`, `estimated_size`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) loaded_bytes: Option<u64>,
+    /// All the weights the runtime holds in memory, where it says so and
+    /// streams none of them from disk (Splash's `target_weights_bytes` with
+    /// no streamed experts): what has to fit. Not a measure of memory after
+    /// loading (oMLX's `actual_size`) or of the files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) resident_weights_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) estimated_bytes: Option<u64>,
     /// Its Engram table, and the loop adapter it runs with
@@ -316,6 +337,7 @@ pub(crate) fn mlx_facts(model: &MlxModel, engine: Engine, kv: Option<&KvFormat>)
         kv_dtype,
         kv_bytes_per_element,
         fixed_state_bytes,
+        recurrent: layout.map(|layout| layout.gdn.is_some_and(|gdn| gdn.layers > 0)),
         context_trained: model.context_trained,
         ..ModelFacts::default()
     }
@@ -548,6 +570,40 @@ fn parse_config(config: &Map<String, Value>) -> MlxModel {
     }
 }
 
+/// Whether a config names layers other than full attention without a
+/// `layer_types` list: recurrent (SSM, linear attention), hybrid patterns.
+fn hybrid(text: &Map<String, Value>) -> bool {
+    text.keys().any(|key| {
+        [
+            "linear_",
+            "ssm_",
+            "mamba",
+            "recurrent",
+            "hybrid",
+            "attn_layer",
+        ]
+        .iter()
+        .any(|sign| key.starts_with(sign))
+            || key == "full_attention_interval"
+            || key == "layers_block_type"
+    })
+}
+
+/// Whether a config keeps some layers' keys compressed (`compress_ratios`
+/// above 1): the formula's KV per token would be several times too high.
+fn compressed(text: &Map<String, Value>) -> bool {
+    text.iter().any(|(key, value)| {
+        key.starts_with("compress_ratio")
+            && match value {
+                Value::Array(ratios) => ratios
+                    .iter()
+                    .any(|ratio| ratio.as_f64().is_some_and(|ratio| ratio > 1.0)),
+                Value::Number(ratio) => ratio.as_f64().is_some_and(|ratio| ratio > 1.0),
+                _ => false,
+            }
+    })
+}
+
 /// Which layers keep what. `None` when a layer's kind is not one this
 /// understands: a guess would put a wrong figure where none belongs.
 fn layout(text: &Map<String, Value>) -> Option<Layout> {
@@ -574,9 +630,16 @@ fn layout(text: &Map<String, Value>) -> Option<Layout> {
                     }
                 })
                 .collect(),
-            _ => vec!["full_attention"; layers as usize],
+            // Every layer full only for a config with no sign of other kinds:
+            // an interval, or recurrent or hybrid layers named another way.
+            None if !hybrid(text) => vec!["full_attention"; layers as usize],
+            _ => return None,
         },
     };
+    // Keys kept compressed: a token's KV is the runtime's to say.
+    if compressed(text) {
+        return None;
+    }
     if kinds.len() != layers as usize {
         return None;
     }
@@ -772,7 +835,9 @@ enum Part {
     Layers,
 }
 
-fn part(name: &str) -> Part {
+/// The part a tensor belongs to, `decoder` the layers a pass runs: a
+/// layer past them is an MTP layer (`nextn`).
+fn part(name: &str, decoder: Option<u32>) -> Part {
     const MEDIA: [&str; 9] = [
         "vision_tower",
         "vision_model",
@@ -786,13 +851,30 @@ fn part(name: &str) -> Part {
     ];
     let segments: Vec<&str> = name.split('.').collect();
     let has = |wanted: &[&str]| segments.iter().any(|segment| wanted.contains(segment));
+    // `layers.40` of a model that runs 40.
+    let past = segments.windows(2).any(|pair| {
+        pair[0] == "layers"
+            && decoder.is_some_and(|decoder| pair[1].parse::<u32>().is_ok_and(|n| n >= decoder))
+    });
+    // An n-gram table (Engram, `per_layer_token_embd`) or another per-layer
+    // embedding: a few rows a token.
+    let table = segments.iter().enumerate().any(|(at, segment)| {
+        segment.contains("token_embd")
+            || (matches!(*segment, "ple" | "engram")
+                && segments.get(at + 1).is_some_and(|next| {
+                    *next == "weight" || next.contains("embed") || next.contains("table")
+                }))
+    });
     if has(&MEDIA) {
         Part::Media
-    } else if has(&["mtp"]) {
+    } else if has(&["mtp", "nextn"])
+        || segments.iter().any(|segment| segment.starts_with("mtp_"))
+        || past
+    {
         Part::Mtp
     } else if has(&["embed_tokens", "wte", "tok_embeddings", "word_embeddings"]) {
         Part::Embedding
-    } else if segments.iter().any(|segment| segment.starts_with("embed")) {
+    } else if table || segments.iter().any(|segment| segment.starts_with("embed")) {
         Part::Lookup
     } else if has(&["lm_head"]) {
         Part::OutputHead
@@ -846,6 +928,11 @@ fn add_tensors(
     tensors: &HashMap<String, Tensor>,
 ) {
     let quantization = Quantization::parse(config);
+    // The layers a pass runs: an MTP layer comes after them.
+    let decoder = text_config(config)
+        .get("num_hidden_layers")
+        .and_then(Value::as_u64)
+        .and_then(|layers| u32::try_from(layers).ok());
     let mut sums: HashMap<Part, Sum> = HashMap::new();
     let mut all = Sum {
         parameters: Some(0),
@@ -853,7 +940,7 @@ fn add_tensors(
     };
     for (name, tensor) in tensors {
         let count = parameters(name, tensor, tensors, quantization.as_ref());
-        let sum = sums.entry(part(name)).or_insert(Sum {
+        let sum = sums.entry(part(name, decoder)).or_insert(Sum {
             parameters: Some(0),
             ..Sum::default()
         });

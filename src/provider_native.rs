@@ -277,6 +277,13 @@ pub(super) fn ollama(value: &Value) -> Option<LlmTelemetry> {
             context_configured: counter(model, &["context_length"]).filter(|n| *n > 0),
             ..shown.unwrap_or_default()
         };
+        // A model with an n-gram table: what is on the CPU may be that table,
+        // which is meant to stay off the GPU. Said as it is, not as a problem.
+        if result.model_offloaded.is_some_and(|bytes| bytes > 0)
+            && result.model_facts.engram.is_some()
+        {
+            details.push_str(", its n-gram table included");
+        }
     }
     result.details = Some(details);
     Some(result)
@@ -475,6 +482,12 @@ fn show_facts(show: &Value) -> Option<ModelFacts> {
         // A per-layer list of KV heads is not one number: unknown.
         kv_heads: small("attention.head_count_kv").filter(|_| !latent),
         head_dim: head_dim.filter(|_| !latent),
+        // An n-gram table (Engram): GGUF metadata names its n-gram size. Its
+        // bytes are in the tensors, which `/api/show` leaves out.
+        engram: number("ple.ngram_size").map(|_| crate::model_variant::Engram {
+            tensor: crate::model_variant::ENGRAM_TENSOR.to_owned(),
+            ..Default::default()
+        }),
         ..ModelFacts::default()
     })
 }

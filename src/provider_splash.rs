@@ -362,11 +362,23 @@ fn splash_facts(status: &Value) -> ModelFacts {
             .map(|(bytes, tokens)| (bytes as f64 / tokens as f64).round() as u64),
         // One request's state cell, which Splash stages whole.
         fixed_state_bytes: number(&["memory", "state_staging_bytes"]),
+        // A lane is one request: its state cells and its draft's cache.
+        sequence_state_bytes: number(&["memory", "lane_state_bytes"]).filter(|bytes| *bytes > 0),
         context_configured: counter(status, &["capabilities", "max_context_tokens"])
             .or_else(|| counter(status, &["maximum_context_tokens"]))
             .filter(|tokens| *tokens > 0),
         context_trained: number(&["maximum_context_tokens"]).filter(|tokens| *tokens > 0),
         draft: number(&["memory", "draft_weights_bytes"]).map(|bytes| bytes > 0),
+        draft_bytes: number(&["memory", "draft_weights_bytes"]).filter(|bytes| *bytes > 0),
+        // The target's weights as Splash holds them, its streamed table not
+        // among them: all it has to fit, unless it streams experts too.
+        resident_weights_bytes: number(&["memory", "target_weights_bytes"])
+            .filter(|bytes| *bytes > 0)
+            .filter(|_| status.get("streamed_experts").is_none_or(Value::is_null)),
+        // Gated DeltaNet cells: the model keeps recurrent state.
+        recurrent: counter(status, &["state", "idle_gdn_cells"])
+            .filter(|cells| *cells > 0)
+            .map(|_| true),
         engram: streamed_engram(status),
         // The GGUF a model is loaded from, where its Engram table's type is read.
         weights_file: model(&["model_name"])
@@ -400,6 +412,8 @@ fn streamed_engram(status: &Value) -> Option<crate::model_variant::Engram> {
             answer_hit_rate: json_value(table, &["decode", "hit_rate"])
                 .and_then(Value::as_f64)
                 .filter(|rate| (0.0..=1.0).contains(rate)),
+            read_bytes: counter(table, &["read_bytes"]),
+            reads: counter(table, &["read_ms", "samples"]),
         }
     })
 }
@@ -774,7 +788,18 @@ impl SplashHistory {
             .filter(|rate| (0.0..=1.0).contains(rate))
             .filter(|_| counter(status, &["metrics", "drafted_tokens"]).unwrap_or(0) > 0)
         {
-            details.push(format!("DFlash draft acceptance {:.0}%", rate * 100.0));
+            // A draft model of its own is DFlash; without one, the model's
+            // own MTP layer drafts.
+            let drafter = match json_value(
+                status,
+                &["memory_plan", "model", "memory", "draft_weights_bytes"],
+            )
+            .and_then(Value::as_u64)
+            {
+                Some(0) => "MTP",
+                _ => "DFlash",
+            };
+            details.push(format!("{drafter} draft acceptance {:.0}%", rate * 100.0));
         }
         let percentiles = |metric: &str| {
             let at = |p: &str| {

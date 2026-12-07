@@ -159,13 +159,18 @@ fn splash(sample: &Sample) -> bool {
     sample.llm_engine.as_deref() == Some("Splash") || sample.llm_provider == "Splash"
 }
 
-/// What one request in flight holds whatever its length. Splash keeps two
+/// What one request in flight holds whatever its length: the runtime's own
+/// figure (Splash's lane state), else from the facts. Splash keeps two
 /// state cells for a request it decodes, beside its draft's attention
 /// cache; the model's facts give one cell with the draft's context window,
 /// so a Splash request holds at least twice that. (For Qwen3.8-27B with its
 /// DFlash2 draft that is 305 MiB of the about 340 MiB a request holds: the
 /// draft's 40 MiB attention cache is not among the facts.)
 pub(crate) fn request_state(sample: &Sample) -> Option<u64> {
+    // What the runtime plans a request to hold, where it says.
+    if let Some(lane) = sample.model.sequence_state_bytes {
+        return Some(lane);
+    }
     let state = sample.model.fixed_state_bytes?;
     Some(if splash(sample) {
         state.saturating_mul(2)

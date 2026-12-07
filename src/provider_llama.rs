@@ -17,6 +17,7 @@ use crate::domain::{LlmTelemetry, RequestUsage, Sample, TelemetrySource};
 use crate::formatting::compact_tokens;
 use crate::model_facts::{bits_per_weight, ModelFacts};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 /// How often `/props` and `/v1/models` are asked what the server serves
@@ -263,7 +264,7 @@ impl Catalogue {
 }
 
 /// What `/props` says of the server, as server-context.cpp@v1.0.0
-/// `get_res_props` writes it (its chat template and paths are not read).
+/// `get_res_props` writes it (its chat template is not read).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Props {
     slots: Option<u64>,
@@ -276,6 +277,9 @@ struct Props {
     /// Whether `/slots` is on: asked for when it is off, it still wakes the
     /// server.
     slots_on: Option<bool>,
+    /// The GGUF it serves, as its `-m` option gave it (relative to where
+    /// the server started, perhaps).
+    model_path: Option<PathBuf>,
 }
 
 impl Props {
@@ -289,6 +293,11 @@ impl Props {
             ftype: props.get("model_ftype").and_then(ftype),
             asleep: props.get("is_sleeping").and_then(Value::as_bool),
             slots_on: props.get("endpoint_slots").and_then(Value::as_bool),
+            model_path: props
+                .get("model_path")
+                .and_then(Value::as_str)
+                .filter(|path| path.ends_with(".gguf") && !path.chars().any(char::is_control))
+                .map(PathBuf::from),
         }
     }
 }
@@ -661,7 +670,10 @@ impl LlamaRate {
     /// The model's facts from `/v1/models` and `/props`: llama.cpp gives the
     /// size of all its weights, not what one pass reads (a mixture of
     /// experts reads a few experts, and the embedding is a lookup), so the
-    /// bytes per pass stay unknown.
+    /// bytes per pass stay unknown here. For a local server the GGUF's own
+    /// header gives them, and the bits per weight a pass reads in place of
+    /// this average over the whole file, n-gram table and all
+    /// ([`crate::gguf_facts`]).
     fn facts(&self, counters: &Counters) -> ModelFacts {
         let catalogue = self.catalogue.clone().unwrap_or_default();
         let props = self.props.clone().unwrap_or_default();
@@ -677,6 +689,9 @@ impl LlamaRate {
             draft: self.drafts(counters),
             runtime_version: props.build.map(|build| format!("llama.cpp {build}")),
             loaded_bytes: catalogue.bytes,
+            // Its own GGUF, which the collector ties to a process's file
+            // when the path is relative.
+            weights_file: props.model_path,
             ..ModelFacts::default()
         }
     }

@@ -51,9 +51,9 @@ impl Estimate {
 /// runtime's own. Unknown for a remote runtime or a model partly in CPU
 /// memory; when the chip's peak, any byte a pass reads or the context is
 /// unknown; when a draft runs and the runtime does not say how many tokens
-/// a pass emits, or runs beside an MoE model (a pass verifying several
-/// tokens reads the experts each of them routes to); and when the figure
-/// comes out above the peak, which means an input is wrong.
+/// a pass emits, or, beside an MoE model, how many it accepts (a pass
+/// verifying several tokens reads the experts each of them routes to); and
+/// when the figure comes out above the peak, which means an input is wrong.
 pub(crate) fn of_sample(sample: &Sample) -> Option<Estimate> {
     if sample.llm_remote || !sample.llm_fresh() || !sample.llm_generation_tps_live {
         return None;
@@ -61,20 +61,26 @@ pub(crate) fn of_sample(sample: &Sample) -> Option<Estimate> {
     let speed = sample
         .llm_generation_tps
         .filter(|speed| speed.is_finite() && *speed > 0.0)?;
-    // The layers in CPU memory read at the CPU's pace, not the chip's.
-    if sample.llm_model_offloaded.is_some_and(|bytes| bytes > 0) {
+    // The layers in CPU memory read at the CPU's pace, not the chip's; a
+    // lookup table kept there by design is a few rows a token, not layers.
+    if sample.llm_model_offloaded.is_some_and(|bytes| bytes > 0)
+        && crate::gpu_findings::offloaded_beyond_table(sample) != Some(0)
+    {
         return None;
     }
     let peak = chip_facts::of_sample(sample)?;
     let (tokens_per_pass, draft) = tokens_per_pass(sample)?;
     let facts = &sample.model;
-    if draft && facts.experts.is_some() {
-        return None;
-    }
+    let weights = facts.bytes_per_pass.filter(|bytes| *bytes > 0)?;
+    // A pass verifying several drafted tokens of an MoE model reads the
+    // experts any of them routes to.
+    let weights = if draft && facts.experts.is_some() {
+        verify_weights(sample, weights, tokens_per_pass)?
+    } else {
+        weights
+    };
     let context = context(sample)?;
-    let bytes_per_pass = facts
-        .bytes_per_pass
-        .filter(|bytes| *bytes > 0)?
+    let bytes_per_pass = weights
         .checked_add(facts.kv_bytes_per_token()?.checked_mul(context)?)?
         .checked_add(facts.fixed_state_bytes?)?;
     let passes = speed / tokens_per_pass;
@@ -89,6 +95,30 @@ pub(crate) fn of_sample(sample: &Sample) -> Option<Estimate> {
         context,
         share,
     })
+}
+
+/// The weights a verify pass of an MoE model reads: its dense part, and of
+/// each layer's experts those any of the tokens it verifies routes to, as
+/// if each token chose its experts apart from the others: neighbouring
+/// tokens share some, so this is the most such a pass reads. It
+/// verifies the drafted tokens and one of its own: from the tokens a pass
+/// emits and the share of drafted tokens accepted, `1 + (emitted − 1) /
+/// acceptance`. Unknown without the experts' bytes or the acceptance.
+fn verify_weights(sample: &Sample, weights: u64, tokens_per_pass: f64) -> Option<u64> {
+    let facts = &sample.model;
+    let (experts, used) = (facts.experts?, facts.experts_per_token?);
+    let all = facts.expert_bytes?;
+    if used == 0 || used > experts {
+        return None;
+    }
+    let acceptance = sample
+        .llm_draft_acceptance
+        .filter(|rate| rate.is_finite() && *rate > 0.0 && *rate <= 1.0)?;
+    let verified = 1.0 + (tokens_per_pass - 1.0) / acceptance;
+    let one = f64::from(used) / f64::from(experts);
+    let read = 1.0 - (1.0 - one).powf(verified);
+    let extra = all as f64 * (read - one);
+    (extra.is_finite() && extra >= 0.0).then(|| weights + extra.round() as u64)
 }
 
 /// Tokens a verify pass emits, and whether a draft proposes them: the

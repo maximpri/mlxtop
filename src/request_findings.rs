@@ -725,6 +725,9 @@ impl Findings {
             // prompt another conversation sent since this one's previous request.
             if let Some(taken) = history.room_taken_before(&seen.key.2) {
                 summary.push_str(&format!(" · after {taken}"));
+            } else if sample.model.recurrent == Some(true) {
+                // Recurrent state runs forward only: an earlier turn changed.
+                summary.push_str(" · its earlier text changed and recurrent state can't roll back");
             }
             rows.push((CACHE_MISS, summary));
             self.evidence.full_reads += 1;

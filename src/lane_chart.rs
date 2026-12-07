@@ -33,6 +33,14 @@ fn parts(value: Option<u64>, split: Option<Split>) -> Option<(u64, u64)> {
     Some((read, value - read))
 }
 
+/// A sample's lanes: the streamed lookup table's reads, the other reads,
+/// and the writes.
+fn lane_parts(value: Option<u64>, split: Option<Split>) -> Option<[u64; 3]> {
+    let (read, write) = parts(value, split)?;
+    let table = split.map_or(0, |split| split.table.min(read));
+    Some([table, read - table, write])
+}
+
 /// Eighths of `rows` cells that `value` fills against `top`; anything
 /// measured shows as at least one eighth.
 fn eighths(value: u64, top: u64, rows: usize) -> usize {
@@ -65,29 +73,51 @@ pub(crate) fn draw(
     let samples = points.len().max(1);
     let columns = stretch_chart_columns(&points, width);
     let gaps = width >= 2 * samples;
-    let peak = |pick: fn((u64, u64)) -> u64| {
+    let peak = |lane: usize| {
         columns
             .iter()
-            .filter_map(|point| parts(point.value, point.split))
-            .map(pick)
+            .filter_map(|point| lane_parts(point.value, point.split))
+            .map(|parts| parts[lane])
             .max()
             .unwrap_or(0)
     };
-    let (read_peak, write_peak) = (peak(|(read, _)| read), peak(|(_, write)| write));
-    // Busy lanes share the rows; a quiet one keeps a single line.
-    let read_rows = match (read_peak > 0, write_peak > 0) {
-        (true, false) => height - 1,
-        (false, true) => 1,
-        _ => height.div_ceil(2),
+    let (table_peak, read_peak, write_peak) = (peak(0), peak(1), peak(2));
+    // A lookup table the runtime streams by design (an n-gram table) gets
+    // a lane of its own above the other reads, while the window holds any
+    // and there is room for three. Lane 3 is every read, the table's too.
+    let lanes: Vec<(&str, u64, usize, usize, usize)> = if table_peak > 0 && height >= 3 {
+        // Busy lanes share the rows; a quiet one keeps a single line.
+        let busy = [table_peak, read_peak, write_peak].map(|peak| peak > 0);
+        let quiet = busy.iter().filter(|busy| !**busy).count();
+        let spare = height - quiet;
+        let shares = busy.iter().filter(|busy| **busy).count().max(1);
+        let mut rows = busy.map(|busy| if busy { spare / shares } else { 1 });
+        // What doesn't divide goes to the first busy lane.
+        if let Some(first) = busy.iter().position(|busy| *busy) {
+            rows[first] += spare - (spare / shares) * shares;
+        }
+        vec![
+            ("n-gram table", table_peak, 0, rows[0], 0),
+            ("read", read_peak, rows[0], rows[1], 1),
+            ("write", write_peak, rows[0] + rows[1], rows[2], 2),
+        ]
+    } else {
+        let read_peak = read_peak + table_peak;
+        // Busy lanes share the rows; a quiet one keeps a single line.
+        let read_rows = match (read_peak > 0, write_peak > 0) {
+            (true, false) => height - 1,
+            (false, true) => 1,
+            _ => height.div_ceil(2),
+        };
+        vec![
+            ("read", read_peak, 0, read_rows, 3),
+            ("write", write_peak, read_rows, height - read_rows, 2),
+        ]
     };
-    let lanes = [
-        ("read", read_peak, 0, read_rows),
-        ("write", write_peak, read_rows, height - read_rows),
-    ];
     // (glyph, tone, filled background) per cell, and each row's label.
     let mut cells: Vec<Vec<Cell>> = vec![vec![(' ', Tone::Muted, false); width]; height];
     let mut labels = vec![(String::new(), MUTED); height];
-    for (lane, (name, peak, first, rows)) in lanes.into_iter().enumerate() {
+    for (name, peak, first, rows, lane) in lanes {
         let bottom = first + rows - 1;
         let top = crate::chart_scale::ceiling_bytes(peak, floor.max(1));
         if peak == 0 {
@@ -105,10 +135,14 @@ pub(crate) fn draw(
             if gaps && (column + 1) * samples / width != column * samples / width {
                 continue;
             }
-            let Some(pair) = parts(point.value, point.split) else {
+            let Some(parts) = lane_parts(point.value, point.split) else {
                 continue;
             };
-            let value = if lane == 0 { pair.0 } else { pair.1 };
+            let value = if lane == 3 {
+                parts[0] + parts[1]
+            } else {
+                parts[lane]
+            };
             bar(
                 &mut cells,
                 column,

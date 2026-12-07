@@ -562,13 +562,23 @@ fn the_owners_status_gives_kv_room_suspensions_and_the_models_facts() {
     // token, and a 152.6 MiB state per request.
     assert_eq!(facts.kv_bytes_per_token(), Some(33_280));
     assert_eq!(facts.fixed_state_bytes, Some(160_038_912));
+    // A request's lane: both state cells and the draft's attention cache.
+    assert_eq!(facts.sequence_state_bytes, Some(356_122_624));
+    // Its target's weights as it holds them, the streamed table not among
+    // them, and no experts streamed: what has to fit.
+    assert!(facts.resident_weights_bytes.is_some());
+    // Gated DeltaNet cells: recurrent state.
+    assert_eq!(facts.recurrent, Some(true));
     assert_eq!(
         (facts.context_configured, facts.context_trained),
         (Some(131_072), Some(262_144))
     );
     assert_eq!(facts.draft, Some(true));
-    // It names neither what a pass reads nor the draft's size as stored.
-    assert_eq!((facts.bytes_per_pass, facts.draft_bytes), (None, None));
+    // It names the draft's weights as it holds them, not what a pass reads.
+    assert_eq!(
+        (facts.bytes_per_pass, facts.draft_bytes),
+        (None, Some(1_266_647_040))
+    );
     let details = result.details.unwrap();
     for part in [
         "46 cancelled of 9512 requests",
@@ -956,6 +966,8 @@ fn a_streamed_engram_table_and_the_gguf_it_is_read_from_come_from_status() {
         "cached_rows": 140_528,
         "prefill": {"hit_rate": 0.761117523},
         "decode": {"hit_rate": 0.6636439071},
+        "read_bytes": 2_204_200_960_u64,
+        "read_ms": {"p50": 0.256, "samples": 16_207_360},
     });
     let facts = SplashHistory::default()
         .observe(&value, Instant::now())
@@ -969,6 +981,8 @@ fn a_streamed_engram_table_and_the_gguf_it_is_read_from_come_from_status() {
             bytes: Some(21_760_487_424),
             cache_bytes: Some(352_845_824),
             answer_hit_rate: Some(0.6636439071),
+            read_bytes: Some(2_204_200_960),
+            reads: Some(16_207_360),
         })
     );
     assert_eq!(
