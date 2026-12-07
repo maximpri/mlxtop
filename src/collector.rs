@@ -857,7 +857,6 @@ impl Collector {
             sample.ssd_cache,
             self.current.ssd_cache,
         );
-        sample.disk.weights = weight_reads(&sample);
         sample.llm_active_requests = llm_stats.and_then(|stats| stats.active_requests);
         sample.llm_waiting_requests = llm_stats.and_then(|stats| stats.waiting_requests);
         sample.llm_model_memory = llm_stats.and_then(|stats| stats.model_memory);
@@ -865,14 +864,21 @@ impl Collector {
         sample.llm_model_offloaded = llm_stats.and_then(|stats| stats.model_offloaded);
         sample.llm_model_size = llm_stats.and_then(|stats| stats.model_size);
         sample.model = llm_stats.map_or_else(Default::default, |stats| stats.model_facts.clone());
-        // What its files say of a model a local Splash serves: its Engram
-        // table's type, and the loop adapter its engine was started with.
-        if sample.llm_provider == "Splash" && !sample.llm_remote {
+        // What its files say of a model a local Splash or llama.cpp serves:
+        // what a pass reads, its Engram table's type, and the loop adapter
+        // its engine was started with.
+        let reads_files = matches!(sample.llm_provider.as_str(), "Splash" | "llama.cpp");
+        if reads_files && !sample.llm_remote {
             let commands: Vec<&str> = sample
                 .llm_processes
                 .iter()
                 .map(|process| process.command.as_str())
                 .collect();
+            if sample.model.weights_file.is_none() && sample.llm_provider == "llama.cpp" {
+                sample.model.weights_file = commands
+                    .iter()
+                    .find_map(|command| crate::model_variant::model_file(command));
+            }
             self.variants
                 .complete(&mut sample.model, &commands, self.host.as_ref());
         }
@@ -898,6 +904,11 @@ impl Collector {
             Some(self.current.clone())
         };
         steady_gpu_reading(&mut sample, previous.as_ref());
+        // What the model is decides what its disk reads were: a lookup table
+        // it streams by design is not weights read for want of memory. Worked
+        // out here, so a recording replays under today's rule.
+        sample.disk.table = table_reads(&sample, previous.as_ref());
+        sample.disk.weights = weight_reads(&sample);
         sample.correlation = self.correlation.observe(&sample, self.thresholds);
         // The compressor spike this sample belongs to, and what the
         // readings say it moved. Followed before the sample is judged:
@@ -996,6 +1007,7 @@ impl Collector {
                 lower: sample.disk.read.unwrap_or(0),
                 lower_tone: tone,
                 upper_tone: tone,
+                table: sample.disk.table,
             },
             self.history_limit,
         );
@@ -1010,6 +1022,7 @@ impl Collector {
             self.view.decode_reads.push_back(crate::domain::DecodeRead {
                 speed,
                 from_disk: sample.disk.weights > 0,
+                from_table: sample.disk.table > 0,
             });
         }
         // Generation has no threshold either: a sample is its usual speed
@@ -1067,6 +1080,7 @@ impl Collector {
                 lower: sample.swap_in,
                 lower_tone: swap_tone,
                 upper_tone: swap_tone,
+                table: 0,
             },
             self.history_limit,
         );
@@ -1086,6 +1100,7 @@ impl Collector {
                 lower: sample.page_in,
                 lower_tone: file_tone,
                 upper_tone: file_tone,
+                table: 0,
             },
             self.history_limit,
         );
@@ -1128,6 +1143,7 @@ impl Collector {
                 lower: sample.compress,
                 lower_tone: compression_tone,
                 upper_tone: compression_tone,
+                table: 0,
             },
             self.history_limit,
         );
@@ -2205,13 +2221,13 @@ pub(crate) fn disk_activity(
         saves,
         evictions,
         weights: 0,
+        table: 0,
     }
 }
 
-/// Reads the runtime made while decoding, with no prompt being prefilled and
-/// no prompt-cache block loaded, are its weights: an engine streaming MoE
-/// experts from disk. Prompt work reads its cache; that is not counted.
-pub(crate) fn weight_reads(sample: &Sample) -> u64 {
+/// Whether the runtime decoded with no prompt being prefilled and no
+/// prompt-cache block loaded: then what it read from disk was for decoding.
+fn decoding_reads(sample: &Sample) -> Option<u64> {
     let disk = sample.disk;
     let decoding = sample.llm_generation_tps.is_some_and(|speed| speed > 0.0);
     let prefilling = sample.llm_prefill_tokens_expected.is_some()
@@ -2219,16 +2235,66 @@ pub(crate) fn weight_reads(sample: &Sample) -> u64 {
             .llm_requests
             .iter()
             .any(|request| request.prefilled.is_some() && !request.completed);
-    match disk.read {
-        Some(read)
-            if decoding
-                && !prefilling
-                && disk.loads == 0
-                && read >= crate::analysis::DISK_ACTIVE_RATE =>
-        {
-            read
+    disk.read
+        .filter(|_| decoding && !prefilling && disk.loads == 0)
+}
+
+/// What the runtime read of a lookup table it streams from disk by design
+/// (an Engram n-gram table, looked up a few rows a token), in bytes a
+/// second. The runtime's own count of the table's reads where it keeps one;
+/// otherwise, for a model known to carry such a table, all it read while
+/// decoding, since its weights and the table can't be told apart and the
+/// table is the one meant to be on disk.
+pub(crate) fn table_reads(sample: &Sample, previous: Option<&Sample>) -> u64 {
+    let Some(engram) = sample.model.engram.as_ref() else {
+        return 0;
+    };
+    let counted = engram.read_bytes.zip(
+        previous
+            .and_then(|previous| previous.model.engram.as_ref())
+            .and_then(|engram| engram.read_bytes),
+    );
+    // The same window the OS's disk rates cover; a recording keeps only
+    // the samples' times.
+    let elapsed = previous
+        .and_then(|previous| {
+            let (now, then) = (
+                sample.process_memory.as_ref()?,
+                previous.process_memory.as_ref()?,
+            );
+            now.at.checked_duration_since(then.at)
+        })
+        .map(|elapsed| elapsed.as_secs_f64())
+        .or_else(|| {
+            let (now, then) = sample.ts.zip(previous?.ts)?;
+            Some(now.saturating_sub(then) as f64 / 1000.0)
+        })
+        .filter(|seconds| *seconds > 0.0);
+    match (counted, elapsed) {
+        (Some((now, then)), Some(seconds)) if now >= then => {
+            ((now - then) as f64 / seconds).round() as u64
         }
-        _ => 0,
+        // No count of its own, or one that restarted: the table is what is
+        // meant to be read from disk while decoding.
+        _ => decoding_reads(sample).unwrap_or(0),
+    }
+}
+
+/// Reads the runtime made while decoding, with no prompt being prefilled and
+/// no prompt-cache block loaded, are its weights: an engine streaming MoE
+/// experts from disk. Prompt work reads its cache; that is not counted, nor
+/// is a lookup table the runtime streams by design ([`table_reads`]).
+pub(crate) fn weight_reads(sample: &Sample) -> u64 {
+    match decoding_reads(sample) {
+        Some(read) => {
+            let weights = read.saturating_sub(sample.disk.table);
+            if weights >= crate::analysis::DISK_ACTIVE_RATE {
+                weights
+            } else {
+                0
+            }
+        }
+        None => 0,
     }
 }
 

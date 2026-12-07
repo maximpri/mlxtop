@@ -829,6 +829,10 @@ pub(crate) struct RuntimeProcess {
     /// streamed from it.
     pub(crate) disk_read_bytes_per_s: Option<u64>,
     pub(crate) disk_write_bytes_per_s: Option<u64>,
+    /// The part of the reads that was weights read while decoding, and the
+    /// part that was an n-gram table the runtime streams by design.
+    pub(crate) disk_weights_bytes_per_s: Option<u64>,
+    pub(crate) disk_table_bytes_per_s: Option<u64>,
 }
 
 impl RuntimeProcess {
@@ -842,6 +846,8 @@ impl RuntimeProcess {
             cpu_cores: running.then(|| round(sample.llm_cpu / 100.0, 2)),
             disk_read_bytes_per_s: sample.disk.read,
             disk_write_bytes_per_s: sample.disk.write,
+            disk_weights_bytes_per_s: sample.disk.read.map(|_| sample.disk.weights),
+            disk_table_bytes_per_s: sample.disk.read.map(|_| sample.disk.table),
         }
     }
 }
@@ -996,6 +1002,10 @@ pub(crate) struct ModelFacts {
     pub(crate) weight_bytes_per_pass: Option<u64>,
     /// Bits per parameter a pass reads, scales and biases included.
     pub(crate) bits_per_weight: Option<f64>,
+    /// The model's parameters, and those one pass reads (for MoE, the
+    /// experts one token uses).
+    pub(crate) parameters: Option<u64>,
+    pub(crate) active_parameters: Option<u64>,
     /// KV-cache bytes one more token of context costs.
     pub(crate) kv_bytes_per_token: Option<u64>,
     /// `runtime` where the runtime reports it, `estimate` where mlxtop
@@ -1031,6 +1041,8 @@ impl ModelFacts {
                 .bits_per_weight
                 .filter(|bits| bits.is_finite() && *bits > 0.0)
                 .map(|bits| round(bits, 3)),
+            parameters: facts.parameters,
+            active_parameters: facts.active_parameters,
             kv_bytes_per_token,
             kv_bytes_per_token_source: kv_bytes_per_token.map(|_| {
                 if facts.kv_bytes_per_token_reported.is_some() {
@@ -1039,7 +1051,8 @@ impl ModelFacts {
                     Source::Estimate
                 }
             }),
-            state_bytes_per_sequence: facts.fixed_state_bytes,
+            // The runtime's own figure for a request, where it gives one.
+            state_bytes_per_sequence: facts.sequence_state_bytes.or(facts.fixed_state_bytes),
             context_trained_tokens: facts.context_trained,
             draft_weight_bytes: facts.draft_bytes,
             engram_type: facts
@@ -1052,6 +1065,7 @@ impl ModelFacts {
         };
         let known = model.weight_bytes_per_pass.is_some()
             || model.bits_per_weight.is_some()
+            || model.parameters.is_some()
             || model.kv_bytes_per_token.is_some()
             || model.state_bytes_per_sequence.is_some()
             || model.context_trained_tokens.is_some()

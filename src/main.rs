@@ -30,6 +30,7 @@ mod efficiency;
 mod export;
 mod exporter;
 mod formatting;
+mod gguf_facts;
 mod gpu;
 mod gpu_amd;
 mod gpu_dashboard;

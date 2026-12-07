@@ -242,11 +242,50 @@ fn unknown_inputs_leave_the_estimate_unknown() {
     assert_eq!(unknown(&|s| s.llm_model_offloaded = Some(GIB)), None);
     assert!(unknown(&|s| s.llm_model_offloaded = Some(0)).is_some());
     // An MoE model verifying several tokens reads the experts each routes
-    // to; one token a pass reads what its facts say.
+    // to: unknown without their bytes or the share of drafts accepted; one
+    // token a pass reads what its facts say.
     assert_eq!(unknown(&|s| s.model.experts = Some(128)), None);
     let mut moe = without_draft(16.0);
     moe.model.experts = Some(128);
     assert!(of_sample(&moe).is_some());
+    // An n-gram table on the CPU is a few rows a token, not layers.
+    let mut table = short();
+    table.llm_model_offloaded = Some(20 * GIB);
+    table.model.engram = Some(crate::model_variant::Engram {
+        bytes: Some(21 * GIB),
+        ..Default::default()
+    });
+    assert!(of_sample(&table).is_some());
+    table.model.engram.as_mut().unwrap().bytes = Some(GIB);
+    assert_eq!(of_sample(&table), None, "19 GiB of layers on the CPU");
+}
+
+#[test]
+fn an_moe_verify_pass_reads_the_experts_any_drafted_token_routes_to() {
+    // Qwen4-35B-A3B on Splash with its DFlash2 draft: 2.89 GiB a token, of
+    // 19.92 GiB of experts 8 of 256 a token; 4.26 tokens a pass at 41%
+    // acceptance, so about 8.9 verified.
+    let mut sample = server(164.0, Some(4.26), 1_500);
+    sample.model = ModelFacts {
+        bytes_per_pass: Some(3_105_000_000),
+        experts: Some(256),
+        experts_per_token: Some(8),
+        expert_bytes: Some(21_390_000_000),
+        kv_bytes_per_token_reported: Some(11_040),
+        fixed_state_bytes: Some(20_709_376),
+        draft: Some(true),
+        ..ModelFacts::default()
+    };
+    assert_eq!(of_sample(&sample), None, "no acceptance, no estimate");
+    sample.llm_draft_acceptance = Some(0.41);
+    let estimate = of_sample(&sample).unwrap();
+    // A quarter of the experts: about 7.7 GB a pass, not 3.1.
+    let gb = estimate.bytes_per_pass as f64 / 1e9;
+    assert!((7.0..8.5).contains(&gb), "{gb}");
+    assert!((0.6..0.8).contains(&estimate.share), "{}", estimate.share);
+    // Without the experts' bytes it stays unknown.
+    sample.model.expert_bytes = None;
+    assert_eq!(of_sample(&sample), None);
 }
 
 #[test]

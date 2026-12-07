@@ -44,6 +44,10 @@ pub(crate) struct Engram {
     pub(crate) cache_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) answer_hit_rate: Option<f64>,
+    /// The bytes the runtime has read of it from disk since it started, where
+    /// it counts them (Splash's `streamed_table.read_bytes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) read_bytes: Option<u64>,
 }
 
 /// A loop adapter: the passes a token makes over the layers it loops.
@@ -175,8 +179,8 @@ enum Found {
 /// How much of a GGUF file is read at first, and at most: a file that
 /// holds only a table has a header of a few kilobytes, one with the
 /// tokenizer a few megabytes.
-const HEADER_FIRST: u64 = 1 << 20;
-const HEADER_MOST: u64 = 64 << 20;
+pub(crate) const HEADER_FIRST: u64 = 1 << 20;
+pub(crate) const HEADER_MOST: u64 = 64 << 20;
 
 /// Tensor `name` in the GGUF at `path`, or in another file of its split
 /// (`…-00001-of-00002.gguf`): the last files first, since a split model
@@ -408,7 +412,7 @@ fn ggml_type_name(kind: u32) -> Option<&'static str> {
 }
 
 /// Values a block of type `kind` holds, and its bytes.
-fn ggml_block(kind: u32) -> Option<(u64, u64)> {
+pub(crate) fn ggml_block(kind: u32) -> Option<(u64, u64)> {
     Some(match kind {
         0 => (1, 4),
         1 | 30 => (1, 2),
@@ -446,6 +450,17 @@ fn ggml_block(kind: u32) -> Option<(u64, u64)> {
 
 /// The directory a process was given with `--loop-adapter`: what follows
 /// the flag up to the next option, so a path with spaces is whole.
+/// The GGUF a llama.cpp server was started with: `-m PATH`, `--model PATH`
+/// or `--model=PATH`, an absolute path that names a `.gguf`.
+pub(crate) fn model_file(command: &str) -> Option<PathBuf> {
+    [" -m ", " --model ", " --model="].iter().find_map(|flag| {
+        let (_, rest) = command.split_once(flag)?;
+        // A path may hold spaces; the next option ends it.
+        let value = rest.split(" -").next()?.trim();
+        (value.starts_with('/') && value.ends_with(".gguf")).then(|| PathBuf::from(value))
+    })
+}
+
 pub(crate) fn loop_adapter_dir(command: &str) -> Option<PathBuf> {
     let (_, rest) = command.split_once(" --loop-adapter")?;
     let rest = rest.strip_prefix('=').or_else(|| rest.strip_prefix(' '))?;
@@ -482,6 +497,7 @@ type Read<K, T> = (K, Vec<Option<SystemTime>>, Option<T>);
 pub(crate) struct Variants {
     tables: Vec<Read<(PathBuf, String), GgufTensor>>,
     adapters: Vec<Read<PathBuf, LoopAdapter>>,
+    headers: Vec<Read<PathBuf, ModelFacts>>,
 }
 
 /// Lookups remembered at once: the model serving and a switch.
@@ -517,27 +533,32 @@ impl Variants {
             if facts.quantization.is_none() {
                 facts.quantization = gguf_quant(&file);
             }
-            let tensor = facts
-                .engram
-                .as_ref()
-                .map_or(ENGRAM_TENSOR, |engram| engram.tensor.as_str())
-                .to_owned();
-            // A table swapped by hand changes the split's last file only.
+            // What a pass reads and the rest of the model's shape, from
+            // its header.
             let stamp = split_files(&file)
                 .iter()
                 .map(|file| host.modified(file))
                 .collect();
-            let key = (file, tensor);
-            let found = remember(&mut self.tables, &key, stamp, || {
-                gguf_tensor(host, &key.0, &key.1)
-            });
-            if let Some(found) = found {
-                let engram = facts.engram.get_or_insert_with(|| Engram {
-                    tensor: key.1.clone(),
-                    ..Engram::default()
+            if let Some(read) = remember(&mut self.headers, &file, stamp, || {
+                crate::gguf_facts::read(host, &file)
+            }) {
+                merge_gguf(facts, read);
+            }
+            // The type of an n-gram table the runtime or the header names.
+            if let Some(tensor) = facts.engram.as_ref().map(|engram| engram.tensor.clone()) {
+                // A table swapped by hand changes the split's last file only.
+                let stamp = split_files(&file)
+                    .iter()
+                    .map(|file| host.modified(file))
+                    .collect();
+                let key = (file, tensor);
+                let found = remember(&mut self.tables, &key, stamp, || {
+                    gguf_tensor(host, &key.0, &key.1)
                 });
-                engram.table_type = Some(found.type_name);
-                engram.bytes = engram.bytes.or(found.bytes);
+                if let (Some(found), Some(engram)) = (found, facts.engram.as_mut()) {
+                    engram.table_type = Some(found.type_name);
+                    engram.bytes = engram.bytes.or(found.bytes);
+                }
             }
         }
         if let Some(dir) = commands
@@ -548,6 +569,29 @@ impl Variants {
             facts.loop_adapter =
                 remember(&mut self.adapters, &dir, stamp, || loop_adapter(host, &dir));
         }
+    }
+}
+
+/// A GGUF header's facts into a runtime's: what a pass reads, the share of
+/// the parameters it uses and its bits per weight come from the header,
+/// which counts the experts a token routes to and leaves the lookups out;
+/// the rest fills only what the runtime left unknown.
+fn merge_gguf(facts: &mut ModelFacts, read: ModelFacts) {
+    if read.bytes_per_pass.is_some() {
+        facts.bytes_per_pass = read.bytes_per_pass;
+        facts.active_parameters = read.active_parameters;
+        facts.bits_per_weight = read.bits_per_weight;
+    }
+    facts.parameters = facts.parameters.or(read.parameters);
+    facts.experts = facts.experts.or(read.experts);
+    facts.experts_per_token = facts.experts_per_token.or(read.experts_per_token);
+    facts.expert_bytes = facts.expert_bytes.or(read.expert_bytes);
+    facts.kv_layers = facts.kv_layers.or(read.kv_layers);
+    facts.kv_heads = facts.kv_heads.or(read.kv_heads);
+    facts.head_dim = facts.head_dim.or(read.head_dim);
+    facts.context_trained = facts.context_trained.or(read.context_trained);
+    if facts.engram.is_none() {
+        facts.engram = read.engram;
     }
 }
 

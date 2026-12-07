@@ -1019,6 +1019,7 @@ fn app_with_lane(lane: &[(u64, u64, Tone, u64)]) -> crate::app::App {
                 lower: *compress,
                 lower_tone: *tone,
                 upper_tone: *tone,
+                table: 0,
             },
             300,
         );

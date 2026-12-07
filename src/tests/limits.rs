@@ -186,6 +186,53 @@ fn a_model_larger_than_memory_is_said_before_anything_is_measured() {
     // A model that fits says nothing.
     sample.llm_model_size = Some(20 * GIB);
     assert!(limits_of(&Run::default(), &sample, &History::default()).is_empty());
+    // Qwen4-35B-A3B's 43.3 GiB of files hold a 20.3 GiB n-gram table the
+    // runtime reads from disk by design: 23 GiB of model fits in 36.
+    sample.llm_model_size = Some(433 * GIB / 10);
+    sample.model.engram = Some(crate::model_variant::Engram {
+        bytes: Some(21_760_487_424),
+        ..Default::default()
+    });
+    assert!(limits_of(&Run::default(), &sample, &History::default()).is_empty());
+    // The runtime's own measure of what it holds wins over the files.
+    sample.model.engram = None;
+    sample.model.loaded_bytes = Some(23 * GIB);
+    assert!(limits_of(&Run::default(), &sample, &History::default()).is_empty());
+    sample.model.loaded_bytes = None;
+    sample.model.engram = Some(crate::model_variant::Engram {
+        bytes: Some(21_760_487_424),
+        ..Default::default()
+    });
+    // On a smaller machine the rest still does not fit, and is said so.
+    sample.total_memory = 16 * GIB;
+    let limits = limits_of(&Run::default(), &sample, &History::default());
+    assert!(
+        find(&limits, "weights_from_disk")
+            .what
+            .starts_with("The model's files are 43.3 GiB, 23.0 GiB without the 20.3 GiB n-gram table it reads from disk by design, on 16.0 GiB of memory."),
+        "{:?}",
+        limits
+    );
+}
+
+#[test]
+fn a_recurrent_model_that_read_a_prompt_again_points_at_what_the_client_changed() {
+    let mut run = Run::default();
+    run.request_findings = crate::request_findings::tests::every_finding();
+    let mut sample = quiet(0);
+    sample.model.fixed_state_bytes = Some(20_709_376);
+    let step = |run: &Run, sample: &Sample| {
+        find(&limits_of(run, sample, &History::default()), "lost_cache")
+            .step
+            .clone()
+    };
+    assert_eq!(
+        step(&run, &sample),
+        "The model's recurrent state can't roll back to a changed prefix, so the engine read the prompt again: keep the client's template and earlier turns unchanged between requests."
+    );
+    // A model without recurrent state lost its cache to memory.
+    sample.model.fixed_state_bytes = Some(0);
+    assert!(step(&run, &sample).starts_with("Their cached context was pushed out"));
 }
 
 /// A finished request that ended at `end`: it waited, read its prompt and

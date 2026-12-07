@@ -135,6 +135,7 @@ fn five_sessions() -> App {
                 lower: point.value.unwrap_or(0),
                 lower_tone: Tone::Cyan,
                 upper_tone: Tone::Cyan,
+                table: 0,
             });
             point
         })

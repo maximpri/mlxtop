@@ -147,7 +147,10 @@ row first while decoding reads the model's weights from disk (`43% · 124 vs
 speed with and without those reads), then the runtime's reads above its
 writes, each a lane on its own baseline with its scale. The title gives the
 read rate (`read 37.4 MiB/s`), the bottom edge what the disk is doing
-(`streaming weights from disk`, `disk busy`, `disk idle`). Without room for
+(`streaming weights from disk`, `reading its n-gram table`, `disk busy`,
+`disk idle`). A model with an n-gram table it streams by design (Qwen4's
+Engram, `per_layer_token_embd`) has its reads in an `n-gram table` lane above
+the others; they are never counted as weights. Without room for
 both charts the KV cache chart draws the weights row and lanes itself. A
 model read from disk while it answers is a verdict of its own (see
 [Slowdowns](#slowdowns)).
@@ -2094,6 +2097,8 @@ Every field follows the same rules:
 | `host.runtime_process.cpu_cores` | CPU its processes use, in cores |
 | `host.runtime_process.disk_read_bytes_per_s` | Its storage reads: a prompt cache on disk, or weights streamed from it (macOS) |
 | `host.runtime_process.disk_write_bytes_per_s` | Its storage writes (macOS) |
+| `host.runtime_process.disk_weights_bytes_per_s` | The part of its reads that was weights read while decoding: a model streamed from disk (macOS) |
+| `host.runtime_process.disk_table_bytes_per_s` | The part of its reads that was an n-gram table the runtime streams from disk by design, never counted as weights (macOS) |
 | `runtime.source` | `runtime`: everything under `runtime` is what the runtime reported |
 | `runtime.provider` | The runtime: `oMLX`, `Ollama`, `llama.cpp` … |
 | `runtime.engine` | The engine it serves through when that is not its own (oMLX's Splash) |
@@ -2117,11 +2122,13 @@ Every field follows the same rules:
 | `runtime.model_facts.source` | `estimate` |
 | `runtime.model_facts.weight_bytes_per_pass` | Weight bytes one forward pass reads for a token: the decoder layers and the output head; for MoE, the experts one token uses |
 | `runtime.model_facts.bits_per_weight` | Bits per parameter a pass reads, scales and biases included |
+| `runtime.model_facts.parameters` | The model's parameters, from its files (a GGUF's header, an MLX model's safetensors) |
+| `runtime.model_facts.active_parameters` | The parameters one pass reads: for MoE, the experts one token uses; never an embedding lookup or n-gram table |
 | `runtime.model_facts.kv_bytes_per_token` | KV-cache bytes one more token of context costs |
 | `runtime.model_facts.kv_bytes_per_token_source` | `runtime` where the runtime reports it, `estimate` where mlxtop works it out from the model's layers |
 | `runtime.model_facts.state_bytes_per_sequence` | What a sequence holds whatever its length: linear-attention state, full sliding windows, a draft's context window; 0 for a model with none |
 | `runtime.model_facts.context_trained_tokens` | The context the model was trained for, as its `config.json` (else the runtime) declares it |
-| `runtime.model_facts.draft_weight_bytes` | The draft's weight bytes as stored, where speculative decoding drafts |
+| `runtime.model_facts.draft_weight_bytes` | The draft's weight bytes as stored, or as the runtime holds them where it says (Splash), where speculative decoding drafts |
 | `runtime.model_facts.engram_type` | The type the model's Engram table (its per-layer n-gram embedding) is stored as, from the GGUF that holds it: `Q8_0`, `IQ4_NL`, `BF16` |
 | `runtime.model_facts.engram_bytes` | The Engram table's bytes |
 | `runtime.model_facts.engram_cache_bytes` | Where the runtime streams the Engram table from disk: the bytes of it it keeps in memory |

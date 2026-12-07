@@ -104,7 +104,9 @@
       "growth_bytes_per_s": 1048576,
       "cpu_cores": 0.45,
       "disk_read_bytes_per_s": 0,
-      "disk_write_bytes_per_s": 65536
+      "disk_write_bytes_per_s": 65536,
+      "disk_weights_bytes_per_s": 0,
+      "disk_table_bytes_per_s": 0
     }
   },
   "runtime": {
@@ -131,6 +133,8 @@
       "source": "estimate",
       "weight_bytes_per_pass": 15020479488,
       "bits_per_weight": 4.691,
+      "parameters": 26896000000,
+      "active_parameters": null,
       "kv_bytes_per_token": 33280,
       "kv_bytes_per_token_source": "estimate",
       "state_bytes_per_sequence": 160038912,

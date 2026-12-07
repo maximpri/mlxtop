@@ -503,6 +503,7 @@ fn a_model_read_from_disk_while_it_answers_is_named_with_both_speeds() {
             .map(|(speed, from_disk)| DecodeRead {
                 speed: *speed,
                 from_disk: *from_disk,
+                from_table: false,
             })
             .collect();
         app

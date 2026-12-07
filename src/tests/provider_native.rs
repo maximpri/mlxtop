@@ -1848,6 +1848,16 @@ fn ollama_show_facts_follow_the_model_file_and_stay_unknown_when_it_cannot_say()
     let mut even = show.clone();
     even["model_info"]["llama.attention.key_length"] = json!(256);
     assert_eq!(show_facts(&even).unwrap().head_dim, Some(256));
+    // An n-gram table (Qwen4's Engram): named, its size left to the file.
+    assert_eq!(show_facts(&show).unwrap().engram, None);
+    let ngram = with("llama.ple.ngram_size", json!(3));
+    assert_eq!(
+        ngram
+            .engram
+            .as_ref()
+            .map(|engram| (engram.tensor.as_str(), engram.bytes)),
+        Some(("per_layer_token_embd.weight", None))
+    );
     // A per-layer list of KV heads, omitted without `verbose`, is unknown.
     assert_eq!(
         with("llama.attention.head_count_kv", json!([])).kv_heads,

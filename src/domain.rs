@@ -157,6 +157,9 @@ pub(crate) struct Split {
     pub(crate) lower: u64,
     pub(crate) lower_tone: Tone,
     pub(crate) upper_tone: Tone,
+    /// The part of `lower` that was a lookup table the runtime streams
+    /// (an Engram n-gram table): drawn in a lane of its own.
+    pub(crate) table: u64,
 }
 
 #[derive(Default)]
@@ -673,9 +676,15 @@ pub(crate) struct DiskActivity {
     pub(crate) saves: u64,
     pub(crate) evictions: u64,
     /// The part of `read` that was weights: what the runtime read while it
-    /// decoded, with no prompt prefilling and no prompt-cache block loaded.
-    /// An engine that streams MoE experts from disk reads here every token.
+    /// decoded, with no prompt prefilling and no prompt-cache block loaded,
+    /// less the lookup table it streams. An engine that streams MoE experts
+    /// from disk reads here every token.
     pub(crate) weights: u64,
+    /// The part of `read` that was a lookup table the runtime streams from
+    /// disk by design (an Engram n-gram table): rows looked up every token,
+    /// never weights read for want of memory.
+    #[serde(default)]
+    pub(crate) table: u64,
 }
 
 /// One decoding sample: its speed, and whether weights came from disk.
@@ -683,6 +692,8 @@ pub(crate) struct DiskActivity {
 pub(crate) struct DecodeRead {
     pub(crate) speed: f64,
     pub(crate) from_disk: bool,
+    /// The sample read the streamed lookup table (not weights).
+    pub(crate) from_table: bool,
 }
 
 impl DiskActivity {

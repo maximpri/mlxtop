@@ -459,13 +459,40 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
     let answering = disk.seconds + memory.seconds;
     let size = sample.llm_model_size.filter(|size| *size > 0);
     let ram = Some(sample.total_memory).filter(|ram| *ram > 0);
+    // A lookup table the runtime streams from disk by design (an n-gram
+    // table) is no part of the model that has to fit.
+    let table = sample
+        .model
+        .engram
+        .as_ref()
+        .and_then(|engram| engram.bytes)
+        .filter(|table| size.is_some_and(|size| *table < size));
+    // The runtime's own measure of the weights it holds, where it gives
+    // one (oMLX's `actual_size`), is what has to fit; else the files less
+    // the table.
+    let resident = sample.model.loaded_bytes.filter(|held| *held > 0);
+    let needed = resident.or(size.map(|size| size - table.unwrap_or(0)));
     // The model's files against this machine's memory, where both are known.
-    let files = match (size, ram) {
-        (Some(size), Some(ram)) if size > ram => Some(format!(
-            "The model's files are {} on {} of memory.",
-            bytes(size),
+    let files = match (size, needed, ram) {
+        (Some(_), Some(needed), Some(ram)) if needed > ram && resident.is_some() => Some(format!(
+            "The runtime holds {} of weights on {} of memory.",
+            bytes(needed),
             bytes(ram)
         )),
+        (Some(size), Some(needed), Some(ram)) if needed > ram => Some(match table {
+            Some(table) => format!(
+                "The model's files are {}, {} without the {} n-gram table it reads from disk by design, on {} of memory.",
+                bytes(size),
+                bytes(needed),
+                bytes(table),
+                bytes(ram)
+            ),
+            None => format!(
+                "The model's files are {} on {} of memory.",
+                bytes(size),
+                bytes(ram)
+            ),
+        }),
         _ => None,
     };
     // What would fit: what the model holds in memory now and what is left.
@@ -862,6 +889,19 @@ fn lost_cache(inputs: &Inputs) -> Option<Limit> {
         what = format!("{}{}.", first.to_uppercase(), &what[1..]);
     }
     let costed = seconds >= CACHE_LOST;
+    // A model with recurrent layers keeps a state that only runs forward: a
+    // follow-up whose earlier text changed (a template, an edited history)
+    // can't reuse it, however much memory the cache has.
+    let recurrent = inputs
+        .sample
+        .model
+        .fixed_state_bytes
+        .is_some_and(|bytes| bytes > 0);
+    let step = if recurrent && evidence.recomputed == 0 {
+        "The model's recurrent state can't roll back to a changed prefix, so the engine read the prompt again: keep the client's template and earlier turns unchanged between requests.".into()
+    } else {
+        "Their cached context was pushed out: more memory for the KV cache, or fewer sessions sharing it.".into()
+    };
     Some(Limit {
         id: "lost_cache",
         title: "Prompts lost their cache".into(),
@@ -880,7 +920,7 @@ fn lost_cache(inputs: &Inputs) -> Option<Limit> {
             String::new()
         },
         lost_s: costed.then_some(seconds),
-        step: "Their cached context was pushed out: more memory for the KV cache, or fewer sessions sharing it.".into(),
+        step,
         measured: "from each request's cached share and this machine's usual prompt-reading speed"
             .into(),
         informational: false,

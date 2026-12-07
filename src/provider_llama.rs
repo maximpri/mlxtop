@@ -661,7 +661,10 @@ impl LlamaRate {
     /// The model's facts from `/v1/models` and `/props`: llama.cpp gives the
     /// size of all its weights, not what one pass reads (a mixture of
     /// experts reads a few experts, and the embedding is a lookup), so the
-    /// bytes per pass stay unknown.
+    /// bytes per pass stay unknown here. For a local server the GGUF's own
+    /// header gives them, and the bits per weight a pass reads in place of
+    /// this average over the whole file, n-gram table and all
+    /// ([`crate::gguf_facts`]).
     fn facts(&self, counters: &Counters) -> ModelFacts {
         let catalogue = self.catalogue.clone().unwrap_or_default();
         let props = self.props.clone().unwrap_or_default();
