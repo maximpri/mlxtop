@@ -3032,6 +3032,10 @@ fn an_ngram_tables_reads_are_not_weights_and_have_a_lane_of_their_own() {
     sample.disk.table = table_reads(&sample, Some(&previous));
     assert_eq!((sample.disk.table, weight_reads(&sample)), (80 * MIB, 0));
     sample.model.engram.as_mut().unwrap().reads = None;
+    // A count not polled again since: what decode read is the table's.
+    sample.model.engram = engram(Some(2_000 * MIB));
+    sample.disk.table = table_reads(&sample, Some(&previous));
+    assert_eq!((sample.disk.table, weight_reads(&sample)), (80 * MIB, 0));
     // All but a trickle the table's: no weights from disk.
     sample.model.engram = engram(Some(2_150 * MIB));
     sample.disk.table = table_reads(&sample, Some(&previous));

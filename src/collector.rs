@@ -2282,6 +2282,10 @@ pub(crate) fn table_reads(sample: &Sample, previous: Option<&Sample>) -> u64 {
         })
         .filter(|seconds| *seconds > 0.0);
     let rate = match (counted, elapsed) {
+        // A count that did not move while it decoded is one not polled
+        // again yet (Splash's status comes every other sample): a decoding
+        // model reads rows every token, so its reads are the table's.
+        (Some(0), _) => decoding_reads(sample).unwrap_or(0),
         (Some(bytes), Some(seconds)) => (bytes as f64 / seconds).round() as u64,
         // No count of its own, or one that restarted: the table is what is
         // meant to be read from disk while decoding.

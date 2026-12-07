@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.7.0-rc.2 — 2026-12-07
+## 3.7.0-rc.3 — 2026-12-07
 
 Qwen4-35B-A3B support: what its n-gram table, its 256 experts, its MTP layer
 and its recurrent layers mean for what mlxtop measures, checked against the
