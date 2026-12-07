@@ -2990,7 +2990,8 @@ fn decode_time_reads_are_weights_and_the_disk_panel_shows_their_cost() {
 
 #[test]
 fn an_ngram_tables_reads_are_not_weights_and_have_a_lane_of_their_own() {
-    use crate::collector::{table_reads, weight_reads};
+    use crate::collector::{table_read, weight_reads};
+    let table_reads = |sample: &Sample, previous: Option<&Sample>| table_read(sample, previous).0;
     // Qwen4-35B-A3B on Splash, its table streamed from SSD: 80 MiB/s read
     // while decoding, of which Splash counted 30 MiB as the table's.
     let engram = |read_bytes: Option<u64>| {

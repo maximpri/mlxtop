@@ -2271,13 +2271,8 @@ fn decoding_reads(sample: &Sample) -> Option<u64> {
 /// second. The runtime's own count of the table's reads where it keeps one;
 /// otherwise, for a model known to carry such a table, all it read while
 /// decoding, since its weights and the table can't be told apart and the
-/// table is the one meant to be on disk.
-#[cfg(test)]
-pub(crate) fn table_reads(sample: &Sample, previous: Option<&Sample>) -> u64 {
-    table_read(sample, previous).0
-}
-
-/// [`table_reads`], and how long the runtime's count has not moved.
+/// table is the one meant to be on disk. Also how long the runtime's count
+/// has not moved.
 pub(crate) fn table_read(sample: &Sample, previous: Option<&Sample>) -> (u64, u64) {
     let Some(engram) = sample.model.engram.as_ref() else {
         return (0, 0);
@@ -2351,7 +2346,7 @@ const TABLE_PAGE: u64 = 16 * 1024;
 /// Reads the runtime made while decoding, with no prompt being prefilled and
 /// no prompt-cache block loaded, are its weights: an engine streaming MoE
 /// experts from disk. Prompt work reads its cache; that is not counted, nor
-/// is a lookup table the runtime streams by design ([`table_reads`]).
+/// is a lookup table the runtime streams by design ([`table_read`]).
 pub(crate) fn weight_reads(sample: &Sample) -> u64 {
     match decoding_reads(sample) {
         Some(read) => {
