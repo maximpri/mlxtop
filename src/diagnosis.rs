@@ -301,13 +301,34 @@ pub(crate) struct Waiting {
     pub(crate) name: String,
     /// Seconds since polls first saw it, all of them before a first token.
     pub(crate) seconds: f64,
+    /// Seconds reading its prompt alone would take, where its prompt is being
+    /// read beside others; `None` for a request waiting its turn.
+    pub(crate) alone: Option<f64>,
 }
 
-/// The requests in `sample` that have waited ten seconds or more for their
-/// first token and still have none, the longest first. Waiting is the
-/// runtime's queue and the prompt phase while no token is read
-/// ([`crate::request_history::WAITING_AFTER`]): time spent reading a prompt
-/// is not waiting, however long the prompt.
+impl Waiting {
+    /// `A 44s (≈12s alone)`, `queued 22s`.
+    pub(crate) fn label(&self) -> String {
+        let seconds = crate::formatting::duration_label(self.seconds);
+        match self.alone {
+            Some(alone) => format!(
+                "{} {seconds} (≈{} alone)",
+                self.name,
+                crate::formatting::duration_label(alone.max(1.0))
+            ),
+            None => format!("{} {seconds}", self.name),
+        }
+    }
+}
+
+/// The requests in `sample` whose first token has been held up long and
+/// that still have none, the longest first: waiting ten seconds or more in
+/// the runtime's queue or in the prompt phase with no token read
+/// ([`crate::request_history::WAITING_AFTER`]), or reading a prompt beside
+/// others for ten seconds or more and twice what reading it alone takes. A
+/// prompt read at the model's own speed is not waiting, however long it is.
+/// Requests the runtime counts as waiting but does not list are one item,
+/// `queued`, by the longest of their waits.
 pub(crate) fn first_token_waits(
     sample: &Sample,
     history: &crate::request_history::History,
@@ -324,7 +345,7 @@ pub(crate) fn first_token_waits(
         let Some(entry) = history.entry_for(request) else {
             continue;
         };
-        if entry.timing.waited() < crate::request_history::LONG_WAIT {
+        if !entry.long_first_token_wait() {
             continue;
         }
         let name = history
@@ -332,10 +353,41 @@ pub(crate) fn first_token_waits(
             .named(entry.conversation)
             .map_or_else(|| history.entry_name(entry), str::to_owned);
         let seconds = entry.timing.first_token();
+        // Waiting its turn says so by itself; a prompt read slowly says what
+        // reading it alone takes.
+        let alone = entry
+            .alone
+            .filter(|_| entry.timing.waited() < crate::request_history::LONG_WAIT);
         match waits.iter_mut().find(|wait| wait.name == name) {
-            Some(wait) => wait.seconds = wait.seconds.max(seconds),
-            None => waits.push(Waiting { name, seconds }),
+            Some(wait) if seconds > wait.seconds => {
+                wait.seconds = seconds;
+                wait.alone = alone;
+            }
+            Some(_) => {}
+            None => waits.push(Waiting {
+                name,
+                seconds,
+                alone,
+            }),
         }
+    }
+    let unlisted: Vec<f64> = sample
+        .llm_observed_at
+        .map(|now| history.unlisted_waits(now))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|waited| *waited >= crate::request_history::LONG_WAIT)
+        .collect();
+    if let Some(longest) = unlisted.iter().copied().reduce(f64::max) {
+        waits.push(Waiting {
+            name: if unlisted.len() == 1 {
+                "queued".to_owned()
+            } else {
+                format!("{} queued", unlisted.len())
+            },
+            seconds: longest,
+            alone: None,
+        });
     }
     waits.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
     waits
@@ -364,17 +416,7 @@ pub(crate) fn first_token_wait(
     if waits.is_empty() {
         return false;
     }
-    let shown: Vec<String> = waits
-        .iter()
-        .take(3)
-        .map(|wait| {
-            format!(
-                "{} {}",
-                wait.name,
-                crate::formatting::duration_label(wait.seconds)
-            )
-        })
-        .collect();
+    let shown: Vec<String> = waits.iter().take(3).map(Waiting::label).collect();
     let more = waits.len().saturating_sub(shown.len());
     finding.verdict = Verdict::FirstTokenWait;
     finding.tone = Tone::Yellow;
@@ -413,8 +455,23 @@ pub(crate) fn first_token_wait(
     let answering = running()
         .filter(|request| !request.queued && request.prefilled.is_none())
         .count();
+    // Requests the runtime counts as queued without listing them.
+    let waiting = waiting + history.unlisted.len();
+    // Prompts read slowly beside each other: they wait for each other.
+    let shared = waits.iter().any(|wait| wait.alone.is_some());
+    let before_first = reading + waiting;
     let waiting = waiting.max(1);
-    finding.evidence = if answering > 0 {
+    finding.evidence = if shared && waiting == 0 {
+        format!(
+            "{} read at once{}",
+            counted(reading, "prompt"),
+            if answering > 0 {
+                format!(" beside {}", counted(answering, "answer"))
+            } else {
+                String::new()
+            }
+        )
+    } else if answering > 0 {
         format!(
             "{} waiting while {} {} written",
             counted(waiting, "prompt"),
@@ -451,10 +508,16 @@ pub(crate) fn first_token_wait(
     let several = running().count() > 1 || history.conversations.several();
     finding.next = format!(
         "{seen}{}",
-        if several {
-            "Fewer sessions at once shortens the wait."
+        if shared && before_first > 1 {
+            format!(
+                "{before_first} sessions are sending prompts at once; each waits for the others. Fewer at once, or a smaller first prompt, gets first tokens sooner."
+            )
+        } else if shared {
+            "Its prompt is read beside the answers being written. Fewer at once, or a smaller first prompt, gets the first token sooner.".to_owned()
+        } else if several {
+            "Fewer sessions at once shortens the wait.".to_owned()
         } else {
-            "Check the runtime's log if it repeats."
+            "Check the runtime's log if it repeats.".to_owned()
         }
     );
     true

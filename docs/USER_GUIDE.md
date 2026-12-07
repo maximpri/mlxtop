@@ -248,7 +248,9 @@ scale`). The details are under
 
 The third column is **sessions** while the runtime lists its requests: a row
 per client session of the last ten minutes, saying what it is doing now
-(`answering 110 tok/s`, `reading prompt 86%`, `waiting 36s`, `idle 4m`) and
+(`answering 110 tok/s`, `reading prompt 86%`, `waiting 36s`, `idle 4m`;
+`reading prompt 45% · 31s` once a prompt read beside others has held its
+first token up) and
 its last ten minutes on a timeline beside it, with the first-token wait on
 the bottom edge. Runtimes report requests, never the conversation they
 belong to, so sessions are inferred. With a runtime that lists no requests
@@ -414,7 +416,7 @@ it names no cause mlxtop did not see.
 | Finding | Its rule | Its cost | The step |
 | --- | --- | --- | --- |
 | Weights are read from disk while it answers | The runtime read the model's weights from disk in at least a tenth of the seconds it answered (thirty or more watched, ten of them with reads), and answered at least 10% slower in them | The answering seconds lost: the seconds with reads, times how much slower they were | A model or quantisation that fits in memory, with the size that fits here: what the model holds now plus what is [left for models](#memory) |
-| Requests wait for the model | Five or more finished requests spent at least a tenth of their time, and 30 s in all, in the runtime's queue or in the prompt phase with [no token read](#operator-charts) | The seconds they waited | Fewer sessions at once, said when a first token took at least twice as long with more requests in the server; a faster disk for the runtime's cache when the runtime read from disk while they waited and nothing was read or written |
+| Requests waited for a first token | Five or more finished requests spent at least a tenth of their time, and 30 s in all, in the runtime's queue, in the prompt phase with [no token read](#operator-charts), or to a first token beyond what reading the prompt alone takes | The seconds they lost: waited, or beyond reading alone | Fewer sessions at once, said when a first token took at least twice as long with more requests in the server; a faster disk for the runtime's cache when the runtime read from disk while they waited and nothing was read or written |
 | Memory ran short | The OS reported memory pressure above normal for 10 s or more. It says how long, in how many episodes, what was compressed and swapped, the largest prompt in the server, and how much GPU memory grew in the five minutes before | The seconds a [slowdown](#slowdowns) was put on memory (paging, compression, pressure), where there was one | A smaller context or a smaller model, with what is left for models now |
 | Prompts lost their cache | Long prompts were read in full right after cached ones for 5 s or more, or the runtime recomputed requests because its KV cache was full (see [time lost before the first token](#time-lost-before-the-first-token)) | The reading time repeated | More memory for the KV cache, or fewer sessions sharing it |
 | Heat held the machine back | The OS held the machine back for heat, or the GPU's clock was held below its top speed while busy, for 10 s or more | The seconds a slowdown was put on heat | Airflow |
@@ -425,7 +427,7 @@ whose cost was not measured follow in the table's order. On a server where
 five agent sessions shared a model too large for its memory, the list read:
 
 ```text
-1. Requests wait for the model · 16m 40s waited
+1. Requests waited for a first token · 16m 40s waited
    Requests waited for the model for 82% of their time: a first token took a
    median 44s (worst 1m 52s) over 25 requests. With 5 requests in the server
    it took a median 44s; with 2, 1.6s. In 67% of the waiting nothing was read
@@ -616,9 +618,23 @@ with five). When nothing is read and nothing written, it first says what
 the machine shows: `The GPU is idle while the runtime reads 36.1 MiB/s from
 disk.` That is what was seen, not a cause: mlxtop does not know why the
 runtime makes a request wait. A warning or a fault (paging, memory, heat, a
-stall) keeps the line; time spent reading a prompt is not waiting, however
-long the prompt. The Journal writes one `FIRST TOKEN` row when the waits
-begin and one when half a minute has passed with none.
+stall) keeps the line. A prompt read at the server's own speed is not
+waiting, however long the prompt; one read beside other prompts is, once
+its first token has taken ten seconds and twice what reading it alone would
+take. Alone is the part of the prompt the cache does not hold, at the speed
+this server read prompts over the last two minutes (the upper quartile of
+the runtime's live prompt speed). Such a request shows what it is set
+against, `▲ Waiting for first token · A 44s (≈12s alone) · B 33s`, and the
+line under it says why: `5 sessions are sending prompts at once; each waits
+for the others. Fewer at once, or a smaller first prompt, gets first tokens
+sooner.` Its row on the sessions panel says `reading prompt 45% · 31s` in
+the wait's colour. A runtime that counts a request as waiting without
+listing it (Splash lists only the requests it runs) has that wait timed
+too: `queued 22s` from ten seconds on, and once the request is listed its
+row and its session keep the time it spent queued. A queue under ten
+seconds stays `N requests queued`. The Journal writes one `FIRST TOKEN` row
+when the waits begin, naming the longest (`2 requests waiting · longest B
+11s (≈5s alone)`), and one when half a minute has passed with none.
 
 **A model read from disk while it answers is the verdict.** A model whose
 files are larger than the memory it has is read partly from disk as it

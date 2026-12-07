@@ -1545,7 +1545,7 @@ fn a_first_token_wait_is_one_row_when_it_starts_and_one_when_it_is_over() {
         rows,
         [
             // Ten seconds waited: the wait is news, once.
-            (11, "FIRST TOKEN", "1 request waiting · longest 10s"),
+            (11, "FIRST TOKEN", "1 request waiting · longest #1 10s"),
             // Its own row says where its time went: waiting, not reading.
             (
                 45,

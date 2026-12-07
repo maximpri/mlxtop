@@ -1058,3 +1058,141 @@ fn replay_recording_waits() {
         std::fs::write(path, crate::tests::render_app(&app, 180, 42)).unwrap();
     }
 }
+
+/// What mlxtop said over a take, sample by sample, and what it kept:
+/// the Overview's title and next line, the Journal's FIRST TOKEN rows and
+/// the limits.
+struct Take {
+    said: Vec<(String, String, String)>,
+    first_token_rows: Vec<String>,
+    limits: Vec<crate::limits::Limit>,
+}
+
+fn replay_take(text: &[u8]) -> Take {
+    let (mut samples, _) = read_counted(text).unwrap();
+    let thresholds = Thresholds::from_config(&Config::default());
+    let mut engine = CorrelationEngine::default();
+    let mut journal = Collector::with_host(
+        samples.len().max(20),
+        Config::default(),
+        Box::new(Nothing),
+        Platform::current(),
+        None,
+    );
+    journal.thresholds = thresholds;
+    let mut previous: Option<Sample> = None;
+    let mut said = Vec::new();
+    let mut first_token_rows = Vec::new();
+    for sample in samples.iter_mut() {
+        sample.correlation = engine.observe(sample, thresholds);
+        journal.record_journal_events(previous.as_ref(), sample);
+        journal.view.current = sample.clone();
+        let finding = crate::diagnosis::assess_overview(&journal.view);
+        said.push((sample.updated.clone(), finding.title, finding.next));
+        for event in journal.signals.drain(..) {
+            if event.state == "FIRST TOKEN" {
+                first_token_rows.push(event.summary);
+            }
+        }
+        journal.run.observe(sample);
+        previous = Some(sample.clone());
+    }
+    Take {
+        said,
+        first_token_rows,
+        limits: crate::limits::of(&journal.view),
+    }
+}
+
+/// The launch demo on Splash, 2026-12-07, as 3.6.2-rc.3 recorded it: two
+/// sessions answering and a 30k prompt read beside them. Its first token
+/// comes later than alone, but not twice as late: sharing the model, calm.
+#[test]
+fn a_prompt_read_beside_two_answers_is_no_first_token_wait() {
+    let take = replay_take(include_bytes!("fixtures/splash_launch_demo_2026-12-07.rec"));
+    let waits: Vec<&String> = take
+        .said
+        .iter()
+        .map(|(_, title, _)| title)
+        .filter(|title| title.starts_with("Waiting for first token"))
+        .collect();
+    assert!(waits.is_empty(), "{waits:?}");
+    assert!(
+        take.first_token_rows.is_empty(),
+        "{:?}",
+        take.first_token_rows
+    );
+    assert!(take
+        .said
+        .iter()
+        .any(|(_, title, _)| title.starts_with("Reading prompt + generating")));
+}
+
+/// Five sessions on Splash, 2026-12-07 (`serve --record`): their first
+/// prompts, 2.6k to 16k, sent at once. Splash ran four and counted the
+/// fifth (#1709, 4.6k) as waiting without listing it for 26 s; it got its
+/// first token after 36 s. The 16k prompt was read beside the others and
+/// took 47 s to a first token where reading it alone takes about 12 s.
+#[test]
+fn five_sessions_reading_prompts_at_once_wait_for_their_first_tokens() {
+    let take = replay_take(include_bytes!(
+        "fixtures/splash_five_sessions_2026-12-07.rec"
+    ));
+    let said = |at: &str| {
+        take.said
+            .iter()
+            .find(|(time, _, _)| time == at)
+            .map(|(_, title, next)| (title.as_str(), next.as_str()))
+            .unwrap()
+    };
+    // A queue under ten seconds is calm.
+    for at in ["03:35:12", "03:35:16"] {
+        assert_eq!(said(at).0, "2 requests queued");
+    }
+    assert_eq!(said("03:35:21").0, "1 request queued");
+    // The request Splash does not list is timed: ten seconds waited is a
+    // wait for a first token, said as what is known.
+    assert_eq!(said("03:35:24").0, "Waiting for first token · queued 12s");
+    // A prompt read beside the others, set against reading it alone.
+    let (title, next) = said("03:35:35");
+    assert_eq!(
+        title,
+        "Waiting for first token · A 26s (≈12s alone) · B 24s (≈8s alone) · queued 23s"
+    );
+    assert_eq!(
+        next,
+        "3 sessions are sending prompts at once; each waits for the others. Fewer at once, or a smaller first prompt, gets first tokens sooner."
+    );
+    // Once listed, the queued request keeps its 25 s in the queue: it is
+    // neither lost nor still counted as queued.
+    assert_eq!(
+        said("03:35:37").0,
+        "Waiting for first token · A 28s (≈13s alone) · B 26s (≈9s alone) · C 25s"
+    );
+    assert_eq!(
+        said("03:35:54").0,
+        "Waiting for first token · A 45s (≈13s alone) · queued 17s"
+    );
+    // Once every first token has come, the verdict is calm again.
+    assert_eq!(said("03:35:59").0, "Healthy · no bottleneck");
+    // One Journal row for the whole wait, not one a poll.
+    assert_eq!(
+        take.first_token_rows,
+        ["2 requests waiting · longest B 11s (≈5s alone)"]
+    );
+    // `b` ranks it, with the time lost beyond reading alone.
+    let limit = take
+        .limits
+        .iter()
+        .find(|limit| limit.id == "first_token_wait")
+        .unwrap();
+    assert_eq!(limit.title, "Requests waited for a first token");
+    assert_eq!(limit.cost, "2m 0s lost");
+    assert!(
+        limit
+            .what
+            .ends_with(" Of that, 1m 8s is prompts read beside each other, beyond what reading each alone takes."),
+        "{}",
+        limit.what
+    );
+}
