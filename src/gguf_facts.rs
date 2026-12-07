@@ -12,7 +12,7 @@
 //! vision or audio tower.
 use crate::host::Host;
 use crate::model_facts::{bits_per_weight, ModelFacts};
-use crate::model_variant::{ggml_block, split_files, HEADER_FIRST, HEADER_MOST};
+use crate::model_variant::{ggml_block, ggml_type_name, split_files, HEADER_FIRST, HEADER_MOST};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -43,6 +43,8 @@ pub(crate) struct Tensor {
     pub(crate) name: String,
     pub(crate) values: u64,
     pub(crate) bytes: Option<u64>,
+    /// Its GGML type.
+    pub(crate) kind: u32,
 }
 
 /// A GGUF file's header.
@@ -168,29 +170,38 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Header, Unread> {
         let kind = reader.u32()?;
         let _offset = reader.u64()?;
         let values = values.ok_or(Unread::Invalid)?;
-        let bytes = ggml_block(kind)
-            .and_then(|(block, size)| (values % block == 0).then(|| values / block * size));
+        // A size past u64 is no tensor a file holds: its bytes are unknown.
+        let bytes = ggml_block(kind).and_then(|(block, size)| {
+            (values % block == 0)
+                .then(|| (values / block).checked_mul(size))
+                .flatten()
+        });
         header.tensors.push(Tensor {
             name,
             values,
             bytes,
+            kind,
         });
     }
     Ok(header)
 }
 
-/// The header of the GGUF at `path`, read a megabyte first and more only
-/// when the tokenizer makes it longer.
+/// The header of the GGUF at `path`: a megabyte first, then twice as much
+/// each time the tokenizer makes it longer, so what is read stays within a
+/// few times the header (up to the end of its tensor list), and never past
+/// `HEADER_MOST`.
 fn read_header(host: &dyn Host, path: &Path) -> Option<Header> {
-    for limit in [HEADER_FIRST, HEADER_MOST] {
+    let mut limit = HEADER_FIRST;
+    loop {
         let bytes = host.read_prefix(path, limit)?;
         match parse(&bytes) {
             Ok(header) => return Some(header),
-            Err(Unread::Truncated) if (bytes.len() as u64) == limit => {}
+            Err(Unread::Truncated) if (bytes.len() as u64) == limit && limit < HEADER_MOST => {
+                limit = (limit * 2).min(HEADER_MOST);
+            }
             Err(_) => return None,
         }
     }
-    None
 }
 
 /// The facts of the GGUF model at `path`, all its split files read; `None`
@@ -239,6 +250,7 @@ fn engram(header: &Header) -> Option<crate::model_variant::Engram> {
         .find(|tensor| tensor.name == crate::model_variant::ENGRAM_TENSOR)?;
     Some(crate::model_variant::Engram {
         tensor: table.name.clone(),
+        table_type: ggml_type_name(table.kind).map(str::to_owned),
         bytes: table.bytes,
         ..Default::default()
     })
@@ -262,6 +274,18 @@ fn block(name: &str) -> Option<u32> {
     name.strip_prefix("blk.")?.split('.').next()?.parse().ok()
 }
 
+/// Whether `name` is a routed expert's: all of a layer's in one tensor
+/// (`blk.3.ffn_up_exps.weight`), or one expert a tensor as older Mixtral
+/// files have them (`blk.3.ffn_up.7.weight`).
+fn expert(name: &str) -> bool {
+    if name.contains("_exps.") {
+        return true;
+    }
+    let parts: Vec<&str> = name.split('.').collect();
+    matches!(parts.as_slice(), ["blk", _, ffn, number, "weight"]
+        if ffn.starts_with("ffn_") && number.parse::<u32>().is_ok())
+}
+
 /// A model's facts from its header.
 pub(crate) fn facts(header: &Header) -> Option<ModelFacts> {
     let architecture = match header.meta.get("general.architecture") {
@@ -278,8 +302,15 @@ pub(crate) fn facts(header: &Header) -> Option<ModelFacts> {
     let small = |key: &str| whole(key).and_then(|n| u32::try_from(n).ok());
     let blocks = small("block_count")?;
     let drafting = small("nextn_predict_layers").unwrap_or(0).min(blocks);
-    // The MTP layers are the last ones.
-    let decoder = blocks - drafting;
+    // The MTP layers are the last ones. No more layers than the tensors
+    // name, whatever the metadata says.
+    let named = header
+        .tensors
+        .iter()
+        .filter_map(|tensor| block(&tensor.name))
+        .max()
+        .map_or(0, |last| last.saturating_add(1));
+    let decoder = (blocks - drafting).min(named);
     let (experts, used) = (small("expert_count"), small("expert_used_count"));
     let routed = experts.zip(used).filter(|(experts, used)| used <= experts);
     let tied = !header
@@ -287,16 +318,18 @@ pub(crate) fn facts(header: &Header) -> Option<ModelFacts> {
         .iter()
         .any(|tensor| tensor.name == "output.weight");
 
+    // Sums past u64 are no model's: its facts are unknown.
     let mut parameters = 0_u64;
     let mut pass_bytes = Some(0_u64);
     let mut pass_parameters = 0_u64;
     let mut expert_bytes = Some(0_u64);
     let mut has_experts = false;
+    let add = |sum: Option<u64>, n: Option<u64>| sum?.checked_add(n?);
     for tensor in &header.tensors {
         if tower(&tensor.name) {
             continue;
         }
-        parameters = parameters.saturating_add(tensor.values);
+        parameters = parameters.checked_add(tensor.values)?;
         // The embedding table is read whole as the head of a model that
         // ties the two.
         let head = tied && tensor.name == "token_embd.weight";
@@ -305,23 +338,21 @@ pub(crate) fn facts(header: &Header) -> Option<ModelFacts> {
         {
             continue;
         }
-        if tensor.name.contains("_exps.") {
+        if expert(&tensor.name) {
             has_experts = true;
-            let Some((experts, used)) = routed else {
+            let Some((experts, used)) = routed.filter(|(experts, _)| *experts > 0) else {
                 pass_bytes = None;
                 continue;
             };
-            let share = |n: u64| (u128::from(n) * u128::from(used) / u128::from(experts)) as u64;
-            pass_parameters += share(tensor.values);
-            pass_bytes = pass_bytes
-                .zip(tensor.bytes)
-                .map(|(sum, bytes)| sum + share(bytes));
-            expert_bytes = expert_bytes
-                .zip(tensor.bytes)
-                .map(|(sum, bytes)| sum + bytes);
+            // A token uses `used` of `experts`: as much of each expert tensor.
+            let share =
+                |n: u64| u64::try_from(u128::from(n) * u128::from(used) / u128::from(experts)).ok();
+            pass_parameters = pass_parameters.checked_add(share(tensor.values)?)?;
+            pass_bytes = add(pass_bytes, tensor.bytes.and_then(share));
+            expert_bytes = add(expert_bytes, tensor.bytes);
         } else {
-            pass_parameters += tensor.values;
-            pass_bytes = pass_bytes.zip(tensor.bytes).map(|(sum, bytes)| sum + bytes);
+            pass_parameters = pass_parameters.checked_add(tensor.values)?;
+            pass_bytes = add(pass_bytes, tensor.bytes);
         }
     }
     let pass_bytes = pass_bytes.filter(|bytes| *bytes > 0);
@@ -396,6 +427,8 @@ pub(crate) fn facts(header: &Header) -> Option<ModelFacts> {
         kv_heads: small("attention.head_count_kv").filter(|_| known),
         head_dim: head_dim.filter(|_| known),
         context_trained: whole("context_length"),
+        // Layers with SSM state: recurrent, which runs forward only.
+        recurrent: (decoder > 0).then(|| recurrent.iter().any(|layer| *layer)),
         engram: engram(header),
         ..ModelFacts::default()
     })

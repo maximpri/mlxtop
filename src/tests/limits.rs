@@ -194,10 +194,34 @@ fn a_model_larger_than_memory_is_said_before_anything_is_measured() {
         ..Default::default()
     });
     assert!(limits_of(&Run::default(), &sample, &History::default()).is_empty());
-    // The runtime's own measure of what it holds wins over the files.
+    // All the weights a runtime says it holds, streaming none (Splash's
+    // target weights), win over the files.
     sample.model.engram = None;
-    sample.model.loaded_bytes = Some(23 * GIB);
+    sample.model.resident_weights_bytes = Some(23 * GIB);
     assert!(limits_of(&Run::default(), &sample, &History::default()).is_empty());
+    // Said as the weights it holds, not its files.
+    sample.model.resident_weights_bytes = Some(40 * GIB);
+    let limits = limits_of(&Run::default(), &sample, &History::default());
+    let held = find(&limits, "weights_from_disk");
+    assert_eq!(
+        held.headline,
+        "the model's weights are larger than this machine's memory"
+    );
+    assert!(held
+        .what
+        .starts_with("The runtime holds 40.0 GiB of weights on 36.0 GiB of memory."));
+    assert_eq!(
+        held.measured,
+        "from the weights the runtime holds and this machine's memory"
+    );
+    sample.model.resident_weights_bytes = None;
+    // Memory after loading (oMLX's actual size) or the whole file
+    // (llama.cpp's size) is no such measure: the files speak.
+    sample.model.loaded_bytes = Some(23 * GIB);
+    assert_eq!(
+        find(&limits_of(&Run::default(), &sample, &History::default()), "weights_from_disk").what,
+        "The model's files are 43.3 GiB on 36.0 GiB of memory. The part that does not fit is read from disk as it answers."
+    );
     sample.model.loaded_bytes = None;
     sample.model.engram = Some(crate::model_variant::Engram {
         bytes: Some(21_760_487_424),
@@ -221,6 +245,7 @@ fn a_recurrent_model_that_read_a_prompt_again_points_at_what_the_client_changed(
     run.request_findings = crate::request_findings::tests::every_finding();
     let mut sample = quiet(0);
     sample.model.fixed_state_bytes = Some(20_709_376);
+    sample.model.recurrent = Some(true);
     let step = |run: &Run, sample: &Sample| {
         find(&limits_of(run, sample, &History::default()), "lost_cache")
             .step
@@ -232,6 +257,42 @@ fn a_recurrent_model_that_read_a_prompt_again_points_at_what_the_client_changed(
     );
     // A model without recurrent state lost its cache to memory.
     sample.model.fixed_state_bytes = Some(0);
+    sample.model.recurrent = Some(false);
+    assert!(step(&run, &sample).starts_with("Their cached context was pushed out"));
+    // A sliding-window model on mlx-lm keeps its windows as state: no
+    // recurrent state, the old advice.
+    let model = crate::model_facts::MlxModel {
+        layout: Some(crate::model_facts::Layout {
+            full_layers: 2,
+            sliding_layers: 2,
+            sliding_window: Some(128),
+            kv_heads: Some(2),
+            head_dim: Some(64),
+            gdn: None,
+        }),
+        activation_bytes: Some(2),
+        dtype: Some("bf16".into()),
+        ..Default::default()
+    };
+    sample.model = crate::model_facts::mlx_facts(
+        &model,
+        crate::model_facts::Engine::MlxLm,
+        Some(&crate::model_facts::KvFormat::Activations),
+    );
+    assert!(sample
+        .model
+        .fixed_state_bytes
+        .is_some_and(|bytes| bytes > 0));
+    assert!(step(&run, &sample).starts_with("Their cached context was pushed out"));
+    // A plain model on Splash: its staging and draft window are state, its
+    // GGUF has no SSM layers.
+    sample.model = crate::model_facts::ModelFacts {
+        fixed_state_bytes: Some(20_709_376),
+        recurrent: Some(false),
+        ..Default::default()
+    };
+    assert!(step(&run, &sample).starts_with("Their cached context was pushed out"));
+    sample.model.recurrent = None;
     assert!(step(&run, &sample).starts_with("Their cached context was pushed out"));
 }
 

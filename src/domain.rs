@@ -685,6 +685,10 @@ pub(crate) struct DiskActivity {
     /// never weights read for want of memory.
     #[serde(default)]
     pub(crate) table: u64,
+    /// How long the runtime's own count of the table's reads has not moved
+    /// (milliseconds, 0 when it moved): a count not polled again yet.
+    #[serde(skip)]
+    pub(crate) table_unmoved_ms: u64,
 }
 
 /// One decoding sample: its speed, and whether weights came from disk.

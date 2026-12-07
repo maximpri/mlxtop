@@ -874,10 +874,9 @@ impl Collector {
                 .iter()
                 .map(|process| process.command.as_str())
                 .collect();
-            if sample.model.weights_file.is_none() && sample.llm_provider == "llama.cpp" {
-                sample.model.weights_file = commands
-                    .iter()
-                    .find_map(|command| crate::model_variant::model_file(command));
+            if sample.llm_provider == "llama.cpp" {
+                sample.model.weights_file =
+                    llama_weights_file(sample.model.weights_file.take(), &commands);
             }
             self.variants
                 .complete(&mut sample.model, &commands, self.host.as_ref());
@@ -907,7 +906,7 @@ impl Collector {
         // What the model is decides what its disk reads were: a lookup table
         // it streams by design is not weights read for want of memory. Worked
         // out here, so a recording replays under today's rule.
-        sample.disk.table = table_reads(&sample, previous.as_ref());
+        (sample.disk.table, sample.disk.table_unmoved_ms) = table_read(&sample, previous.as_ref());
         sample.disk.weights = weight_reads(&sample);
         sample.correlation = self.correlation.observe(&sample, self.thresholds);
         // The compressor spike this sample belongs to, and what the
@@ -2225,6 +2224,31 @@ pub(crate) fn disk_activity(
         evictions,
         weights: 0,
         table: 0,
+        table_unmoved_ms: 0,
+    }
+}
+
+/// The GGUF the polled llama.cpp server serves: the absolute path its
+/// `/props` gives; a relative one when a single local server's `-m` file
+/// has its name; with no path, the file of the only local server that
+/// names one. Another server's (an embedding model's beside it) never.
+pub(crate) fn llama_weights_file(said: Option<PathBuf>, commands: &[&str]) -> Option<PathBuf> {
+    if said.as_ref().is_some_and(|path| path.is_absolute()) {
+        return said;
+    }
+    let mut files: Vec<PathBuf> = commands
+        .iter()
+        .filter_map(|command| crate::model_variant::model_file(command))
+        .filter(|file| {
+            said.as_ref()
+                .is_none_or(|said| said.file_name() == file.file_name())
+        })
+        .collect();
+    files.sort();
+    files.dedup();
+    match files.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
     }
 }
 
@@ -2248,9 +2272,15 @@ fn decoding_reads(sample: &Sample) -> Option<u64> {
 /// otherwise, for a model known to carry such a table, all it read while
 /// decoding, since its weights and the table can't be told apart and the
 /// table is the one meant to be on disk.
+#[cfg(test)]
 pub(crate) fn table_reads(sample: &Sample, previous: Option<&Sample>) -> u64 {
+    table_read(sample, previous).0
+}
+
+/// [`table_reads`], and how long the runtime's count has not moved.
+pub(crate) fn table_read(sample: &Sample, previous: Option<&Sample>) -> (u64, u64) {
     let Some(engram) = sample.model.engram.as_ref() else {
-        return 0;
+        return (0, 0);
     };
     let before = previous.and_then(|previous| previous.model.engram.as_ref());
     // What the table cost the disk: the bytes the runtime asked for, or a
@@ -2284,18 +2314,35 @@ pub(crate) fn table_reads(sample: &Sample, previous: Option<&Sample>) -> u64 {
             Some(now.saturating_sub(then) as f64 / 1000.0)
         })
         .filter(|seconds| *seconds > 0.0);
-    let rate = match (counted, elapsed) {
-        // A count that did not move while it decoded is one not polled
-        // again yet (Splash's status comes every other sample): a decoding
-        // model reads rows every token, so its reads are the table's.
-        (Some(0), _) => decoding_reads(sample).unwrap_or(0),
-        (Some(bytes), Some(seconds)) => (bytes as f64 / seconds).round() as u64,
+    let unmoved_before = previous.map_or(0, |previous| previous.disk.table_unmoved_ms);
+    let elapsed_ms = elapsed.map_or(0, |seconds| (seconds * 1000.0).round() as u64);
+    let (rate, unmoved_ms) = match (counted, elapsed) {
+        // A count that did not move is one not polled again yet (Splash's
+        // status comes every other sample): the table reads at the rate it
+        // last did, or, decoding from rest, all decode read. A second in a
+        // row is a count that truly stayed: what decode read was weights.
+        (Some(0), _) => {
+            let rate = match previous {
+                _ if unmoved_before > 0 => 0,
+                Some(previous) if decoding_reads(previous).is_some() => previous.disk.table,
+                _ => decoding_reads(sample).unwrap_or(0),
+            };
+            (rate, unmoved_before.saturating_add(elapsed_ms).max(1))
+        }
+        // The count moved: its rows since it last did, over that time.
+        (Some(bytes), Some(seconds)) => {
+            let seconds = seconds + unmoved_before as f64 / 1000.0;
+            ((bytes as f64 / seconds).round() as u64, 0)
+        }
         // No count of its own, or one that restarted: the table is what is
         // meant to be read from disk while decoding.
-        _ => decoding_reads(sample).unwrap_or(0),
+        _ => (decoding_reads(sample).unwrap_or(0), 0),
     };
     // Never more than the runtime read.
-    sample.disk.read.map_or(rate, |read| rate.min(read))
+    (
+        sample.disk.read.map_or(rate, |read| rate.min(read)),
+        unmoved_ms,
+    )
 }
 
 /// The page an SSD read of one table row costs on Apple silicon.

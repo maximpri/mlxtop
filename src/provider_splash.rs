@@ -370,9 +370,15 @@ fn splash_facts(status: &Value) -> ModelFacts {
         context_trained: number(&["maximum_context_tokens"]).filter(|tokens| *tokens > 0),
         draft: number(&["memory", "draft_weights_bytes"]).map(|bytes| bytes > 0),
         draft_bytes: number(&["memory", "draft_weights_bytes"]).filter(|bytes| *bytes > 0),
-        // The target's weights as Splash holds them: its streamed table and
-        // any streamed experts are not in it.
-        loaded_bytes: number(&["memory", "target_weights_bytes"]).filter(|bytes| *bytes > 0),
+        // The target's weights as Splash holds them, its streamed table not
+        // among them: all it has to fit, unless it streams experts too.
+        resident_weights_bytes: number(&["memory", "target_weights_bytes"])
+            .filter(|bytes| *bytes > 0)
+            .filter(|_| status.get("streamed_experts").is_none_or(Value::is_null)),
+        // Gated DeltaNet cells: the model keeps recurrent state.
+        recurrent: counter(status, &["state", "idle_gdn_cells"])
+            .filter(|cells| *cells > 0)
+            .map(|_| true),
         engram: streamed_engram(status),
         // The GGUF a model is loaded from, where its Engram table's type is read.
         weights_file: model(&["model_name"])

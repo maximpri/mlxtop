@@ -192,6 +192,8 @@ fn qwen4s_pass_reads_its_routed_experts_and_not_its_lookups_or_mtp_layer() {
     assert_eq!(facts.kv_layers, None);
     assert_eq!((facts.kv_heads, facts.head_dim), (Some(2), Some(256)));
     assert_eq!(facts.context_trained, Some(1_048_576));
+    // Its SSM layers keep recurrent state.
+    assert_eq!(facts.recurrent, Some(true));
 }
 
 #[test]
@@ -205,6 +207,14 @@ fn a_split_model_is_read_from_every_file_and_a_missing_one_says_nothing() {
     assert_eq!(
         facts.engram.as_ref().and_then(|engram| engram.bytes),
         Some(21_760_487_424)
+    );
+    // The table's type from the same header: no second read for it.
+    assert_eq!(
+        facts
+            .engram
+            .as_ref()
+            .and_then(|engram| engram.table_type.as_deref()),
+        Some("Q8_0")
     );
     // Without its table's file, what a pass reads is not known.
     let host = FakeHost::default().blob(one, &first);
@@ -240,6 +250,61 @@ fn a_dense_model_with_a_tied_head_reads_its_embedding_and_keeps_kv_in_every_laye
         (facts.kv_layers, facts.kv_heads, facts.head_dim),
         (Some(2), Some(2), Some(32))
     );
+    assert_eq!(facts.recurrent, Some(false));
+}
+
+#[test]
+fn an_older_mixtral_with_a_tensor_per_expert_reads_the_experts_a_token_routes_to() {
+    let meta = [
+        ("general.architecture", Value::Text("llama")),
+        ("llama.block_count", Value::U32(1)),
+        ("llama.expert_count", Value::U32(8)),
+        ("llama.expert_used_count", Value::U32(2)),
+        ("llama.embedding_length", Value::U32(256)),
+        ("llama.attention.head_count", Value::U32(8)),
+    ];
+    let mut tensors = vec![
+        ("output.weight".to_owned(), vec![256, 1000], F32),
+        ("blk.0.attn_k.weight".to_owned(), vec![256, 256], F32),
+    ];
+    for expert in 0..8 {
+        for part in ["ffn_gate", "ffn_up", "ffn_down"] {
+            tensors.push((format!("blk.0.{part}.{expert}.weight"), vec![256, 512], F32));
+        }
+    }
+    let facts = facts(&parse(&gguf(&meta, &tensors)).unwrap()).unwrap();
+    // Two of the eight experts' three tensors, not all of them.
+    assert_eq!(
+        facts.bytes_per_pass,
+        Some((256 * 1000 + 256 * 256 + 2 * 3 * 256 * 512) * 4)
+    );
+    assert_eq!((facts.experts, facts.experts_per_token), (Some(8), Some(2)));
+    assert_eq!(facts.expert_bytes, Some(8 * 3 * 256 * 512 * 4));
+}
+
+#[test]
+fn a_corrupt_header_gives_no_facts_and_never_panics() {
+    let meta = |blocks: u32| {
+        [
+            ("general.architecture", Value::Text("llama")),
+            ("llama.block_count", Value::U32(blocks)),
+        ]
+    };
+    let layer = vec![("blk.0.attn_k.weight".to_owned(), vec![256, 256], F32)];
+    // A block count past the layers its tensors name: as many as they name.
+    let facts = facts(&parse(&gguf(&meta(u32::MAX), &layer)).unwrap()).unwrap();
+    assert_eq!(facts.kv_layers, Some(1));
+    // A tensor whose size does not fit 64 bits: its bytes are unknown.
+    let huge = vec![("blk.0.attn_k.weight".to_owned(), vec![1 << 62, 2], F32)];
+    let header = parse(&gguf(&meta(1), &huge)).unwrap();
+    assert_eq!(header.tensors[0].bytes, None);
+    assert_eq!(super::facts(&header).unwrap().bytes_per_pass, None);
+    // Parameters past 64 bits: no facts.
+    let many = vec![
+        ("blk.0.attn_k.weight".to_owned(), vec![1 << 62, 3], F32),
+        ("blk.0.attn_q.weight".to_owned(), vec![1 << 62, 3], F32),
+    ];
+    assert_eq!(super::facts(&parse(&gguf(&meta(1), &many)).unwrap()), None);
 }
 
 #[test]

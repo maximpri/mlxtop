@@ -467,10 +467,11 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
         .as_ref()
         .and_then(|engram| engram.bytes)
         .filter(|table| size.is_some_and(|size| *table < size));
-    // The runtime's own measure of the weights it holds, where it gives
-    // one (oMLX's `actual_size`), is what has to fit; else the files less
-    // the table.
-    let resident = sample.model.loaded_bytes.filter(|held| *held > 0);
+    // All the weights the runtime holds, where it says so and streams none
+    // (Splash's target weights), is what has to fit; else the files less
+    // the table. Memory after loading (oMLX's `actual_size`), a whole file
+    // (llama.cpp) or one GPU's share (SGLang) is no such measure.
+    let resident = sample.model.resident_weights_bytes.filter(|held| *held > 0);
     let needed = resident.or(size.map(|size| size - table.unwrap_or(0)));
     // The model's files against this machine's memory, where both are known.
     let files = match (size, needed, ram) {
@@ -519,15 +520,25 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
         && share >= WEIGHTS_SHARE;
     if !watched {
         // Not measured yet: the fact alone, where the files say it.
+        let (headline, measured) = match resident {
+            Some(_) => (
+                "the model's weights are larger than this machine's memory",
+                "from the weights the runtime holds and this machine's memory",
+            ),
+            None => (
+                "the model's files are larger than this machine's memory",
+                "from the model's files and this machine's memory",
+            ),
+        };
         return files.map(|files| Limit {
             id: "weights_from_disk",
             title: "The model does not fit in memory".into(),
-            headline: "the model's files are larger than this machine's memory".into(),
+            headline: headline.into(),
             what: format!("{files} The part that does not fit is read from disk as it answers."),
             cost: String::new(),
             lost_s: None,
             step,
-            measured: "from the model's files and this machine's memory".into(),
+            measured: measured.into(),
             informational: false,
         });
     }
@@ -911,11 +922,7 @@ fn lost_cache(inputs: &Inputs) -> Option<Limit> {
     // A model with recurrent layers keeps a state that only runs forward: a
     // follow-up whose earlier text changed (a template, an edited history)
     // can't reuse it, however much memory the cache has.
-    let recurrent = inputs
-        .sample
-        .model
-        .fixed_state_bytes
-        .is_some_and(|bytes| bytes > 0);
+    let recurrent = inputs.sample.model.recurrent == Some(true);
     let step = if recurrent && evidence.recomputed == 0 {
         "The model's recurrent state can't roll back to a changed prefix, so the engine read the prompt again: keep the client's template and earlier turns unchanged between requests.".into()
     } else {

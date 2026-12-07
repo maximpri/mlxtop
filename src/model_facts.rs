@@ -74,6 +74,11 @@ pub(crate) struct ModelFacts {
     /// beside them. Zero for a model with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fixed_state_bytes: Option<u64>,
+    /// Whether some layers keep a recurrent state (SSM, Gated DeltaNet,
+    /// linear attention), which runs forward only: a cached prefix that
+    /// changed can't be rolled back to. Not a sliding window or a draft's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recurrent: Option<bool>,
     /// What one request in flight holds whatever its length, as the runtime
     /// plans it: Splash's lane state (its state cells and its draft's
     /// attention cache).
@@ -98,6 +103,12 @@ pub(crate) struct ModelFacts {
     /// estimated before loading it (oMLX's `actual_size`, `estimated_size`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) loaded_bytes: Option<u64>,
+    /// All the weights the runtime holds in memory, where it says so and
+    /// streams none of them from disk (Splash's `target_weights_bytes` with
+    /// no streamed experts): what has to fit. Not a measure of memory after
+    /// loading (oMLX's `actual_size`) or of the files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) resident_weights_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) estimated_bytes: Option<u64>,
     /// Its Engram table, and the loop adapter it runs with
@@ -326,6 +337,7 @@ pub(crate) fn mlx_facts(model: &MlxModel, engine: Engine, kv: Option<&KvFormat>)
         kv_dtype,
         kv_bytes_per_element,
         fixed_state_bytes,
+        recurrent: layout.map(|layout| layout.gdn.is_some_and(|gdn| gdn.layers > 0)),
         context_trained: model.context_trained,
         ..ModelFacts::default()
     }

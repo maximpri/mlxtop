@@ -376,7 +376,7 @@ fn find_tensor(bytes: &[u8], name: &str) -> Found {
 }
 
 /// GGML's name for tensor type `kind`.
-fn ggml_type_name(kind: u32) -> Option<&'static str> {
+pub(crate) fn ggml_type_name(kind: u32) -> Option<&'static str> {
     Some(match kind {
         0 => "F32",
         1 => "F16",
@@ -451,8 +451,6 @@ pub(crate) fn ggml_block(kind: u32) -> Option<(u64, u64)> {
     })
 }
 
-/// The directory a process was given with `--loop-adapter`: what follows
-/// the flag up to the next option, so a path with spaces is whole.
 /// The GGUF a llama.cpp server was started with: `-m PATH`, `--model PATH`
 /// or `--model=PATH`, an absolute path that names a `.gguf`.
 pub(crate) fn model_file(command: &str) -> Option<PathBuf> {
@@ -464,6 +462,8 @@ pub(crate) fn model_file(command: &str) -> Option<PathBuf> {
     })
 }
 
+/// The directory a process was given with `--loop-adapter`: what follows
+/// the flag up to the next option, so a path with spaces is whole.
 pub(crate) fn loop_adapter_dir(command: &str) -> Option<PathBuf> {
     let (_, rest) = command.split_once(" --loop-adapter")?;
     let rest = rest.strip_prefix('=').or_else(|| rest.strip_prefix(' '))?;
@@ -547,8 +547,14 @@ impl Variants {
             }) {
                 merge_gguf(facts, read);
             }
-            // The type of an n-gram table the runtime or the header names.
-            if let Some(tensor) = facts.engram.as_ref().map(|engram| engram.tensor.clone()) {
+            // The type of an n-gram table the runtime or the header names,
+            // read again only when the header read above did not give it.
+            if let Some(tensor) = facts
+                .engram
+                .as_ref()
+                .filter(|engram| engram.table_type.is_none())
+                .map(|engram| engram.tensor.clone())
+            {
                 // A table swapped by hand changes the split's last file only.
                 let stamp = split_files(&file)
                     .iter()
@@ -593,8 +599,15 @@ fn merge_gguf(facts: &mut ModelFacts, read: ModelFacts) {
     facts.kv_heads = facts.kv_heads.or(read.kv_heads);
     facts.head_dim = facts.head_dim.or(read.head_dim);
     facts.context_trained = facts.context_trained.or(read.context_trained);
-    if facts.engram.is_none() {
-        facts.engram = read.engram;
+    facts.recurrent = facts.recurrent.or(read.recurrent);
+    match (facts.engram.as_mut(), read.engram) {
+        (None, read) => facts.engram = read,
+        // The table the runtime names: its type and size from the header.
+        (Some(engram), Some(read)) if engram.tensor == read.tensor => {
+            engram.table_type = engram.table_type.take().or(read.table_type);
+            engram.bytes = engram.bytes.or(read.bytes);
+        }
+        _ => {}
     }
 }
 

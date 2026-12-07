@@ -2470,3 +2470,36 @@ fn replay_verdict_titles() {
     eprintln!("healthy title switches: {switches} held, {unheld_switches} unheld");
     assert!(switches <= unheld_switches);
 }
+
+#[test]
+fn a_llama_servers_gguf_is_its_own_never_a_server_beside_it() {
+    let chat = "llama-server -m /models/Qwen3-8B-Q4_K_M.gguf --port 8080";
+    let embed = "llama-server --embedding -m /models/nomic-embed-v2.gguf --port 8081";
+    let path = |path: &str| Some(PathBuf::from(path));
+    // The absolute path /props gives is the polled server's.
+    assert_eq!(
+        crate::collector::llama_weights_file(path("/models/Qwen3-8B-Q4_K_M.gguf"), &[embed, chat]),
+        path("/models/Qwen3-8B-Q4_K_M.gguf")
+    );
+    // A relative one is the process file of its name.
+    assert_eq!(
+        crate::collector::llama_weights_file(
+            path("../models/Qwen3-8B-Q4_K_M.gguf"),
+            &[embed, chat]
+        ),
+        path("/models/Qwen3-8B-Q4_K_M.gguf")
+    );
+    // No path: the only server's file, and none when two run.
+    assert_eq!(
+        crate::collector::llama_weights_file(None, &[chat]),
+        path("/models/Qwen3-8B-Q4_K_M.gguf")
+    );
+    assert_eq!(
+        crate::collector::llama_weights_file(None, &[embed, chat]),
+        None
+    );
+    assert_eq!(
+        crate::collector::llama_weights_file(path("other.gguf"), &[embed, chat]),
+        None
+    );
+}

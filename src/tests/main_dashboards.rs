@@ -2676,6 +2676,7 @@ fn disk_activity_is_storage_rates_and_cache_blocks_since_the_last_sample() {
             evictions: 1,
             weights: 0,
             table: 0,
+            table_unmoved_ms: 0,
         }
     );
     assert_eq!(activity.rate(), Some(402 * MIB));
@@ -3032,10 +3033,40 @@ fn an_ngram_tables_reads_are_not_weights_and_have_a_lane_of_their_own() {
     sample.disk.table = table_reads(&sample, Some(&previous));
     assert_eq!((sample.disk.table, weight_reads(&sample)), (80 * MIB, 0));
     sample.model.engram.as_mut().unwrap().reads = None;
-    // A count not polled again since: what decode read is the table's.
+    // A count not polled again since, decoding from rest: what decode read
+    // is the table's.
     sample.model.engram = engram(Some(2_000 * MIB));
     sample.disk.table = table_reads(&sample, Some(&previous));
     assert_eq!((sample.disk.table, weight_reads(&sample)), (80 * MIB, 0));
+    // Mid-answer, it reads at the rate it last did: weights streamed beside
+    // it still show.
+    let mut decoding = previous.clone();
+    decoding.llm_generation_tps = Some(60.0);
+    decoding.disk = domain::DiskActivity {
+        read: Some(80 * MIB),
+        table: 30 * MIB,
+        ..Default::default()
+    };
+    let (table, unmoved) = crate::collector::table_read(&sample, Some(&decoding));
+    sample.disk.table = table;
+    assert_eq!(
+        (sample.disk.table, weight_reads(&sample)),
+        (30 * MIB, 50 * MIB)
+    );
+    assert_eq!(unmoved, 2_000);
+    // A second count in a row that stayed is one that did: decode read
+    // weights.
+    decoding.disk.table_unmoved_ms = unmoved;
+    let (table, _) = crate::collector::table_read(&sample, Some(&decoding));
+    sample.disk.table = table;
+    assert_eq!((sample.disk.table, weight_reads(&sample)), (0, 80 * MIB));
+    // When it moves again, its rows count over all the time since it last
+    // did: 60 MiB in 4 s.
+    sample.model.engram = engram(Some(2_060 * MIB));
+    decoding.model.engram = engram(Some(2_000 * MIB));
+    decoding.disk.table_unmoved_ms = 2_000;
+    let (table, unmoved) = crate::collector::table_read(&sample, Some(&decoding));
+    assert_eq!((table, unmoved), (15 * MIB, 0));
     // All but a trickle the table's: no weights from disk.
     sample.model.engram = engram(Some(2_150 * MIB));
     sample.disk.table = table_reads(&sample, Some(&previous));

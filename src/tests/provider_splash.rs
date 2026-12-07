@@ -564,8 +564,11 @@ fn the_owners_status_gives_kv_room_suspensions_and_the_models_facts() {
     assert_eq!(facts.fixed_state_bytes, Some(160_038_912));
     // A request's lane: both state cells and the draft's attention cache.
     assert_eq!(facts.sequence_state_bytes, Some(356_122_624));
-    // Its target's weights as it holds them, the streamed table not among them.
-    assert!(facts.loaded_bytes.is_some());
+    // Its target's weights as it holds them, the streamed table not among
+    // them, and no experts streamed: what has to fit.
+    assert!(facts.resident_weights_bytes.is_some());
+    // Gated DeltaNet cells: recurrent state.
+    assert_eq!(facts.recurrent, Some(true));
     assert_eq!(
         (facts.context_configured, facts.context_trained),
         (Some(131_072), Some(262_144))

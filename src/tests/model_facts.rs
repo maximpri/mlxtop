@@ -443,6 +443,8 @@ fn layer_kinds_set_what_a_sequence_keeps() {
     let facts = mlx_facts(&model, Engine::MlxLm, Some(&KvFormat::Activations));
     assert_eq!(facts.kv_bytes_per_token(), Some(2 * 2 * 2 * 64 * 2));
     assert_eq!(facts.fixed_state_bytes, Some(2 * 2 * 2 * 64 * 2 * 128));
+    // A window is state, not recurrent state.
+    assert_eq!(facts.recurrent, Some(false));
     // A window of unknown size, or Splash's own window pages: unknown.
     let unbounded = MlxModel {
         layout: Some(Layout {
