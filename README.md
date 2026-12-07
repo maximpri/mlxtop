@@ -14,9 +14,9 @@ and Windows.
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-[![mlxtop on a real server: two sessions answering, then a 30k-token prompt arrives and is read at about 1,200 tok/s while generation slows](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
+[![mlxtop on a real server: five sessions send prompts at once, and mlxtop says first tokens are waiting 35 s where 8 s would do alone, and what to change](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
 
-<sub>A real run: Splash serving Qwen4-35B-A3B on an M4 Max. Two sessions answer, then a 30k-token prompt arrives. [Full video (40 s)](assets/demo/mlxtop-demo.mp4)</sub>
+<sub>A real run: five agent sessions send prompts at once to Splash serving Qwen4-35B-A3B on an M4 Max. mlxtop names the wait and what to change. [Full video (74 s)](assets/demo/mlxtop-demo.mp4)</sub>
 
 </div>
 
