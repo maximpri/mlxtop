@@ -3442,6 +3442,151 @@ fn what_the_acceptance_run_found_stays_fixed() {
     );
 }
 
+/// A sample as the live app had it, from one `event=sample` line of the
+/// diagnostic log: the sample, how many requests wrote, and how many were
+/// in the prompt phase.
+pub(super) fn log_sample(line: &str) -> (Sample, usize, u64) {
+    use std::collections::HashMap;
+    let f: HashMap<&str, &str> = line
+        .split_whitespace()
+        .filter_map(|kv| kv.split_once('='))
+        .collect();
+    let num = |k: &str| f.get(k).and_then(|v| v.parse::<f64>().ok());
+    let int = |k: &str| f.get(k).and_then(|v| v.parse::<u64>().ok());
+    let ts = int("ts_ms").unwrap_or(0);
+    let at = std::time::UNIX_EPOCH + Duration::from_millis(ts);
+    let writers: Vec<String> = match f.get("writers") {
+        Some(&"-") | None => Vec::new(),
+        // The log writes a comma as `?`.
+        Some(list) => list.split([',', '?']).map(str::to_owned).collect(),
+    };
+    let context = int("context").unwrap_or(0);
+    let mut sample = Sample {
+        llm_status: f.get("status").unwrap_or(&"").to_string(),
+        llm_provider: f.get("provider").unwrap_or(&"").to_string(),
+        llm_model: f.get("model").unwrap_or(&"").to_string(),
+        llm_generation_tps_live: f.get("gen_live") == Some(&"true"),
+        llm_generation_tps: num("gen_tps"),
+        llm_prefill_tps_live: f.get("prefill_live") == Some(&"true"),
+        llm_prefill_tps: num("prefill_tps"),
+        llm_active_requests: int("active"),
+        llm_waiting_requests: int("waiting"),
+        gpu_util: int("gpu").map(|v| v as u8),
+        availability: int("vm_availability").map(|v| v as u8),
+        swap_in: int("paging_in").unwrap_or(0),
+        swap_out: int("paging_out").unwrap_or(0),
+        compress: int("compress").unwrap_or(0),
+        decompress: int("decompress").unwrap_or(0),
+        pressure: f.get("pressure").unwrap_or(&"GREEN").to_string(),
+        llm_observed_at: Some(at),
+        llm_requests: writers
+            .iter()
+            .map(|id| RequestUsage {
+                provider: "oMLX".into(),
+                model: String::new(),
+                id: id.clone(),
+                prompt: context,
+                cached: None,
+                output: Some(0),
+                output_tps: None,
+                completed: false,
+                queued: false,
+                prefilled: None,
+                ttft_ms: None,
+                idle_for: None,
+                observed_at: Some(at),
+                tools: None,
+            })
+            .collect(),
+        ..Sample::default()
+    };
+    // The requests in the server that are not writing are in the prompt
+    // phase: the log counts them (`active`) without listing them.
+    let in_prompt = int("active")
+        .unwrap_or(0)
+        .saturating_sub(writers.len() as u64);
+    for index in 0..in_prompt {
+        sample.llm_requests.push(RequestUsage {
+            provider: "oMLX".into(),
+            id: format!("prompt-{index}"),
+            prefilled: Some(0),
+            observed_at: Some(at),
+            ..RequestUsage::default()
+        });
+    }
+    // The runtime's disk work, as the live app reads it.
+    sample.disk.read = int("disk_read");
+    sample.disk.write = int("disk_write");
+    sample.disk.loads = int("ssd_loads").unwrap_or(0);
+    sample.disk.saves = int("ssd_saves").unwrap_or(0);
+    let count = writers.len();
+    (sample, count, in_prompt)
+}
+
+/// The launch demo's take on 2026-12-07, as the live 3.6.2-rc.1 logged it:
+/// two sessions answering, a 30k prompt read beside them for 39 s, its
+/// answer written alone, then an idle engine whose decode counters still
+/// held that answer's last tokens. The drop while the prompt was read is
+/// the prompt sharing the GPU: calm, never a red "GPU is waiting on the
+/// runtime" from the GPU readings taken once nothing ran.
+#[test]
+fn the_demo_takes_slowdown_is_the_prompt_beside_the_answers_not_an_idle_gpu() {
+    let text = include_str!("fixtures/splash_demo_take_2026-12-07.samples");
+    // The live run judged against the usual speed earlier runs kept (124
+    // tok/s for one answer beside a prompt, per verify pass), which the log
+    // cannot carry. Thirty seconds of that usual work, made from the take's
+    // own one-answer line, answers one after another, stand in for it.
+    let template = text
+        .lines()
+        .find(|line| line.starts_with("ts_ms=1796627142380 "))
+        .unwrap();
+    let usual: Vec<String> = (0..30u64)
+        .map(|second| {
+            let ts = 1_796_627_110_000 + second * 1_000;
+            template
+                .replace("ts_ms=1796627142380", &format!("ts_ms={ts}"))
+                .replace("gen_tps=32.884", "gen_tps=124.000")
+                .replace("writers=1629", &format!("writers=u{}", second / 8))
+        })
+        .collect();
+    // The drop, the answer written alone and the idle engine after it.
+    let take = text.lines().filter(|line| {
+        line.split_whitespace()
+            .next()
+            .and_then(|field| field.strip_prefix("ts_ms="))
+            .and_then(|ts| ts.parse::<u64>().ok())
+            .is_some_and(|ts| ts >= 1_796_627_142_000)
+    });
+    let mut engine = crate::analysis::CorrelationEngine::default();
+    let mut previous: Option<Sample> = None;
+    let mut drops = Vec::new();
+    let mut idle_seen = false;
+    for line in usual.iter().map(String::as_str).chain(take) {
+        let (mut sample, _, _) = log_sample(line);
+        crate::collector::steady_gpu_reading(&mut sample, previous.as_ref());
+        let insight = engine.observe(&sample, defaults());
+        idle_seen |= sample.llm_active_requests == Some(0);
+        if insight.is_material_drop() {
+            // Once the engine has been idle, the next request is new work.
+            assert!(!idle_seen, "{line}\n{}", insight.summary);
+            drops.push(insight);
+        }
+        previous = Some(sample);
+    }
+    assert!(drops.len() >= 5, "the drop is found: {}", drops.len());
+    for insight in &drops {
+        // The prompt read beside the answers, said calmly: never the GPU.
+        assert_eq!(
+            insight.cause,
+            CorrelationCause::ConcurrentPrefill,
+            "{}",
+            insight.summary
+        );
+        assert!(insight.is_sharing(), "{}", insight.summary);
+        assert!(!insight.summary.contains("GPU"), "{}", insight.summary);
+    }
+}
+
 /// Replays a server's `event=sample` log through the correlation engine:
 /// MLXTOP_REPLAY_LOG=path cargo test replay_server_log -- --ignored --nocapture
 #[test]
@@ -3462,77 +3607,11 @@ fn replay_server_log() {
     // phase beside the answers when it began (and how many wrote).
     let mut began: HashMap<(String, bool, bool), usize> = HashMap::new();
     for line in text.lines() {
-        let f: HashMap<&str, &str> = line
-            .split_whitespace()
-            .filter_map(|kv| kv.split_once('='))
-            .collect();
-        let num = |k: &str| f.get(k).and_then(|v| v.parse::<f64>().ok());
-        let int = |k: &str| f.get(k).and_then(|v| v.parse::<u64>().ok());
-        let ts = int("ts_ms").unwrap_or(0);
-        let at = std::time::UNIX_EPOCH + Duration::from_millis(ts);
-        let writers: Vec<String> = match f.get("writers") {
-            Some(&"-") | None => Vec::new(),
-            Some(list) => list.split(',').map(str::to_owned).collect(),
-        };
-        let context = int("context").unwrap_or(0);
-        let mut sample = Sample {
-            llm_status: f.get("status").unwrap_or(&"").to_string(),
-            llm_provider: f.get("provider").unwrap_or(&"").to_string(),
-            llm_model: f.get("model").unwrap_or(&"").to_string(),
-            llm_generation_tps_live: f.get("gen_live") == Some(&"true"),
-            llm_generation_tps: num("gen_tps"),
-            llm_prefill_tps_live: f.get("prefill_live") == Some(&"true"),
-            llm_prefill_tps: num("prefill_tps"),
-            llm_active_requests: int("active"),
-            llm_waiting_requests: int("waiting"),
-            gpu_util: int("gpu").map(|v| v as u8),
-            availability: int("vm_availability").map(|v| v as u8),
-            swap_in: int("paging_in").unwrap_or(0),
-            swap_out: int("paging_out").unwrap_or(0),
-            compress: int("compress").unwrap_or(0),
-            decompress: int("decompress").unwrap_or(0),
-            pressure: f.get("pressure").unwrap_or(&"GREEN").to_string(),
-            llm_observed_at: Some(at),
-            llm_requests: writers
-                .iter()
-                .map(|id| RequestUsage {
-                    provider: "oMLX".into(),
-                    model: String::new(),
-                    id: id.clone(),
-                    prompt: context,
-                    cached: None,
-                    output: Some(0),
-                    output_tps: None,
-                    completed: false,
-                    queued: false,
-                    prefilled: None,
-                    ttft_ms: None,
-                    idle_for: None,
-                    observed_at: Some(at),
-                    tools: None,
-                })
-                .collect(),
-            ..Sample::default()
-        };
-        // The requests in the server that are not writing are in the prompt
-        // phase: the log counts them (`active`) without listing them.
-        let in_prompt = int("active")
-            .unwrap_or(0)
-            .saturating_sub(writers.len() as u64);
-        for index in 0..in_prompt {
-            sample.llm_requests.push(RequestUsage {
-                provider: "oMLX".into(),
-                id: format!("prompt-{index}"),
-                prefilled: Some(0),
-                observed_at: Some(at),
-                ..RequestUsage::default()
-            });
-        }
-        // The runtime's disk work, as the live app reads it.
-        sample.disk.read = int("disk_read");
-        sample.disk.write = int("disk_write");
-        sample.disk.loads = int("ssd_loads").unwrap_or(0);
-        sample.disk.saves = int("ssd_saves").unwrap_or(0);
+        let (mut sample, writers, in_prompt) = log_sample(line);
+        let ts = sample
+            .llm_observed_at
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64);
         if sample.llm_generation_tps_live && sample.llm_generation_tps.is_some_and(|t| t > 0.0) {
             generating += 1;
             if sample.gpu_util == Some(0) {
@@ -3559,15 +3638,14 @@ fn replay_server_log() {
             if std::env::var_os("MLXTOP_REPLAY_EPISODES").is_some() {
                 println!(
                     "  ts {ts} · {} writing, {in_prompt} in prompt · {}",
-                    writers.len(),
-                    insight.summary
+                    writers, insight.summary
                 );
             }
             *began
                 .entry((
                     insight.cause.label().to_string(),
                     in_prompt > 0,
-                    writers.len() > 1,
+                    writers > 1,
                 ))
                 .or_default() += 1;
         }

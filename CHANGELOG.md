@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.6.2-rc.2 — 2026-12-07
+
+- **No red "GPU is waiting on the runtime" after a shared slowdown.** In the
+  demo, three sessions slowed to 35 tok/s while a 30k prompt was read beside
+  them, the GPU at 99–100% throughout. As the last answer ended, the polls
+  after it still counted its final tokens with the GPU at 40%, then 1%, and
+  the header turned red: `× Generation slowed … The GPU is waiting on the
+  runtime`; it stayed so while the next request ran at 249 tok/s. Now:
+  - a poll where no request is writing (none active, or only prompts being
+    read) is not judged, whatever the decode counters grew by;
+  - one idle GPU reading is not a reason: it must hold for two polls in a row;
+  - a prompt read beside the answers is the reason ahead of everything but
+    heat, memory pressure, paging and a full KV cache, so the slowdown reads
+    calmly as `Sharing the model`;
+  - a slowdown put on such a prompt ends when the runtime goes idle.
+
 ## 3.6.2-rc.1 — 2026-12-07
 
 Fixes from recording the launch demo on a Splash server: two sessions

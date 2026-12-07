@@ -103,6 +103,22 @@ pub(crate) struct CorrelationObservation {
 }
 
 impl CorrelationObservation {
+    /// The runtime says no answer is being written: it counts no request
+    /// active, or lists only prompts being read. Decode counters that still
+    /// grew are the last tokens of a request that finished between polls,
+    /// not a speed to judge (2026-12-07: such a sample, with the GPU at 1%
+    /// once the engine was idle, became a red "GPU is waiting" slowdown).
+    pub(crate) fn nothing_writing(&self) -> bool {
+        self.generating == 0 && (self.active_requests == Some(0) || self.prefilling > 0)
+    }
+
+    /// The runtime is idle: no request active, none reading, none waiting.
+    pub(crate) fn idle(&self) -> bool {
+        self.active_requests == Some(0)
+            && self.prefilling == 0
+            && self.waiting_requests.unwrap_or(0) == 0
+    }
+
     /// The runtime's disk work in this sample, in words, when it is enough to
     /// matter: storage traffic above the active rate, or SSD-cache blocks moved.
     pub(crate) fn disk_label(&self) -> Option<String> {
@@ -932,6 +948,8 @@ pub(crate) struct CorrelationEngine {
     /// Judges prompts being read: no draft or text moves their speed, so
     /// one prompt's usual speed may judge it.
     prompts: bool,
+    /// The GPU was unusually idle in the previous judged sample.
+    gpu_idle_before: bool,
 }
 
 /// A slowdown from its first slow sample. The speed it fell from is fixed
@@ -1060,6 +1078,7 @@ impl CorrelationEngine {
     fn interrupt_run(&mut self) {
         self.writers.clear();
         self.pending.clear();
+        self.gpu_idle_before = false;
         if let Some(open) = &mut self.episode {
             open.back.clear();
             open.quiet.clear();
@@ -1087,9 +1106,37 @@ impl CorrelationEngine {
         // "reading a prompt", which is prefill, not a slow answer.
         let speed = current
             .generation_tps
-            .filter(|tps| tps.is_finite() && (*tps > 0.0 || current.generating > 0));
+            .filter(|tps| tps.is_finite() && (*tps > 0.0 || current.generating > 0))
+            .filter(|_| !current.nothing_writing());
         if stalled.is_none() && speed.is_none() {
             self.interrupt_run();
+            // A slowdown waits through a pause between requests, but one put
+            // on a prompt read beside the answers is over once the runtime is
+            // idle: nothing is read beside anything, and the next request is
+            // new work (the demo's next request ran at 249 tok/s under
+            // "Generation slowed").
+            let shared = self
+                .episode
+                .as_ref()
+                .and_then(|open| open.reason.as_ref())
+                .is_some_and(|(cause, _)| *cause == CorrelationCause::ConcurrentPrefill);
+            if current.idle() && shared {
+                if let Some(open) = self.episode.take() {
+                    if open.earlier {
+                        self.speed.forget_earlier();
+                    }
+                    if !open.silent {
+                        self.finished = Some(DropEnd {
+                            settled: false,
+                            finished: true,
+                            seconds: seconds_between(open.began, self.seen),
+                            low: open.low,
+                            rate: open.low,
+                            reference: open.reference,
+                        });
+                    }
+                }
+            }
             // Nothing is generating: there is no speed to judge. A slowdown
             // waits for its next sample.
             return CorrelationInsight {
@@ -1181,6 +1228,12 @@ impl CorrelationEngine {
                 }
             };
         let watched = self.watched(&current, thresholds);
+        // One idle GPU reading in a row is not a reason: Apple's counter
+        // averages the poll, and a request that finished partway through
+        // it reads as idle (40% as the demo's last answer ended).
+        let gpu_idle = watched.iter().any(|found| found.signal == Signal::GpuIdle);
+        let gpu_idle_held = gpu_idle && self.gpu_idle_before;
+        self.gpu_idle_before = gpu_idle;
 
         let mut open = match (self.episode.take(), low) {
             (Some(mut open), _) => {
@@ -1264,7 +1317,7 @@ impl CorrelationEngine {
 
         // The number of requests and their context are not reasons: the
         // usual speed is already the one for this work.
-        let findings = self.reasons(&current, thresholds);
+        let findings = self.reasons(&current, thresholds, gpu_idle_held);
         // With no reason at all, a slower speed that holds becomes usual.
         if !findings.is_empty() {
             open.quiet.clear();
@@ -1462,34 +1515,49 @@ impl CorrelationEngine {
     /// fewer draft tokens accepted cannot: they make each pass emit fewer
     /// tokens, not the machine run fewer passes. That is the text, and the
     /// usual speed already allows for it.
-    fn reasons(&self, current: &CorrelationObservation, thresholds: Thresholds) -> Vec<Finding> {
+    fn reasons(
+        &self,
+        current: &CorrelationObservation,
+        thresholds: Thresholds,
+        gpu_idle_held: bool,
+    ) -> Vec<Finding> {
         let mut findings = self.findings(current, thresholds);
         if current.tokens_per_pass.is_some() {
             findings.retain(|found| found.signal != Signal::DraftRejection);
         }
+        if !gpu_idle_held {
+            findings.retain(|found| found.signal != Signal::GpuIdle);
+        }
         // A request in the prompt phase beside the answers shares the model
         // with them whether or not that is unusual here. With several
-        // conversations one is there most of the time, so its count is the usual
-        // one and the rule above never names it: the slowdown read "nothing
-        // on the machine explains it". With no host reason, it is the
-        // reason, named before the draft or an idle GPU: a prompt being read
-        // takes GPU time from the answers, and is what lowers both
-        // (2026-12-06: a 30k prompt beside two answers was put on the draft).
-        let workload_only = findings
-            .iter()
-            .all(|found| matches!(found.signal, Signal::DraftRejection | Signal::GpuIdle));
-        if workload_only
-            && current.generating > 0
-            && current.prefilling > 0
-            && !findings.iter().any(|found| found.signal == Signal::Prefill)
-        {
-            findings.insert(
-                0,
-                Finding {
+        // conversations one is there most of the time, so its count is the
+        // usual one and the rule above never names it: the slowdown read
+        // "nothing on the machine explains it". It is the reason after heat,
+        // memory and a full KV cache only: a prompt being read takes GPU
+        // time from the answers, and lowers their speed, the draft's
+        // acceptance and the disk's quiet with it (2026-12-06: a 30k prompt
+        // beside two answers was put on the draft, then on disk reads).
+        if current.generating > 0 && current.prefilling > 0 {
+            let prefill = match findings
+                .iter()
+                .position(|found| found.signal == Signal::Prefill)
+            {
+                Some(index) => findings.remove(index),
+                None => Finding {
                     signal: Signal::Prefill,
                     text: Signal::Prefill.describe(current, 0.0),
                 },
-            );
+            };
+            let before = findings
+                .iter()
+                .take_while(|found| {
+                    matches!(
+                        found.signal,
+                        Signal::Thermal | Signal::Pressure | Signal::Paging | Signal::KvPreemption
+                    )
+                })
+                .count();
+            findings.insert(before, prefill);
         }
         findings
     }
