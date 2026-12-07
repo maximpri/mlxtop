@@ -1,11 +1,12 @@
 # Changelog
 
-## 3.6.3-rc.1 — 2026-12-07
+## 3.6.3 — 2026-12-07
 
-Five sessions sent their first prompts to Splash at once. The 16k prompt
-took 47 s to a first token where reading it alone takes about 12 s, and one
-request waited 26 s in a queue Splash counts but does not list. mlxtop said
-`2 requests queued` and then nothing at all about the waits.
+mlxtop names real first-token waits. Five sessions sent their first prompts
+to Splash at once. The 16k prompt took 47 s to a first token where reading
+it alone takes about 12 s, and one request waited 26 s in a queue Splash
+counts but does not list. 3.6.2 said `2 requests queued` and then nothing at
+all about the waits.
 
 - **A request the runtime does not list is timed.** Splash counts a queued
   request (`waiting: 1`) without listing it. mlxtop now times that count

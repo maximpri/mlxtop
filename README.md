@@ -77,6 +77,9 @@ subagents it starts: `1 agent · 4 subagents`.
 - **A busy server stays calm**: a GPU at 100% is not painted red, and an
   answer slowed by a prompt read beside it is said to be sharing the model,
   not a fault (3.6.2).
+- **Real first-token waits named**: a request queued where the runtime does
+  not list it, and a prompt read beside others set against reading it alone
+  (`A 44s (≈12s alone)`), with the time lost under `b` (3.6.3).
 
 [All changes →](CHANGELOG.md)
 
