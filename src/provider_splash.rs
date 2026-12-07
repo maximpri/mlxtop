@@ -431,6 +431,8 @@ struct Tracked {
     alone_from: Option<(u64, f64)>,
     /// No other request ran at any capture since it started decoding alone.
     alone: bool,
+    /// No other request ran at its last capture.
+    last_alone: bool,
 }
 
 impl SplashHistory {
@@ -539,8 +541,10 @@ impl SplashHistory {
                 decoded_at: None,
                 alone_from: None,
                 alone: true,
+                last_alone: true,
             });
             tracked.alone &= alone;
+            tracked.last_alone = alone;
             if tracked.alone && decoding && tracked.alone_from.is_none() {
                 tracked.alone_from =
                     counters.and_then(|counters| Some((counters.decoded, counters.decode_ms?)));
@@ -553,20 +557,23 @@ impl SplashHistory {
             self.tracked.push(tracked);
             running.push(usage);
         }
-        // Whatever is no longer running has finished. Only with nothing else running do the
-        // counters since its last capture belong to it alone.
+        // Whatever is no longer running has finished. Only with nothing else running, then or
+        // now, do the counters since its last capture belong to it alone: a long prompt read
+        // beside other sessions can still be answered alone, between two captures.
         let quiet = running.is_empty();
         let finished = previous
             .into_iter()
             .map(|tracked| {
                 let mut usage = tracked.usage;
-                if tracked.alone && quiet {
+                if tracked.last_alone && quiet {
                     if let Some((now, then)) = counters
                         .map(|counters| counters.decoded)
                         .zip(tracked.decoded_at)
                     {
                         usage.output = Some(usage.output.unwrap_or(0) + now.saturating_sub(then));
                     }
+                }
+                if tracked.alone && quiet {
                     usage.output_tps = speed(tracked.alone_from).or(usage.output_tps);
                 } else if !tracked.alone {
                     usage.output_tps = None;

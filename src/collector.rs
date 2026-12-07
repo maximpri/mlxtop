@@ -2297,7 +2297,7 @@ fn gpu_band_name(band: Option<GpuBand>) -> &'static str {
 
 /// Whether a finished request belongs on the Overview's recent Journal,
 /// which is for what changed: a request stands out when it ended without
-/// an answer (or while still reading its prompt), waited ten seconds or
+/// an answer seen (or was last seen reading its prompt), waited ten seconds or
 /// more for the model and at least twice what the requests before it
 /// waited, took at least twice the median of the requests before it (once
 /// five are known), or ended during a slowdown. Ordinary requests stay in
@@ -2346,7 +2346,9 @@ pub(crate) fn done_summary(
     }
     what.push(match done.output.filter(|out| *out > 0) {
         Some(out) => format!("{} out", compact_tokens(out)),
-        None if done.prefilled.is_some() => "ended while prefilling".into(),
+        // Last seen reading its prompt: the answer may have come and gone
+        // between two polls, so this says what was seen, not that it was cut off.
+        None if done.prefilled.is_some() => "no answer seen".into(),
         None => "no output".into(),
     });
     let left = format!("{name:<5} {}", what.join(" · "));

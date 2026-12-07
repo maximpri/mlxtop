@@ -443,7 +443,7 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
         // needs no letter: requests carry one once a second session runs.
         [
             "DONE #1    67.8k prompt · 99% cached · 1.2k out",
-            "DONE #2    67.8k prompt · 99% cached · ended while prefilling",
+            "DONE #2    67.8k prompt · 99% cached · no answer seen",
         ],
         "{rows:#?}"
     );

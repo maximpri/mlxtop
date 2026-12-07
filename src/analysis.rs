@@ -1471,13 +1471,25 @@ impl CorrelationEngine {
         // with them whether or not that is unusual here. With several
         // conversations one is there most of the time, so its count is the usual
         // one and the rule above never names it: the slowdown read "nothing
-        // on the machine explains it". With no other reason, it is the
-        // reason.
-        if findings.is_empty() && current.generating > 0 && current.prefilling > 0 {
-            findings.push(Finding {
-                signal: Signal::Prefill,
-                text: Signal::Prefill.describe(current, 0.0),
-            });
+        // on the machine explains it". With no host reason, it is the
+        // reason, named before the draft or an idle GPU: a prompt being read
+        // takes GPU time from the answers, and is what lowers both
+        // (2026-12-06: a 30k prompt beside two answers was put on the draft).
+        let workload_only = findings
+            .iter()
+            .all(|found| matches!(found.signal, Signal::DraftRejection | Signal::GpuIdle));
+        if workload_only
+            && current.generating > 0
+            && current.prefilling > 0
+            && !findings.iter().any(|found| found.signal == Signal::Prefill)
+        {
+            findings.insert(
+                0,
+                Finding {
+                    signal: Signal::Prefill,
+                    text: Signal::Prefill.describe(current, 0.0),
+                },
+            );
         }
         findings
     }

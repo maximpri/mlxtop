@@ -581,10 +581,13 @@ fn assess_now(view: &crate::collector::CollectorView) -> Finding {
         .llm_requests
         .iter()
         .filter(|r| !r.completed && !r.queued);
+    // A live rate of zero is an idle engine's reading, not work under way:
+    // Splash reports both rates live at 0 once its requests are done.
+    let moving = |rate: Option<f64>, live: bool| live && rate.is_some_and(|rate| rate > 0.0);
     let generating = running
         .clone()
         .any(|r| r.prefilled.is_none() && r.output.is_some())
-        || sample.llm_generation_tps_live;
+        || moving(sample.llm_generation_tps, sample.llm_generation_tps_live);
     let prefill = running.filter(|r| r.prefilled.is_some()).max_by(|a, b| {
         let elapsed = |r| {
             view.request_history
@@ -593,7 +596,10 @@ fn assess_now(view: &crate::collector::CollectorView) -> Finding {
         };
         elapsed(a).total_cmp(&elapsed(b))
     });
-    if prefill.is_none() && sample.llm_status != "prefilling" && !sample.llm_prefill_tps_live {
+    if prefill.is_none()
+        && sample.llm_status != "prefilling"
+        && !moving(sample.llm_prefill_tps, sample.llm_prefill_tps_live)
+    {
         return finding;
     }
 

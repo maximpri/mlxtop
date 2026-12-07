@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.6.2-rc.1 — 2026-12-07
+
+Fixes from recording the launch demo on a Splash server: two sessions
+answering, then a 30k-token prompt read beside them.
+
+- **An idle engine is not reading a prompt.** Splash reports its prefill
+  and decode rates live at 0 once its requests are done; the verdict took
+  that for prompt reading and kept `Reading prompt + generating · before
+  first token` under a header that said idle. A live rate counts only above 0.
+- **A request answered between two polls keeps its answer.** A 30k prompt
+  read beside two sessions, alone once they ended, wrote 200 tokens in about
+  a second and left the engine between polls; the Journal said `ended while
+  prefilling`. With nothing else running at its last poll or since, Splash's
+  decode counters are its own, so its output is counted. Where a poll cannot
+  tell, the row says `no answer seen` instead of claiming it was cut off.
+- **A prompt read beside the answers is named before the draft.** A 65% drop
+  (84.4 → 29.4 tok/s) while that 30k prompt was read was put on the draft
+  model's acceptance. With no host reason, a prompt being read beside the
+  answers now leads the reasons, ahead of the draft and an idle GPU; the
+  draft's note follows it.
+- **`b` agrees with the Journal.** With no finding ranked yet, it said
+  `Nothing has limited this server so far` beside that slowdown. It now says
+  what slowdowns have cost so far, and to what, until a finding has enough
+  samples to be ranked.
+
 ## 3.6.1 — 2026-12-06
 
 Fixes from watching 3.6.0 on a busy Splash server: five agent sessions,
