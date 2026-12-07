@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.7.0-rc.4 — 2026-12-07
+## 3.7.0-rc.5 — 2026-12-07
 
 Qwen4-35B-A3B support: what its n-gram table, its 256 experts, its MTP layer
 and its recurrent layers mean for what mlxtop measures, checked against the
@@ -17,16 +17,19 @@ UD-Q4_K_XL GGUF served by Splash 1.7.7.
   161k rows read cost the SSD 1.8 GB though Splash asked for 22 MB); with a
   model known to carry a table and no count, what it reads while decoding is
   the table. Only reads beyond it are weights, for the panel, the verdict and
-  `b`.
+  `b`. A count Splash has not updated yet keeps its last rate for one sample,
+  so weights streamed beside the table still show.
 - **The table has a lane of its own.** The runtime disk chart draws its reads
   in an `n-gram table` lane above the other reads, its edge says `reading its
   n-gram table`, and a slowdown's reasons say `n-gram table read` instead of
   `disk read`. `--json` gives `disk_weights_bytes_per_s` and
   `disk_table_bytes_per_s`.
 - **"Does not fit" uses what the model holds.** The table is no part of the
-  model that has to fit: 43.3 GiB of files are 23.0 GiB of model. The
-  runtime's own measure of its weights (Splash's `target_weights_bytes`,
-  oMLX's `actual_size`) wins over the files where it gives one.
+  model that has to fit: 43.3 GiB of files are 23.0 GiB of model. Splash's
+  own count of the weights it holds (`target_weights_bytes`) wins over the
+  files when it streams no experts, and the verdict then says `the model's
+  weights are larger`. Other runtimes' figures (oMLX's memory after loading,
+  llama.cpp's whole file, SGLang's per-GPU share) are not used for it.
 - **A table kept on the CPU is no offload problem.** On Ollama, a model with
   an n-gram table no longer raises `CPU OFFLOAD` (`Model partly on CPU`, use
   a smaller quant) for what may be the table; the runtime line says what is
@@ -36,13 +39,17 @@ UD-Q4_K_XL GGUF served by Splash 1.7.7.
 ### What a token reads, from the GGUF
 
 - **GGUF models get their facts from the header.** For a local Splash or
-  llama.cpp, mlxtop reads the model's GGUF header (never a weight): bytes per
+  llama.cpp, mlxtop reads the model's GGUF header (never a weight), only as
+  far as its tensor list, and only the file the polled server serves
+  (llama.cpp's `/props` path; an embedding server beside it is never read
+  in its place): bytes per
   pass with 8 of 256 experts and without the embedding lookups, the n-gram
   table or the MTP layer; parameters and those a pass reads; bits per weight
   on the pass; experts; KV layers, heads and head size; the trained context.
   Qwen4-35B-A3B UD-Q4_K_XL: 2.89 GiB a pass, 3.32B of 56.38B parameters,
   7.5 bits per weight. llama.cpp's bits per weight no longer averages the
-  table into the quant.
+  table into the quant. Older Mixtral files with a tensor per expert count
+  the experts a token routes to; a corrupt header gives no facts.
 - **MLX models leave the table and the MTP layer out.** `per_layer_token_embd`
   and layers past `num_hidden_layers` (`nextn`) were counted as read every
   pass. A config with recurrent or hybrid layers it can't place, or keys kept
@@ -66,7 +73,9 @@ UD-Q4_K_XL GGUF served by Splash 1.7.7.
 - **A recurrent model that read a prompt again points at the client.** Its
   recurrent state can't roll back to a changed prefix: the step says to keep
   the template and earlier turns unchanged, not to give the KV cache more
-  memory, and the Journal row says the earlier text changed.
+  memory, and the Journal row says the earlier text changed. Only models with
+  recurrent layers (SSM, Gated DeltaNet) get this; a sliding-window model or
+  a plain model on Splash keeps the advice to give the cache more memory.
 
 ## 3.6.3 — 2026-12-07
 
