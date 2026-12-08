@@ -457,13 +457,14 @@ pub(crate) fn chart_transition_tone(
         // Pressure has no numeric relationship to the connector's RAM height.
         // Use the newly captured state; never synthesize a warning while
         // crossing an occupancy percentage between two normal observations.
-        // A GPU connector takes its newer sample's grade, so a slowdown's
-        // mark stays whole along it.
-        ChartMetric::Cache
-        | ChartMetric::Memory
-        | ChartMetric::Disk
-        | ChartMetric::Gpu
-        | ChartMetric::GpuPower => tone,
+        ChartMetric::Cache | ChartMetric::Memory | ChartMetric::Disk | ChartMetric::GpuPower => {
+            tone
+        }
+        // A GPU step is graded by the height each cell stands at, so a rise
+        // from idle passes green, orange then red, and a drop from saturated
+        // the reverse. A step into a slowdown's mark keeps the mark whole.
+        ChartMetric::Gpu if tone == Tone::Unusual => Tone::Unusual,
+        ChartMetric::Gpu => metric.tone(display_value, thresholds),
         ChartMetric::Compression => metric.tone(display_value, thresholds),
         // The chart plots all disk paging but grades what counted against the
         // system, so a connector never outranks both of its captured points.

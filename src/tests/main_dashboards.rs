@@ -1346,8 +1346,37 @@ fn stepped_chart_connectors_follow_the_level_being_crossed() {
     assert_eq!(cells[6][1].glyph, '┗');
     assert_eq!(cells[6][1].tone, Tone::Green);
 
-    // GPU load is not graded: a connector takes its newer sample's colour,
-    // so a slowdown's mark keeps its colour all the way down.
+    // A GPU step is graded by the height of each cell: a rise from idle to
+    // saturated passes green, orange, then red, whatever colour its ends.
+    let mut cells = blank();
+    trace_connector(
+        &mut cells,
+        2,
+        6,
+        0,
+        TraceStyle {
+            metric: ChartMetric::Gpu,
+            previous_tone: Tone::Green,
+            tone: Tone::Red,
+            thresholds: defaults(),
+            scale: (0, 100),
+        },
+    );
+    let tones: Vec<Tone> = (0..7).map(|row| cells[row][2].tone).collect();
+    for (row, tone) in tones.iter().enumerate().take(6).skip(1) {
+        let height = chart_row_value(row, 7);
+        assert_eq!(
+            *tone,
+            ChartMetric::Gpu.tone(height, defaults()),
+            "row {row}"
+        );
+    }
+    // The corners keep their samples' grades: red on top, green below.
+    assert_eq!(tones[0], Tone::Red, "{tones:?}");
+    assert_eq!(tones[1], Tone::Yellow, "{tones:?}");
+    assert_eq!(tones[6], Tone::Green, "{tones:?}");
+
+    // A step into a slowdown's mark keeps the mark's colour all the way.
     let mut cells = blank();
     trace_connector(
         &mut cells,
@@ -3964,6 +3993,28 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     );
     assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
     assert!(paging.height > 6, "{screen}");
+    // With the swap it held over the window, the quiet lane draws it as a
+    // level against swap's size, the words above it.
+    let (used, total) = (
+        app.collector.current.swap_used,
+        app.collector.current.swap_total,
+    );
+    app.collector.swap_held_history = std::iter::repeat_n(Some((used, total)), 80).collect();
+    let screen = render_app(&app, 180, 50);
+    let rows: Vec<&str> = screen.lines().collect();
+    let swap = lane(&screen, "swap");
+    assert!(rows[swap].contains("1.1 GiB of 2.0 GiB held"), "{screen}");
+    // 1.1 of 2.0 GiB in one row is four eighths of it and a little more.
+    assert!(rows[swap + 1].contains("▄▄▄▄"), "{screen}");
+    // Swap moving: the bars are traffic, and what it holds stays named.
+    fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
+    let screen = render_app(&app, 180, 50);
+    let rows: Vec<&str> = screen.lines().collect();
+    let swap = lane(&screen, "swap");
+    assert!(rows[swap + 2].contains("│held "), "{screen}");
+    assert!(rows[swap + 3].contains("│1.1 GiB "), "{screen}");
+    fill(&mut app.collector.swap_history, 0, Tone::Green);
+    app.collector.swap_held_history.clear();
     // File paging that counts, with no swapping: the title says so, with
     // its rate, and a lane of its own opens below compression, so a red
     // HEAVY PAGING always has its samples on the chart.

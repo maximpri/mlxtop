@@ -136,8 +136,7 @@ than misleading one-row traces with 0/100 axes, with a sparkline of recent
 samples in a spare row. Rate panels too short for axes draw a sparkline. The
 queue chart retains both counts and its request marks even when history
 cannot fit. Enter expands a selected compact panel into history. A quiet swap
-lane says what swap holds on its baseline independently of paging-rate
-availability.
+lane says what swap holds independently of paging-rate availability.
 Cache never substitutes an aggregate gauge for its interval history. When
 interval data is absent, show an empty state and retain the since-start and prefix hit text. A visible history window containing only
 gaps must explain the missing samples, even if older off-screen data exists.
@@ -285,8 +284,10 @@ of 1%/5% escalating to watch/critical. Occupancy is never a pressure threshold.
 Use resolved configuration thresholds, not duplicated constants in renderers.
 GPU bands mean utilization/load: `busy` is orange and `saturated` red.
 Utilization alone does not establish a bottleneck, so it never sounds an alarm
-or becomes a finding without a measured slowdown. A GPU connector takes its
-newer sample's colour, so a slowdown's mark stays whole along it. GPU Journal
+or becomes a finding without a measured slowdown. A GPU step between two
+samples is graded cell by cell by the height it stands at, so a rise from idle
+passes green, orange then red and a drop the reverse; a step into a slowdown's
+mark keeps the mark's colour whole. GPU Journal
 events use load terms such as saturated, eased and idle; they must not call
 utilization critical or report recovery from missing readings. Recovery colors
 follow measured load. GPU power has no grade: one colour, red only where the
@@ -295,8 +296,10 @@ chart (mark_unusual marks the power samples with the load's). Thresholds stay in
 units when an axis changes. A history sample keeps its captured color when a
 new sample arrives, the axis rescales, or the viewport changes.
 
-A quiet swap lane says what swap holds on its baseline (`163.6 MiB of 1.0
-GiB held`). Occupied swap alone does not imply paging traffic or an alarm;
+A quiet swap lane draws what swap holds over the window as a blue level
+against swap's size, with the words above it (`163.6 MiB of 1.0 GiB held`; on
+the baseline when the window holds none). A swap lane with traffic keeps what
+swap holds in its gutter (`held`, `163.6 MiB`) where it has four rows. Occupied swap alone does not imply paging traffic or an alarm;
 keep paging severity attached to the lane's B/s bars. Distinguish
 unavailable, no allocated swap and measured zero usage.
 

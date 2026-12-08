@@ -1391,17 +1391,79 @@ impl App {
                         crate::formatting::bytes(sample.swap_used),
                         crate::formatting::bytes(sample.swap_total)
                     );
+                    // What swap holds over the window, as a level against
+                    // its size, under the words: nothing moves, but what
+                    // was paged out is still there.
+                    let levels = plot.height.saturating_sub(1).max(1);
+                    let drawn = self.draw_swap_held(
+                        frame,
+                        Rect::new(plot.x, plot.bottom() - levels, plot.width, levels),
+                    );
+                    let text_row = if drawn && plot.height >= 2 {
+                        plot.y
+                    } else {
+                        plot.bottom() - 1
+                    };
                     if held.chars().count() as u16 + 2 <= plot.width {
                         frame.render_widget(
                             Paragraph::new(held).style(Style::default().fg(MUTED)),
-                            Rect::new(plot.x + 1, plot.bottom() - 1, plot.width - 1, 1),
+                            Rect::new(plot.x + 1, text_row, plot.width - 1, 1),
                         );
                     }
                 }
                 continue;
             }
+            // Swap moving: the bars are its traffic, and what it holds goes
+            // in the gutter under the rate where the lane has the rows.
+            if metric == ChartMetric::Swap && sample.swap_total > 0 && lane.height >= 4 {
+                for (row, text) in [
+                    (2, "held".to_owned()),
+                    (3, crate::formatting::bytes(sample.swap_used)),
+                ] {
+                    frame.render_widget(
+                        Paragraph::new(text).style(Style::default().fg(MUTED)),
+                        Rect::new(lane.x, lane.y + row, GUTTER - 1, 1),
+                    );
+                }
+            }
             self.draw_sparkline_scaled(frame, plot, history, metric, false);
         }
+    }
+
+    /// Swap held over the window as a level against swap's size, one
+    /// column per sample at the right edge, in eighths of a row. Returns
+    /// false when the window holds no swap in use.
+    fn draw_swap_held(&self, frame: &mut Frame, area: Rect) -> bool {
+        const BLOCKS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+        let history = &self.collector.swap_held_history;
+        let width = usize::from(area.width);
+        let start = history.len().saturating_sub(width);
+        let shown: Vec<Option<(u64, u64)>> = history.iter().skip(start).copied().collect();
+        if area.is_empty() || !shown.iter().flatten().any(|(used, _)| *used > 0) {
+            return false;
+        }
+        let offset = width - shown.len();
+        let rows = u64::from(area.height);
+        for (index, point) in shown.iter().enumerate() {
+            let Some((used, total)) = point.filter(|(_, total)| *total > 0) else {
+                continue;
+            };
+            let eighths =
+                (u128::from(used.min(total)) * u128::from(rows * 8) / u128::from(total)) as u64;
+            // Any swap held shows, however small against the size.
+            let eighths = eighths.max(u64::from(used > 0));
+            let x = area.x + (offset + index) as u16;
+            for level in 0..area.height {
+                let filled = eighths.saturating_sub(u64::from(level) * 8).min(8) as usize;
+                if filled == 0 {
+                    break;
+                }
+                frame.buffer_mut()[(x, area.bottom() - 1 - level)]
+                    .set_symbol(BLOCKS[filled])
+                    .set_fg(crate::theme::BLUE);
+            }
+        }
+        true
     }
 
     /// Prompt load spans two grid columns for its bars; the queue takes the

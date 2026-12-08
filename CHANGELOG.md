@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.7.1-rc.2 — 2026-12-08
+
+- **GPU steps are graded by height.** A step between two samples took the
+  colour of the sample it ended on: a rise from idle was red all the way up
+  and a drop from saturated green all the way down. Each cell of a step now
+  takes the grade of the height it stands at (green, orange from
+  `gpu_warn_load`, red from `gpu_critical_load`); a step into a slowdown's
+  mark keeps the mark whole.
+- **Swap held is a chart.** With swap in use and nothing moving, the swap
+  lane drew only a baseline and the words `502.9 MiB of 1.0 GiB held`. It now
+  draws what swap held over the window as a level against swap's size, the
+  words above it. While swap moves, the lane's gutter keeps what it holds
+  under the rate.
+- **A GPU limit changed while mlxtop runs is followed.** `iogpu.wired_limit_mb`
+  was read once at startup, so after it changed (by hand, or by a runtime as
+  it unloads a model) the memory panel kept the old limit's room and scale.
+  It is read again every ten samples.
+
 ## 3.7.1-rc.1 — 2026-12-08
 
 - **GPU load is graded again.** 3.6.2 drew GPU load in one colour at every

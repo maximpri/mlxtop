@@ -110,6 +110,9 @@ pub(crate) struct CollectorView {
     pub(crate) gpu_memory_history: VecDeque<Option<u64>>,
     /// Swap traffic: swap-ins at the bottom of each bar, swap-outs above.
     pub(crate) swap_history: VecDeque<ChartPoint>,
+    /// Swap held (used, total) for each swap sample, aligned one to one with
+    /// `swap_history`: what a lane with no traffic draws.
+    pub(crate) swap_held_history: VecDeque<Option<(u64, u64)>>,
     /// File paging: page-ins at the bottom of each bar, page-outs above.
     pub(crate) file_history: VecDeque<ChartPoint>,
     pub(crate) compression_history: VecDeque<ChartPoint>,
@@ -479,6 +482,17 @@ impl Collector {
     pub(crate) fn sample(&mut self) -> Sample {
         let sample_started = Instant::now();
         let now = sample_started;
+        // The GPU's wired limit is a setting anyone can change while mlxtop
+        // runs (and runtimes do as they load and unload models): read it
+        // again every ten samples, so the memory panel's room and scale
+        // follow it.
+        if self.platform == Platform::MacOs && self.current.sequence % 10 == 9 {
+            self.metal.resource_limit = self
+                .host
+                .command_u64("/usr/sbin/sysctl", &["-n", "iogpu.wired_limit_mb"])
+                .filter(|value| *value > 0)
+                .map(|value| value.saturating_mul(MIB));
+        }
         let mut sample = Sample {
             sequence: self.current.sequence + 1,
             total_memory: self.total_memory,
@@ -1071,6 +1085,13 @@ impl Collector {
         let swap_tone = swap
             .map(|churn| swap_tone(churn, self.thresholds))
             .unwrap_or(Tone::Muted);
+        self.view.swap_held_history.push_back(
+            (sample.swap_available && sample.swap_total > 0)
+                .then_some((sample.swap_used, sample.swap_total)),
+        );
+        while self.view.swap_held_history.len() > self.history_limit {
+            self.view.swap_held_history.pop_front();
+        }
         push_split_history(
             &mut self.view.swap_history,
             swap,

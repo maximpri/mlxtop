@@ -2502,3 +2502,25 @@ fn a_llama_servers_gguf_is_its_own_never_a_server_beside_it() {
         None
     );
 }
+
+/// The GPU's wired limit can be changed while mlxtop runs (by hand, or by a
+/// runtime as it loads and unloads a model): it is read again every ten
+/// samples, so the memory panel's room and scale follow it.
+#[test]
+fn a_gpu_wired_limit_changed_while_running_is_read_again() {
+    let mib = 1024 * 1024;
+    // Startup reads 28000 MB; the next reads say the limit was reset (0),
+    // then set to 16 GiB.
+    let host = scripted_macos_host(&[scripted_vm_stat(1)], &[MACOS_PS])
+        .command("/usr/sbin/sysctl -n iogpu.wired_limit_mb", "0\n")
+        .command("/usr/sbin/sysctl -n iogpu.wired_limit_mb", "16384\n");
+    let mut collector = collector(host, Platform::MacOs, None);
+    let limits: Vec<Option<u64>> = (0..21)
+        .map(|_| collector.sample().metal.resource_limit)
+        .collect();
+    assert_eq!(limits[0], Some(28000 * mib), "{limits:?}");
+    // Nine samples keep what startup read; the tenth reads it again.
+    assert_eq!(limits[8], Some(28000 * mib), "{limits:?}");
+    assert_eq!(limits[9], None, "a reset limit is no limit: {limits:?}");
+    assert_eq!(limits[19], Some(16384 * mib), "{limits:?}");
+}
