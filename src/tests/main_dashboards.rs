@@ -392,7 +392,7 @@ fn native_last_prefill_labels_itself_last_instead_of_live() {
 }
 
 #[test]
-fn consolidated_dashboard_keeps_metrics_once_and_gpu_load_in_one_colour() {
+fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
@@ -436,8 +436,14 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_load_in_one_colour() {
         assert!(!screen.contains("GPU / COMPUTE"));
         assert!(!screen.contains("0–100 log"));
     }
-    for value in [74, 75, 89, 90, 100] {
-        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), Tone::Blue);
+    for (value, tone) in [
+        (74, Tone::Green),
+        (75, Tone::Yellow),
+        (89, Tone::Yellow),
+        (90, Tone::Red),
+        (100, Tone::Red),
+    ] {
+        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), tone);
     }
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(90, 12)).unwrap();
     terminal
@@ -451,18 +457,16 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_load_in_one_colour() {
             )
         })
         .unwrap();
-    // The trace runs from 40% to 95% busy, all of it in the chart's colour.
-    let trace: Vec<_> = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .filter(|cell| matches!(cell.symbol(), "━" | "┃"))
-        .map(|cell| cell.fg)
-        .collect();
-    assert!(!trace.is_empty());
     for color in [GREEN, YELLOW, RED] {
-        assert!(!trace.contains(&color), "GPU load drawn in {color:?}");
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|cell| cell.fg == color && matches!(cell.symbol(), "━" | "┃")),
+            "missing GPU load band {color:?}"
+        );
     }
 }
 
@@ -2075,9 +2079,14 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
     // Pages read back at the warning rate, none compressed: blue.
     assert_eq!(compression_tone(64 * MIB, false, t), Tone::Blue);
     assert_eq!(compression_tone(63 * MIB, false, t), Tone::Green);
-    // GPU load is one colour at every level: a busy GPU is not a warning.
-    for load in [0, 74, 75, 89, 90, 100] {
-        assert_eq!(ChartMetric::Gpu.tone(load, t), Tone::Blue);
+    // GPU utilization uses its configured bands.
+    for (load, tone) in [
+        (74, Tone::Green),
+        (75, Tone::Yellow),
+        (89, Tone::Yellow),
+        (90, Tone::Red),
+    ] {
+        assert_eq!(ChartMetric::Gpu.tone(load, t), tone);
     }
 }
 
@@ -2225,7 +2234,16 @@ fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
         (90, Tone::Red),
         (99, Tone::Red),
     ] {
-        let history = VecDeque::from(vec![ChartPoint::new(Some(load), tone); 40]);
+        // The colour comes from the GPU's own rule, not from the test: a
+        // test that hands the renderer its colour passes whatever the rule.
+        assert_eq!(ChartMetric::Gpu.tone(load, defaults()), tone, "{load}%");
+        let history = VecDeque::from(vec![
+            ChartPoint::new(
+                Some(load),
+                ChartMetric::Gpu.tone(load, defaults())
+            );
+            40
+        ]);
         let buffer = render_chart(ChartMetric::Gpu, &history, 50);
         let edge = (1..11)
             .find(|y| buffer[(47, *y)].symbol() == "━")
@@ -4237,8 +4255,8 @@ fn the_gpu_column_stacks_its_load_over_what_it_draws() {
             .any(|cell| cell.fg == RED && cell.symbol() != " "),
         "{text}"
     );
-    // A saturated GPU keeps the chart's own colour.
-    assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Blue);
+    // The load keeps its grade: a saturated GPU is red on its own chart.
+    assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Red);
     // The header gives no watts.
     let rendered = render_app(&app, 180, 50);
     let top: String = rendered.lines().take(3).collect();

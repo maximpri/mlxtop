@@ -1900,7 +1900,7 @@ impl App {
                 None => Line::from(Span::styled(
                     format!(" {summary} "),
                     // The GPU's edge leads with its load word ("saturated"):
-                    // it takes the load's colour, as the line and reading do.
+                    // it takes the load's grade, as the line and reading do.
                     Style::default().fg(match metric {
                         ChartMetric::Memory => MUTED,
                         ChartMetric::Gpu => current_tone.color(),

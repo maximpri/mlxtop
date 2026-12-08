@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.7.1-rc.1 — 2026-12-08
+
+- **GPU load is graded again.** 3.6.2 drew GPU load in one colour at every
+  level, so a saturated GPU looked like an idle one. Its chart, reading,
+  device meters and Journal rows take the load's grade again: green below
+  `gpu_warn_load` (75%), orange from it, red from `gpu_critical_load` (90%).
+  These are load bands, not a fault: a busy GPU alone still never becomes a
+  finding or an alarm.
+- The test of the GPU line's colour now takes the colour from the GPU's own
+  rule instead of handing it to the chart, so a change to the rule fails it.
+
 ## 3.7.0 — 2026-12-07
 
 Qwen4-35B-A3B support: what its n-gram table, its 256 experts, its MTP layer

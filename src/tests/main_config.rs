@@ -301,12 +301,12 @@ fn every_threshold_field_changes_an_observable_result() {
         Probe {
             field: "gpu_warn_load",
             config: r#"{"gpu_warn_load":70}"#,
-            observe: |thresholds| gpu_row(thresholds, 72),
+            observe: |thresholds| tone_name(ChartMetric::Gpu.tone(72, thresholds)),
         },
         Probe {
             field: "gpu_critical_load",
             config: r#"{"gpu_warn_load":70,"gpu_critical_load":85}"#,
-            observe: |thresholds| gpu_row(thresholds, 88),
+            observe: |thresholds| tone_name(ChartMetric::Gpu.tone(88, thresholds)),
         },
         Probe {
             field: "gpu_warn_exit",
@@ -407,14 +407,4 @@ fn every_threshold_field_changes_an_observable_result() {
             probe.field
         );
     }
-}
-
-/// The Journal row the GPU gets on going from idle to `load`: the load is
-/// one colour, so the thresholds show in its words.
-fn gpu_row(thresholds: Thresholds, load: u8) -> String {
-    let mut band = None;
-    crate::collector::gpu_journal_transition(&mut band, Some(0), thresholds);
-    crate::collector::gpu_journal_transition(&mut band, Some(load), thresholds)
-        .map(|(row, _)| row)
-        .unwrap_or_default()
 }

@@ -21,18 +21,18 @@ fn parses_memory_pressure_stall_average() {
 }
 
 #[test]
-fn gpu_journal_uses_load_words_in_the_gpu_colour() {
+fn gpu_journal_uses_load_words_and_measured_recovery_colors() {
     let transition = |previous: u8, current: u8, thresholds: Thresholds| {
         let mut band = None;
         gpu_journal_transition(&mut band, Some(previous), thresholds);
         gpu_journal_transition(&mut band, Some(current), thresholds)
     };
     for (previous, current, label, tone) in [
-        (20, 95, "GPU load saturated · 95% busy", Tone::Blue),
-        (98, 78, "GPU load eased · 78% busy", Tone::Blue),
-        (98, 0, "GPU idle · 0% busy", Tone::Blue),
-        (20, 85, "busy burst started · 85% busy", Tone::Blue),
-        (85, 40, "GPU load eased · 40% busy", Tone::Blue),
+        (20, 95, "GPU load saturated · 95% busy", Tone::Red),
+        (98, 78, "GPU load eased · 78% busy", Tone::Yellow),
+        (98, 0, "GPU idle · 0% busy", Tone::Green),
+        (20, 85, "busy burst started · 85% busy", Tone::Yellow),
+        (85, 40, "GPU load eased · 40% busy", Tone::Green),
     ] {
         let (summary, actual) = transition(previous, current, defaults()).unwrap();
         assert_eq!(summary, label);

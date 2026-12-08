@@ -318,7 +318,7 @@ impl App {
                 (sampled || usual.is_some() || unit != "tok/s").then(|| usual.unwrap_or(unit))
             }
             ChartMetric::Memory => None,
-            // No load word: the line's height says the load, and a word
+            // No load word: the line's colour grades the load, and a word
             // that changes with it only distracts. What the cards draw
             // against their caps, and a lone card's memory activity, while
             // the edge has room (fields drop whole).

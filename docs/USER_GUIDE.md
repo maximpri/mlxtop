@@ -294,17 +294,14 @@ a grey dashed line marks it on the chart (see [Slowdowns](#slowdowns)).
 When more than one request writes at once, generation draws a lane per
 request, or per session where sessions are known, all on one scale.
 
-**GPU** is the GPU's busy share as a line on 0–100%, in one colour at every
-load.
+**GPU** is the GPU's busy share as a line on 0–100%, in its load's grade.
 On Apple Silicon it is the share of the poll the GPU spent working, from the
 same counters as its power: macOS's `Device Utilization %` is a moment's
 reading that swings from 0 to 100% several times a second, so one read a poll
-showed a GPU busy all the time as a quarter to half busy. A model server
-runs its GPU flat out, so 99% busy is drawn like 20%: a busy GPU alone never
-turns orange or red and never becomes a finding. The line takes another
-colour only over a slowdown or finding put on the GPU (heat, a held clock, an
-idle GPU), and the words follow the thresholds: `busy` from `gpu_warn_load`
-(75%), `saturated` from `gpu_critical_load` (90%). On Linux
+showed a GPU busy all the time as a quarter to half busy. Bands:
+green below `gpu_warn_load` (75%), orange from it, red from
+`gpu_critical_load` (90%). These are load bands, not a fault: a model server
+runs its GPU flat out, and a busy GPU alone never becomes a finding. On Linux
 and Windows with several cards the chart is the busiest (`GPU max`), and its
 bottom edge gives a lone card's memory activity and, without a power chart,
 the cards' power against their caps.
@@ -344,7 +341,7 @@ not hardware or model limits. See the [chart specification](CHART_SPEC.md)
 for the rules every chart shares.
 
 Each chart's form follows its data. Memory without composition is an area: a
-graded line over a neutral fill. GPU busy is the line alone, since a
+graded line over a neutral fill. GPU busy is the graded line alone, since a
 busy GPU's fill would read as a grey background. Bursty per-sample rates
 (generation, prefill, paging lanes, GPU power) and the cache interval are bars
 from zero, one per sample as measured; a measured zero is a coloured tick on
@@ -2511,8 +2508,8 @@ you leave out keeps its built-in default.
 | `omx.port` | integer | 8000 | oMLX server port; unset, discovered as described in [oMLX telemetry](#omlx-telemetry) |
 | `memory_warn_load` | integer | 70 | Unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `memory_critical_load` | integer | 85 | Critical unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
-| `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on and is called `busy`; never a colour |
-| `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated"; the Journal clears saturation 10 points lower; never an alarm, and never shown in red, by itself |
+| `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on, shown in orange |
+| `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated" and shown in red; the Journal clears saturation 10 points lower; never an alarm by itself |
 | `gpu_warn_exit` | integer | 70 | GPU load (%) below which "GPU BUSY" clears |
 | `swap_warn_rate` | integer | 1 MiB/s | Swap churn that counts as light paging |
 | `swap_critical_rate` | integer | 16 MiB/s | Swap rate that counts as thrashing (in and out); a swap bar is red from this rate |
@@ -2799,7 +2796,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
-| GPU | line on 0–100% in one colour at every load | utilization |
+| GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | first token | one bar per request | the latest reported first-token time |
 
@@ -2809,9 +2806,9 @@ history span, not elapsed runtime, and stays fixed while new samples enter on
 the right. Resize the terminal, enlarge a chart or change zoom to change it.
 The sessions panel keeps its own ten minutes.
 
-Paging samples retain green/orange/red value bands. GPU load keeps one
-colour at every level, its reading, device meters and Journal rows included:
-a model server's GPU is meant to be busy. GPU power has no bands: one colour,
+GPU and paging samples retain green/orange/red value bands.
+GPU defaults are green below 75%, orange from 75% and red from 90%; these are
+load bands, not proof of a bottleneck. GPU power has no bands: one colour,
 red only where the clock was held, and in the slowdown colour over a
 slowdown put on the GPU (heat, a held clock, an idle GPU), so a drop in watts
 lines up with the slow samples. Configured thresholds apply consistently

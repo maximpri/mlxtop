@@ -882,29 +882,15 @@ fn config_omlx_defaults_when_missing() {
 }
 
 #[test]
-fn configured_gpu_thresholds_change_the_load_words_not_its_colour() {
+fn configured_gpu_thresholds_change_the_load_colour() {
     let config: Config = serde_json::from_str(r#"{"gpu_warn_load":85,"gpu_critical_load":95}"#)
         .expect("valid json should parse");
     let thresholds = Thresholds::from_config(&config);
 
-    for load in [80, 90, 96] {
-        assert_eq!(ChartMetric::Gpu.tone(load, defaults()), Tone::Blue);
-        assert_eq!(ChartMetric::Gpu.tone(load, thresholds), Tone::Blue);
-    }
-    let row = |thresholds, load| {
-        let mut band = None;
-        gpu_journal_transition(&mut band, Some(0), thresholds);
-        gpu_journal_transition(&mut band, Some(load), thresholds).map(|(row, _)| row)
-    };
-    assert_eq!(
-        row(defaults(), 80).as_deref(),
-        Some("busy burst started · 80% busy")
-    );
-    assert_eq!(row(thresholds, 80), None);
-    assert_eq!(
-        row(thresholds, 96).as_deref(),
-        Some("GPU load saturated · 96% busy")
-    );
+    assert_eq!(ChartMetric::Gpu.tone(80, defaults()), Tone::Yellow);
+    assert_eq!(ChartMetric::Gpu.tone(80, thresholds), Tone::Green);
+    assert_eq!(ChartMetric::Gpu.tone(90, thresholds), Tone::Yellow);
+    assert_eq!(ChartMetric::Gpu.tone(96, thresholds), Tone::Red);
 }
 
 #[test]
