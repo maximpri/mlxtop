@@ -961,6 +961,7 @@ fn global_keys_pause_resize_interval_switch_tabs_and_reset() {
         commands,
         views,
         handle: None,
+        progress: Default::default(),
     };
     press(&mut app, &[KeyCode::Char('p')]);
     assert!(app.paused);

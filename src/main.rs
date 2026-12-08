@@ -59,6 +59,7 @@ mod parsing;
 mod platform;
 mod process_memory;
 mod processes;
+mod progress;
 mod providers;
 mod recording;
 mod report;

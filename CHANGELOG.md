@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.7.1-rc.7 — 2026-12-08
+
+- **A slow sample says what it is doing.** Sampling runs on its own thread
+  and the screen never waits for it, but while a sample took long (finding
+  the runtime's port, trying its ports one by one, a slow server) the
+  heartbeat stood still and the screen looked frozen. The top bar now names
+  the step once it has run 300 ms, with a spinner that turns with time and
+  its seconds: `trying port 8080, 2 of 3 0.8s`.
+- **A port that never answers no longer hides the runtime's real one.** Of
+  several listening ports, the first one tried could take the connection,
+  never reply, use the whole poll and be kept: every later poll timed out
+  there. Each try now gets an even share of the poll, only a port that
+  answered is kept, and a failed poll tries them again.
+- `lsof` finding no listening port is no longer logged as a failure.
+
 ## 3.7.1-rc.6 — 2026-12-08
 
 - **The runtime's port is found from its process.** mlxtop asked each

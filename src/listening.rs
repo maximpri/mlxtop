@@ -58,6 +58,7 @@ impl Listening {
 /// The loopback-reachable TCP ports processes `pids` listen on, sorted;
 /// empty where the OS does not say (Windows, or the command failed).
 pub(crate) fn read(host: &dyn Host, platform: Platform, pids: &[u32]) -> Vec<u16> {
+    let _step = crate::progress::step(|| "finding the runtime's port".to_owned());
     let mut ports = match platform {
         Platform::MacOs => {
             let list = pids

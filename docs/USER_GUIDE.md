@@ -27,6 +27,11 @@ The **top bar** holds the views and a heartbeat spinner that turns with every
 sample. When no sample has arrived for three intervals it reads `NO SAMPLE
 12s` in red instead, `STOPPED` when sampling has ended (the assessment then
 says `Sampling stopped`; the log has the reason), and `PAUSED` while paused.
+A sample that takes longer than 300 ms names what it is doing, with a spinner
+that keeps turning and its seconds: `trying port 8080, 2 of 3 0.8s`,
+`finding the runtime's port`, `asking Ollama`. The screen never waits for a
+sample; this says why the numbers have not moved yet. Past three intervals the
+step follows `NO SAMPLE`.
 
 The **runtime strip**, one row with no box, names the provider, engine and
 model with their state, for example `● idle · live`: a dot in the state's

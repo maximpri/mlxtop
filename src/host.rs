@@ -112,6 +112,11 @@ pub(crate) fn command_text(program: &str, args: &[&str]) -> Option<String> {
                         return None;
                     }
                 };
+                // lsof exits 1 when it finds nothing: a process that
+                // listens on no port, not a failure.
+                if program.ends_with("lsof") && status.code() == Some(1) {
+                    return Some(output);
+                }
                 if !status.success() {
                     diagnostics_log(
                         "WARN",

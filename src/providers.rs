@@ -505,10 +505,11 @@ impl Adapter {
                 .get()
                 .filter(|port| ports.contains(port))
                 .unwrap_or_else(|| {
-                    let port = first_answering_port(ports, |port| self.endpoint.get(port, path))
-                        .unwrap_or(ports[0]);
-                    self.found.set(Some(port));
-                    port
+                    // Only a port that answered is kept: with none, the
+                    // next poll tries them all again.
+                    let found = first_answering_port(ports, |port| self.endpoint.get(port, path));
+                    self.found.set(found);
+                    found.unwrap_or(ports[0])
                 }),
         };
         if let Ok(url) = self.endpoint.base_url(port) {
@@ -678,6 +679,7 @@ impl Adapter {
         if result.is_none() {
             // The runtime may have moved to another of its ports.
             self.answered.set(None);
+            self.found.set(None);
         }
         if let Some(mut result) = result {
             // A successful poll does not make KoboldCpp's last completion new.
@@ -949,14 +951,27 @@ impl Adapter {
 
 /// The first port with a server on it: any HTTP reply counts, so a server
 /// that wants a key (401) or is still loading a model (503) is found.
-pub(super) fn first_answering_port(
+pub(crate) fn first_answering_port(
     ports: &[u16],
     mut probe: impl FnMut(u16) -> Result<String, ProbeIssue>,
 ) -> Option<u16> {
-    ports
-        .iter()
-        .copied()
-        .find(|port| matches!(probe(*port), Ok(_) | Err(ProbeIssue::Http(_))))
+    // Each try has an even share of the time left, so a port that takes
+    // the connection and never answers cannot use it all and leave none for
+    // the runtime's real port after it. The header names each try.
+    ports.iter().enumerate().find_map(|(at, &port)| {
+        let _step =
+            crate::progress::step(|| format!("trying port {port}, {} of {}", at + 1, ports.len()));
+        let previous = POLL_DEADLINE.with(Cell::get);
+        let now = Instant::now();
+        let left = previous.map_or(POLL_BUDGET, |deadline| {
+            deadline.saturating_duration_since(now)
+        });
+        let share = left / u32::try_from(ports.len() - at).unwrap_or(u32::MAX);
+        POLL_DEADLINE.with(|deadline| deadline.set(Some(now + share)));
+        let answered = matches!(probe(port), Ok(_) | Err(ProbeIssue::Http(_)));
+        POLL_DEADLINE.with(|deadline| deadline.set(previous));
+        answered.then_some(port)
+    })
 }
 
 fn parse_kobold(perf: &Value) -> Option<LlmTelemetry> {

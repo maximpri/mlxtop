@@ -726,7 +726,15 @@ impl Collector {
             .update(self.host.as_ref(), self.platform, &pids, Instant::now())
             .to_vec();
         self.llm_client.set_listening(&ports);
-        let live_stats = self.llm_client.poll(detected_provider.as_deref());
+        let live_stats = {
+            let _step = crate::progress::step(|| {
+                format!(
+                    "asking {}",
+                    detected_provider.as_deref().unwrap_or("the runtime")
+                )
+            });
+            self.llm_client.poll(detected_provider.as_deref())
+        };
         sample.runtime = self.llm_client.report();
         self.log_runtime_change(&sample.runtime);
         let should_read_log = !self

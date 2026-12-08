@@ -97,6 +97,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
             commands,
             views,
             handle: None,
+            progress: Default::default(),
         },
         interval: Duration::from_secs(1),
         paused: false,

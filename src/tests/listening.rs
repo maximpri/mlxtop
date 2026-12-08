@@ -200,3 +200,31 @@ fn omlx_is_asked_where_its_process_listens_not_at_its_default() {
         "{seen:?}"
     );
 }
+
+/// A port that takes the connection and never answers (an admin socket, a
+/// hung worker) comes first: it may not use the whole poll, and the
+/// runtime's real port after it is still found and kept.
+#[test]
+fn a_port_that_never_answers_does_not_hide_the_one_that_does() {
+    let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stalled_port = stalled.local_addr().unwrap().port();
+    let (port, served) = server(&[("/api/ps", r#"{"models":[]}"#)]);
+    let mut client =
+        crate::omlx::LlmTelemetryClient::from_config(&crate::test_support::offline_config(), None);
+    client.provider_adapter.unpin_port();
+    let mut ports = vec![stalled_port, port];
+    ports.sort_by_key(|p| *p != stalled_port);
+    client.provider_adapter.set_listening(&ports);
+    client.poll(Some("Ollama"));
+    assert!(
+        client.report().endpoint.ends_with(&format!(":{port}")),
+        "{}",
+        client.report().endpoint
+    );
+    drop(stalled);
+    let seen = served.join().unwrap();
+    assert!(
+        seen.iter().any(|line| line.starts_with("GET /api/ps ")),
+        "{seen:?}"
+    );
+}

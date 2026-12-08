@@ -176,6 +176,7 @@ fn every_config_field_reaches_the_resolved_settings() {
             commands,
             views,
             handle: None,
+            progress: Default::default(),
         },
     );
     assert_eq!(app.alarms, alarms.expect("the fixture sets alarms"));

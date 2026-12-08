@@ -10,7 +10,7 @@ use crate::chart_render::{
 };
 use crate::cli::VERSION;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
-use crate::formatting::{activity_frame, telemetry_age};
+use crate::formatting::{activity_frame, spinner_frame, telemetry_age};
 use crate::host::Platform;
 use crate::theme::{panel, AREA_FILL, CYAN, DIM, EDGE, MUTED, PANEL, RED, YELLOW};
 use crate::{drop_marks, gpu_dashboard, model_dashboard, operator_charts, request_dashboard};
@@ -20,6 +20,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Gauge, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
+use std::time::Instant;
 
 // Throughput is the outcome and moves with every request: it takes the
 // height the other rows leave. Every other row scales with the terminal
@@ -622,6 +623,7 @@ impl App {
         frame.render_widget(tabs, chunks[1]);
         // A heartbeat that turns with every sample, the refresh interval, and
         // the one time window every Overview chart shares.
+        let step = self.sampler.progress.current(Instant::now());
         let mut status = if let Some(age) = self.sampling_silent() {
             // The heartbeat would only stand still; say that sampling stopped.
             let text = if self.sampler_disconnected {
@@ -629,15 +631,43 @@ impl App {
             } else {
                 format!("NO SAMPLE {}s", age.as_secs())
             };
-            vec![Span::styled(
-                text,
+            let mut spans = vec![Span::styled(
+                text.clone(),
                 Style::default().fg(RED).add_modifier(Modifier::BOLD),
-            )]
+            )];
+            // A sample still under way says what holds it.
+            if let Some((step, _)) = step.as_ref().filter(|_| !self.sampler_disconnected) {
+                let room = usize::from(chunks[2].width).saturating_sub(text.chars().count() + 2);
+                let words = format!(" · {step}");
+                if words.chars().count() < room {
+                    spans.push(Span::styled(words, Style::default().fg(MUTED)));
+                }
+            }
+            spans
         } else if self.paused {
             vec![Span::styled(
                 "PAUSED",
                 Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
             )]
+        } else if let Some((text, running)) = &step {
+            // A sample is taking long: a spinner that turns with time, what
+            // it is doing, and for how long, so the screen is not taken for
+            // frozen. The name goes where it fits.
+            let seconds = format!(" {:.1}s", running.as_secs_f64());
+            let named = format!(" {text}{seconds}");
+            let room = usize::from(chunks[2].width).saturating_sub(2);
+            let words = if named.chars().count() < room {
+                named
+            } else {
+                seconds
+            };
+            vec![
+                Span::styled(
+                    spinner_frame(*running).to_string(),
+                    Style::default().fg(CYAN),
+                ),
+                Span::styled(words, Style::default().fg(MUTED)),
+            ]
         } else {
             vec![Span::styled(
                 activity_frame(&self.collector.current).to_string(),

@@ -28,6 +28,8 @@ pub(crate) struct Sampler {
     pub(crate) commands: Sender<SamplerCommand>,
     pub(crate) views: Receiver<CollectorView>,
     pub(crate) handle: Option<thread::JoinHandle<()>>,
+    /// The step a sample is on, for the header while it takes long.
+    pub(crate) progress: crate::progress::Progress,
 }
 
 /// Where each sample goes.
@@ -84,7 +86,10 @@ impl Sampler {
         views: Receiver<CollectorView>,
     ) -> Self {
         let (command_tx, command_rx) = mpsc::channel();
+        let progress = crate::progress::Progress::default();
+        let shown = progress.clone();
         let handle = thread::spawn(move || {
+            shown.install();
             let mut collector = build();
             let mut interval = interval;
             crate::providers::set_poll_interval(interval);
@@ -212,6 +217,7 @@ impl Sampler {
             commands: command_tx,
             views,
             handle: Some(handle),
+            progress,
         }
     }
 

@@ -738,6 +738,7 @@ fn app_applies_new_views_and_keeps_the_selected_gpu_by_uuid() {
         commands,
         views,
         handle: None,
+        progress: Default::default(),
     };
     let mut app = App::with_sampler(
         3,

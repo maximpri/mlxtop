@@ -4984,3 +4984,47 @@ fn a_cache_miss_is_a_full_bar_red_only_for_follow_ups() {
     );
     assert!(colours(column(3)).iter().all(|fg| *fg == GREEN));
 }
+
+/// A sample that takes long (finding the runtime's port, a slow server)
+/// shows what it is doing and for how long, with a spinner, instead of a
+/// heartbeat that stands still.
+#[test]
+fn a_long_sample_step_is_shown_in_the_header() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let header = |app: &App, width| {
+        render_app(app, width, 40)
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    // A step younger than 300 ms: the heartbeat only.
+    app.sampler
+        .progress
+        .set("trying port 8080, 2 of 3", Instant::now());
+    assert!(!header(&app, 140).contains("trying port"));
+    app.sampler.progress.set(
+        "trying port 8080, 2 of 3",
+        Instant::now() - Duration::from_millis(1250),
+    );
+    let line = header(&app, 140);
+    assert!(
+        line.contains("trying port 8080, 2 of 3 1.2s")
+            || line.contains("trying port 8080, 2 of 3 1.3s"),
+        "{line}"
+    );
+    // Where the name does not fit, the seconds still turn.
+    let narrow = header(&app, 80);
+    assert!(
+        !narrow.contains("trying port") && narrow.contains("s "),
+        "{narrow}"
+    );
+    // A sample past the stale limit says what holds it.
+    app.last_view_at = Instant::now() - Duration::from_secs(12);
+    let line = header(&app, 140);
+    assert!(
+        line.contains("NO SAMPLE 12s · trying port 8080, 2 of 3"),
+        "{line}"
+    );
+}
