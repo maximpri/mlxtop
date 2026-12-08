@@ -4015,16 +4015,24 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     let rows: Vec<&str> = screen.lines().collect();
     let swap = lane(&screen, "swap");
     assert!(rows[swap].contains("1.1 GiB of 2.0 GiB held"), "{screen}");
-    // Swap alone in its panel: the level takes the rows under the words,
-    // a little over half of them full for 1.1 of 2.0 GiB.
-    let full = (swap + 1..paging.bottom() as usize)
-        .filter(|row| rows[*row].contains("████"))
-        .count();
-    let plot_rows = paging.bottom() as usize - 2 - swap;
+    // Swap alone in its panel: what it holds is a line on a 0–100% scale,
+    // its share in the gutter. 1.1 of 2.0 GiB is about 54%: the line runs
+    // in a middle row, every column of the window on it.
+    let percent = (used * 100 + total / 2) / total;
     assert!(
-        full >= plot_rows / 2 - 1 && full <= plot_rows / 2 + 1,
-        "{full} of {plot_rows}\n{screen}"
+        rows[swap + 2].contains(&format!("│held {percent}%")),
+        "{screen}"
     );
+    assert!(rows[swap].contains("100%"), "{screen}");
+    let line: Vec<usize> = (swap..paging.bottom() as usize)
+        .filter(|row| rows[*row].contains("━━━━━━━━━━"))
+        .collect();
+    assert_eq!(line.len(), 1, "{screen}");
+    assert!(
+        line[0] > swap && line[0] + 2 < paging.bottom() as usize,
+        "{screen}"
+    );
+    assert!(!screen.contains("████"), "{screen}");
     // Swap moving: the bars are traffic, and what it holds stays named.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);

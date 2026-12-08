@@ -296,9 +296,11 @@ chart (mark_unusual marks the power samples with the load's). Thresholds stay in
 units when an axis changes. A history sample keeps its captured color when a
 new sample arrives, the axis rescales, or the viewport changes.
 
-A quiet swap lane draws what swap holds over the window as a blue level
-against swap's size, with the words above it (`163.6 MiB of 1.0 GiB held`; on
-the baseline when the window holds none). A swap lane with traffic keeps what
+A quiet swap lane draws what swap holds over the window as a blue line on a
+0–100% scale of swap's size (`100%` and `0%` beside it), its share in the
+gutter (`held 16%`), and the words on the top row where the line leaves them
+room (`163.6 MiB of 1.0 GiB held`; on the baseline when the window holds
+none). A swap lane with traffic keeps what
 swap holds in its gutter (`held`, `163.6 MiB`) where it has four rows. Occupied swap alone does not imply paging traffic or an alarm;
 keep paging severity attached to the lane's B/s bars. Distinguish
 unavailable, no allocated swap and measured zero usage.

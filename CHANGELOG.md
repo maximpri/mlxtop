@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.7.1-rc.5 — 2026-12-08
+
+- **Swap held is a percentage line.** rc.2 drew what swap holds as a solid
+  block with no scale, which did not say what it measured. It is now a line
+  on a 0–100% scale of swap's size, labelled `100%` and `0%`, with the share
+  in the gutter (`held 54%`) and `1.1 GiB of 2.0 GiB held` on the top row
+  where the line leaves it room.
+
 ## 3.7.1-rc.4 — 2026-12-08
 
 - **Swap and compression are two charts.** Compression was a lane in the

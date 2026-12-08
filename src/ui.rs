@@ -26,6 +26,8 @@ use std::collections::VecDeque;
 // between a floor and a ceiling.
 /// Short terminals keep each rate in its title; Enter expands the history.
 const RATES_COMPACT_HEIGHT: u16 = 4;
+/// Columns the swap held line's scale takes (`100%` and a space).
+const SWAP_AXIS: u16 = 5;
 /// Prompt bars and Journal stop growing once more rows add no information.
 const REQUEST_MAX_HEIGHT: u16 = 16;
 const JOURNAL_MAX_HEIGHT: u16 = 14;
@@ -1414,23 +1416,38 @@ impl App {
                         crate::formatting::bytes(sample.swap_used),
                         crate::formatting::bytes(sample.swap_total)
                     );
-                    // What swap holds over the window, as a level against
-                    // its size, under the words: nothing moves, but what
-                    // was paged out is still there.
-                    let levels = plot.height.saturating_sub(1).max(1);
-                    let drawn = self.draw_swap_held(
-                        frame,
-                        Rect::new(plot.x, plot.bottom() - levels, plot.width, levels),
-                    );
-                    let text_row = if drawn && plot.height >= 2 {
-                        plot.y
+                    // What swap holds over the window, as a share of its
+                    // size on a 0–100% scale: nothing moves, but what was
+                    // paged out is still there.
+                    let drawn = plot.height >= 3
+                        && plot.width > SWAP_AXIS + 2
+                        && self.draw_swap_held(frame, plot);
+                    if drawn && lane.height >= 3 {
+                        let percent = (u128::from(sample.swap_used.min(sample.swap_total)) * 100
+                            + u128::from(sample.swap_total) / 2)
+                            / u128::from(sample.swap_total);
+                        frame.render_widget(
+                            Paragraph::new(format!("held {percent}%"))
+                                .style(Style::default().fg(MUTED)),
+                            Rect::new(lane.x, lane.y + 2, GUTTER - 1, 1),
+                        );
+                    }
+                    // The words: on the top row beside the scale where the
+                    // line leaves them room, else on the baseline.
+                    let width = held.chars().count() as u16;
+                    let (x, row) = if drawn {
+                        (plot.x + SWAP_AXIS, plot.y)
                     } else {
-                        plot.bottom() - 1
+                        (plot.x + 1, plot.bottom() - 1)
                     };
-                    if held.chars().count() as u16 + 2 <= plot.width {
+                    let room = plot.right().saturating_sub(x) >= width
+                        && (!drawn
+                            || (x..x + width)
+                                .all(|x| frame.buffer_mut()[(x, row)].symbol() == " "));
+                    if room {
                         frame.render_widget(
                             Paragraph::new(held).style(Style::default().fg(MUTED)),
-                            Rect::new(plot.x + 1, text_row, plot.width - 1, 1),
+                            Rect::new(x, row, width, 1),
                         );
                     }
                 }
@@ -1453,38 +1470,67 @@ impl App {
         }
     }
 
-    /// Swap held over the window as a level against swap's size, one
-    /// column per sample at the right edge, in eighths of a row. Returns
-    /// false when the window holds no swap in use.
+    /// Swap held over the window as a share of swap's size: a line on a
+    /// 0–100% scale (`100%` at the top, `0%` at the bottom, in the first
+    /// `SWAP_AXIS` columns), one column per sample at the right edge.
+    /// Returns false when the window holds no swap in use.
     fn draw_swap_held(&self, frame: &mut Frame, area: Rect) -> bool {
-        const BLOCKS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
         let history = &self.collector.swap_held_history;
-        let width = usize::from(area.width);
+        let plot = Rect::new(
+            area.x + SWAP_AXIS,
+            area.y,
+            area.width.saturating_sub(SWAP_AXIS),
+            area.height,
+        );
+        let width = usize::from(plot.width);
         let start = history.len().saturating_sub(width);
         let shown: Vec<Option<(u64, u64)>> = history.iter().skip(start).copied().collect();
-        if area.is_empty() || !shown.iter().flatten().any(|(used, _)| *used > 0) {
+        if plot.is_empty() || !shown.iter().flatten().any(|(used, _)| *used > 0) {
             return false;
         }
+        for (row, label) in [(area.y, "100%"), (area.bottom() - 1, "0%")] {
+            frame.render_widget(
+                Paragraph::new(format!("{label:>4}")).style(Style::default().fg(MUTED)),
+                Rect::new(area.x, row, 4, 1),
+            );
+        }
+        let rows = u128::from(plot.height - 1);
+        let row_of = |used: u64, total: u64| {
+            let percent = u128::from(used.min(total)) * 100 / u128::from(total);
+            plot.bottom() - 1 - ((percent * rows + 50) / 100) as u16
+        };
         let offset = width - shown.len();
-        let rows = u64::from(area.height);
+        let mut previous: Option<u16> = None;
         for (index, point) in shown.iter().enumerate() {
             let Some((used, total)) = point.filter(|(_, total)| *total > 0) else {
+                previous = None;
                 continue;
             };
-            let eighths =
-                (u128::from(used.min(total)) * u128::from(rows * 8) / u128::from(total)) as u64;
-            // Any swap held shows, however small against the size.
-            let eighths = eighths.max(u64::from(used > 0));
-            let x = area.x + (offset + index) as u16;
-            for level in 0..area.height {
-                let filled = eighths.saturating_sub(u64::from(level) * 8).min(8) as usize;
-                if filled == 0 {
-                    break;
-                }
-                frame.buffer_mut()[(x, area.bottom() - 1 - level)]
-                    .set_symbol(BLOCKS[filled])
+            let x = plot.x + (offset + index) as u16;
+            let row = row_of(used, total);
+            let mut put = |y: u16, glyph: &str| {
+                frame.buffer_mut()[(x, y)]
+                    .set_symbol(glyph)
                     .set_fg(crate::theme::BLUE);
+            };
+            match previous {
+                Some(before) if before != row => {
+                    let (upper, lower) = (before.min(row), before.max(row));
+                    for y in upper + 1..lower {
+                        put(y, "┃");
+                    }
+                    // A rise ends at the top; a fall leaves it.
+                    if row < before {
+                        put(upper, "┏");
+                        put(lower, "┛");
+                    } else {
+                        put(upper, "┓");
+                        put(lower, "┗");
+                    }
+                }
+                _ => put(row, "━"),
             }
+            previous = Some(row);
         }
         true
     }

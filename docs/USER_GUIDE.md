@@ -162,8 +162,9 @@ of its own under it (on a terminal of 30 rows or more; shorter, compression
 is a second lane in the paging panel). Each lane has its name and reading in
 a 12-column gutter and its history beside them, scaled to its own peak, on
 the time axis every chart shares. With no swap traffic in the window, swap
-draws what it holds over time as a blue level against swap's size, with
-`163.6 MiB of 1.0 GiB held` above it; with traffic, the bars are the traffic
+draws what it holds over time as a blue line on a 0–100% scale of swap's
+size, its share in the gutter (`held 16%`) and `163.6 MiB of 1.0 GiB held`
+on the top row where the line leaves it room; with traffic, the bars are the traffic
 and what swap holds stays in the gutter. A lane with nothing in the window
 beside a busy one keeps two rows.
 
