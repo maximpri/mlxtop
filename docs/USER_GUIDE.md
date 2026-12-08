@@ -277,7 +277,9 @@ call sends none. The session with the largest set in the window is an
 **agent**, one with half that many tools or fewer a **subagent**. The rows
 then say which is which, agents first, the title counts them (`1 agent · 4
 subagents`), and the rows that do not fit are counted by kind (`+3 more · 3
-subagents`). With no tool set known the panel reads as before, `5 sessions`.
+subagents`). With no tool set known, or no subagent in the window (every
+session sends the same set, so each would be an agent), the panel reads as
+before, `5 sessions`.
 The JSON's `sessions[]` gives each one's `kind` and `tools`.
 
 ### Generation, prefill and GPU

@@ -995,14 +995,12 @@ impl Collector {
             && reading
                 .iter()
                 .all(|request| self.view.request_history.opens_conversation(request));
-        push_history_with_tone(
+        let (tone, split) = cache_interval(reuse, opening, self.thresholds);
+        push_split_history(
             &mut self.view.cache_history,
             reuse,
-            match reuse {
-                Some(_) if opening => Tone::Cyan,
-                Some(value) => ChartMetric::Cache.tone(value, self.thresholds),
-                None => Tone::Muted,
-            },
+            tone,
+            split,
             self.history_limit,
         );
         // The engine's reads and writes (cache saves), each in its own lane;
@@ -2727,4 +2725,32 @@ pub(crate) fn gpu_journal_transition(
         format!("{label} · {current}% busy"),
         ChartMetric::Gpu.tone(current, thresholds),
     ))
+}
+
+/// A KV cache interval's grade and its bar: each interval that read prompts
+/// is a full bar, the share the cache held (`reuse`, %) in green and the
+/// share computed above it. What was computed is the ordinary colour of
+/// computed prompt (prompt load's), orange or red only where follow-ups
+/// missed a cache they should have hit; prompts that `open` their
+/// conversations have nothing to hit, so their interval is not graded.
+pub(crate) fn cache_interval(
+    reuse: Option<u64>,
+    opening: bool,
+    thresholds: Thresholds,
+) -> (Tone, crate::domain::Split) {
+    let tone = match reuse {
+        Some(_) if opening => Tone::Cyan,
+        Some(value) => ChartMetric::Cache.tone(value, thresholds),
+        None => Tone::Muted,
+    };
+    let split = crate::domain::Split {
+        lower: reuse.unwrap_or(0),
+        lower_tone: Tone::Green,
+        upper_tone: match tone {
+            Tone::Yellow | Tone::Red => tone,
+            _ => Tone::Blue,
+        },
+        table: 0,
+    };
+    (tone, split)
 }

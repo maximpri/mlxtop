@@ -4904,3 +4904,55 @@ fn sharing_the_model_paints_no_chart_and_tags_no_panel() {
     collector.mark_unusual(&sample);
     assert!(tones(&collector).contains(&Tone::Unusual));
 }
+
+/// Each KV cache interval that read prompts is a full bar: the hit share in
+/// green under the computed share. A follow-up that missed its cache is a
+/// full red bar; a new conversation's first prompt, which has nothing to
+/// hit, a full bar in the computed colour.
+#[test]
+fn a_cache_miss_is_a_full_bar_red_only_for_follow_ups() {
+    let mut history = VecDeque::new();
+    for (reuse, opening) in [(0, false), (60, false), (0, true), (100, false)] {
+        let (tone, split) = crate::collector::cache_interval(Some(reuse), opening, defaults());
+        for _ in 0..10 {
+            crate::history::push_split_history(&mut history, Some(reuse), tone, split, 300);
+        }
+    }
+    let buffer = render_chart(ChartMetric::Cache, &history, 60);
+    // The plot's last 40 columns hold the four intervals, ten each; read
+    // each one's middle column from the bottom up.
+    let rows: Vec<u16> = (1..11).collect();
+    // A full cell of a bar is its colour as the background.
+    let filled = |x: u16, y: u16| {
+        let cell = &buffer[(x, y)];
+        (cell.bg != crate::theme::PANEL && cell.bg != ratatui::style::Color::Reset)
+            .then_some(cell.bg)
+    };
+    let plot_right = (0..59)
+        .rev()
+        .find(|x| rows.iter().any(|y| filled(*x, *y).is_some()))
+        .expect("bars");
+    let column = |interval: u16| plot_right - 39 + interval * 10 + 4;
+    let colours = |x: u16| {
+        rows.iter()
+            .rev()
+            .filter_map(|y| filled(x, *y))
+            .collect::<Vec<_>>()
+    };
+    let full = colours(column(3)).len();
+    assert!(full >= 6, "a full bar: {full} rows");
+    let missed = colours(column(0));
+    assert_eq!(missed.len(), full);
+    assert!(missed.iter().all(|fg| *fg == RED), "{missed:?}");
+    let part = colours(column(1));
+    assert_eq!(part.len(), full);
+    assert_eq!(part[0], GREEN);
+    assert_eq!(*part.last().unwrap(), crate::theme::BLUE, "{part:?}");
+    let opening = colours(column(2));
+    assert_eq!(opening.len(), full);
+    assert!(
+        opening.iter().all(|fg| *fg == crate::theme::BLUE),
+        "{opening:?}"
+    );
+    assert!(colours(column(3)).iter().all(|fg| *fg == GREEN));
+}

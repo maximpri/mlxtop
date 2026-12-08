@@ -679,6 +679,17 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
         {
             row.kind = Some(crate::conversations::kind(tools_of(row).as_deref(), most));
         }
+        // The words earn their place only where tool sets tell sessions
+        // apart: with no subagent in the window, every session sends the
+        // same set and calling each one an agent says nothing.
+        if !rows
+            .iter()
+            .any(|row| row.kind == Some(crate::conversations::Kind::Subagent))
+        {
+            for row in &mut rows {
+                row.kind = None;
+            }
+        }
     }
     // What the server works on first: conversations with a request in it, in a
     // steady order; the requests no conversation can be named for yet; then the

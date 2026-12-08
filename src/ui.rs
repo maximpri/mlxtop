@@ -2296,6 +2296,12 @@ impl App {
                 if gaps && (column + 1) * samples / plot_width != column * samples / plot_width {
                     continue;
                 }
+                // A cache interval is a full bar, split into hit and computed.
+                let value = if metric == ChartMetric::Cache && point.split.is_some() {
+                    100
+                } else {
+                    value
+                };
                 let display_value = chart_display_value(metric, value, scale);
                 let glyphs = baseline_bar(bar_cells(display_value, plot_height), value);
                 // A bar of two sources: the lower one's cells in its colour,

@@ -23,6 +23,10 @@ fn a_done_line_gives_its_request_and_tool_set() {
     assert_eq!(parse_done("21:14:30 Error · model_not_found"), None);
     assert_eq!(tool_count("34·9569e382"), Some(34));
     assert_eq!(tool_count("none"), None);
+    // The cached prompt tokens, from a Done line only.
+    assert_eq!(parse_cached(AGENT), Some(164_288));
+    assert_eq!(parse_cached(SIDE_CALL), Some(0));
+    assert_eq!(parse_cached(STARTED), None);
 }
 
 #[test]
@@ -38,6 +42,10 @@ fn the_log_is_read_a_tail_at_a_time() {
     assert_eq!(log.tools_of("1048"), Some("34·9569e382"));
     assert_eq!(log.tools_of("1021"), None);
     assert_eq!(log.tools_of("1055"), None);
+    // Each finished request's cached count, which /status never gives.
+    assert_eq!(log.cached_of("1048"), Some(164_288));
+    assert_eq!(log.cached_of("1021"), Some(0));
+    assert_eq!(log.cached_of("1055"), None);
 
     // A line half written is read once it is whole.
     let mut file = std::fs::OpenOptions::new()

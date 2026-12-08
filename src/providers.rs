@@ -566,6 +566,14 @@ impl Adapter {
                         for request in telemetry.requests.iter_mut().filter(|r| r.completed) {
                             request.tools =
                                 self.splash_tools.tools_of(&request.id).map(str::to_owned);
+                            // Its cached count, which /status never gives
+                            // and the totals can't split between prompts
+                            // read at once.
+                            request.cached = request.cached.or_else(|| {
+                                self.splash_tools
+                                    .cached_of(&request.id)
+                                    .filter(|cached| *cached <= request.prompt)
+                            });
                         }
                     }
                     telemetry

@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.7.1-rc.3 — 2026-12-08
+
+- **A cache miss is a full bar.** The KV cache chart drew each interval's
+  hit share as a bar's height, so a total miss was a red tick on the
+  baseline. Each interval that read prompts is now a full bar: the hit share
+  in green under the computed share. What was computed is blue, prompt
+  load's computed colour, and orange or red only where follow-ups missed a
+  cache they should have hit; a new conversation's first prompt has nothing
+  to hit and stays blue.
+- **Splash prompts no longer read "unknown" cached.** Splash's `/status`
+  gives no request's cached count, so mlxtop settled it from Splash's totals,
+  which works only for a prompt read alone; prompts read beside another
+  session's stayed grey `unknown` in prompt load. The count now comes from
+  the request's `Done` line in Splash's log (`cached 6,016`), read already
+  for its tool set.
+- **The sessions panel names kinds only when they differ.** With every
+  session sending the same tool set, each was called an `agent`, and one
+  whose first request had not finished a `session`. Without a subagent in
+  the window, the panel says `3 sessions` and the rows name no kind.
+
 ## 3.7.1-rc.2 — 2026-12-08
 
 - **GPU steps are graded by height.** A step between two samples took the
