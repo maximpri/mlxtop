@@ -409,6 +409,13 @@ pub(super) struct Adapter {
     splash_tools: crate::splash_log::ToolLog,
     diagnostics: RefCell<RuntimeReport>,
     config_error: Option<ProbeIssue>,
+    /// The TCP ports the runtime's processes listen on, from the OS; empty
+    /// where it does not say. A default port the runtime does not listen
+    /// on is not asked: what answers there is something else.
+    listening: Vec<u16>,
+    /// The listening port found to answer, while the runtime listens on
+    /// several.
+    found: Cell<Option<u16>>,
 }
 
 /// The port a runtime is polled on when none is configured: its own
@@ -454,7 +461,60 @@ impl Adapter {
                     Some(ProbeIssue::InvalidPort)
                 }
             }),
+            listening: Vec::new(),
+            found: Cell::default(),
         }
+    }
+
+    /// Lets a test reach a runtime where its processes listen: tests start
+    /// with port 1 (`UNCONFIGURED_PORT`), which counts as configured.
+    #[cfg(test)]
+    pub(crate) fn unpin_port(&mut self) {
+        self.port = None;
+    }
+
+    /// The ports the runtime's processes listen on now (`listening::read`).
+    pub(crate) fn set_listening(&mut self, ports: &[u16]) {
+        if self.listening != ports {
+            self.listening = ports.to_vec();
+            self.found.set(None);
+            self.answered.set(None);
+        }
+    }
+
+    /// Whether the port is the user's to say: configured, or a URL given.
+    fn port_configured(&self) -> bool {
+        self.port.is_some() || self.endpoint.url.is_some()
+    }
+
+    /// Where to ask `path` of a runtime whose default port is `default`: a
+    /// configured port as given; else the default where the runtime
+    /// listens there (or the OS does not say); else the port it listens on,
+    /// or of several the first that answers `path`.
+    fn port_for(&self, default: u16, path: &str) -> u16 {
+        if self.port_configured() {
+            return self.port.unwrap_or(default);
+        }
+        if self.listening.is_empty() || self.listening.contains(&default) {
+            return default;
+        }
+        let port = match self.listening.as_slice() {
+            [only] => *only,
+            ports => self
+                .found
+                .get()
+                .filter(|port| ports.contains(port))
+                .unwrap_or_else(|| {
+                    let port = first_answering_port(ports, |port| self.endpoint.get(port, path))
+                        .unwrap_or(ports[0]);
+                    self.found.set(Some(port));
+                    port
+                }),
+        };
+        if let Ok(url) = self.endpoint.base_url(port) {
+            self.diagnostics.borrow_mut().endpoint = url;
+        }
+        port
     }
 
     pub fn selected(&mut self, detected: Option<&str>) -> bool {
@@ -475,6 +535,7 @@ impl Adapter {
             self.metrics = native::MetricsHistory::default();
             self.splash = splash::SplashHistory::default();
             self.kobold_session = self.kobold_session.saturating_add(1);
+            self.found.set(None);
         }
         self.usage_file.is_some() || self.selected.as_deref().is_some_and(|s| s != "oMLX")
     }
@@ -676,7 +737,7 @@ impl Adapter {
     }
 
     fn get(&self, port: u16, path: &str) -> Option<String> {
-        let mut reply = self.endpoint.get(self.port.unwrap_or(port), path);
+        let mut reply = self.endpoint.get(self.port_for(port, path), path);
         if self.selected.as_deref() == Some("GPT4All") && reply == Err(ProbeIssue::Http(401)) {
             reply = Err(ProbeIssue::ApiServerOff);
         }
@@ -714,6 +775,22 @@ impl Adapter {
     /// The first of `ports` that answers `path` (the first of them when none
     /// does), remembered until a poll fails.
     fn first_answering(&self, ports: &[u16], path: &str) -> u16 {
+        // Where the OS says what the runtime listens on, only its own
+        // default ports are tried; with none of them, the request goes to
+        // where it listens (`port_for`), and no default is asked at all.
+        let own: Vec<u16> = if self.listening.is_empty() {
+            ports.to_vec()
+        } else {
+            ports
+                .iter()
+                .copied()
+                .filter(|port| self.listening.contains(port))
+                .collect()
+        };
+        if own.is_empty() {
+            return ports[0];
+        }
+        let ports = own.as_slice();
         let port = self
             .answered
             .get()

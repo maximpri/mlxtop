@@ -279,6 +279,8 @@ pub(crate) struct Collector {
     pub(crate) previous_soc: Option<crate::ioreport::Snapshot>,
     /// The last process listing read, and how many reads have failed since.
     pub(crate) last_processes: Option<(crate::domain::ProcessSnapshot, u32)>,
+    /// The ports the runtime's processes listen on, read from the OS.
+    pub(crate) listening: crate::listening::Listening,
     /// Each process's compressed memory from reading to reading, and the
     /// compressor spike being followed: what names the processes a spike
     /// moved.
@@ -436,6 +438,7 @@ impl Collector {
             previous_llm_cache: None,
             cached_at_start: None,
             last_processes: None,
+            listening: Default::default(),
             compressed: crate::compressed_memory::Tracker::from_config(&config),
             variants: crate::model_variant::Variants::default(),
             rate_identity: None,
@@ -711,6 +714,18 @@ impl Collector {
             }
         }
         sample.llm_processes = llm_processes;
+        // Where the runtime listens, from the OS: asked there, not at a
+        // default port that may hold something else.
+        let pids: Vec<u32> = sample
+            .llm_processes
+            .iter()
+            .map(|process| process.pid)
+            .collect();
+        let ports = self
+            .listening
+            .update(self.host.as_ref(), self.platform, &pids, Instant::now())
+            .to_vec();
+        self.llm_client.set_listening(&ports);
         let live_stats = self.llm_client.poll(detected_provider.as_deref());
         sample.runtime = self.llm_client.report();
         self.log_runtime_change(&sample.runtime);

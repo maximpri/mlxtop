@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.7.1-rc.6 — 2026-12-08
+
+- **The runtime's port is found from its process.** mlxtop asked each
+  runtime at its default port (Ollama 11434, Splash 8000, llama.cpp 9931 or
+  8080, …), so a server started on another port was not found, and a default
+  port held by something else (a container forwarding 8000) was asked
+  instead. mlxtop now reads which TCP ports the runtime's processes listen on
+  (`lsof` on macOS, `ss` on Linux, when the processes change and otherwise
+  every 10 s) and asks there: the default where the runtime listens on it,
+  else its one port, else the first of its ports that answers. oMLX is asked
+  the same way when its processes do not listen on the port its files name.
+  A configured port or URL is used as given; where the OS says nothing, the
+  defaults are used as before.
+- **Tests never reach a runtime on the machine running them.** A test whose
+  fake process list named a runtime sent real requests to its default port;
+  tests now poll port 1 unless they set a port.
+
 ## 3.7.1-rc.5 — 2026-12-08
 
 - **Swap held is a percentage line.** rc.2 drew what swap holds as a solid

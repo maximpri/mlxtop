@@ -918,7 +918,10 @@ default port. It discovers the host, port and optional API key from:
 
 Without that file, it takes the port from `OMLX_PORT`, then from `server.port`
 (and `server.host`) in oMLX's `settings.json`, found in `OMLX_BASE_PATH` or by
-default `~/.omlx`.
+default `~/.omlx`. Where oMLX's processes do not listen on that port, mlxtop
+asks oMLX where they do (see
+[Provider endpoints](#provider-endpoints)); an `omx` host or port in the config is used
+as given.
 
 oMLX's admin statistics (speeds, requests, cache) need its API key. mlxtop
 takes the first it finds: `MLXTOP_PROVIDER_API_KEY`, the **API key** in
@@ -3036,7 +3039,18 @@ MLXTOP_PROVIDER=llama.cpp MLXTOP_PROVIDER_PORT=8081 mlxtop
 MLXTOP_PROVIDER=vllm MLXTOP_PROVIDER_URL=https://inference.example.net mlxtop
 ```
 
-`MLXTOP_PROVIDER_PORT` overrides the default loopback port.
+**The port is found from the runtime's process.** The ports above are
+defaults. mlxtop asks the OS which TCP ports the runtime's processes listen on
+(`lsof` on macOS, `ss` on Linux; again when the processes change, otherwise
+every 10 s) and asks the runtime there: at its default port when it listens
+there, else at the one port it listens on, else at the first of its ports that
+answers. A default port the runtime does not listen on is never asked, so a
+server started with `--port 9000`, or a container that holds port 8000, does
+not mislead it. Only ports reachable on 127.0.0.1 count. Where the OS gives no
+answer (Windows, or no `lsof`), the defaults are used as before.
+
+`MLXTOP_PROVIDER_PORT` overrides the default loopback port, and the port found
+from the process.
 `MLXTOP_PROVIDER_URL` overrides host/port and can include a reverse-proxy path
 prefix. Supply the server root (for example `https://host/llm`), **without** the
 endpoint suffix such as `/v1` or `/metrics`. HTTP and HTTPS are supported;
