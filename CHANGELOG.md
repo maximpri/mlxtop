@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.7.1-rc.4 — 2026-12-08
+
+- **Swap and compression are two charts.** Compression was a lane in the
+  paging panel, so swap's held level sat on a single row and read as part of
+  compression. On a terminal of 30 rows or more, compression is now a chart
+  of its own under paging, with its axis and reading, and swap has the
+  paging panel to itself: what it holds is a level over the panel's height.
+  Shorter terminals keep the one panel with a lane each. The terminal's
+  height decides, so requests arriving never move the charts.
+
 ## 3.7.1-rc.3 — 2026-12-08
 
 - **A cache miss is a full bar.** The KV cache chart drew each interval's

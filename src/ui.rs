@@ -1249,7 +1249,30 @@ impl App {
     /// the cache panel's `weights` row shows the runtime's own reads from
     /// disk. The bottom edge names the processes a compressor spike moved,
     /// while it moves and for half a minute after.
+    /// Paging: swap (and file paging while it counts) in one chart, and on
+    /// macOS compression in a chart of its own under it, on a terminal of
+    /// 30 rows or more whose column has four rows for each. Short of that,
+    /// one panel with a lane each. The terminal decides, not the requests:
+    /// the host row shrinks as they arrive, and the charts must not move.
     pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
+        if self.shows_compression() && frame.area().height >= 30 && area.height >= 8 {
+            let [paging, compression] = crate::overview_layout::stacked(area, None);
+            self.draw_paging_panel(frame, paging, false);
+            self.render_indicator_chart(
+                frame,
+                compression,
+                "compression",
+                &self.collector.compression_history,
+                ChartMetric::Compression,
+            );
+        } else {
+            self.draw_paging_panel(frame, area, self.shows_compression());
+        }
+    }
+
+    /// The paging panel: a lane each for swap, compression where
+    /// `compression`, and file paging while it counts.
+    fn draw_paging_panel(&self, frame: &mut Frame, area: Rect, compression: bool) {
         self.charts.register(Chart::Paging, area);
         let sample = &self.collector.current;
         const GUTTER: u16 = 12;
@@ -1281,7 +1304,7 @@ impl App {
             })
             .collect();
         let mut lanes = vec![("swap", &self.collector.swap_history, ChartMetric::Swap)];
-        if self.shows_compression() {
+        if compression {
             lanes.push((
                 "compression",
                 &self.collector.compression_history,

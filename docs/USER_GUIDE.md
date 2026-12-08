@@ -157,11 +157,15 @@ model read from disk while it answers is a verdict of its own (see
 
 ### Paging
 
-The **paging** panel has a lane each for **swap** and, on macOS,
-**compression**, on the time axis every chart shares: the lane's name and
-its reading in a 12-column gutter, its history beside them, scaled to its own
-peak. A lane with nothing in the window keeps two rows (swap's baseline says
-what it holds, `163.6 MiB of 1.0 GiB held`); busy lanes share the rest.
+The **paging** panel shows **swap**, and on macOS **compression** is a chart
+of its own under it (on a terminal of 30 rows or more; shorter, compression
+is a second lane in the paging panel). Each lane has its name and reading in
+a 12-column gutter and its history beside them, scaled to its own peak, on
+the time axis every chart shares. With no swap traffic in the window, swap
+draws what it holds over time as a blue level against swap's size, with
+`163.6 MiB of 1.0 GiB held` above it; with traffic, the bars are the traffic
+and what swap holds stays in the gutter. A lane with nothing in the window
+beside a busy one keeps two rows.
 
 **A bar is coloured by its own rate.** A swap bar is green under the swap
 warning rate (`swap_warn_rate`, 1 MiB/s), orange from it and red from the
@@ -2793,7 +2797,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | memory | the room models have before swapping, over time, on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
 | KV cache | bars on 0–100% | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; what the disk is doing |
-| paging | a lane each for swap and (macOS) compression, bars from zero, each lane on its own peak | what memory is doing now: the pressure level and what moves |
+| paging | swap (and file paging while it counts), bars from zero, each lane on its own peak; compression (macOS) in its own chart under it from 30 rows | what memory is doing now: the pressure level and what moves |
 | prompt load | one bar per request | the selected request |
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |

@@ -1084,10 +1084,14 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         assert!(region(Chart::Generation).right() <= region(Chart::Prefill).x);
         assert!(region(Chart::Prompt).bottom() <= region(Chart::Generation).y);
         assert_eq!(region(Chart::Prompt).y, region(Chart::Queue).y);
-        assert_eq!(
-            region(Chart::Paging).bottom(),
-            region(Chart::Memory).bottom()
-        );
+        // Paging, with compression under it where the column has the rows,
+        // ends the host row with memory.
+        let column_bottom = empty_regions
+            .iter()
+            .find(|(id, _)| *id == Chart::Compression)
+            .map_or(region(Chart::Paging), |(_, area)| *area)
+            .bottom();
+        assert_eq!(column_bottom, region(Chart::Memory).bottom());
         assert_eq!(region(Chart::Memory).y, region(Chart::Cache).y);
         assert_eq!(
             region(Chart::Queue).bottom(),
@@ -1107,9 +1111,13 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         for chart in [Chart::Memory, Chart::Cache] {
             assert!(region(chart).height >= 6);
         }
-        // Swap, file I/O and compression are one panel, as tall as memory.
+        // Paging, and compression under it, end with memory.
         assert_eq!(
-            region(Chart::Paging).bottom(),
+            empty_regions
+                .iter()
+                .find(|(id, _)| *id == Chart::Compression)
+                .map_or(region(Chart::Paging), |(_, area)| *area)
+                .bottom(),
             region(Chart::Memory).bottom()
         );
         assert_eq!(region(Chart::Generation).y, region(Chart::Gpu).y);
@@ -1986,10 +1994,13 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     assert_eq!((memory.y, cache.y), (paging.y, paging.y));
     assert!(memory.right() <= cache.x && cache.right() <= paging.x);
     let queue = region(Chart::Queue).unwrap();
-    // Paging, compression with it, ends the host's third column; the queue
-    // has the slot beside prompt load to itself.
-    assert!(screen.contains("│compression"), "{screen}");
-    assert_eq!(paging.bottom(), memory.bottom());
+    // Paging, then compression in a chart of its own under it, ends the
+    // host's third column; the queue has the slot beside prompt load to
+    // itself.
+    let compression = region(Chart::Compression).unwrap();
+    assert!(screen.contains("┌ compression "), "{screen}");
+    assert_eq!(compression.y, paging.bottom());
+    assert_eq!(compression.bottom(), memory.bottom());
     assert_eq!(queue.y, region(Chart::Prompt).unwrap().y);
     assert_eq!(paging.x, queue.x);
     // Expanding compression keeps its own history and readings, the ratio among them.
@@ -3937,7 +3948,7 @@ fn themes_recolour_the_palette_and_dark_leaves_it_alone() {
 }
 
 #[test]
-fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
+fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression_its_own() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     app.collector.current.pressure = "GREEN".into();
@@ -3986,11 +3997,11 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     assert!(screen.contains("memory not tight  ┐"), "{screen}");
     assert!(!screen.contains("file I/O"), "{screen}");
     assert!(!screen.contains("│file paging"), "{screen}");
-    assert_eq!(
-        lane(&screen, "compression") - lane(&screen, "swap"),
-        2,
-        "{screen}"
-    );
+    // Compression is a chart of its own under paging, not a lane in it.
+    let compression = region(&app, Chart::Compression);
+    assert_eq!(compression.y, paging.bottom(), "{screen}");
+    assert!(screen.contains("┌ compression "), "{screen}");
+    assert!(!screen.contains("│compression "), "{screen}");
     assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
     assert!(paging.height > 6, "{screen}");
     // With the swap it held over the window, the quiet lane draws it as a
@@ -4004,8 +4015,16 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     let rows: Vec<&str> = screen.lines().collect();
     let swap = lane(&screen, "swap");
     assert!(rows[swap].contains("1.1 GiB of 2.0 GiB held"), "{screen}");
-    // 1.1 of 2.0 GiB in one row is four eighths of it and a little more.
-    assert!(rows[swap + 1].contains("▄▄▄▄"), "{screen}");
+    // Swap alone in its panel: the level takes the rows under the words,
+    // a little over half of them full for 1.1 of 2.0 GiB.
+    let full = (swap + 1..paging.bottom() as usize)
+        .filter(|row| rows[*row].contains("████"))
+        .count();
+    let plot_rows = paging.bottom() as usize - 2 - swap;
+    assert!(
+        full >= plot_rows / 2 - 1 && full <= plot_rows / 2 + 1,
+        "{full} of {plot_rows}\n{screen}"
+    );
     // Swap moving: the bars are traffic, and what it holds stays named.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
@@ -4016,14 +4035,15 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     fill(&mut app.collector.swap_history, 0, Tone::Green);
     app.collector.swap_held_history.clear();
     // File paging that counts, with no swapping: the title says so, with
-    // its rate, and a lane of its own opens below compression, so a red
-    // HEAVY PAGING always has its samples on the chart.
+    // its rate, and a lane of its own opens below swap, so a red HEAVY
+    // PAGING always has its samples on the chart.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
     assert!(screen.contains(" file paging 8.0 MiB/s  ┐"), "{screen}");
-    assert!(
-        lane(&screen, "file paging") > lane(&screen, "compression"),
-        "{screen}"
+    assert_eq!(
+        lane(&screen, "file paging") - lane(&screen, "swap"),
+        2,
+        "quiet swap keeps two rows\n{screen}"
     );
     // Swapping too: the title names the worst, with its rate, and swap's
     // lane opens.
@@ -4031,7 +4051,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     let screen = render_app(&app, 180, 50);
     assert!(screen.contains(" swapping 2.0 MiB/s  ┐"), "{screen}");
     assert!(
-        lane(&screen, "compression") - lane(&screen, "swap") > 2,
+        lane(&screen, "file paging") - lane(&screen, "swap") > 2,
         "{screen}"
     );
     // Under the OS's own warning the title leads with the level.
