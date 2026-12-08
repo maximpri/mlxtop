@@ -598,7 +598,9 @@ fn provider_switch_drops_cached_counts() {
         configured: None,
         usage_file: None,
         selected: Some("KoboldCpp".into()),
-        port: None,
+        // Nothing listens on port 1: the poll fails whatever runs on this
+        // machine's Ollama port.
+        port: Some(1),
         cached: parse_kobold(&json!({"total_gens":1,"last_input_count":20})),
         next_poll: Instant::now(),
         backoff: Duration::from_secs(30),

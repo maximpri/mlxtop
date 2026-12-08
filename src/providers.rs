@@ -411,6 +411,15 @@ pub(super) struct Adapter {
     config_error: Option<ProbeIssue>,
 }
 
+/// The port a runtime is polled on when none is configured: its own
+/// defaults. In tests, port 1, where nothing listens: a test reaches a
+/// runtime only through a port it set, never whatever runs on the machine
+/// (a model server on 11434 or 8080 changed what tests saw).
+#[cfg(not(test))]
+const UNCONFIGURED_PORT: Option<u16> = None;
+#[cfg(test)]
+const UNCONFIGURED_PORT: Option<u16> = Some(1);
+
 impl Adapter {
     pub fn new(api_key: Option<String>) -> Self {
         Self {
@@ -420,7 +429,8 @@ impl Adapter {
             port: env::var("MLXTOP_PROVIDER_PORT")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .filter(|p| *p > 0),
+                .filter(|p| *p > 0)
+                .or(UNCONFIGURED_PORT),
             cached: None,
             next_poll: Instant::now(),
             backoff: Duration::from_secs(1),
@@ -432,7 +442,9 @@ impl Adapter {
             metrics: native::MetricsHistory::default(),
             splash: splash::SplashHistory::default(),
             splash_tools: crate::splash_log::ToolLog::in_folder(
-                crate::config::home_dir().map(|home| home.join("Library/Logs")),
+                crate::config::home_dir()
+                    .map(|home| home.join("Library/Logs"))
+                    .filter(|_| !cfg!(test)),
             ),
             diagnostics: RefCell::default(),
             config_error: env::var("MLXTOP_PROVIDER_PORT").ok().and_then(|s| {
