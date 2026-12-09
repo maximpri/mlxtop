@@ -29,6 +29,7 @@ mod drop_marks;
 mod efficiency;
 mod export;
 mod exporter;
+mod footprint_chart;
 mod formatting;
 mod gguf_facts;
 mod gpu;

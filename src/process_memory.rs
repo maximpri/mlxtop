@@ -78,14 +78,19 @@ pub(super) fn disk_rates(current: &Reading, previous: Option<&Reading>) -> Optio
     ))
 }
 
-pub(super) fn detail(sample: &Sample) -> String {
+/// The footprint's lifetime peak and, unless the footprint is `charted`
+/// beside it, its growth: a chart shows the growth as a shape.
+pub(super) fn detail(sample: &Sample, charted: bool) -> String {
     sample
         .process_memory
         .as_ref()
         .map(|reading| {
+            let peak = format!("peak {}", bytes(reading.peak));
+            if charted {
+                return peak;
+            }
             format!(
-                "peak {} · growth {}",
-                bytes(reading.peak),
+                "{peak} · growth {}",
                 sample
                     .process_memory_growth
                     .map(signed_rate)

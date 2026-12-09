@@ -105,6 +105,9 @@ pub(crate) struct CollectorView {
     /// RAM by kind (wired, app, compressed, cache, free) for each memory
     /// sample, aligned one to one with `load_history`.
     pub(crate) composition_history: VecDeque<Option<[u64; 5]>>,
+    /// The runtime's measured process footprint for each sample: the
+    /// Processes view's footprint chart.
+    pub(crate) footprint_history: VecDeque<Option<u64>>,
     /// GPU memory in use for each memory sample, the cards' own or the
     /// GPU's part of RAM: aligned one to one with `load_history`.
     pub(crate) gpu_memory_history: VecDeque<Option<u64>>,
@@ -1101,6 +1104,15 @@ impl Collector {
             .push_back(crate::memory_composition::segments(&sample));
         while self.view.composition_history.len() > self.history_limit {
             self.view.composition_history.pop_front();
+        }
+        self.view.footprint_history.push_back(
+            sample
+                .process_memory
+                .as_ref()
+                .map(|reading| reading.footprint),
+        );
+        while self.view.footprint_history.len() > self.history_limit {
+            self.view.footprint_history.pop_front();
         }
         // What the GPU holds: its own memory in use where the cards have
         // any, else its part of RAM where the OS counts that.

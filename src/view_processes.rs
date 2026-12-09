@@ -35,19 +35,68 @@ fn whole_readings(text: &str, room: usize) -> String {
     }
 }
 
+/// Rows of the selected process's panel, and the fewest and most the
+/// footprint chart takes when the table leaves them.
+const SELECTED_ROWS: u16 = 7;
+const FOOTPRINT_ROWS: (u16, u16) = (6, 10);
+
 impl App {
     pub(crate) fn draw_llm_top(&self, frame: &mut Frame, area: Rect) {
         let details = self.collector.current.llm_details.as_deref();
         // The table title carries the totals; a panel above it only when the
         // runtime reports engine details worth reading.
-        let rows = Layout::vertical([
-            Constraint::Length(if details.is_some() { 3 } else { 0 }),
-            Constraint::Min(6),
-            Constraint::Length(7),
-        ])
-        .split(area);
         let sample = &self.collector.current;
         let filtered = self.filtered_llm_processes();
+        // The runtime's footprint over time, where the table leaves the
+        // rows: between it and the selected process.
+        let strip = if details.is_some() { 3 } else { 0 };
+        let table_needs = (filtered.len() as u16).saturating_add(3).max(6);
+        let spare = area
+            .height
+            .saturating_sub(strip + table_needs + SELECTED_ROWS);
+        let measured = sample.process_memory.as_ref();
+        let footprint_rows = if measured.is_some()
+            && spare >= FOOTPRINT_ROWS.0
+            && crate::footprint_chart::has_trend(&self.collector.footprint_history)
+        {
+            spare.min(FOOTPRINT_ROWS.1)
+        } else {
+            0
+        };
+        let rows = Layout::vertical([
+            Constraint::Length(strip),
+            Constraint::Min(6),
+            Constraint::Length(footprint_rows),
+            Constraint::Length(SELECTED_ROWS),
+        ])
+        .split(area);
+        let selected_area = rows[3];
+        if let Some(reading) = measured.filter(|_| footprint_rows > 0) {
+            let block = panel(&format!("footprint · PID {}", reading.pid), Tone::Cyan).title(
+                Line::from(Span::styled(
+                    format!(" {}  ", bytes(reading.footprint)),
+                    Style::default().fg(CYAN),
+                ))
+                .alignment(ratatui::layout::Alignment::Right),
+            );
+            let inner = block.inner(rows[2]);
+            frame.render_widget(block, rows[2]);
+            let peak_drawn = crate::footprint_chart::draw(
+                frame,
+                inner,
+                &self.collector.footprint_history,
+                Some(reading.peak),
+            );
+            // The dashed line is named on the border under it.
+            if peak_drawn {
+                frame.buffer_mut().set_string(
+                    rows[2].x + 1,
+                    rows[2].bottom() - 1,
+                    format!(" ┄ peak {} ", bytes(reading.peak)),
+                    Style::default().fg(MUTED),
+                );
+            }
+        }
         let total_rss = filtered.iter().map(|p| p.rss).sum::<u64>();
         // An empty f64 sum is -0.0; adding 0.0 keeps the title at "0.0%".
         let total_cpu = filtered.iter().map(|p| p.cpu).sum::<f64>() + 0.0;
@@ -290,7 +339,7 @@ impl App {
                 Paragraph::new(message)
                     .wrap(Wrap { trim: true })
                     .block(panel("SELECTED PROCESS", Tone::Muted)),
-                rows[2],
+                selected_area,
             );
             return;
         };
@@ -325,7 +374,7 @@ impl App {
             detail.push(Line::from(format!(
                 "OS footprint {} · {}",
                 bytes(sample.process_memory.as_ref().unwrap().footprint),
-                process_memory::detail(sample)
+                process_memory::detail(sample, footprint_rows > 0)
             )));
         }
         // Provider telemetry is runtime-wide; never attribute it to every PID.
@@ -357,7 +406,7 @@ impl App {
                     &format!("SELECTED PROCESS · PID {} · {}", process.pid, process.name),
                     Tone::Cyan,
                 )),
-            rows[2],
+            selected_area,
         );
     }
 }

@@ -5031,3 +5031,81 @@ fn a_long_sample_step_is_shown_in_the_header() {
         "{line}"
     );
 }
+
+/// The Processes view charts the runtime's footprint where the table
+/// leaves the rows, and then no longer says its growth as a number; a
+/// short terminal keeps the line as it was.
+#[test]
+fn processes_charts_the_runtimes_footprint_where_there_is_room() {
+    let mut app = test_app(1);
+    app.collector.current.llm_processes = vec![LlmProcess {
+        pid: 25532,
+        name: "splash".into(),
+        command: "/opt/homebrew/bin/splash serve-native".into(),
+        rss: 2 << 30,
+        cpu: 3.0,
+        memory_percent: Some(5.0),
+        state: "S".into(),
+        pageins: None,
+        pagein_rate: None,
+        footprint: Some(28_050 * MIB),
+    }];
+    app.collector.current.process_memory = Some(process_memory::Reading {
+        pid: 25532,
+        started: 1,
+        resident: 2 * 1024 * MIB,
+        footprint: 28_050 * MIB,
+        peak: 28_100 * MIB,
+        disk_read: 0,
+        disk_written: 0,
+        at: Instant::now(),
+    });
+    app.collector.current.process_memory_growth = Some(-36 * MIB as i64);
+    // One reading is no trend: the line as it was.
+    app.collector.footprint_history = [Some(28_050 * MIB)].into_iter().collect();
+    let single = render_app(&app, 170, 52);
+    assert!(
+        single.contains("growth -36.0 MiB/s") && !single.contains("footprint · PID"),
+        "{single}"
+    );
+
+    app.collector.footprint_history = (0..60)
+        .map(|at| Some((27_850 + at * 200 / 59) * MIB))
+        .collect();
+    let tall = render_app(&app, 170, 52);
+    assert!(tall.contains("footprint · PID 25532"), "{tall}");
+    // Both ends of the axis, the reading, and the peak named under its line.
+    for expected in ["27.5 GiB", "27.1 GiB", "27.4 GiB  ", "┄ peak 27.4 GiB"] {
+        assert!(tall.contains(expected), "missing {expected:?}\n{tall}");
+    }
+    assert!(
+        tall.contains("OS footprint 27.4 GiB · peak 27.4 GiB"),
+        "{tall}"
+    );
+    assert!(!tall.contains("growth"), "{tall}");
+    // The panels still stack in order, the selected process last.
+    let row = |text: &str| tall.lines().position(|line| line.contains(text)).unwrap();
+    assert!(
+        row("LLM PROCESSES") < row("footprint · PID")
+            && row("footprint · PID") < row("SELECTED PROCESS")
+    );
+
+    // Twenty-four rows with the engine's line and four processes leave
+    // none for it: the line as it was.
+    app.collector.current.llm_details = Some("4 cancelled of 2667 requests".into());
+    let first = app.collector.current.llm_processes[0].clone();
+    for pid in 1..4 {
+        app.collector.current.llm_processes.push(LlmProcess {
+            pid,
+            rss: 1 << 20,
+            footprint: None,
+            ..first.clone()
+        });
+    }
+    let short = render_app(&app, 100, 24);
+    assert!(!short.contains("footprint · PID"), "{short}");
+    assert!(
+        short.contains("OS footprint 27.4 GiB · peak 27.4 GiB · growth -36.0 MiB/s"),
+        "{short}"
+    );
+}
