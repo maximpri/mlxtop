@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The Journal: the Overview's recent events and the full, filterable view.
 use crate::app::App;
-use crate::domain::Tone;
-use crate::formatting::compact_label;
+use crate::domain::{RequestMarks, SignalEvent, Tone};
+use crate::formatting::{compact_label, compact_tokens};
+use crate::phase_bar::{cached_span, phase_spans};
 use crate::theme::{panel, CYAN, DIM, MUTED};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -25,6 +26,69 @@ pub(crate) fn journal_tag(state: &str) -> &str {
         "PAGE-IN RECOVERY" => "PAGE-IN",
         other => other,
     }
+}
+
+/// Cells of the bar for the share of a prompt the cache held.
+const CACHE_CELLS: usize = 8;
+/// Cells of the bar for where a request's time went, and of the shorter
+/// one a narrower Journal draws.
+const PHASE_CELLS: [usize; 2] = [16, 8];
+/// The column a request's time starts in, past its prompt and answer.
+const TIME_COLUMN: usize = 50;
+
+/// A request's row with its numbers as bars: the share of the prompt the
+/// cache held (green on the computed blue, as the prompt load chart) and
+/// where its time went (waiting, prompt, answer, as the sessions panel),
+/// its length against `top`, the slowest request shown. The words keep the
+/// exact figures. `None` where `room` columns do not hold it: the caller
+/// draws the row's words alone.
+pub(crate) fn request_row(marks: &RequestMarks, top: f64, room: usize) -> Option<Line<'static>> {
+    let white = Style::default().fg(Color::White);
+    let mut words = Vec::new();
+    if let Some(cached) = marks.cached {
+        words.push(format!(
+            "{}% cached",
+            cached.min(marks.prompt) * 100 / marks.prompt.max(1)
+        ));
+    }
+    if !marks.tail.is_empty() {
+        words.push(marks.tail.clone());
+    }
+    let head = format!("{:<5} {:>6}  ", marks.name, compact_tokens(marks.prompt));
+    let words = format!(" {}", words.join(" · "));
+    let left = head.chars().count() + CACHE_CELLS + words.chars().count();
+    let mut spans = vec![
+        Span::styled(head, white),
+        match marks.cached {
+            Some(cached) => cached_span(cached, marks.prompt, CACHE_CELLS),
+            None => Span::raw(" ".repeat(CACHE_CELLS)),
+        },
+        Span::styled(words, white),
+    ];
+    let Some(timing) = marks.timing.filter(|timing| timing.total() > 0.0) else {
+        return (left <= room).then(|| Line::from(spans));
+    };
+    let label = crate::collector::timing_label(&timing);
+    let column = left.max(TIME_COLUMN);
+    let cells = PHASE_CELLS
+        .into_iter()
+        .find(|cells| column + 2 + cells + 2 + label.chars().count() <= room)?;
+    spans.push(Span::raw(" ".repeat(column - left + 2)));
+    spans.extend(phase_spans(
+        [timing.waited(), timing.prefill, timing.decode],
+        top,
+        cells,
+    ));
+    spans.push(Span::styled(format!("  {label}"), white));
+    Some(Line::from(spans))
+}
+
+/// The longest time among `events`' finished requests: what a full bar is.
+fn slowest<'a>(events: impl Iterator<Item = &'a SignalEvent>) -> f64 {
+    events
+        .filter_map(|event| event.request.as_ref()?.timing)
+        .map(|timing| timing.total())
+        .fold(0.0, f64::max)
 }
 
 impl App {
@@ -96,15 +160,22 @@ impl App {
         let message_x = inner.x + (11 + tag_width).min(inner.width);
         let message_width = inner.right().saturating_sub(message_x);
         let mut y = inner.y;
+        // A full bar is the slowest of the rows that can show.
+        let top = slowest(shown.iter().rev().take(usize::from(inner.height)).copied());
         for event in shown.into_iter().rev() {
             if y >= inner.bottom() || message_width == 0 {
                 break;
             }
+            let graphic = event
+                .request
+                .as_ref()
+                .and_then(|marks| request_row(marks, top, usize::from(message_width)));
             let mut lines = Vec::new();
             let mut line = String::new();
             // A row that fits keeps its spacing: a finished request's time
             // stands in a column of its own. Only a longer one is rewrapped.
-            let fits = Line::from(event.summary.as_str()).width() <= usize::from(message_width);
+            let fits = graphic.is_some()
+                || Line::from(event.summary.as_str()).width() <= usize::from(message_width);
             if fits {
                 lines.push(event.summary.clone());
             }
@@ -157,13 +228,14 @@ impl App {
                 ),
             );
             frame.render_widget(
-                Paragraph::new(
-                    lines
+                Paragraph::new(match graphic {
+                    Some(line) => vec![line],
+                    None => lines
                         .into_iter()
                         .take(height)
                         .map(Line::from)
                         .collect::<Vec<_>>(),
-                )
+                })
                 .style(Style::default().fg(Color::White)),
                 Rect::new(message_x, y, message_width, height as u16),
             );
@@ -176,7 +248,20 @@ impl App {
         // Rows wrap: count the rows each event takes, so the last page ends
         // at the oldest event and the title's range is what is shown.
         let inner = usize::from(area.width.saturating_sub(3)).max(1);
+        // What is left of a row for its message, past the time and the tag.
+        let room =
+            |event: &SignalEvent| inner.saturating_sub(event.time.chars().count() + 2 + 16 + 5);
+        let graphic = |event: &SignalEvent, top: f64| {
+            event
+                .request
+                .as_ref()
+                .and_then(|marks| request_row(marks, top, room(event)))
+        };
         let rows = |event: &&crate::domain::SignalEvent| {
+            // A request's row with its bars is one line.
+            if graphic(event, 0.0).is_some() {
+                return 1;
+            }
             let width = event.time.chars().count() + 2 + 16 + 5 + event.summary.chars().count();
             // Word wrap leaves part of a line empty; count conservatively.
             width.div_ceil((inner * 4 / 5).max(1)).max(1)
@@ -198,13 +283,22 @@ impl App {
         self.journal_max_scroll.set(max_scroll);
         let scroll = self.journal_scroll.min(max_scroll);
         let shown = fits(&newest_first[scroll.min(newest_first.len())..]);
+        // A full bar is the slowest of the rows on this page.
+        let top = slowest(
+            filtered_events
+                .iter()
+                .rev()
+                .skip(scroll)
+                .take(shown)
+                .copied(),
+        );
         let lines = filtered_events
             .iter()
             .rev()
             .skip(scroll)
             .take(shown)
             .map(|event| {
-                Line::from(vec![
+                let mut spans = vec![
                     Span::styled(format!(" {} ", event.time), Style::default().fg(MUTED)),
                     Span::styled(
                         format!("{:<16}", journal_tag(&event.state)),
@@ -213,8 +307,15 @@ impl App {
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled("  │  ", Style::default().fg(DIM)),
-                    Span::styled(&event.summary, Style::default().fg(Color::White)),
-                ])
+                ];
+                match graphic(event, top) {
+                    Some(line) => spans.extend(line.spans),
+                    None => spans.push(Span::styled(
+                        event.summary.clone(),
+                        Style::default().fg(Color::White),
+                    )),
+                }
+                Line::from(spans)
             })
             .collect::<Vec<_>>();
         let text = if lines.is_empty() {

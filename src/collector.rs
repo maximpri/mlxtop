@@ -1426,6 +1426,9 @@ impl Collector {
         let mut ordinary: Vec<String> = Vec::new();
         // The conversation each finished request's row is about, by its summary.
         let mut done_conversations: Vec<(String, String)> = Vec::new();
+        // A request row's numbers, by its summary, for the bars a wide
+        // Journal draws.
+        let mut marks: Vec<(String, crate::domain::RequestMarks)> = Vec::new();
         let mut add = |state: &str, summary: String, tone: Tone| {
             events.push((state.to_string(), summary, tone));
         };
@@ -1493,7 +1496,23 @@ impl Collector {
             {
                 let history = &self.view.request_history;
                 let summary = match history.entry_for(request) {
-                    Some(entry) => summary.replacen(&request.id, &history.entry_name(entry), 1),
+                    Some(entry) => {
+                        let name = history.entry_name(entry);
+                        let summary = summary.replacen(&request.id, &name, 1);
+                        if request.prompt > 0 {
+                            marks.push((
+                                summary.clone(),
+                                crate::domain::RequestMarks {
+                                    name,
+                                    prompt: request.prompt,
+                                    cached: request.cached.map(|cached| cached.min(request.prompt)),
+                                    tail: request.journal_tail().join(" · "),
+                                    timing: None,
+                                },
+                            ));
+                        }
+                        summary
+                    }
                     None => summary,
                 };
                 add("PROMPT", summary, Tone::Cyan);
@@ -1667,6 +1686,18 @@ impl Collector {
                 let history = &self.view.request_history;
                 let timing = history.timing(done);
                 let summary = done_summary(done, &history.name(done), timing);
+                if done.prompt > 0 {
+                    marks.push((
+                        summary.clone(),
+                        crate::domain::RequestMarks {
+                            name: history.name(done),
+                            prompt: done.prompt,
+                            cached: done.cached.filter(|cached| *cached <= done.prompt),
+                            tail: done_tail(done),
+                            timing,
+                        },
+                    ));
+                }
                 if !stands_out(
                     done,
                     timing,
@@ -2061,6 +2092,14 @@ impl Collector {
                         .map(|(_, letter)| letter.clone())
                 })
                 .flatten();
+            let request = matches!(state.as_str(), "DONE" | "PROMPT")
+                .then(|| {
+                    marks
+                        .iter()
+                        .find(|(row, _)| *row == summary)
+                        .map(|(_, marks)| marks.clone())
+                })
+                .flatten();
             let recorded_at = SystemTime::now();
             // A state that went back to the one it left within half a
             // minute was flip-flopping: its rows are not news for the
@@ -2097,6 +2136,7 @@ impl Collector {
                 tone,
                 preview,
                 conversation,
+                request,
             });
         }
         // A state that flip-flopping ended in and that has held since is
@@ -2522,17 +2562,22 @@ pub(crate) fn done_summary(
             what.push(format!("{}% cached", cached * 100 / done.prompt));
         }
     }
-    what.push(match done.output.filter(|out| *out > 0) {
+    what.push(done_tail(done));
+    let left = format!("{name:<5} {}", what.join(" · "));
+    match timing {
+        Some(timing) => format!("{left:<46}  {}", timing_label(&timing)),
+        None => left,
+    }
+}
+
+/// What a finished request wrote, as its row says it after the prompt.
+pub(crate) fn done_tail(done: &crate::domain::RequestUsage) -> String {
+    match done.output.filter(|out| *out > 0) {
         Some(out) => format!("{} out", compact_tokens(out)),
         // Last seen reading its prompt: the answer may have come and gone
         // between two polls, so this says what was seen, not that it was cut off.
         None if done.prefilled.is_some() => "no answer seen".into(),
         None => "no output".into(),
-    });
-    let left = format!("{name:<5} {}", what.join(" · "));
-    match timing {
-        Some(timing) => format!("{left:<46}  {}", timing_label(&timing)),
-        None => left,
     }
 }
 

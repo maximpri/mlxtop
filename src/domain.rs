@@ -219,6 +219,24 @@ pub(crate) struct SignalEvent {
     /// The conversation a request's row is about (`A`), for the full
     /// Journal's per-conversation filters; `None` for every other row.
     pub(crate) conversation: Option<String>,
+    /// A request row's numbers, for the bars a wide Journal draws in place
+    /// of some of `summary`'s words; `None` for every other row.
+    pub(crate) request: Option<RequestMarks>,
+}
+
+/// What a request's Journal row says, as numbers: `summary` says the same
+/// in words, and is what a narrow Journal, a recording and the digest read.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RequestMarks {
+    /// The request as every panel names it (`#3`, `A·3`).
+    pub(crate) name: String,
+    pub(crate) prompt: u64,
+    /// Prompt tokens the cache held, where the runtime says.
+    pub(crate) cached: Option<u64>,
+    /// What follows the prompt in words: `418 out`, `no answer seen`.
+    pub(crate) tail: String,
+    /// Where its time went, for a finished request that was timed.
+    pub(crate) timing: Option<crate::request_history::Timing>,
 }
 
 #[derive(Default)]

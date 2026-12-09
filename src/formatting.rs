@@ -336,6 +336,13 @@ impl RequestUsage {
                 progress_percent(cached.min(self.prompt), self.prompt)
             ));
         }
+        parts.extend(self.journal_tail());
+        parts.join(" · ")
+    }
+
+    /// What a Journal row says after the prompt and its cached share.
+    pub(crate) fn journal_tail(&self) -> Vec<String> {
+        let mut parts = Vec::new();
         if self.queued {
             parts.push("queued".into());
         }
@@ -348,7 +355,7 @@ impl RequestUsage {
         if let Some(ttft) = self.ttft_ms {
             parts.push(format!("first token {ttft} ms"));
         }
-        parts.join(" · ")
+        parts
     }
 
     pub fn summary(&self) -> String {

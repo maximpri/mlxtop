@@ -425,9 +425,9 @@ const TIMELINE_MIN: u16 = 12;
 /// The marks of a timeline: waiting as a dot, the prompt as a low bar and
 /// the answer as a half-height one. None fills its cell, so the rows of two
 /// conversations never run together into one tall block.
-const WAITING_MARK: &str = "·";
-const PROMPT_MARK: &str = "▂";
-const ANSWER_MARK: &str = "▄";
+pub(crate) const WAITING_MARK: &str = "·";
+pub(crate) const PROMPT_MARK: &str = "▂";
+pub(crate) const ANSWER_MARK: &str = "▄";
 
 /// One conversation as the panel lists it.
 struct ConversationRow<'a> {

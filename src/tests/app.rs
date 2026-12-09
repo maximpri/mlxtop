@@ -886,6 +886,7 @@ fn journal_keys_scroll_newest_first_and_cycle_filters() {
             tone: Tone::Yellow,
             preview: true,
             conversation: None,
+            request: None,
         });
     }
     press(&mut app, &[KeyCode::Down, KeyCode::PageDown]);

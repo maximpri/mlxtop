@@ -36,6 +36,34 @@ pub(crate) fn hanging(lead: &str, body: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
+/// Columns of a summary bar's label, and the widest and narrowest bar.
+const BAR_LABEL: usize = 14;
+const BAR_CELLS: std::ops::RangeInclusive<usize> = 12..=36;
+
+/// One line of the session summary: where it is parts of a whole and
+/// `width` holds it, the whole as a bar (`requests 3  ▂▂▂▂▄▄  prompt 85% ·
+/// answer 15%`) in the sessions panel's marks and colours; else its words.
+pub(crate) fn summary_line(row: crate::run::Row, width: usize) -> Line<'static> {
+    let Some(bar) = row.bar else {
+        return Line::from(row.text);
+    };
+    let room = width.saturating_sub(BAR_LABEL + 3 + bar.words.chars().count());
+    if room < *BAR_CELLS.start() || bar.label.chars().count() >= BAR_LABEL {
+        return Line::from(row.text);
+    }
+    let mut spans = vec![Span::raw(format!("{:<BAR_LABEL$}", bar.label))];
+    spans.extend(crate::phase_bar::share_spans(
+        bar.parts,
+        bar.whole,
+        room.min(*BAR_CELLS.end()),
+    ));
+    spans.push(Span::styled(
+        format!("   {}", bar.words),
+        Style::default().fg(MUTED),
+    ));
+    Line::from(spans)
+}
+
 impl App {
     /// Whether the selected panel is the sessions panel: the queue's panel,
     /// while the runtime lists its requests.
@@ -205,8 +233,16 @@ impl App {
             ),
         );
     }
-    /// The run's lines: what it amounted to, the change worth making first.
+    /// The run's lines in words, as the exit summary prints them.
     pub(crate) fn summary_lines(&self) -> Vec<String> {
+        self.summary_rows()
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
+    }
+
+    /// The run's lines: what it amounted to, the change worth making first.
+    pub(crate) fn summary_rows(&self) -> Vec<crate::run::Row> {
         let sample = &self.collector.current;
         let saved = sample.llm_watched_cached_tokens.and_then(|cached| {
             cache_impact::saved_seconds(
@@ -214,7 +250,7 @@ impl App {
                 cache_impact::prefill_speed(&self.collector.prefill_history, sample),
             )
         });
-        let mut lines = crate::run::lines(
+        let mut lines = crate::run::rows(
             &self.collector.run,
             &self.collector.request_history,
             sample,
@@ -227,7 +263,7 @@ impl App {
             let mut section = vec!["What limits this server (b for the full list):".to_owned()];
             section.extend(crate::limits::text_lines(&limits));
             let at = 1.min(lines.len());
-            lines.splice(at..at, section);
+            lines.splice(at..at, section.into_iter().map(crate::run::Row::from));
         }
         lines
     }
@@ -325,9 +361,9 @@ impl App {
         frame.render_widget(block, popup);
         frame.render_widget(
             Paragraph::new(
-                self.summary_lines()
+                self.summary_rows()
                     .into_iter()
-                    .map(Line::from)
+                    .map(|row| summary_line(row, usize::from(inner.width)))
                     .collect::<Vec<_>>(),
             )
             .wrap(Wrap { trim: false }),

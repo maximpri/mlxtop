@@ -125,19 +125,84 @@ impl Run {
     }
 }
 
-/// The summary as lines, most useful first.
+/// A summary line that is parts of a whole, for the bar the screen draws
+/// in place of its words: where the watched time or the requests' time
+/// went.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Bar {
+    /// What the bar is of: `watched 25s`, `requests 3`.
+    pub(crate) label: String,
+    /// Seconds waiting, reading prompts and writing answers.
+    pub(crate) parts: [f64; 3],
+    /// What the parts are of; the rest is neither (idle).
+    pub(crate) whole: f64,
+    /// The parts above zero, in words.
+    pub(crate) words: String,
+}
+
+/// One line of the summary: its words, as the exit summary prints them,
+/// and its bar where it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Row {
+    pub(crate) text: String,
+    pub(crate) bar: Option<Bar>,
+}
+
+impl From<String> for Row {
+    fn from(text: String) -> Self {
+        Self { text, bar: None }
+    }
+}
+
+/// The summary as lines of words, most useful first: what the exit
+/// summary prints (through `App::summary_lines`), read here by tests.
+#[cfg(test)]
 pub(crate) fn lines(
     run: &Run,
     requests: &History,
     sample: &Sample,
     saved: Option<f64>,
 ) -> Vec<String> {
+    rows(run, requests, sample, saved)
+        .into_iter()
+        .map(|row| row.text)
+        .collect()
+}
+
+/// The summary as lines, most useful first, each with its bar if it has
+/// one.
+pub(crate) fn rows(run: &Run, requests: &History, sample: &Sample, saved: Option<f64>) -> Vec<Row> {
     let mut lines = Vec::new();
+    // The bar of a line, by the line's place.
+    let mut bars: Vec<(usize, Bar)> = Vec::new();
     let watched = run
         .started
         .zip(run.last)
         .and_then(|(start, end)| end.duration_since(start).ok())
         .map_or(0.0, |gap| gap.as_secs_f64());
+    if watched > 0.0 {
+        let words: Vec<String> = [
+            ("reading prompts", run.prefilling),
+            ("writing", run.generating),
+        ]
+        .into_iter()
+        .filter(|(_, seconds)| *seconds > 0.0)
+        .map(|(name, seconds)| format!("{name} {}", duration_label(seconds)))
+        .collect();
+        bars.push((
+            lines.len(),
+            Bar {
+                label: format!("watched {}", duration_label(watched)),
+                parts: [0.0, run.prefilling, run.generating],
+                whole: watched,
+                words: if words.is_empty() {
+                    "idle".into()
+                } else {
+                    words.join(" · ")
+                },
+            },
+        ));
+    }
     lines.push(format!(
         "Watched {} · writing {} · reading prompts {}",
         duration_label(watched),
@@ -174,6 +239,22 @@ pub(crate) fn lines(
         let share = |part: f64| part / total * 100.0;
         // Waiting is the runtime's queue and the prompt phase while no
         // token was read.
+        let parts = [sum.waited(), sum.prefill, sum.decode];
+        bars.push((
+            lines.len(),
+            Bar {
+                label: format!("requests {}", done.len()),
+                parts,
+                whole: sum.total(),
+                words: ["waiting", "prompt", "answer"]
+                    .into_iter()
+                    .zip(parts)
+                    .filter(|(_, seconds)| *seconds > 0.0)
+                    .map(|(name, seconds)| format!("{name} {:.0}%", share(seconds)))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            },
+        ));
         lines.push(format!(
             "Requests: {} · time went to waiting {:.0}% · prompt {:.0}% · answer {:.0}%",
             done.len(),
@@ -202,7 +283,8 @@ pub(crate) fn lines(
         for (usage, timing) in slowest.iter().take(3) {
             lines.push(format!(
                 "  slowest: {} · {:.0} tok/s · {} prompt · {}",
-                usage.id,
+                // As every panel names it (`#3`), not the runtime's id.
+                requests.name(usage),
                 usage.output.unwrap_or(0) as f64 / timing.decode,
                 compact_tokens(usage.prompt),
                 crate::collector::timing_label(timing)
@@ -242,6 +324,16 @@ pub(crate) fn lines(
     }
     lines.extend(load_lines(&run.loads));
     lines
+        .into_iter()
+        .enumerate()
+        .map(|(at, text)| Row {
+            text,
+            bar: bars
+                .iter()
+                .find(|(line, _)| *line == at)
+                .map(|(_, bar)| bar.clone()),
+        })
+        .collect()
 }
 
 /// Model loads remembered, the oldest dropped first.

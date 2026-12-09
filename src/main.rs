@@ -56,6 +56,7 @@ mod operator_history;
 mod overview_layout;
 mod panels;
 mod parsing;
+mod phase_bar;
 mod platform;
 mod process_memory;
 mod processes;

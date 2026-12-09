@@ -837,6 +837,7 @@ fn the_collector_keeps_forgets_and_tells_of_the_file() {
             tone: Tone::Cyan,
             preview: true,
             conversation: None,
+            request: None,
         });
     }
     collector.journal_baselines();
