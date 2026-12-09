@@ -36,22 +36,36 @@ pub(crate) fn hanging(lead: &str, body: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
-/// Columns of a summary bar's label, and the widest and narrowest bar.
+/// Fewest columns of a summary bar's label, the gap after the longest
+/// one, and the narrowest and widest bar.
 const BAR_LABEL: usize = 14;
+const BAR_LABEL_GAP: usize = 3;
 const BAR_CELLS: std::ops::RangeInclusive<usize> = 12..=36;
+
+/// The label column the summary's bars share: the longest label and a gap,
+/// so `watched 1h 12m` and `requests 3` start their bars in one column.
+pub(crate) fn summary_label(rows: &[crate::run::Row]) -> usize {
+    rows.iter()
+        .filter_map(|row| row.bar.as_ref())
+        .map(|bar| bar.label.chars().count() + BAR_LABEL_GAP)
+        .max()
+        .unwrap_or(0)
+        .max(BAR_LABEL)
+}
 
 /// One line of the session summary: where it is parts of a whole and
 /// `width` holds it, the whole as a bar (`requests 3  ▂▂▂▂▄▄  prompt 85% ·
 /// answer 15%`) in the sessions panel's marks and colours; else its words.
-pub(crate) fn summary_line(row: crate::run::Row, width: usize) -> Line<'static> {
+/// `label` is the label column, from `summary_label`.
+pub(crate) fn summary_line(row: crate::run::Row, label: usize, width: usize) -> Line<'static> {
     let Some(bar) = row.bar else {
         return Line::from(row.text);
     };
-    let room = width.saturating_sub(BAR_LABEL + 3 + bar.words.chars().count());
-    if room < *BAR_CELLS.start() || bar.label.chars().count() >= BAR_LABEL {
+    let room = width.saturating_sub(label + 3 + bar.words.chars().count());
+    if room < *BAR_CELLS.start() {
         return Line::from(row.text);
     }
-    let mut spans = vec![Span::raw(format!("{:<BAR_LABEL$}", bar.label))];
+    let mut spans = vec![Span::raw(format!("{:<label$}", bar.label))];
     spans.extend(crate::phase_bar::share_spans(
         bar.parts,
         bar.whole,
@@ -359,11 +373,12 @@ impl App {
             .style(Style::default().bg(PANEL));
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
+        let rows = self.summary_rows();
+        let label = summary_label(&rows);
         frame.render_widget(
             Paragraph::new(
-                self.summary_rows()
-                    .into_iter()
-                    .map(|row| summary_line(row, usize::from(inner.width)))
+                rows.into_iter()
+                    .map(|row| summary_line(row, label, usize::from(inner.width)))
                     .collect::<Vec<_>>(),
             )
             .wrap(Wrap { trim: false }),

@@ -232,7 +232,7 @@ fn the_summary_draws_time_splits_as_bars_where_they_fit() {
             words: "waiting 10% · prompt 60% · answer 30%".into(),
         }),
     };
-    let line = crate::view_chrome::summary_line(row.clone(), 100);
+    let line = crate::view_chrome::summary_line(row.clone(), 14, 100);
     let text: String = line
         .spans
         .iter()
@@ -260,7 +260,7 @@ fn the_summary_draws_time_splits_as_bars_where_they_fit() {
             words: "reading prompts 6s · writing 4s".into(),
         }),
     };
-    let line = crate::view_chrome::summary_line(idle, 72);
+    let line = crate::view_chrome::summary_line(idle.clone(), 14, 72);
     let text: String = line
         .spans
         .iter()
@@ -277,7 +277,32 @@ fn the_summary_draws_time_splits_as_bars_where_they_fit() {
     );
     assert_eq!(line.spans[3].style.fg, Some(EDGE));
     // Too narrow for a bar worth reading: the words, as printed on exit.
-    let narrow = crate::view_chrome::summary_line(row.clone(), 60);
+    let narrow = crate::view_chrome::summary_line(row.clone(), 14, 60);
     assert_eq!(narrow.spans.len(), 1);
     assert_eq!(narrow.spans[0].content, row.text);
+    // The bars share a label column that holds the longest label: a
+    // session past a minute keeps its bar, and both bars start together.
+    let long = Row {
+        bar: Some(Bar {
+            label: "watched 1h 12m".into(),
+            ..idle.bar.clone().unwrap()
+        }),
+        ..idle
+    };
+    let rows = [long.clone(), row.clone(), Row::from("Energy".to_owned())];
+    let label = crate::view_chrome::summary_label(&rows);
+    assert_eq!(label, 17);
+    assert_eq!(
+        crate::view_chrome::summary_label(std::slice::from_ref(&row)),
+        14
+    );
+    let starts: Vec<usize> = [long, row]
+        .into_iter()
+        .map(|row| {
+            let line = crate::view_chrome::summary_line(row, label, 100);
+            assert!(line.spans.len() > 1, "{line:?}");
+            line.spans[0].content.chars().count()
+        })
+        .collect();
+    assert_eq!(starts, [17, 17]);
 }
