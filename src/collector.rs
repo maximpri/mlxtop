@@ -1035,11 +1035,7 @@ impl Collector {
             .or(sample.llm_cache_interval_efficiency)
             .filter(|value| value.is_finite() && *value >= 0.0)
             .map(|value| value.round() as u64);
-        let reading = self.reading_stretch.readers(&sample.llm_requests);
-        let opening = !reading.is_empty()
-            && reading
-                .iter()
-                .all(|request| self.view.request_history.opens_conversation(request));
+        let opening = self.reading_opens(&sample);
         let (tone, split) = cache_interval(reuse, opening, self.thresholds);
         push_split_history(
             &mut self.view.cache_history,
@@ -1265,6 +1261,23 @@ impl Collector {
 
         self.mark_unusual(&sample);
         self.record_journal_events(previous.as_ref(), &sample);
+        // The request history met this poll's new requests just above. A
+        // prompt counted in the poll its request appears in (a short one)
+        // could not be known to open its conversation before: its bar is
+        // graded again now that it can.
+        if !opening && self.reading_opens(&sample) {
+            let thresholds = self.thresholds;
+            if let Some(point) = self
+                .view
+                .cache_history
+                .back_mut()
+                .filter(|point| point.value.is_some() && point.tone != Tone::Unusual)
+            {
+                let (tone, split) = cache_interval(point.value, true, thresholds);
+                point.tone = tone;
+                point.split = Some(split);
+            }
+        }
         sample.request_findings = self.view.run.request_findings.evidence();
         self.view.run.observe(&sample);
         self.view
@@ -1290,6 +1303,16 @@ impl Collector {
     /// anomaly colour on the generation chart, and what was unusual beside
     /// it on that signal's own chart. A slowdown is known at its third slow
     /// sample, so the two samples before that are marked then.
+    /// Whether the prompts this poll's KV cache bar is of all open their
+    /// conversations, as far as the request history knows them.
+    fn reading_opens(&self, sample: &Sample) -> bool {
+        let reading = self.reading_stretch.readers(&sample.llm_requests);
+        !reading.is_empty()
+            && reading
+                .iter()
+                .all(|request| self.view.request_history.opens_conversation(request))
+    }
+
     pub(crate) fn mark_unusual(&mut self, sample: &Sample) {
         let insight = &sample.correlation;
         // Colour means impact: nothing is painted while the model keeps

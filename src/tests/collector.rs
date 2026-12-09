@@ -2635,6 +2635,72 @@ fn tokens_counted_as_a_request_answers_are_still_its_prompt() {
     assert!(stretch.readers(&[]).is_empty());
 }
 
+/// A short prompt is counted in the poll its request first appears in,
+/// already answering. The request history meets the request in that same
+/// poll, after the bar is drawn; the bar must still come out as a new
+/// conversation's (not graded), and a follow-up's miss as a miss. As on
+/// the server: three one-off calls of about 800 tokens, nothing cached.
+#[test]
+fn a_prompt_counted_in_the_poll_its_request_appears_is_graded_as_its_conversations() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let request = |id: &str, prompt: u64| crate::domain::RequestUsage {
+        provider: "Splash".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        output: Some(20),
+        ..Default::default()
+    };
+    let mut second = 0;
+    let mut poll = |collector: &mut Collector,
+                    requests: Vec<crate::domain::RequestUsage>,
+                    tokens: Option<(u64, u64)>| {
+        second += 1;
+        collector.reading_stretch.observe(
+            tokens,
+            requests.iter().map(|request| request.id.clone()).collect(),
+        );
+        collector.conclude(
+            Sample {
+                llm_provider: "Splash".into(),
+                llm_model: "m".into(),
+                llm_source: TelemetrySource::Live,
+                llm_status: if requests.is_empty() {
+                    "idle"
+                } else {
+                    "generating"
+                }
+                .into(),
+                llm_requests: requests,
+                updated: format!("21:06:{second:02}"),
+                ..Sample::default()
+            },
+            Instant::now(),
+        );
+        let point = collector.view.cache_history.back().unwrap();
+        (
+            point.value,
+            point.tone,
+            point.split.map(|split| split.upper_tone),
+        )
+    };
+    // Two one-off calls, each seen first with its prompt already counted.
+    for (id, prompt) in [("1", 824), ("2", 789)] {
+        assert_eq!(
+            poll(&mut collector, vec![request(id, prompt)], Some((prompt, 0))),
+            (Some(0), Tone::Cyan, Some(Tone::Blue)),
+            "request {id}"
+        );
+        assert_eq!(poll(&mut collector, Vec::new(), None).0, None);
+    }
+    // A follow-up of the second (its prompt grown) that finds nothing
+    // cached is a miss, also when counted in its first poll.
+    assert_eq!(
+        poll(&mut collector, vec![request("3", 1_400)], Some((1_400, 0))),
+        (Some(0), Tone::Red, Some(Tone::Red))
+    );
+}
+
 /// A runtime that lists no requests gives nothing to tell two prompts
 /// apart: each interval is graded on its own, as it always was.
 #[test]

@@ -14,7 +14,9 @@
   A short prompt, and a long one's last tokens, are counted in the poll in
   which the request already answers; with no prompt "being read" the bar
   was graded and came out red. Those tokens now belong to the request that
-  began the reading.
+  began the reading, and a request counted in the very poll it appears in
+  is graded once its conversation is known (three one-off 800-token calls
+  on the server drew two red bars beside prompt load's `new conversation`).
 - **Journal request rows draw the cached share and the time as bars.** Where
   the row is wide enough, both Journals show the prompt's cached share
   (green on blue, as prompt load) and where the request's time went (the
