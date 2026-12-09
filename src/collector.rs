@@ -764,6 +764,7 @@ impl Collector {
         let llm_stats = live_stats.as_ref();
         sample.llm_remote = sample.runtime.remote || llm_stats.is_some_and(|stats| stats.remote);
         sample.llm_details = llm_stats.and_then(|stats| stats.details.clone());
+        sample.llm_latency = llm_stats.and_then(|stats| stats.latency);
         sample.mlx = llm_stats.map(|stats| stats.mlx.clone()).unwrap_or_default();
         sample.metal.resource_limit = sample.metal.resource_limit.or(sample.mlx.resource_limit);
         sample.llm_requests = llm_stats

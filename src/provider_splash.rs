@@ -807,17 +807,16 @@ impl SplashHistory {
                     .and_then(Value::as_f64)
                     .filter(|ms| ms.is_finite() && *ms > 0.0)
             };
-            at("p50").map(|p50| match at("p95") {
-                Some(p95) => format!("p50 {p50:.0} ms · p95 {p95:.0} ms"),
-                None => format!("p50 {p50:.0} ms"),
-            })
+            at("p50").map(|p50| (p50, at("p95")))
         };
-        if let Some(ttft) = percentiles("ttft_ms") {
-            details.push(format!("server TTFT {ttft}"));
-        }
-        if let Some(itl) = percentiles("itl_ms") {
-            details.push(format!("inter-token {itl}"));
-        }
+        // As numbers for the Processes view's ranges, and in the line's own
+        // words from the same place.
+        let latency = crate::domain::Latency {
+            first_token: percentiles("ttft_ms"),
+            inter_token: percentiles("itl_ms"),
+        };
+        details.extend(latency.readings().into_iter().map(|(_, _, words)| words));
+        result.latency = (latency != crate::domain::Latency::default()).then_some(latency);
         if let Some(peak) = count(&["memory_actual", "peak_bytes"]) {
             let headroom = counter(status, &["memory_governor", "headroom_bytes"])
                 .map(|n| format!(" · headroom {}", bytes(n)))

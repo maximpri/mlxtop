@@ -729,8 +729,51 @@ impl DiskActivity {
     }
 }
 
+/// A latency's median and, where the runtime gives one, its 95th
+/// percentile, in milliseconds.
+pub(crate) type Percentiles = (f64, Option<f64>);
+
+/// A latency as the Processes view names it, its percentiles, and its
+/// reading in the details line's words.
+pub(crate) type LatencyReading = (&'static str, Percentiles, String);
+
+/// A runtime's own latency percentiles, in milliseconds: the median and,
+/// where it gives one, the 95th percentile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Latency {
+    /// Time to a request's first token.
+    pub(crate) first_token: Option<Percentiles>,
+    /// Time between two tokens of an answer.
+    pub(crate) inter_token: Option<Percentiles>,
+}
+
+impl Latency {
+    /// Each percentile pair with its name on screen and its reading as the
+    /// details line says it, in that line's order. The Processes view
+    /// draws the pair as a range and takes exactly these words out of the
+    /// line beside it, so the two cannot drift apart.
+    pub(crate) fn readings(&self) -> Vec<LatencyReading> {
+        [
+            ("first token", "server TTFT", self.first_token),
+            ("inter-token", "inter-token", self.inter_token),
+        ]
+        .into_iter()
+        .filter_map(|(name, said, pair)| {
+            let (p50, p95) = pair?;
+            let words = match p95 {
+                Some(p95) => format!("{said} p50 {p50:.0} ms · p95 {p95:.0} ms"),
+                None => format!("{said} p50 {p50:.0} ms"),
+            };
+            Some((name, (p50, p95), words))
+        })
+        .collect()
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct LlmTelemetry {
+    /// The runtime's own latency percentiles, where it reports them.
+    pub(crate) latency: Option<Latency>,
     pub(crate) ssd_cache: Option<SsdCache>,
     /// The share of draft tokens accepted since the last poll (speculative
     /// decoding), 0–1.
@@ -957,6 +1000,8 @@ pub(crate) struct Sample {
     /// Most severe discrete GPU or placement problem, set by `classify`.
     pub(crate) gpu_issue: Option<crate::gpu_findings::GpuIssue>,
     pub(crate) llm_details: Option<String>,
+    /// The runtime's own latency percentiles, where it reports them.
+    pub(crate) llm_latency: Option<Latency>,
     /// The engine a runtime serves through, when not its own: oMLX's Splash.
     pub(crate) llm_engine: Option<String>,
     pub(crate) llm_remote: bool,
@@ -1212,6 +1257,7 @@ impl Default for Sample {
             llm_model_size: None,
             gpu_issue: None,
             llm_details: None,
+            llm_latency: None,
             llm_engine: None,
             llm_remote: false,
             correlation: CorrelationInsight::default(),

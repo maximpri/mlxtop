@@ -434,11 +434,18 @@ fn details_lead_with_problems_then_latency_memory_and_capacity() {
     value["disk"] = json!({"writes_gated": "budget"});
     value["thermal_state"] = json!("serious");
     value["memory_governor"]["headroom_bytes"] = json!(4_400_000_000_u64);
-    let details = SplashHistory::default()
+    let observed = SplashHistory::default()
         .observe(&value, Instant::now())
-        .unwrap()
-        .details
         .unwrap();
+    // The percentiles are numbers too, for the Processes view's ranges,
+    // and their words in the line are the ones those numbers give.
+    let latency = observed.latency.expect("percentiles as numbers");
+    assert_eq!(latency.first_token, Some((282.4, Some(900.0))));
+    assert_eq!(latency.inter_token, Some((12.4, Some(31.0))));
+    let details = observed.details.unwrap();
+    for (_, _, words) in latency.readings() {
+        assert!(details.contains(&words), "{words:?} not in {details}");
+    }
     let parts: Vec<&str> = details.split(" · ").collect();
     assert_eq!(
         &parts[..7],
