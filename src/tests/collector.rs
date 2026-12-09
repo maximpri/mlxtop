@@ -2525,3 +2525,82 @@ fn a_gpu_wired_limit_changed_while_running_is_read_again() {
     assert_eq!(limits[9], None, "a reset limit is no limit: {limits:?}");
     assert_eq!(limits[19], Some(16384 * mib), "{limits:?}");
 }
+
+// --- the KV cache chart grades a reading as a whole --------------------------
+
+/// Splash counts what a request restores from the cache once, when it
+/// starts, and what it computes over the seconds after, a chunk at a time:
+/// graded poll by poll, a request 98% cached was one good interval and a
+/// run of misses. The polls below are as its server gave them.
+#[test]
+fn a_request_read_over_several_polls_is_graded_as_one_reading() {
+    let mut stretch = ReadingStretch::default();
+    let a = || vec!["3390".to_owned()];
+    // The restore, then the rest computed 2,048 tokens at a time, with
+    // polls between in which nothing is counted.
+    let polls = [
+        Some((20_686, 18_528)),
+        None,
+        Some((2_048, 0)),
+        Some((2_048, 0)),
+        Some((0, 0)),
+        Some((2_048, 0)),
+        Some((4_096, 0)),
+        None,
+        // Its last tokens, counted as it starts to answer.
+        Some((2_121, 0)),
+    ];
+    let shares: Vec<Option<f64>> = polls
+        .into_iter()
+        .map(|tokens| stretch.observe(tokens, a()))
+        .collect();
+    let read: Vec<f64> = shares.iter().flatten().copied().collect();
+    assert_eq!(shares.iter().filter(|share| share.is_none()).count(), 3);
+    assert!((read[0] - 89.6).abs() < 0.1, "{read:?}");
+    // Never a miss: the share falls to what the request as a whole had.
+    assert!(read.windows(2).all(|pair| pair[1] < pair[0]), "{read:?}");
+    assert!((read.last().unwrap() - 56.1).abs() < 0.1, "{read:?}");
+    assert_eq!(stretch.share(), read.last().copied());
+    // It answers: nothing is read, and nothing is drawn.
+    assert_eq!(stretch.observe(None, a()), None);
+    assert_eq!(stretch.share(), None);
+    // It is gone, and the next poll's tokens are a reading of their own.
+    assert_eq!(stretch.observe(None, Vec::new()), None);
+    assert_eq!(stretch.observe(Some((1_000, 1_000)), a()), Some(100.0));
+}
+
+/// A prompt that misses is a miss for as long as it is read, also right
+/// after one that hit and beside one still being read.
+#[test]
+fn a_request_that_starts_is_graded_on_its_own() {
+    let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let mut stretch = ReadingStretch::default();
+    assert_eq!(
+        stretch.observe(Some((100_000, 100_000)), ids(&["a"])),
+        Some(100.0)
+    );
+    // `b` starts in the very next poll, with nothing in the cache.
+    assert_eq!(stretch.observe(Some((4_000, 0)), ids(&["b"])), Some(0.0));
+    assert_eq!(stretch.observe(Some((4_000, 0)), ids(&["b"])), Some(0.0));
+    // `c` joins while `b` reads, and finds its prompt cached.
+    let joined = stretch
+        .observe(Some((54_000, 50_000)), ids(&["b", "c"]))
+        .unwrap();
+    assert!((joined - 92.6).abs() < 0.1, "{joined}");
+    // `b` ends; `c` reads on in the same stretch.
+    let on = stretch.observe(Some((1_000, 0)), ids(&["c"])).unwrap();
+    assert!((on - 90.9).abs() < 0.1, "{on}");
+}
+
+/// A runtime that lists no requests gives nothing to tell two prompts
+/// apart: each interval is graded on its own, as it always was.
+#[test]
+fn without_a_request_list_each_interval_is_its_own() {
+    let mut stretch = ReadingStretch::default();
+    assert_eq!(
+        stretch.observe(Some((1_000, 1_000)), Vec::new()),
+        Some(100.0)
+    );
+    assert_eq!(stretch.observe(Some((1_000, 0)), Vec::new()), Some(0.0));
+    assert_eq!(stretch.observe(Some((1_000, 500)), Vec::new()), Some(50.0));
+}

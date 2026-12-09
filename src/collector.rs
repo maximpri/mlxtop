@@ -269,6 +269,8 @@ pub(crate) struct Collector {
     pub(crate) correlation: CorrelationEngine,
     pub(crate) previous: Option<PreviousCounters>,
     pub(crate) previous_llm_cache: Option<CacheCounters>,
+    /// The prompt reading under way, as the KV cache chart grades it.
+    pub(crate) reading_stretch: ReadingStretch,
     /// The runtime's cached-token total when mlxtop first saw it, with the
     /// runtime it belongs to: what was saved before then is not counted.
     pub(crate) cached_at_start: Option<(String, u64)>,
@@ -436,6 +438,7 @@ impl Collector {
             correlation: CorrelationEngine::default(),
             previous: None,
             previous_llm_cache: None,
+            reading_stretch: ReadingStretch::default(),
             cached_at_start: None,
             last_processes: None,
             listening: Default::default(),
@@ -869,13 +872,26 @@ impl Collector {
         sample.llm_watched_cached_tokens = sample
             .llm_total_cached_tokens
             .map(|cached| watched(&mut self.cached_at_start, &sample.llm_provider, cached));
-        sample.llm_cache_interval_efficiency =
-            cache_interval_efficiency(&mut self.previous_llm_cache, llm_stats, live_is_stale)
-                .or_else(|| {
-                    (!live_is_stale)
-                        .then(|| llm_stats.and_then(|s| s.cache_interval_efficiency))
-                        .flatten()
-                });
+        let cache_tokens =
+            cache_interval_tokens(&mut self.previous_llm_cache, llm_stats, live_is_stale);
+        // What the KV cache chart grades: the reading as a whole, not each
+        // poll of it.
+        self.reading_stretch.observe(
+            cache_tokens,
+            sample
+                .llm_requests
+                .iter()
+                .filter(|request| !request.queued && !request.completed)
+                .map(|request| request.id.clone())
+                .collect(),
+        );
+        sample.llm_cache_interval_efficiency = cache_tokens
+            .map(|(prompt, cached)| cached as f64 / prompt as f64 * 100.0)
+            .or_else(|| {
+                (!live_is_stale)
+                    .then(|| llm_stats.and_then(|s| s.cache_interval_efficiency))
+                    .flatten()
+            });
         sample.llm_prefix_hit_rate = llm_stats.and_then(|stats| stats.prefix_hit_rate);
         sample.llm_draft_acceptance = llm_stats
             .and_then(|stats| stats.draft_acceptance)
@@ -1005,8 +1021,10 @@ impl Collector {
         );
         // An interval whose prompts all open their conversations reads them
         // for the first time: its low reuse is expected, so it is not graded.
-        let reuse = sample
-            .llm_cache_interval_efficiency
+        let reuse = self
+            .reading_stretch
+            .share()
+            .or(sample.llm_cache_interval_efficiency)
             .filter(|value| value.is_finite() && *value >= 0.0)
             .map(|value| value.round() as u64);
         let reading: Vec<&crate::domain::RequestUsage> = sample
@@ -2197,6 +2215,7 @@ impl Collector {
         self.first_token_wait = None;
         self.memory = crate::memory_episode::Episodes::default();
         self.previous_llm_cache = None;
+        self.reading_stretch = ReadingStretch::default();
         self.gpu_band = None;
         self.telemetry_online = None;
         self.compressed.reset();
@@ -2687,11 +2706,83 @@ pub(crate) fn sample_log_details(sample: &Sample, duration_ms: u128) -> String {
     )
 }
 
+/// The share of prompt tokens the cache held in the interval since the
+/// last poll, from the runtime's running totals.
+#[cfg(test)]
 pub(crate) fn cache_interval_efficiency(
     previous: &mut Option<CacheCounters>,
     telemetry: Option<&LlmTelemetry>,
     stale: bool,
 ) -> Option<f64> {
+    cache_interval_tokens(previous, telemetry, stale)
+        .map(|(prompt, cached)| cached as f64 / prompt as f64 * 100.0)
+}
+
+/// One stretch of prompt reading, for the KV cache chart: the prompt
+/// tokens read since it began and those of them the cache held.
+///
+/// A runtime's totals are graded poll by poll, but a request is not read
+/// in one poll. Splash counts what it restores from the cache once, when a
+/// request starts, and what it computes as it computes it, over the
+/// seconds that follow: a request that was 98% cached is one interval at
+/// 99% and then a run of intervals at 0%, which the chart drew as misses.
+/// A stretch grades the reading as a whole instead: its share is of all it
+/// has read so far.
+///
+/// A stretch lasts while the same requests run, through the polls between
+/// two chunks in which nothing is counted (Splash counts computed tokens
+/// about two thousand at a time). A request that starts begins a new one,
+/// so a prompt that misses right after one that hit is graded on its own.
+/// Where the runtime lists no requests there is nothing to tell two
+/// prompts apart, and each interval is its own stretch, as before.
+#[derive(Debug, Default)]
+pub(crate) struct ReadingStretch {
+    prompt: u64,
+    cached: u64,
+    running: Vec<String>,
+    /// The share after the last interval, for the chart's history.
+    share: Option<f64>,
+}
+
+impl ReadingStretch {
+    /// The cached share (%) of the stretch after an interval that read
+    /// `tokens` (prompt tokens, and those of them from the cache) while
+    /// the requests `running` ran; `None` when the interval read nothing.
+    pub(crate) fn observe(
+        &mut self,
+        tokens: Option<(u64, u64)>,
+        running: Vec<String>,
+    ) -> Option<f64> {
+        let started = running.iter().any(|id| !self.running.contains(id));
+        if running.is_empty() || started {
+            self.prompt = 0;
+            self.cached = 0;
+        }
+        self.running = running;
+        self.share = tokens
+            .filter(|(prompt, _)| *prompt > 0)
+            .map(|(prompt, cached)| {
+                self.prompt = self.prompt.saturating_add(prompt);
+                self.cached = self.cached.saturating_add(cached);
+                self.cached as f64 / self.prompt as f64 * 100.0
+            });
+        self.share
+    }
+
+    /// The share after the last interval; `None` when it read nothing.
+    pub(crate) fn share(&self) -> Option<f64> {
+        self.share
+    }
+}
+
+/// The prompt tokens read in the interval since the last poll, and those
+/// of them the cache held, from the runtime's running totals; `None` when
+/// none were read or the totals do not follow from the last ones.
+pub(crate) fn cache_interval_tokens(
+    previous: &mut Option<CacheCounters>,
+    telemetry: Option<&LlmTelemetry>,
+    stale: bool,
+) -> Option<(u64, u64)> {
     if stale {
         *previous = None;
         return None;
@@ -2724,7 +2815,7 @@ pub(crate) fn cache_interval_efficiency(
     if cached_delta > prompt_delta {
         return None;
     }
-    Some(cached_delta as f64 / prompt_delta as f64 * 100.0)
+    Some((prompt_delta, cached_delta))
 }
 
 /// Whether the Journal settings keep this event. A toggle mutes only its
