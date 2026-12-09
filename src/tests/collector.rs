@@ -2594,6 +2594,47 @@ fn a_request_that_starts_is_graded_on_its_own() {
     assert!((on - 90.9).abs() < 0.1, "{on}");
 }
 
+/// The prompts a stretch's tokens belong to are those being read, and
+/// where the runtime counts them as the request already answers (a short
+/// prompt, a long one's last chunk), the requests that began the stretch:
+/// a new conversation's first prompt is not graded as a missed follow-up.
+#[test]
+fn tokens_counted_as_a_request_answers_are_still_its_prompt() {
+    let request = |id: &str, prefilled: Option<u64>| crate::domain::RequestUsage {
+        id: id.into(),
+        prompt: 805,
+        prefilled,
+        ..Default::default()
+    };
+    let ids = |requests: &[crate::domain::RequestUsage]| {
+        requests.iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+    };
+    let names = |readers: Vec<&crate::domain::RequestUsage>| {
+        readers.iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+    };
+    let mut stretch = ReadingStretch::default();
+    // An 805-token prompt, first seen as it answers: its tokens are its own.
+    let answering = [request("a", None)];
+    stretch.observe(Some((805, 0)), ids(&answering));
+    assert_eq!(names(stretch.readers(&answering)), ["a"]);
+    // `b` starts and reads beside it: the prompt in hand is `b`'s.
+    let beside = [request("a", None), request("b", Some(2_048))];
+    stretch.observe(Some((2_048, 0)), ids(&beside));
+    assert_eq!(names(stretch.readers(&beside)), ["b"]);
+    // `b`'s last tokens come as it answers too: still `b`'s, not `a`'s.
+    let both = [request("a", None), request("b", None)];
+    stretch.observe(Some((500, 0)), ids(&both));
+    assert_eq!(names(stretch.readers(&both)), ["b"]);
+    // A request still queued reads nothing.
+    let mut queued = request("c", None);
+    queued.queued = true;
+    stretch.observe(None, Vec::new());
+    assert!(stretch.readers(&[queued]).is_empty());
+    // No request list: nobody to name.
+    stretch.observe(Some((1_000, 0)), Vec::new());
+    assert!(stretch.readers(&[]).is_empty());
+}
+
 /// A runtime that lists no requests gives nothing to tell two prompts
 /// apart: each interval is graded on its own, as it always was.
 #[test]

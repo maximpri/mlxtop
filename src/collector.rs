@@ -1035,11 +1035,7 @@ impl Collector {
             .or(sample.llm_cache_interval_efficiency)
             .filter(|value| value.is_finite() && *value >= 0.0)
             .map(|value| value.round() as u64);
-        let reading: Vec<&crate::domain::RequestUsage> = sample
-            .llm_requests
-            .iter()
-            .filter(|request| request.prefilled.is_some() && !request.queued)
-            .collect();
+        let reading = self.reading_stretch.readers(&sample.llm_requests);
         let opening = !reading.is_empty()
             && reading
                 .iter()
@@ -2763,6 +2759,8 @@ pub(crate) struct ReadingStretch {
     prompt: u64,
     cached: u64,
     running: Vec<String>,
+    /// The requests whose start began the stretch.
+    began: Vec<String>,
     /// The share after the last interval, for the chart's history.
     share: Option<f64>,
 }
@@ -2776,10 +2774,15 @@ impl ReadingStretch {
         tokens: Option<(u64, u64)>,
         running: Vec<String>,
     ) -> Option<f64> {
-        let started = running.iter().any(|id| !self.running.contains(id));
-        if running.is_empty() || started {
+        let started: Vec<String> = running
+            .iter()
+            .filter(|id| !self.running.contains(id))
+            .cloned()
+            .collect();
+        if running.is_empty() || !started.is_empty() {
             self.prompt = 0;
             self.cached = 0;
+            self.began = started;
         }
         self.running = running;
         self.share = tokens
@@ -2795,6 +2798,28 @@ impl ReadingStretch {
     /// The share after the last interval; `None` when it read nothing.
     pub(crate) fn share(&self) -> Option<f64> {
         self.share
+    }
+
+    /// The requests of `requests` whose prompts the stretch's tokens are:
+    /// those in their prompt phase, and where none is, those whose start
+    /// began the stretch. A runtime counts a short prompt, and a long
+    /// one's last tokens, in the poll in which the request already
+    /// answers; they are still that request's prompt.
+    pub(crate) fn readers<'a>(
+        &self,
+        requests: &'a [crate::domain::RequestUsage],
+    ) -> Vec<&'a crate::domain::RequestUsage> {
+        let reading: Vec<_> = requests
+            .iter()
+            .filter(|request| request.prefilled.is_some() && !request.queued)
+            .collect();
+        if !reading.is_empty() {
+            return reading;
+        }
+        requests
+            .iter()
+            .filter(|request| !request.queued && self.began.contains(&request.id))
+            .collect()
     }
 }
 
