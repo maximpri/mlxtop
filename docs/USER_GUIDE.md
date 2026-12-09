@@ -135,9 +135,15 @@ application pages in its reported percentage and is not used as RAM usage.
 
 ### KV cache and runtime disk
 
-The **KV cache** chart draws the share of each interval's prompt tokens the
-runtime's cache served, as bars on 0–100%, graded green from 50%, orange from
-20% and red below. Its title gives the latest interval (`last 96%` or `hit
+The **KV cache** chart draws the share of prompt tokens the runtime's cache
+served, as bars on 0–100%, graded green from 50%, orange from 20% and red
+below. A prompt is graded as a whole, not second by second: while the same
+requests run, each bar is the share of everything read since the reading
+began. (Splash counts what it restores from the cache once, when a request
+starts, and what it computes over the seconds after; graded second by second,
+a request 98% cached looked like one hit and a run of misses.) A request that
+starts begins a new reading, so a prompt that misses is a miss for as long as
+it is read. Its title gives the latest interval (`last 96%` or `hit
 64%`). Its bottom edge says, with an SSD tier, where the hits came from, the
 prefill time they saved and the SSD's activity (`RAM 55% · SSD 39% · ≈5m 11s
 saved · disk busy`); without one, reuse since start and the prefix hit rate.
@@ -303,6 +309,10 @@ tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
 Generation's bottom edge says the usual speed it is judged against, for the
 work being done (`tok/s · ┄ usual 152.4 for 1 request · 44.1k context`), and
 a grey dashed line marks it on the chart (see [Slowdowns](#slowdowns)).
+With speculative decoding the edge also gives the share of draft tokens
+accepted, and on a panel 52 columns or wider its trend: `draft 39%
+▃▃▄▅▅▄▃▃▂▃`, the last ten intervals that drafted, oldest first, each bar on
+0–100%. The share moves with the text being written, and speed with it.
 When more than one request writes at once, generation draws a lane per
 request, or per session where sessions are known, all on one scale.
 
@@ -1656,6 +1666,23 @@ be put on. Neither appears on Linux or Windows, or with `compressed_processes`
 off.
 Select a row to see its full command, OS state, CPU, RAM share, RSS and page-ins
 per second. OS footprint/peak/growth appear only for their measured PID.
+
+Where the table leaves six rows or more, a **footprint** chart of the
+runtime's measured process sits between it and the selected process: one bar
+a sample, the newest at the right. A loaded model holds tens of GiB and moves
+by tens of MiB, so the axis spans what the window holds, rounded outward, and
+both its ends are labelled (`27.5 GiB` above `27.1 GiB`); it starts at zero
+only when the window includes a load from near nothing. The lifetime peak is
+a dashed line, named on the bottom edge (`┄ peak 30.5 GiB`), where the axis
+reaches it. With the chart shown, the selected process's line gives the
+footprint and the peak and leaves the growth to the chart.
+
+A runtime that reports latency percentiles (Splash) has them drawn under its
+**ENGINE** line as ranges, one row each:
+`first token  ·····●━━━━━━┥·····  p50 451 ms · p95 4.4 s`. The dot is the
+median, the bar reaches the 95th percentile, and every row is on one log
+scale from 1 ms to 100 s, so a long bar is a long tail and the rows compare.
+The line above leaves those readings out; Diagnostics keeps them in words.
 Provider-wide model/state telemetry is labeled **RUNTIME** in the details;
 it is never assigned to every process row. Remote telemetry does not imply
 that a corresponding process exists on the machine running mlxtop.
@@ -1676,7 +1703,11 @@ worked, [what limited it](#what-limits-this-server) ranked by cost, the
 speed each cause cost, the time first tokens lost, decode by
 context, where requests' time went (queue, prompt, answer) with the slowest
 answers, the time the prompt cache saved, the energy per token, and the peak
-memory of each model load. The same summary
+memory of each model load. Two of its lines are parts of a whole and are
+drawn as bars, in the sessions panel's marks and colours:
+`watched 25s  ▂▂▂▂▂▂▄▄▄▄▁▁▁▁▁  reading prompts 6s · writing 4s` (the rest of
+the track is idle time) and `requests 3  ·▂▂▂▂▂▂▂▄▄▄  waiting 5% · prompt 65%
+· answer 30%`. The same summary, in words,
 is printed when mlxtop exits, if the model did any work. Energy is the whole
 machine's power where macOS reports it; on Linux and Windows it is the power
 every GPU reports (none if one card gives no reading), labelled `GPU power
@@ -1744,6 +1775,16 @@ the number carries the [session](#operator-charts)'s letter: `A·16` is request
 16 of session A; a side call keeps `#16`. The engine's own id stays in exports.
 A long prompt or answer stands out by its place. Requests are not written
 as they start: prompt load and the sessions panel show them while they run.
+
+Where the row is wide enough (about 100 columns of message), both Journals
+draw two of those figures as bars beside the words:
+`#9    32.8k  ████████  98% cached · 1.4k out   ▂▂▂▄▄▄▄▄▄▄▄▄▄   prompt 5s → answer 25s`.
+The first bar is the prompt, the cached share green on the computed blue, as
+prompt load colours it. The second is where the time went, in the sessions
+panel's marks (`·` waiting, `▂` prompt, `▄` answer); its length is the
+request's time against the slowest request on the page, so a slow request is
+the long bar. A narrower Journal draws the time bar half as long, and a
+narrow one the words alone.
 Slowdowns, memory pressure, paging and engine changes keep rows of their own.
 
 The Overview's recent Journal is for what changed. It shows every change,
@@ -3261,7 +3302,7 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   counted. The details line leads with problems
   (failed or cancelled requests, Metal health, capacity failures, requests waiting for
   memory, gated SSD cache writes, thermal state, pressure), then TTFT and inter-token
-  p50/p95 and Metal headroom. Splash 1.6 also counts what held work up, and the details
+  p50/p95 (drawn as ranges in [Processes](#processes)) and Metal headroom. Splash 1.6 also counts what held work up, and the details
   line says what did since the last capture: requests waiting for more memory and
   Metal pipelines compiled while serving among the problems, then what paused decoding
   (`decode paused 3× for prefill (420 ms)`), what held each first token (`first token

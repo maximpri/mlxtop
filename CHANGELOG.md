@@ -1,5 +1,39 @@
 # Changelog
 
+## 3.7.1-rc.8 — 2026-12-08
+
+- **The KV cache chart no longer draws a cached request as a run of misses.**
+  Splash counts what a request restores from the cache once, when it starts,
+  and what it computes in chunks over the seconds after. Graded second by
+  second, a request 98% cached was one green bar and then a row of full red
+  ones, so the chart looked mostly red beside `since start 97.8%`. A prompt
+  is now graded as a whole: each bar is the share of everything read since
+  the reading began, and a new request starts a new reading, so a real miss
+  is still a miss.
+- **Journal request rows draw the cached share and the time as bars.** Where
+  the row is wide enough, both Journals show the prompt's cached share
+  (green on blue, as prompt load) and where the request's time went (the
+  sessions panel's waiting, prompt and answer marks), its length against the
+  slowest request on the page. The words keep the exact figures; a narrow
+  Journal is as before.
+- **The session summary draws its two time splits as bars**: how the watched
+  time divided into reading, writing and idle, and how the requests' time
+  divided into waiting, prompt and answer. The summary printed on exit is
+  unchanged.
+- **The session summary names a request `#3`**, as every panel does, where
+  its `slowest:` lines printed the runtime's own id.
+- **The generation chart's edge gives the draft acceptance trend**: `draft
+  39% ▃▃▄▅▅▄▃▃▂▃`, the last ten intervals that drafted, on a panel 52
+  columns or wider.
+- **Processes charts the runtime's footprint** where the table leaves six
+  rows: the axis spans what the window holds with both ends labelled, and
+  the lifetime peak is a dashed line where the axis reaches it. The selected
+  process's line then leaves the growth to the chart.
+- **Processes draws latency percentiles as ranges**: Splash's first-token
+  and inter-token p50/p95 are a dot at the median and a bar to the 95th
+  percentile, both rows on one log scale from 1 ms to 100 s. Diagnostics
+  keeps the words.
+
 ## 3.7.1-rc.7 — 2026-12-08
 
 - **A slow sample says what it is doing.** Sampling runs on its own thread

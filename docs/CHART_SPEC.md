@@ -152,6 +152,12 @@ gaps must explain the missing samples, even if older off-screen data exists.
 | A composition that changes over time | Stacked columns at eighth-cell precision, softened kind colours, free empty at the top, the pressure grade as a `▀` ribbon on the bottom row | memory |
 | A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick, a missing sample an empty column | generation, prefill, paging lanes, runtime disk lanes, GPU power, cache interval |
 | One value per request | Bars with eighth-block tops, ordinal spacing | prompt load, first token |
+| A request's time, in a row of text | `phase_bar::phase_spans`: the sessions marks `·` waiting, `▂` prompt, `▄` answer in their colours, cells by largest remainder, one at least for a part that took time; 16 cells (8 on a narrower row), the length the request's time against the slowest on the page | Journal request rows |
+| Parts of a whole, in a row of text | `phase_bar::share_spans`: the same marks filling 12–36 cells, what is neither a `▁` track in `EDGE` | Session summary (`watched`, `requests`) |
+| A cached share, in a row of text | `phase_bar::cached_span`: an 8-cell eighth-block meter, `GREEN` on a `BLUE` track (prompt load's cached and computed) | Journal request rows |
+| A trend beside its figure | `chart_render::share_trend`: the last ten measured shares, one eighth-block each on a fixed 0–100% scale, samples that measured nothing taking no cell; needs two | generation's `draft 39% ▃▃▄▅▅▄▃▃▂▃` (panel ≥ 52 columns) |
+| A level far from zero that moves little | `footprint_chart`: bars on an axis spanning the window's values rounded outward (step ≥ 128 MiB above 1 GiB, a quarter of the axis per step at most), both ends labelled, from zero only when the lowest value is under half the highest; a `┄` guide at the lifetime peak where the axis reaches it | Processes footprint |
+| A percentile pair | `view_processes::latency_line`: `●` at the median, `━` to `┥` at the 95th percentile, on one log scale 1 ms–100 s of 20–40 cells shared by every row, `·` track in `DIM` | Processes ENGINE panel (Splash TTFT, inter-token) |
 | A few discrete items | Marks: `●` running, `○` waiting, `+` overflow | compact queue chart |
 | A session's work over time | One row a session, marks that never fill their cell: `·` waiting, `▂` prompt, `▄` answer | sessions |
 | A share of capacity | Meter of horizontal eighth blocks on a dim track | GPU memory, the `weights` row, prefill progress, process MEM% |
@@ -410,6 +416,14 @@ and while the panels are arranged by hand it shows `L reset layout`.
 - Percentage ticks include `%`. `last sample` identifies a polled observation;
   `server avg` identifies provider counters which may predate this monitor.
   Cache `since start` identifies aggregate reuse, distinct from interval samples.
+- A KV cache bar is the cached share of the reading it belongs to, not of
+  its own interval (`collector::ReadingStretch`): prompt and cached token
+  deltas are summed while the same requests run, through polls that count
+  nothing, and start again when a request starts. Splash credits a restore
+  once, at a request's start, and computed tokens in chunks afterwards, so
+  interval shares read 99%, 0%, 0%, … for one request. With no request list
+  each interval is its own. The exported `recent_reuse_ratio` stays the
+  interval's own share.
 
 - Prompt output speed belongs to the selected provider/model/request ID. Read
   oMLX generation speed or distributed per-request decode_tps, never prefill
