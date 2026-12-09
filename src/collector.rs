@@ -108,6 +108,10 @@ pub(crate) struct CollectorView {
     /// GPU memory in use for each memory sample, the cards' own or the
     /// GPU's part of RAM: aligned one to one with `load_history`.
     pub(crate) gpu_memory_history: VecDeque<Option<u64>>,
+    /// The share of draft tokens accepted (0–1) in each sample's interval,
+    /// `None` where none was drafted: the trend beside the generation
+    /// chart's `draft 39%`.
+    pub(crate) draft_history: VecDeque<Option<f64>>,
     /// Swap traffic: swap-ins at the bottom of each bar, swap-outs above.
     pub(crate) swap_history: VecDeque<ChartPoint>,
     /// Swap held (used, total) for each swap sample, aligned one to one with
@@ -1124,6 +1128,12 @@ impl Collector {
         let swap_tone = swap
             .map(|churn| swap_tone(churn, self.thresholds))
             .unwrap_or(Tone::Muted);
+        self.view
+            .draft_history
+            .push_back(sample.llm_draft_acceptance);
+        while self.view.draft_history.len() > self.history_limit {
+            self.view.draft_history.pop_front();
+        }
         self.view.swap_held_history.push_back(
             (sample.swap_available && sample.swap_total > 0)
                 .then_some((sample.swap_used, sample.swap_total)),

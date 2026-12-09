@@ -468,3 +468,57 @@ fn nothing_else_unusual_rules_out_the_text_only_when_judged_per_pass() {
     prefill.correlation.phase = Phase::Prefill;
     assert!(crate::diagnosis::slowdown_next_step(&prefill).contains("the text, the draft model"));
 }
+
+/// The draft's acceptance moves with the text being written, and speed
+/// with it: the generation chart's edge gives its trend beside the figure.
+#[test]
+fn the_generation_edge_gives_the_draft_acceptance_and_its_trend() {
+    use crate::chart_render::share_trend;
+    // The last ten intervals that drafted, oldest first, on 0–100%.
+    let history: Vec<Option<f64>> = [
+        Some(0.99),
+        None,
+        Some(0.05),
+        Some(0.2),
+        None,
+        Some(0.39),
+        Some(0.5),
+        Some(0.64),
+        Some(0.75),
+        Some(0.9),
+        Some(1.0),
+        Some(0.0),
+        None,
+        Some(0.64),
+    ]
+    .to_vec();
+    assert_eq!(share_trend(history.iter()), "▁▂▃▄▅▆▇█▁▅");
+    // One interval is no trend, and none is nothing.
+    assert_eq!(share_trend([None, Some(0.5), None].iter()), "");
+    assert_eq!(share_trend(std::iter::empty::<&Option<f64>>().rev()), "");
+
+    let last = thinking_switch(true).pop().unwrap();
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let current = &mut app.collector.current;
+    current.model = server_facts();
+    current.llm_tokens_per_pass = last.llm_tokens_per_pass;
+    current.llm_draft_acceptance = last.llm_draft_acceptance;
+    current.correlation = CorrelationInsight {
+        direction: ThroughputDirection::Flat,
+        ..last.correlation.clone()
+    };
+    app.collector.draft_history = history.into();
+    // A wide panel has the room for it, between the figure and the usual speed.
+    let wide = render_app(&app, 200, 60);
+    assert!(
+        wide.contains("tok/s · draft 64% ▁▂▃▄▅▆▇█▁▅ · ┄ usual 87.5"),
+        "{wide}"
+    );
+    // A narrow one keeps the figure and the usual speed.
+    let narrow = render_app(&app, 120, 40);
+    assert!(
+        narrow.contains("tok/s · draft 64% · ┄ usual 87.5"),
+        "{narrow}"
+    );
+}

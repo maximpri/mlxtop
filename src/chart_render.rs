@@ -332,6 +332,29 @@ pub(crate) fn bar_cells(value: u64, height: usize) -> Vec<char> {
         .collect()
 }
 
+/// How many measured shares a trend shows.
+pub(crate) const TREND_CELLS: usize = 10;
+
+/// The last `TREND_CELLS` measured shares (0–1) as one row of bars on a
+/// fixed 0–100% scale, oldest first: `▃▃▄▅▅▄▃▃▂▃`. Samples that measured
+/// nothing take no cell, so the trend is of the work done, not of the
+/// clock. Empty until two are measured: one bar is no trend.
+pub(crate) fn share_trend<'a>(history: impl DoubleEndedIterator<Item = &'a Option<f64>>) -> String {
+    let mut recent: Vec<f64> = history.rev().flatten().take(TREND_CELLS).copied().collect();
+    if recent.len() < 2 {
+        return String::new();
+    }
+    recent.reverse();
+    recent
+        .into_iter()
+        .map(|share| {
+            let percent = (share.clamp(0.0, 1.0) * 100.0).round() as u64;
+            // A share of nothing is still a reading: the lowest bar.
+            bar_cells(percent, 1).first().copied().unwrap_or('▁')
+        })
+        .collect()
+}
+
 /// A small horizontal meter for a 0–100 share, `cells` wide, filled in
 /// eighths from the left; the unfilled rest is spaces for a track to show.
 pub(crate) fn meter_cells(percent: f64, cells: usize) -> String {

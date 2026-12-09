@@ -55,6 +55,8 @@ fn macos_collector_reads_hardware_memory_paging_and_processes() {
         collector.gpu_memory_history.back().copied().flatten(),
         Some(2 * 1024 * MIB)
     );
+    // Every sample has its place in the draft trend, measured or not.
+    assert_eq!(collector.draft_history.len(), 1);
     assert_eq!(first.metal.renderer_util, Some(91));
     assert_eq!(first.metal.tiler_util, Some(12));
     assert_eq!(first.thermal_state.level, Some(ThermalLevel::Nominal));
