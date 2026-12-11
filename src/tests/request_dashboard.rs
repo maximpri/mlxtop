@@ -421,7 +421,11 @@ fn comparison_is_explicit_and_handles_zero_and_provider_changes() {
     other.model = "different".into();
     assert_eq!(compact_comparison(&other, history.entries.back(), None), "");
     assert_eq!(compact_comparison(&other, None, None), "");
-    history.observe(&[usage("zero", 0)]);
+    // A finished request that read nothing; one still running with no count
+    // has a size not known yet, and nothing to compare with.
+    let mut zero = usage("zero", 0);
+    zero.completed = true;
+    history.observe(&[zero]);
     assert_eq!(
         compact_comparison(&usage("new", 10), history.entries.back(), None),
         "Δ +10 vs previous"
@@ -684,11 +688,9 @@ fn every_visible_bar_has_a_size_at_supported_sizes() {
 #[test]
 fn selection_survives_a_jump_and_overflow_and_zero_stays_zero() {
     let mut history = History::default();
-    history.observe(&[
-        usage("zero", 0),
-        usage("small", 12_000),
-        usage("overflow", 100_000),
-    ]);
+    let mut zero = usage("zero", 0);
+    zero.completed = true;
+    history.observe(&[zero, usage("small", 12_000), usage("overflow", 100_000)]);
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 8)).unwrap();
     terminal
         .draw(|f| draw(f, f.area(), &history, &Sample::default(), 0, 1))
@@ -1785,4 +1787,16 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     }
     assert!(!screen.contains("is being read"), "{screen}");
     assert!(!screen.contains("no answer yet"), "{screen}");
+}
+
+#[test]
+fn a_running_request_with_no_count_yet_awaits_its_size() {
+    // Through `mlxtop proxy` the engine counts a prompt when the answer
+    // ends: until then its size is not zero, it is not known.
+    let mut running = usage("proxied", 0);
+    running.output = Some(40);
+    assert!(pending_size(&running));
+    running.completed = true;
+    assert!(!pending_size(&running));
+    assert!(!pending_size(&usage("sized", 10)));
 }

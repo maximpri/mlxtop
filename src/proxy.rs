@@ -142,6 +142,10 @@ pub(crate) struct State {
     pub(crate) active: Vec<Active>,
     /// Finished requests, newest last, in the usage recorder's format.
     pub(crate) finished: Vec<Value>,
+    /// Prompt tokens, and those of them cached, of every finished request
+    /// whose engine said both; `None` until one has.
+    pub(crate) prompt_tokens_total: Option<u64>,
+    pub(crate) cached_tokens_total: Option<u64>,
 }
 
 pub(crate) fn unix_ms(at: SystemTime) -> u64 {
@@ -232,6 +236,8 @@ pub(crate) struct Ledger {
     next: u64,
     flights: BTreeMap<u64, Flight>,
     finished: VecDeque<Value>,
+    /// Prompt and cached tokens of the requests that reported both.
+    cache_totals: Option<(u64, u64)>,
     changed: bool,
 }
 
@@ -243,6 +249,7 @@ impl Ledger {
             next: 0,
             flights: BTreeMap::new(),
             finished: VecDeque::new(),
+            cache_totals: None,
             changed: true,
         }
     }
@@ -267,11 +274,15 @@ impl Ledger {
     }
 
     /// `pieces` of output have streamed for request `n` so far.
-    pub(crate) fn progress(&mut self, n: u64, pieces: u64, prompt: Option<u64>, now: Instant) {
+    pub(crate) fn progress(&mut self, n: u64, pieces: u64, counts: &Counts, now: Instant) {
         let Some(flight) = self.flights.get_mut(&n) else {
             return;
         };
-        flight.prompt = prompt.or(flight.prompt);
+        flight.prompt = counts.prompt.or(flight.prompt);
+        // A request that named no model is named by its answer.
+        if flight.model.is_none() {
+            flight.model = counts.model.clone();
+        }
         if pieces > flight.pieces {
             if flight.first.is_none() {
                 flight.first = Some(now);
@@ -289,6 +300,13 @@ impl Ledger {
             return;
         };
         self.changed = true;
+        if let Some((prompt, cached)) = counts
+            .and_then(|counts| counts.prompt.zip(counts.cached))
+            .filter(|(prompt, cached)| cached <= prompt)
+        {
+            let (prompts, cacheds) = self.cache_totals.unwrap_or((0, 0));
+            self.cache_totals = Some((prompts + prompt, cacheds + cached));
+        }
         if let Some(record) = counts.and_then(|counts| record(self.provider, &flight, counts, at)) {
             self.finished.push_back(record);
             while self.finished.len() > KEPT {
@@ -339,6 +357,8 @@ impl Ledger {
             written_ms: unix_ms(at),
             active: self.active(now),
             finished: self.finished.iter().cloned().collect(),
+            prompt_tokens_total: self.cache_totals.map(|(prompt, _)| prompt),
+            cached_tokens_total: self.cache_totals.map(|(_, cached)| cached),
         }
     }
 }
@@ -385,7 +405,7 @@ fn record(provider: &str, flight: &Flight, counts: &Counts, at: SystemTime) -> O
         "usage": usage,
         "timings": timings,
     });
-    if let Some(model) = counts.model.as_ref().or(flight.model.as_ref()) {
+    if let Some(model) = flight.model.as_ref().or(counts.model.as_ref()) {
         record["model"] = json!(model);
     }
     Some(record)
@@ -969,7 +989,7 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Option<C
         held,
         framing,
     };
-    let mut seen = (0, None);
+    let mut seen = (0, None, false);
     let whole = loop {
         match reader.next() {
             Ok(Some(piece)) => {
@@ -977,10 +997,11 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Option<C
                 if send(client, &out).is_err() {
                     break false;
                 }
-                let now = (observer.pieces, observer.counts.prompt);
+                let counts = &observer.counts;
+                let now = (observer.pieces, counts.prompt, counts.model.is_some());
                 if let Some(n) = request.flight.filter(|_| now != seen) {
                     seen = now;
-                    shared.ledger().progress(n, now.0, now.1, Instant::now());
+                    shared.ledger().progress(n, now.0, counts, Instant::now());
                 }
             }
             Ok(None) => {

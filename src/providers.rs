@@ -1228,6 +1228,19 @@ pub(crate) fn proxied(
         }
         result.request_timings.extend(finished.request_timings);
     }
+    // What the cache held of the prompts that passed, for the KV cache chart.
+    if let Some((prompt, cached)) = state
+        .prompt_tokens_total
+        .zip(state.cached_tokens_total)
+        .filter(|(prompt, cached)| cached <= prompt && result.total_cached_tokens.is_none())
+    {
+        result.total_prompt_tokens = Some(prompt);
+        result.total_cached_tokens = Some(cached);
+        if prompt > 0 {
+            result.prefix_hit_rate = Some(cached as f64 / prompt as f64 * 100.0);
+            result.cache_efficiency = result.prefix_hit_rate;
+        }
+    }
     let running = state.running(crate::proxy::unix_ms(now));
     if !state.listen.is_empty() {
         let through = format!("through mlxtop proxy on {}", state.listen);

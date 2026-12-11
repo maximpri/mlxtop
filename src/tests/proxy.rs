@@ -386,7 +386,10 @@ fn a_whole_answer_is_recorded_with_the_engines_own_counts() {
     assert!(proxy.ask(&request).ends_with("\x1f\x08\x00"));
 
     let state = proxy.state_when(|state| state.active.is_empty() && state.finished.len() == 2);
-    assert_eq!(state.finished[0]["model"], "served");
+    // Named as the client asked, whatever the engine calls what it serves.
+    assert_eq!(state.finished[0]["model"], "asked");
+    assert_eq!(state.prompt_tokens_total, Some(120));
+    assert_eq!(state.cached_tokens_total, Some(100));
     assert_eq!(
         state.finished[0]["usage"],
         json!({"prompt_tokens":120,"completion_tokens":30,
@@ -630,9 +633,14 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
             ..Active::default()
         }]
     );
-    ledger.progress(n, 1, Some(640), at(1000));
-    ledger.progress(n, 1, None, at(1100));
-    ledger.progress(99, 5, None, at(1100));
+    let said = |prompt, model: Option<&str>| Counts {
+        prompt,
+        model: model.map(str::to_owned),
+        ..Counts::default()
+    };
+    ledger.progress(n, 1, &said(Some(640), Some("served")), at(1000));
+    ledger.progress(n, 1, &said(None, None), at(1100));
+    ledger.progress(99, 5, &said(None, None), at(1100));
     let first = &ledger.active(at(1100))[0];
     assert_eq!(
         (first.first_token_ms, first.pieces, first.prompt),
@@ -646,7 +654,7 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     for tick in 1..=20u64 {
         pieces += if tick <= 10 { 10 } else { 2 };
         let now = at(1100 + tick * 500);
-        ledger.progress(n, pieces, None, now);
+        ledger.progress(n, pieces, &said(None, None), now);
         seen.push(ledger.active(now)[0].per_second.unwrap());
     }
     assert!((seen[5] - 20.0).abs() < 0.01, "{seen:?}");
@@ -655,6 +663,8 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     let counts = Counts {
         prompt: Some(640),
         cached: Some(9999),
+        // The request ran under the name it asked for, and keeps it.
+        model: Some("served".into()),
         ..Counts::default()
     };
     ledger.end(
@@ -670,6 +680,8 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
         UNIX_EPOCH + Duration::from_millis(1500),
     );
     assert_eq!((state.written_ms, state.active.len()), (1500, 0));
+    // A cached count above the prompt is no count.
+    assert_eq!(state.prompt_tokens_total, None);
     assert_eq!(
         state.finished,
         [
@@ -681,14 +693,31 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     // A request that failed leaves nothing, and only the last are kept.
     let failed = ledger.begin(None, at(0));
     ledger.end(failed, None, UNIX_EPOCH);
+    let counts = Counts {
+        prompt: Some(640),
+        cached: Some(600),
+        ..Counts::default()
+    };
     for _ in 0..KEPT + 5 {
         let n = ledger.begin(None, at(0));
         ledger.end(n, Some(&counts), UNIX_EPOCH);
     }
+    // A request that named no model takes the name its answer gives.
+    let unnamed = ledger.begin(None, at(0));
+    ledger.progress(unnamed, 0, &said(None, Some("served")), at(1));
+    assert_eq!(ledger.active(at(2))[0].model.as_deref(), Some("served"));
+    ledger.end(unnamed, None, UNIX_EPOCH);
     let state = ledger.state("l", "t", at(0), UNIX_EPOCH);
     assert_eq!(state.finished.len(), KEPT);
     assert_eq!(state.finished[0].get("model"), None);
-    assert_eq!(state.finished[0]["usage"], json!({"prompt_tokens":640}));
+    assert_eq!(
+        state.finished[0]["usage"],
+        json!({"prompt_tokens":640,"prompt_tokens_details":{"cached_tokens":600}})
+    );
+    // The totals count every request, kept or not.
+    let all = (KEPT + 5) as u64;
+    assert_eq!(state.prompt_tokens_total, Some(640 * all));
+    assert_eq!(state.cached_tokens_total, Some(600 * all));
 }
 
 #[test]

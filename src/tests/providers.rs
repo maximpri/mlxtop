@@ -1849,6 +1849,8 @@ fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
                 "prompt_tokens_details":{"cached_tokens":800}},
             "timings":{"output_tokens_per_second":20.0,"prompt_tokens_per_second":300.0,
                 "model_load_ms":1500,"time_to_first_token_ms":700}})],
+        prompt_tokens_total: Some(2000),
+        cached_tokens_total: Some(1500),
     };
     let catalogue = native::models("Ollama", &json!({"data":[{"id":"a"},{"id":"b"}]}));
     assert_eq!(
@@ -1866,6 +1868,15 @@ fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
         (Some(21.5), true)
     );
     assert_eq!(live.active_requests, Some(2));
+    // The KV cache chart reads these totals as it does any engine's.
+    assert_eq!(
+        (live.total_prompt_tokens, live.total_cached_tokens),
+        (Some(2000), Some(1500))
+    );
+    assert_eq!(
+        (live.prefix_hit_rate, live.cache_efficiency),
+        (Some(75.0), Some(75.0))
+    );
     assert_eq!(live.output_tokens, None, "two answers, no one count");
     assert_eq!(
         live.details.as_deref(),
@@ -1925,6 +1936,17 @@ fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
         listen: String::new(),
         ..state.clone()
     };
+    let impossible = State {
+        cached_tokens_total: Some(2001),
+        ..unnamed.clone()
+    };
+    assert_eq!(proxied(None, &impossible, now).total_prompt_tokens, None);
+    let none_read = State {
+        prompt_tokens_total: Some(0),
+        cached_tokens_total: Some(0),
+        ..unnamed.clone()
+    };
+    assert_eq!(proxied(None, &none_read, now).cache_efficiency, None);
     let named = proxied(catalogue.clone(), &unnamed, now);
     assert_eq!(named.output_tokens, Some(40));
     assert_eq!(named.requests[0].model, "2 models · a");
