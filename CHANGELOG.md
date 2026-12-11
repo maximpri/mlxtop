@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.8.0-rc.2 — 2026-12-11
+
+Three faults found when `mlxtop proxy` ran in front of a real engine are
+fixed. Nothing else changes from rc.1.
+
+### Fixed
+
+- **Each request was counted twice.** A running request was named by the
+  model the client asked for and its finished record by the engine's own
+  name for it. Both now use the name the client asked for.
+- **The KV cache chart stayed empty.** The proxy now totals prompt tokens
+  and cached tokens, so the chart shows each interval's cached share.
+- **A running request showed "0 tokens".** These engines count a prompt
+  only when the answer ends. Until then the request reads "Awaiting prompt
+  size".
+
 ## 3.8.0-rc.1 — 2026-12-11
 
 Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude can now show
