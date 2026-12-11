@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.8.0-rc.3 — 2026-12-11
+
+One more fault from running `mlxtop proxy` in front of a real engine is
+fixed. Nothing else changes from rc.2.
+
+### Fixed
+
+- **A request never got its prompt size.** The prompt load chart kept
+  showing "awaiting size" after a request ended, and the sessions panel
+  listed every request as a one-off call. A request's finished record is
+  now timed to the millisecond, so it replaces the running one.
+
 ## 3.8.0-rc.2 — 2026-12-11
 
 Three faults found when `mlxtop proxy` ran in front of a real engine are
