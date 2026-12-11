@@ -30,40 +30,38 @@ brew install maximpri/tap/mlxtop && mlxtop
 
 </div>
 
-When a local model slows down, the cause is usually the machine: a model
-larger than memory, memory pressure, swapping, a full GPU or a throttled
-card. mlxtop shows those readings next to the engine's own numbers and says
-which one changed when the model slowed, and what to change. One binary, no
-sudo, no account; it never sends your prompts anywhere.
+When a local model gets slow, the cause is usually the machine. The model
+doesn't fit in memory, the OS is swapping, or the GPU is full or too hot.
+mlxtop puts those readings on one screen with the engine's tokens per second.
+It tells you which one moved when the speed dropped, and what to change.
 
-## What it answers
+It is a single binary. It needs no sudo and no account, and your prompts stay
+on your machine.
 
-**Why is my model slow?** The verdict line reads `✓ Healthy` or names the
-problem: heavy paging, requests waiting for their first token, a model partly
-on the CPU, a full card, heat. Press `b` for what limited the server, ranked
-by the time it cost, each with one thing to change.
+## What you can find out
 
-**Does this model fit in my memory?** The memory panel says how much room
-models have before the OS starts to swap, and what RAM holds: wired, app,
-compressed, cache. Compression and paging are each judged against their
-warning rate. A model that doesn't fit and is read from disk while it answers
-is a verdict of its own.
+**Why the model is slow.** The top line says `✓ Healthy` or names the
+problem, for example heavy paging or requests waiting for their first token.
+Press `b` to see what slowed the server down, ranked by the time it cost,
+with one fix for each.
 
-**Why does the first token take so long?** Each session has a row saying what
-it is doing (answering, reading its prompt, waiting) and its context size,
-with the queue underneath. Where the engine reports it, a long prompt shows
-how much is left to read. A request that waits ten seconds for its first token
-is named in the verdict.
+**Whether a model fits.** The memory panel shows how many GiB are left for
+models before the OS starts to swap. If a model is too big and is read from
+disk while it answers, mlxtop says so.
 
-**Is the GPU the limit?** GPU load, and on Apple silicon the GPU's own power
-and clock, read without sudo and without Apple's private libraries; on NVIDIA
-and AMD, from the driver. `clock held` appears when the GPU is busy but below
-its top speed.
+**Why the first token is late.** Every session has a row that shows what it
+is doing (answering, reading its prompt or waiting) and how large its
+context is. A request that waits ten seconds for its first token appears in
+the top line.
 
-**What happens when several agents share one model?** Each client session gets
-its own row, speed and last ten minutes, and sessions sharing a model aren't
-reported as a fault. With Splash, a coding agent is told apart from the
-subagents it starts: `1 agent · 4 subagents`.
+**Whether the GPU is the limit.** mlxtop shows GPU load on every platform.
+On Apple silicon it also shows the GPU's power and clock speed, without
+sudo. `clock held` means the GPU is busy but running below its top speed.
+
+**What happens when agents share a model.** Each session gets its own row,
+its speed and its last ten minutes. Sharing a model makes answers slower,
+and mlxtop doesn't report that as a fault. With Splash it tells a coding
+agent from the subagents it starts: `1 agent · 4 subagents`.
 
 ### New in 3.7
 
@@ -75,6 +73,11 @@ subagents it starts: `1 agent · 4 subagents`.
   a pass, 3.3B of 56.4B parameters).
 - **Recurrent models** that lose their cache are told to keep the prompt's
   earlier text unchanged, not to give the cache more memory.
+- **The runtime's port is found from its process** (3.7.1), so a server on a
+  port other than its default is monitored without configuration.
+- **Bars in place of figures** (3.7.1): each Journal request row draws its
+  cached share and where its time went; the KV cache chart grades a prompt
+  as a whole; Processes charts the runtime's footprint.
 
 ### New in 3.6
 
