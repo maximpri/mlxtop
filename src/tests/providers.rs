@@ -81,6 +81,7 @@ fn usage_file_supplements_live_slots_and_filters_other_providers() {
     let adapter = Adapter {
         configured: Some("llama.cpp".into()),
         usage_file: Some(path.clone()),
+        proxy_folder: None,
         selected: Some("llama.cpp".into()),
         port: None,
         cached: llama::parse_llama_slots(
@@ -132,6 +133,7 @@ fn llama_http_polls_metrics_even_when_slots_are_disabled() {
     let mut adapter = Adapter {
         configured: None,
         usage_file: None,
+        proxy_folder: None,
         selected: Some("llama.cpp".into()),
         port: Some(port),
         cached: None,
@@ -519,6 +521,7 @@ fn kobold_restart_does_not_reuse_request_identity() {
     let mut adapter = Adapter {
         configured: None,
         usage_file: None,
+        proxy_folder: None,
         selected: Some("KoboldCpp".into()),
         port: None,
         cached: None,
@@ -603,6 +606,7 @@ fn provider_switch_drops_cached_counts() {
     let mut adapter = Adapter {
         configured: None,
         usage_file: None,
+        proxy_folder: None,
         selected: Some("KoboldCpp".into()),
         // Nothing listens on port 1: the poll fails whatever runs on this
         // machine's Ollama port.
@@ -662,6 +666,7 @@ fn native_poll_uses_get_and_preserves_last_result_age() {
     let mut adapter = Adapter {
         configured: Some("KoboldCpp".into()),
         usage_file: None,
+        proxy_folder: None,
         selected: Some("KoboldCpp".into()),
         port: Some(port),
         cached: None,
@@ -902,6 +907,7 @@ fn every_new_adapter_polls_its_native_read_only_endpoint() {
         let mut adapter = Adapter {
             configured: Some(provider.into()),
             usage_file: None,
+            proxy_folder: None,
             selected: None,
             port: Some(port),
             cached: None,
@@ -964,6 +970,7 @@ fn diagnostic_adapter(provider: &str, port: u16) -> Adapter {
         configured: Some(provider.into()),
         selected: None,
         usage_file: None,
+        proxy_folder: None,
         port: Some(port),
         cached: None,
         next_poll: Instant::now(),
@@ -1126,6 +1133,7 @@ fn mlx_serve_stops_asking_for_metrics_json_after_a_404_until_restart() {
     let mut adapter = Adapter {
         configured: Some("mlx-serve".into()),
         usage_file: None,
+        proxy_folder: None,
         selected: Some("mlx-serve".into()),
         port: Some(port),
         cached: None,
@@ -1340,6 +1348,7 @@ fn hung_runtime_costs_one_sample_at_most_the_poll_budget() {
     let mut adapter = Adapter {
         configured: Some("llama.cpp".into()),
         usage_file: None,
+        proxy_folder: None,
         selected: Some("llama.cpp".into()),
         port: Some(port),
         cached: None,
@@ -1807,4 +1816,159 @@ fn splash_on_a_port_of_its_own_is_found_from_its_launchers_record() {
     adapter.port = Some(4242);
     assert_eq!(adapter.splash_port_in(Some(&dir)), SPLASH_PORT);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
+    use crate::proxy::{Active, State};
+    let now = SystemTime::now();
+    let answering = Active {
+        id: "proxy-1-2".into(),
+        model: Some("llama3".into()),
+        first_token_ms: Some(800),
+        pieces: 40,
+        per_second: Some(21.5),
+        quiet_ms: Some(30),
+        prompt: None,
+    };
+    let waiting = Active {
+        id: "proxy-1-3".into(),
+        model: Some("llama3".into()),
+        prompt: Some(640),
+        ..Active::default()
+    };
+    let state = State {
+        provider: "Ollama".into(),
+        listen: "127.0.0.1:10064".into(),
+        to: "127.0.0.1:11434".into(),
+        written_ms: crate::proxy::unix_ms(now),
+        active: vec![answering.clone(), waiting.clone()],
+        finished: vec![json!({"provider":"Ollama","request_id":"proxy-1-1",
+            "observed_at":1_700_000_000u64,"model":"llama3",
+            "usage":{"prompt_tokens":900,"completion_tokens":50,
+                "prompt_tokens_details":{"cached_tokens":800}},
+            "timings":{"output_tokens_per_second":20.0,"prompt_tokens_per_second":300.0,
+                "model_load_ms":1500,"time_to_first_token_ms":700}})],
+    };
+    let catalogue = native::models("Ollama", &json!({"data":[{"id":"a"},{"id":"b"}]}));
+    assert_eq!(
+        catalogue.as_ref().unwrap().model.as_deref(),
+        Some("2 models · a")
+    );
+
+    let live = proxied(catalogue.clone(), &state, now);
+    assert_eq!(live.source, TelemetrySource::Live);
+    assert_eq!(live.status.as_deref(), Some("generating"));
+    // The request names its model; the catalogue only lists what there is.
+    assert_eq!(live.model.as_deref(), Some("llama3"));
+    assert_eq!(
+        (live.generation_tps, live.generation_tps_live),
+        (Some(21.5), true)
+    );
+    assert_eq!(live.active_requests, Some(2));
+    assert_eq!(live.output_tokens, None, "two answers, no one count");
+    assert_eq!(
+        live.details.as_deref(),
+        Some("2 available models · through mlxtop proxy on 127.0.0.1:10064")
+    );
+    let [done, running, queued] = live.requests.as_slice() else {
+        panic!("three requests: {:?}", live.requests);
+    };
+    assert!(done.completed && !running.completed && !queued.completed);
+    assert_eq!(
+        (done.prompt, done.cached, done.output),
+        (900, Some(800), Some(50))
+    );
+    assert_eq!((done.output_tps, done.ttft_ms), (Some(20.0), Some(700)));
+    assert_eq!(live.request_timings.len(), 1);
+    assert_eq!(live.request_timings[0].prefill_tps, Some(300.0));
+    assert_eq!(live.request_timings[0].load_ms, Some(1500));
+    assert_eq!(
+        (running.id.as_str(), running.model.as_str()),
+        ("proxy-1-2", "llama3")
+    );
+    assert_eq!((running.prompt, running.output), (0, Some(40)));
+    assert_eq!(
+        (running.output_tps, running.ttft_ms),
+        (Some(21.5), Some(800))
+    );
+    assert_eq!(running.idle_for, Some(Duration::from_millis(30)));
+    assert_eq!(
+        (queued.prompt, queued.output, queued.ttft_ms),
+        (640, None, None)
+    );
+    assert!(
+        !queued.queued,
+        "waiting for a first token is not known to be a queue"
+    );
+
+    // One request, still reading its prompt.
+    let one = State {
+        active: vec![waiting.clone()],
+        ..state.clone()
+    };
+    let reading = proxied(None, &one, now);
+    assert_eq!(reading.provider.as_deref(), Some("Ollama"));
+    assert_eq!(reading.status.as_deref(), Some("prefilling"));
+    assert_eq!(
+        (reading.generation_tps, reading.generation_tps_live),
+        (None, false)
+    );
+    assert_eq!(reading.prompt_tokens, Some(640));
+    // One request answering, of a model the catalogue has to name.
+    let unnamed = State {
+        active: vec![Active {
+            model: None,
+            ..answering.clone()
+        }],
+        finished: Vec::new(),
+        listen: String::new(),
+        ..state.clone()
+    };
+    let named = proxied(catalogue.clone(), &unnamed, now);
+    assert_eq!(named.output_tokens, Some(40));
+    assert_eq!(named.requests[0].model, "2 models · a");
+    assert_eq!(named.details.as_deref(), Some("2 available models"));
+    assert_eq!(proxied(None, &unnamed, now).requests[0].model, "unknown");
+    // Two models at once: the catalogue's line stays.
+    let mut mixed = state.clone();
+    mixed.active[1].model = Some("other".into());
+    assert_eq!(
+        proxied(catalogue.clone(), &mixed, now).model.as_deref(),
+        Some("2 models · a")
+    );
+
+    // A proxy that stopped writing has nothing running; what finished stays.
+    let later = now + Duration::from_secs(6);
+    let stale = proxied(catalogue.clone(), &state, later);
+    assert_eq!(stale.active_requests, Some(0));
+    assert_eq!(stale.status.as_deref(), Some("available"));
+    assert_eq!(stale.requests.len(), 1);
+    // A request the usage file also recorded is listed once.
+    let twice = proxied(Some(stale.clone()), &state, later);
+    assert_eq!(twice.requests.len(), 1);
+
+    // The adapter reads the file of the engine it watches, and no other.
+    let folder = env::temp_dir().join(format!("mlxtop-proxied-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    state.write(&State::path_in(&folder, "Ollama")).unwrap();
+    state.write(&State::path_in(&folder, "Jan")).unwrap();
+    state.write(&State::path_in(&folder, "llama.cpp")).unwrap();
+    let mut adapter = Adapter::new(None);
+    assert_eq!(
+        adapter.proxy_folder, None,
+        "a test reads no state of this machine"
+    );
+    adapter.usage_file = None;
+    adapter.selected = Some("Ollama".into());
+    assert!(adapter.with_usage().is_none());
+    adapter.proxy_folder = Some(folder.clone());
+    assert_eq!(adapter.with_usage().unwrap().active_requests, Some(2));
+    for other in ["Jan", "llama.cpp", "LM Studio"] {
+        // Another engine's state under this name, an engine that needs no
+        // proxy, and an engine with no proxy running.
+        adapter.selected = Some(other.into());
+        assert!(adapter.with_usage().is_none(), "{other}");
+    }
+    let _ = fs::remove_dir_all(&folder);
 }

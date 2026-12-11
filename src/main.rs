@@ -63,6 +63,8 @@ mod process_memory;
 mod processes;
 mod progress;
 mod providers;
+mod proxy;
+mod proxy_observe;
 mod recording;
 mod report;
 mod request_dashboard;

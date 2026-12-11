@@ -379,7 +379,7 @@ impl<'a> Request<'a> {
 /// local port need not be the one served). Any other name means a request
 /// meant for another host, or one from a web page whose name a DNS server
 /// pointed here.
-fn loopback_host(host: &str) -> bool {
+pub(crate) fn loopback_host(host: &str) -> bool {
     let (name, port) = if let Some(rest) = host.strip_prefix('[') {
         let Some((address, after)) = rest.split_once(']') else {
             return false;

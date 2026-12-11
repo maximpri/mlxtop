@@ -366,7 +366,7 @@ pub(super) fn omlx_requests(stats: &Value) -> Vec<RequestUsage> {
     result
 }
 
-fn canonical_provider(name: &str) -> Option<&'static str> {
+pub(crate) fn canonical_provider(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
         "omlx" => Some("oMLX"),
         "tensorfold" => Some("TensorFold"),
@@ -392,6 +392,8 @@ fn canonical_provider(name: &str) -> Option<&'static str> {
 pub(super) struct Adapter {
     configured: Option<String>,
     usage_file: Option<PathBuf>,
+    /// The folder `mlxtop proxy` writes its state to; `None` reads none.
+    pub(crate) proxy_folder: Option<PathBuf>,
     selected: Option<String>,
     /// The configured port. A test that follows a runtime to where its
     /// processes listen clears it: tests start with port 1
@@ -432,6 +434,10 @@ impl Adapter {
         Self {
             configured: env::var("MLXTOP_PROVIDER").ok(),
             usage_file: env::var_os("MLXTOP_USAGE_FILE").map(PathBuf::from),
+            // A test reads only a proxy state it wrote, never this machine's.
+            proxy_folder: crate::baseline_store::default_path()
+                .filter(|_| !cfg!(test))
+                .and_then(|path| path.parent().map(Path::to_path_buf)),
             selected: None,
             port: env::var("MLXTOP_PROVIDER_PORT")
                 .ok()
@@ -707,7 +713,31 @@ impl Adapter {
         self.with_usage()
     }
 
+    /// What the runtime and the usage file said, with what `mlxtop proxy`
+    /// counted for this runtime: its finished requests, and the requests
+    /// passing through it now.
+    fn with_proxy(&self, reported: Option<LlmTelemetry>) -> Option<LlmTelemetry> {
+        let provider = self
+            .selected
+            .as_deref()
+            .filter(|provider| crate::proxy::ENGINES.contains(provider));
+        let state = provider
+            .zip(self.proxy_folder.as_deref())
+            .and_then(|(provider, folder)| {
+                crate::proxy::State::read(&crate::proxy::State::path_in(folder, provider))
+                    .filter(|state| state.provider == provider)
+            });
+        match state {
+            Some(state) => Some(proxied(reported, &state, SystemTime::now())),
+            None => reported,
+        }
+    }
+
     fn with_usage(&self) -> Option<LlmTelemetry> {
+        self.with_proxy(self.with_recorder())
+    }
+
+    fn with_recorder(&self) -> Option<LlmTelemetry> {
         let reported = self
             .usage_file
             .as_ref()
@@ -1174,6 +1204,98 @@ fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
         }],
         ..LlmTelemetry::default()
     })
+}
+
+/// `telemetry` with what a proxy's `state` adds as of `now`: the requests
+/// that finished through it (the engine's own counts) and the ones in
+/// flight (tokens counted as they stream).
+pub(crate) fn proxied(
+    telemetry: Option<LlmTelemetry>,
+    state: &crate::proxy::State,
+    now: SystemTime,
+) -> LlmTelemetry {
+    let mut result = telemetry.unwrap_or_else(|| LlmTelemetry {
+        provider: Some(state.provider.clone()),
+        ..LlmTelemetry::default()
+    });
+    result.source = TelemetrySource::Live;
+    result.observed_at = Some(now);
+    for finished in state.finished.iter().filter_map(parse_usage) {
+        for request in finished.requests {
+            if !result.requests.iter().any(|known| known.id == request.id) {
+                result.requests.push(request);
+            }
+        }
+        result.request_timings.extend(finished.request_timings);
+    }
+    let running = state.running(crate::proxy::unix_ms(now));
+    if !state.listen.is_empty() {
+        let through = format!("through mlxtop proxy on {}", state.listen);
+        result.details = Some(match result.details.take() {
+            Some(details) => format!("{details} · {through}"),
+            None => through,
+        });
+    }
+    // The catalogue lists every model; a request names the one it uses.
+    let mut models = running
+        .iter()
+        .filter_map(|request| request.model.as_deref());
+    let model = models
+        .next()
+        .filter(|first| models.all(|next| next == *first));
+    let fallback = model
+        .map(str::to_owned)
+        .or_else(|| result.model.clone())
+        .unwrap_or_else(|| "unknown".into());
+    if running.is_empty() {
+        result.active_requests = Some(0);
+        return result;
+    }
+    if let Some(model) = model {
+        result.model = Some(model.into());
+    }
+    let answering = running.iter().filter(|request| request.pieces > 0);
+    let speeds: Vec<f64> = answering
+        .clone()
+        .filter_map(|request| request.per_second)
+        .collect();
+    if !speeds.is_empty() {
+        result.generation_tps = Some(speeds.iter().sum());
+        result.generation_tps_live = true;
+    }
+    result.status = Some(
+        if answering.clone().next().is_some() {
+            "generating"
+        } else {
+            "prefilling"
+        }
+        .into(),
+    );
+    result.active_requests = Some(running.len() as u64);
+    if let [only] = running {
+        result.output_tokens = (only.pieces > 0).then_some(only.pieces);
+        result.prompt_tokens = only.prompt.or(result.prompt_tokens);
+    }
+    result
+        .requests
+        .extend(running.iter().map(|request| RequestUsage {
+            provider: state.provider.clone(),
+            model: request.model.clone().unwrap_or_else(|| fallback.clone()),
+            id: request.id.clone(),
+            // Unknown until the engine counts it: 0, as everywhere.
+            prompt: request.prompt.unwrap_or(0),
+            cached: None,
+            output: (request.pieces > 0).then_some(request.pieces),
+            output_tps: request.per_second,
+            completed: false,
+            queued: false,
+            prefilled: None,
+            ttft_ms: request.first_token_ms,
+            idle_for: request.quiet_ms.map(Duration::from_millis),
+            observed_at: Some(now),
+            tools: None,
+        }));
+    result
 }
 
 fn read_usage_file(path: &Path, provider: Option<&str>) -> Option<LlmTelemetry> {
