@@ -5003,14 +5003,12 @@ fn a_long_sample_step_is_shown_in_the_header() {
             .to_owned()
     };
     // A step younger than 300 ms: the heartbeat only.
+    let step = |started| Some(("trying port 8080, 2 of 3".to_owned(), started));
+    app.sampler.progress.swap(step(Instant::now()));
+    assert!(!header(&app, 140).contains("trying port"));
     app.sampler
         .progress
-        .set("trying port 8080, 2 of 3", Instant::now());
-    assert!(!header(&app, 140).contains("trying port"));
-    app.sampler.progress.set(
-        "trying port 8080, 2 of 3",
-        Instant::now() - Duration::from_millis(1250),
-    );
+        .swap(step(Instant::now() - Duration::from_millis(1250)));
     let line = header(&app, 140);
     assert!(
         line.contains("trying port 8080, 2 of 3 1.2s")

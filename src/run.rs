@@ -154,21 +154,6 @@ impl From<String> for Row {
     }
 }
 
-/// The summary as lines of words, most useful first: what the exit
-/// summary prints (through `App::summary_lines`), read here by tests.
-#[cfg(test)]
-pub(crate) fn lines(
-    run: &Run,
-    requests: &History,
-    sample: &Sample,
-    saved: Option<f64>,
-) -> Vec<String> {
-    rows(run, requests, sample, saved)
-        .into_iter()
-        .map(|row| row.text)
-        .collect()
-}
-
 /// The summary as lines, most useful first, each with its bar if it has
 /// one.
 pub(crate) fn rows(run: &Run, requests: &History, sample: &Sample, saved: Option<f64>) -> Vec<Row> {

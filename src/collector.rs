@@ -2748,18 +2748,6 @@ pub(crate) fn sample_log_details(sample: &Sample, duration_ms: u128) -> String {
     )
 }
 
-/// The share of prompt tokens the cache held in the interval since the
-/// last poll, from the runtime's running totals.
-#[cfg(test)]
-pub(crate) fn cache_interval_efficiency(
-    previous: &mut Option<CacheCounters>,
-    telemetry: Option<&LlmTelemetry>,
-    stale: bool,
-) -> Option<f64> {
-    cache_interval_tokens(previous, telemetry, stale)
-        .map(|(prompt, cached)| cached as f64 / prompt as f64 * 100.0)
-}
-
 /// One stretch of prompt reading, for the KV cache chart: the prompt
 /// tokens read since it began and those of them the cache held.
 ///

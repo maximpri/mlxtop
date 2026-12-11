@@ -138,7 +138,7 @@ fn a_runtime_on_a_port_of_its_own_is_asked_where_its_process_listens() {
         Platform::MacOs,
         None,
     );
-    collector.llm_client.provider_adapter.unpin_port();
+    collector.llm_client.provider_adapter.port = None;
     let sample = collector.sample();
     assert!(
         sample.runtime.endpoint.ends_with(&format!(":{port}")),
@@ -163,7 +163,7 @@ fn of_several_listening_ports_the_one_that_answers_is_asked() {
     let (port, served) = server(&[("/api/ps", r#"{"models":[]}"#)]);
     let mut client =
         crate::omlx::LlmTelemetryClient::from_config(&crate::test_support::offline_config(), None);
-    client.provider_adapter.unpin_port();
+    client.provider_adapter.port = None;
     let mut ports = vec![closed, port];
     ports.sort_unstable();
     client.set_listening(&ports);
@@ -211,7 +211,7 @@ fn a_port_that_never_answers_does_not_hide_the_one_that_does() {
     let (port, served) = server(&[("/api/ps", r#"{"models":[]}"#)]);
     let mut client =
         crate::omlx::LlmTelemetryClient::from_config(&crate::test_support::offline_config(), None);
-    client.provider_adapter.unpin_port();
+    client.provider_adapter.port = None;
     let mut ports = vec![stalled_port, port];
     ports.sort_by_key(|p| *p != stalled_port);
     client.provider_adapter.set_listening(&ports);

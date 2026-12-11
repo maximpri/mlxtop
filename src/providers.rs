@@ -393,7 +393,10 @@ pub(super) struct Adapter {
     configured: Option<String>,
     usage_file: Option<PathBuf>,
     selected: Option<String>,
-    port: Option<u16>,
+    /// The configured port. A test that follows a runtime to where its
+    /// processes listen clears it: tests start with port 1
+    /// (`UNCONFIGURED_PORT`), which counts as configured.
+    pub(crate) port: Option<u16>,
     cached: Option<LlmTelemetry>,
     next_poll: Instant,
     backoff: Duration,
@@ -422,10 +425,7 @@ pub(super) struct Adapter {
 /// defaults. In tests, port 1, where nothing listens: a test reaches a
 /// runtime only through a port it set, never whatever runs on the machine
 /// (a model server on 11434 or 8080 changed what tests saw).
-#[cfg(not(test))]
-const UNCONFIGURED_PORT: Option<u16> = None;
-#[cfg(test)]
-const UNCONFIGURED_PORT: Option<u16> = Some(1);
+const UNCONFIGURED_PORT: Option<u16> = if cfg!(test) { Some(1) } else { None };
 
 impl Adapter {
     pub fn new(api_key: Option<String>) -> Self {
@@ -464,13 +464,6 @@ impl Adapter {
             listening: Vec::new(),
             found: Cell::default(),
         }
-    }
-
-    /// Lets a test reach a runtime where its processes listen: tests start
-    /// with port 1 (`UNCONFIGURED_PORT`), which counts as configured.
-    #[cfg(test)]
-    pub(crate) fn unpin_port(&mut self) {
-        self.port = None;
     }
 
     /// The ports the runtime's processes listen on now (`listening::read`).

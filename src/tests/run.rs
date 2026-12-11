@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::domain::{CorrelationInsight, DropEpisode, RequestUsage, ThroughputDirection};
+use crate::test_support::run_lines as lines;
 use std::time::{Duration, SystemTime};
 
 fn at(second: u64) -> Option<SystemTime> {

@@ -642,7 +642,7 @@ fn the_session_summary_puts_decode_after_the_speed_lost() {
     for _ in 0..20 {
         run.observe(&sample);
     }
-    let lines = crate::run::lines(
+    let lines = crate::test_support::run_lines(
         &run,
         &crate::request_history::History::default(),
         &sample,

@@ -45,17 +45,12 @@ impl Progress {
         (running >= SHOWN_AFTER).then(|| (text.clone(), running))
     }
 
-    fn swap(&self, next: Current) -> Current {
+    /// Puts `next` in the current step's place and gives what was there.
+    pub(crate) fn swap(&self, next: Current) -> Current {
         match self.0.lock() {
             Ok(mut current) => std::mem::replace(&mut *current, next),
             Err(_) => None,
         }
-    }
-
-    /// Sets the step directly: for tests of what the screen shows.
-    #[cfg(test)]
-    pub(crate) fn set(&self, text: &str, started: Instant) {
-        self.swap(Some((text.to_owned(), started)));
     }
 }
 

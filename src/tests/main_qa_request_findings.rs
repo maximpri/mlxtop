@@ -485,7 +485,7 @@ fn findings_reach_the_journal_diagnostics_and_summary_through_the_collector() {
         );
     }
     // The summary counts what first tokens lost.
-    let summary = crate::run::lines(
+    let summary = crate::test_support::run_lines(
         &collector.run,
         &collector.request_history,
         &collector.current,
