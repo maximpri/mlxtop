@@ -1220,9 +1220,17 @@ pub(crate) fn proxied(
     });
     result.source = TelemetrySource::Live;
     result.observed_at = Some(now);
-    for finished in state.finished.iter().filter_map(parse_usage) {
-        for request in finished.requests {
+    let at = |millis: u64| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+    for record in &state.finished {
+        let Some(finished) = parse_usage(record) else {
+            continue;
+        };
+        // When it ended, on the proxy's clock: the history takes a record
+        // only when it is no older than its request's last sighting.
+        let ended = counter(record, &["finished_ms"]).map(at);
+        for mut request in finished.requests {
             if !result.requests.iter().any(|known| known.id == request.id) {
+                request.observed_at = ended.or(request.observed_at);
                 result.requests.push(request);
             }
         }
@@ -1305,7 +1313,8 @@ pub(crate) fn proxied(
             prefilled: None,
             ttft_ms: request.first_token_ms,
             idle_for: request.quiet_ms.map(Duration::from_millis),
-            observed_at: Some(now),
+            // Seen when the proxy wrote it, not when the dashboard read it.
+            observed_at: Some(at(state.written_ms)),
             tools: None,
         }));
     result

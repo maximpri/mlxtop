@@ -402,6 +402,9 @@ fn record(provider: &str, flight: &Flight, counts: &Counts, at: SystemTime) -> O
         "provider": provider,
         "request_id": flight.id,
         "observed_at": at.duration_since(UNIX_EPOCH).ok()?.as_secs(),
+        // To the millisecond, on the clock the state is written by: a
+        // request ends after the last state that listed it as running.
+        "finished_ms": unix_ms(at),
         "usage": usage,
         "timings": timings,
     });

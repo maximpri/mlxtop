@@ -1994,3 +1994,74 @@ fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
     }
     let _ = fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_request_seen_through_the_proxy_gets_its_size_when_it_ends() {
+    use crate::proxy::{Active, State};
+    // The dashboard reads a state a moment after the proxy wrote it, and
+    // the request ends between two reads.
+    let written = SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_900);
+    let read = written + Duration::from_millis(480);
+    let running = State {
+        provider: "Ollama".into(),
+        written_ms: crate::proxy::unix_ms(written),
+        active: vec![Active {
+            id: "proxy-1-1".into(),
+            model: Some("llama3".into()),
+            pieces: 12,
+            ..Active::default()
+        }],
+        ..State::default()
+    };
+    let ended = State {
+        written_ms: crate::proxy::unix_ms(written) + 150,
+        active: Vec::new(),
+        // Whole seconds alone would put its end before its last sighting.
+        finished: vec![json!({"provider":"Ollama","request_id":"proxy-1-1",
+            "observed_at":1_700_000_000u64,"finished_ms":1_700_000_001_020u64,
+            "model":"llama3","usage":{"prompt_tokens":3100,"completion_tokens":40,
+                "prompt_tokens_details":{"cached_tokens":3000}}})],
+        ..State::default()
+    };
+    let sample = |state: &State, now: SystemTime| {
+        let telemetry = proxied(None, state, now);
+        Sample {
+            llm_source: telemetry.source,
+            llm_provider: "Ollama".into(),
+            llm_observed_at: telemetry.observed_at,
+            llm_active_requests: telemetry.active_requests,
+            llm_requests: telemetry.requests,
+            ..Sample::default()
+        }
+    };
+    let first = sample(&running, read);
+    assert_eq!(first.llm_requests[0].observed_at, Some(written));
+    let second = sample(&ended, read + Duration::from_secs(1));
+    assert_eq!(
+        second.llm_requests[0].observed_at,
+        Some(SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_001_020))
+    );
+    let mut history = crate::request_history::History::default();
+    history.observe_sample(None, &first);
+    assert_eq!(history.entries[0].usage.prompt, 0);
+    assert_eq!(history.entries[0].conversation, None);
+    history.observe_sample(Some(&first), &second);
+    assert_eq!(history.len(), 1, "one request, not two");
+    let entry = &history.entries[0];
+    assert!(entry.usage.completed);
+    assert_eq!((entry.usage.prompt, entry.usage.cached), (3100, Some(3000)));
+    assert!(
+        entry.conversation.is_some(),
+        "sized, so it joins a conversation"
+    );
+    // A record from an older proxy has no millisecond: its second stands.
+    let mut old = ended.clone();
+    old.finished[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("finished_ms");
+    assert_eq!(
+        proxied(None, &old, read).requests[0].observed_at,
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+    );
+}

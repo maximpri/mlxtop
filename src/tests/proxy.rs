@@ -670,7 +670,7 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     ledger.end(
         n,
         Some(&counts),
-        UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+        UNIX_EPOCH + Duration::from_millis(1_700_000_000_250),
     );
     ledger.end(n, Some(&counts), UNIX_EPOCH);
     let state = ledger.state(
@@ -686,6 +686,7 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
         state.finished,
         [
             json!({"provider":"Ollama","request_id":"proxy-77-1","observed_at":1_700_000_000u64,
+            "finished_ms":1_700_000_000_250u64,
             "model":"m","usage":{"prompt_tokens":640,"completion_tokens":121},
             "timings":{"output_tokens_per_second":120.0 / 10.1,"time_to_first_token_ms":1000}})
         ]
