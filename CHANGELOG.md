@@ -2,98 +2,67 @@
 
 ## 3.7.1 — 2026-12-11
 
-Charts and bars in place of figures, the runtime's port found from its
-process, and a KV cache chart that grades a prompt the way it was served.
+mlxtop now finds your engine when it runs on a port other than its default.
+Several readings that were only numbers are now charts. The KV cache chart
+no longer shows a cached prompt as a row of misses.
 
-### The runtime's port
+### Highlights
 
-- **The runtime's port is found from its process.** mlxtop asked each
-  runtime at its default port (Ollama 11434, Splash 8000, llama.cpp 9931 or
-  8080, …), so a server started on another port was not found, and a default
-  port held by something else (a container forwarding 8000) was asked
-  instead. mlxtop now reads which TCP ports the runtime's processes listen on
-  (`lsof` on macOS, `ss` on Linux, when the processes change and otherwise
-  every 10 s) and asks there: the default where the runtime listens on it,
-  else its one port, else the first of its ports that answers. Each try gets
-  an even share of the poll, and only a port that answered is kept. oMLX is
-  asked the same way when its processes do not listen on the port its files
-  name. A configured port or URL is used as given; where the OS says
-  nothing, the defaults are used as before.
-- **A slow sample says what it is doing.** While a sample took long (finding
-  the port, trying ports one by one, a slow server) the heartbeat stood
-  still and the screen looked frozen. The top bar now names the step once it
-  has run 300 ms, with a spinner and its seconds: `trying port 8080, 2 of 3
-  0.8s`.
+**mlxtop finds the engine's port by itself.** An engine started on another
+port used to go unnoticed. mlxtop now looks up the ports the engine's
+process listens on and connects there. A port or URL you set in the config
+still wins. This works on macOS and Linux, while Windows keeps the default
+ports.
 
-### KV cache
+**The KV cache chart tells hits from misses.** Each prompt is one full bar,
+green for the part served from the cache and blue for the part computed. A
+bar turns orange or red only when a follow-up prompt missed a cache it
+should have hit. Before, a prompt that was 98% cached on Splash showed as
+one green bar and then a row of red ones.
 
-- **A cache miss is a full bar.** The chart drew the hit share as a bar's
-  height, so a total miss was a red tick on the baseline. Each reading is
-  now a full bar: the hit share in green under the computed share. What was
-  computed is blue, prompt load's computed colour, and orange or red only
-  where follow-ups missed a cache they should have hit; a new conversation's
-  first prompt has nothing to hit and stays blue.
-- **A prompt is graded as a whole, not second by second.** Splash counts
-  what a request restores from the cache once, when it starts, and what it
-  computes in chunks over the seconds after. Graded per poll, a request 98%
-  cached was one green bar and then a row of red ones. Each bar is now the
-  share of everything read since the reading began; a new request starts a
-  new reading, so a real miss is still a miss.
-- **Splash prompts no longer read "unknown" cached.** Prompts read beside
-  another session's stayed grey `unknown` in prompt load. The count now
-  comes from the request's `Done` line in Splash's log.
+**Charts where there were only numbers.**
 
-### Graphics in place of figures
+- Journal: each request row has a bar for its cached share and a bar for
+  where its time went (waiting, reading the prompt, answering).
+- Session summary (`u`): two bars show how the time was split.
+- Generation: with speculative decoding, the chart's edge shows how draft
+  acceptance is trending, for example `draft 39% ▃▃▄▅▅▄▃▃▂▃`.
+- Processes: a chart of the engine's memory footprint over time. With
+  Splash, first-token and inter-token latency are drawn as ranges from the
+  median to the 95th percentile.
 
-- **Journal request rows draw the cached share and the time as bars.** Where
-  the row is wide enough, both Journals show the prompt's cached share
-  (green on blue, as prompt load) and where the request's time went (the
-  sessions panel's waiting, prompt and answer marks), its length against the
-  slowest request on the page. The words keep the exact figures.
-- **The session summary draws its two time splits as bars**: how the watched
-  time divided into reading, writing and idle, and how the requests' time
-  divided into waiting, prompt and answer. The summary printed on exit is
-  unchanged. Its `slowest:` lines name a request `#3`, as every panel does.
-- **The generation chart's edge gives the draft acceptance trend**: `draft
-  39% ▃▃▄▅▅▄▃▃▂▃`, the last ten intervals that drafted, on a panel 52
-  columns or wider.
-- **Processes charts the runtime's footprint** where the table leaves six
-  rows: the axis spans what the window holds with both ends labelled, and
-  the lifetime peak is a dashed line where the axis reaches it.
-- **Processes draws latency percentiles as ranges**: Splash's first-token
-  and inter-token p50/p95 are a dot at the median and a bar to the 95th
-  percentile, both rows on one log scale from 1 ms to 100 s. Diagnostics
-  keeps the words.
+**GPU load has its colours back.** The GPU line is green below 75%, orange
+from 75% and red from 90%. In 3.6.2 it was one colour at every load, so a
+saturated GPU looked like an idle one. A busy GPU alone still never raises
+an alarm. Both thresholds are in Settings.
 
-### GPU, swap and sessions
+### Also improved
 
-- **GPU load is graded again.** 3.6.2 drew GPU load in one colour at every
-  level, so a saturated GPU looked like an idle one. Its chart, reading,
-  device meters and Journal rows take the load's grade again: green below
-  `gpu_warn_load` (75%), orange from it, red from `gpu_critical_load` (90%).
-  Each cell of a step between two samples takes the grade of the height it
-  stands at. These are load bands, not a fault: a busy GPU alone still never
-  becomes a finding or an alarm.
-- **A GPU limit changed while mlxtop runs is followed.**
-  `iogpu.wired_limit_mb` was read once at startup; it is read again every
-  ten samples.
-- **Swap held is charted.** With swap in use and nothing moving, the swap
-  lane drew only a baseline and words. What swap holds is now a line on a
-  0–100% scale of swap's size, with the share in the gutter (`held 54%`).
-- **Swap and compression are two charts** on a terminal of 30 rows or more:
-  compression has a chart of its own under paging. Shorter terminals keep
-  the one panel with a lane each.
-- **The sessions panel names kinds only when they differ.** With every
-  session sending the same tool set, each was called an `agent`. Without a
-  subagent in the window, the panel says `3 sessions` and the rows name no
-  kind.
+- The top bar says what mlxtop is doing when a sample takes longer than
+  300 ms, for example `trying port 8080, 2 of 3`. The screen used to look
+  frozen.
+- Swap in use is drawn as a line that shows how full swap is, also when
+  nothing is being swapped.
+- On a terminal of 30 rows or more, compression has its own chart under
+  paging.
+- On a Mac, mlxtop follows a GPU memory limit (`iogpu.wired_limit_mb`) that
+  changes while it runs.
 
-### Tests
+### Fixed
 
-- Tests never reach a runtime on the machine running them: they poll port 1
-  unless they set a port.
-- The test of the GPU line's colour takes the colour from the GPU's own
-  rule, so a change to the rule fails it.
+- Splash: prompt load showed `unknown` for the cached share when several
+  sessions sent prompts at once. It now shows the share.
+- The sessions panel called every session an `agent` when all of them used
+  the same tools. It names kinds only when a subagent is present.
+- The session summary named requests by the engine's internal id. It now
+  says `#3`, like every other panel.
+
+### Update
+
+```sh
+brew upgrade maximpri/tap/mlxtop    # Homebrew
+mlxtop update                       # installed with the script
+```
 
 ## 3.7.0 — 2026-12-07
 

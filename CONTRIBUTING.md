@@ -90,6 +90,59 @@ Prereleases never become GitHub's latest release, so the README links,
 `scripts/install.sh`, `scripts/install.ps1` and plain `mlxtop update` keep
 following the latest final release and need no per-release edits.
 
+## Writing release notes
+
+Release notes are for someone who uses mlxtop and wants to know whether to
+update. They are not a record of the work. A version's `CHANGELOG.md`
+section becomes its GitHub release page word for word, so write it for that
+reader.
+
+1. **Open with a summary.** Two or three plain sentences say what the
+   release is about, in the user's terms.
+2. **Lead with what people will notice.** Use the headings `Highlights`,
+   `Also improved` and `Fixed`, in that order, and at most five highlights.
+3. **One change, one item.** Give a highlight a plain title in bold, then
+   one to four short sentences. Say what the user sees now, and what was
+   wrong before if it was a bug.
+4. **Write about the screen, the command or the setting.** Leave out how it
+   was built: function names, polling details, data structures. Leave out
+   tests, refactoring and CI changes altogether.
+5. **Keep sentences short.** One idea each, under 20 words where you can
+   and never over 30. No semicolons. Make "mlxtop" or "you" the subject.
+6. **Show the screen where it helps.** A code span with what appears, such
+   as `draft 39% ▃▃▄▅`, beats a description of it.
+7. **Say who it is for.** Name the engine or platform when a change applies
+   to only one.
+8. **Keep it to a screen.** A patch release or a candidate has at most 450
+   words, a larger release 800. When it runs over, small items become one
+   line each or go.
+9. **End a final release with how to update.**
+
+An item written as a record of the work:
+
+> **The runtime's port is found from its process.** mlxtop asked each
+> runtime at its default port, so a server started on another port was not
+> found, and a default port held by something else was asked instead. mlxtop
+> now reads which TCP ports the runtime's processes listen on (`lsof` on
+> macOS, `ss` on Linux) and asks there: the default where the runtime listens
+> on it, else its one port, else the first of its ports that answers.
+
+The same item written for its reader:
+
+> **mlxtop finds the engine's port by itself.** An engine started on another
+> port used to go unnoticed. mlxtop now looks up the ports the engine's
+> process listens on and connects there. A port or URL you set in the config
+> still wins.
+
+`python3 scripts/check_release_notes.py` checks the newest section for what
+can be measured: the summary, sentence and item length, semicolons, the
+word limit, and headings for work a user never sees. CI runs it with the
+script tests. It can't tell whether the notes are clear. Before a release,
+read them as someone who has never seen the code, and rewrite any item that
+needs the source to be understood.
+
+The same rules apply to the README and to pull request descriptions.
+
 ## Publishing a release
 
 GitHub-hosted runners build every published release asset, for final
@@ -98,7 +151,9 @@ releases and for release candidates offered as prereleases.
 1. Update the version in `Cargo.toml` and `Cargo.lock`, add a
    `## X.Y.Z — YYYY-MM-DD` section to `CHANGELOG.md` (a candidate may add
    `## X.Y.Z-rc.N — YYYY-MM-DD`; without one its notes are a one-line
-   placeholder), and merge the change through a pull request.
+   placeholder), and merge the change through a pull request. Write the
+   section to [Writing release notes](#writing-release-notes). A final
+   release has one section for the whole release, not one per candidate.
 2. Pass the QA judge. `cargo test` already runs its rules on every screen
    (`every_screen_passes_the_qa_judge`: the anomaly colour only where the
    model is slowed, no noise phrases, panels and borders whole, at five
