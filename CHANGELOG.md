@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.8.0-rc.4 — 2026-12-11
+
+An engine behind `mlxtop proxy` with no request in flight now reads as
+idle. Nothing else changes from rc.3.
+
+### Fixed
+
+- **An idle engine read "Live generation rate unavailable".** mlxtop could
+  not tell a proxy with nothing passing from a proxy that had stopped. The
+  proxy now marks its file every five seconds and says when it stops, so an
+  idle engine reads "idle".
+
 ## 3.8.0-rc.3 — 2026-12-11
 
 One more fault from running `mlxtop proxy` in front of a real engine is
