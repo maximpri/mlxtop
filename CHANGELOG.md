@@ -1,5 +1,42 @@
 # Changelog
 
+## 3.8.0-rc.1 — 2026-12-11
+
+Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude can now show
+live speed and requests in flight. A new command, `mlxtop proxy`, forwards
+the client's requests to the engine and counts each answer as it streams.
+
+### Highlights
+
+**`mlxtop proxy ENGINE` makes these engines live.** They report nothing
+while a request runs, so mlxtop could only show a request after a client
+reported it. Run `mlxtop proxy ollama` and point the client at
+`127.0.0.1:10064`. mlxtop then shows each request as it runs, its wait for a
+first token and its speed.
+
+**Finished requests carry the engine's own counts.** Prompt tokens, cached
+tokens and output tokens come from the engine's response, with no recorder
+in the client. The KV cache chart and the Journal work for these engines as
+they do for the others.
+
+**No prompt is kept.** Prompts and answers pass through the proxy's memory
+and are never stored or logged. It writes counts and timings to a file only
+you can read. It listens on loopback only.
+
+### Also improved
+
+- `mlxtop doctor` and the Diagnostics view now suggest the proxy for these
+  engines.
+- When the client hangs up, the proxy closes the engine's connection, so the
+  engine stops working on the request.
+
+### Update
+
+This is a release candidate for testing. Nothing changes unless you start
+`mlxtop proxy`. The live speed counts pieces of the stream, and a request
+waiting for its first token is shown as reading its prompt. Requests sent
+straight to the engine's own port are not seen.
+
 ## 3.7.1 — 2026-12-11
 
 mlxtop now finds your engine when it runs on a port other than its default.
