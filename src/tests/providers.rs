@@ -1851,6 +1851,7 @@ fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
                 "model_load_ms":1500,"time_to_first_token_ms":700}})],
         prompt_tokens_total: Some(2000),
         cached_tokens_total: Some(1500),
+        ..State::default()
     };
     let catalogue = native::models("Ollama", &json!({"data":[{"id":"a"},{"id":"b"}]}));
     assert_eq!(
@@ -1960,12 +1961,44 @@ fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
         Some("2 models · a")
     );
 
-    // A proxy that stopped writing has nothing running; what finished stays.
+    // A proxy with nothing passing says the engine is idle.
+    let quiet = State {
+        active: Vec::new(),
+        ..state.clone()
+    };
+    let idle = proxied(catalogue.clone(), &quiet, now);
+    assert_eq!(idle.status.as_deref(), Some("idle"));
+    assert_eq!(idle.active_requests, Some(0));
+    assert_eq!(idle.model.as_deref(), Some("2 models · a"));
+    // An idle proxy only touches its file: that keeps it current.
+    let touched = State {
+        seen_ms: crate::proxy::unix_ms(now) + 60_000,
+        ..quiet.clone()
+    };
+    let minute = now + Duration::from_secs(61);
+    assert_eq!(
+        proxied(None, &touched, minute).status.as_deref(),
+        Some("idle")
+    );
+    // A proxy that stopped writing mid-request has nothing running; what
+    // finished stays.
     let later = now + Duration::from_secs(6);
     let stale = proxied(catalogue.clone(), &state, later);
     assert_eq!(stale.active_requests, Some(0));
-    assert_eq!(stale.status.as_deref(), Some("available"));
+    assert_eq!(stale.status.as_deref(), Some("idle"));
     assert_eq!(stale.requests.len(), 1);
+    // One that has gone, or said it stopped, says nothing about now.
+    let stopped = State {
+        stopped: true,
+        ..quiet.clone()
+    };
+    for (state, at) in [(&quiet, now + Duration::from_secs(16)), (&stopped, now)] {
+        let gone = proxied(catalogue.clone(), state, at);
+        assert_eq!(gone.status.as_deref(), Some("available"));
+        assert_eq!(gone.active_requests, None);
+        assert_eq!(gone.details.as_deref(), Some("2 available models"));
+        assert_eq!(gone.requests.len(), 1);
+    }
     // A request the usage file also recorded is listed once.
     let twice = proxied(Some(stale.clone()), &state, later);
     assert_eq!(twice.requests.len(), 1);

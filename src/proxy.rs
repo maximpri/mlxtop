@@ -58,6 +58,10 @@ const POLL: Duration = Duration::from_millis(50);
 const PUBLISH: Duration = Duration::from_millis(500);
 /// A state this old that names running requests is a proxy that died.
 const STALE_MS: u64 = 5_000;
+/// How often a proxy with nothing to write says it is still there.
+const HEARTBEAT: Duration = Duration::from_secs(5);
+/// A state neither written nor touched for this long is a proxy that stopped.
+const GONE_MS: u64 = 15_000;
 const MAX_OPEN: usize = 256;
 const KEPT: usize = 128;
 /// Marks kept for the live rate: a window of about 3 seconds.
@@ -146,6 +150,12 @@ pub(crate) struct State {
     /// whose engine said both; `None` until one has.
     pub(crate) prompt_tokens_total: Option<u64>,
     pub(crate) cached_tokens_total: Option<u64>,
+    /// The proxy wrote this as it stopped.
+    pub(crate) stopped: bool,
+    /// When the file was last written or touched, in Unix milliseconds:
+    /// set on reading, never written.
+    #[serde(skip)]
+    pub(crate) seen_ms: u64,
 }
 
 pub(crate) fn unix_ms(at: SystemTime) -> u64 {
@@ -181,7 +191,23 @@ impl State {
         if !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
             return None;
         }
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        let mut state: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        state.seen_ms = metadata.modified().map_or(0, unix_ms);
+        Some(state)
+    }
+
+    /// Marks the file as current without rewriting it: an idle proxy's
+    /// sign that it is still there.
+    pub(crate) fn touch(path: &Path) -> io::Result<()> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_modified(SystemTime::now())
+    }
+
+    /// Whether the proxy that wrote this is still running.
+    pub(crate) fn alive(&self, now_ms: u64) -> bool {
+        !self.stopped && now_ms.saturating_sub(self.written_ms.max(self.seen_ms)) <= GONE_MS
     }
 
     /// Written to a private file beside `path`, then renamed over it.
@@ -359,6 +385,8 @@ impl Ledger {
             finished: self.finished.iter().cloned().collect(),
             prompt_tokens_total: self.cache_totals.map(|(prompt, _)| prompt),
             cached_tokens_total: self.cache_totals.map(|(_, cached)| cached),
+            stopped: false,
+            seen_ms: 0,
         }
     }
 }
@@ -678,18 +706,23 @@ pub(crate) fn run(
         thread::spawn(move || accept_all(&listener, &shared, &closing))
     };
     let mut published = Instant::now();
-    let mut publish = |force: bool| {
+    let mut publish = |stopped: bool| {
         let Some(path) = &state else {
             return;
         };
         let now = Instant::now();
         let mut ledger = shared.ledger();
-        let due = !ledger.flights.is_empty() && now.duration_since(published) >= PUBLISH;
-        if force || ledger.changed || due {
-            let written = ledger.state(&listen, &to, now, SystemTime::now());
+        let quiet = now.duration_since(published);
+        let due = !ledger.flights.is_empty() && quiet >= PUBLISH;
+        if stopped || ledger.changed || due {
+            let mut written = ledger.state(&listen, &to, now, SystemTime::now());
             drop(ledger);
+            written.stopped = stopped;
             published = now;
             let _ = written.write(path);
+        } else if quiet >= HEARTBEAT {
+            published = now;
+            let _ = State::touch(path);
         }
     };
     while !stop() {

@@ -1249,8 +1249,10 @@ pub(crate) fn proxied(
             result.cache_efficiency = result.prefix_hit_rate;
         }
     }
-    let running = state.running(crate::proxy::unix_ms(now));
-    if !state.listen.is_empty() {
+    let now_ms = crate::proxy::unix_ms(now);
+    let alive = state.alive(now_ms);
+    let running = state.running(now_ms);
+    if alive && !state.listen.is_empty() {
         let through = format!("through mlxtop proxy on {}", state.listen);
         result.details = Some(match result.details.take() {
             Some(details) => format!("{details} · {through}"),
@@ -1269,7 +1271,13 @@ pub(crate) fn proxied(
         .or_else(|| result.model.clone())
         .unwrap_or_else(|| "unknown".into());
     if running.is_empty() {
-        result.active_requests = Some(0);
+        // A proxy that is there and has nothing passing: the engine is
+        // idle, as far as its clients go through the proxy. One that
+        // stopped says nothing about now.
+        if alive {
+            result.active_requests = Some(0);
+            result.status = Some("idle".into());
+        }
         return result;
     }
     if let Some(model) = model {

@@ -407,6 +407,24 @@ fn a_whole_answer_is_recorded_with_the_engines_own_counts() {
 }
 
 #[test]
+fn a_proxy_that_stops_says_so_and_lets_go_of_its_port() {
+    let free = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut proxy = proxy("stopping", free);
+    let started = proxy.state_when(|state| !state.listen.is_empty());
+    assert!(!started.stopped && started.alive(started.written_ms));
+    proxy.stop.store(true, Ordering::SeqCst);
+    proxy.thread.take().unwrap().join().unwrap();
+    let stopped = proxy.state();
+    assert!(stopped.stopped && stopped.active.is_empty());
+    assert!(!stopped.alive(stopped.written_ms));
+    assert!(TcpStream::connect(proxy.address).is_err());
+}
+
+#[test]
 fn the_proxy_answers_for_itself_when_it_cannot_forward() {
     // A port nothing listens on: bound, then let go.
     let free = TcpListener::bind("127.0.0.1:0")
@@ -736,7 +754,30 @@ fn the_state_file_is_private_whole_and_distrusted_when_old() {
     };
     state.write(&path).unwrap();
     state.write(&path).unwrap();
-    assert_eq!(State::read(&path), Some(state.clone()));
+    let read = State::read(&path).unwrap();
+    assert!(read.seen_ms > 1_700_000_000_000, "the file's own time");
+    assert_eq!(
+        State {
+            seen_ms: 0,
+            ..read.clone()
+        },
+        state
+    );
+    // Written long ago by its own account, but the file is fresh: alive.
+    assert!(!state.alive(read.seen_ms) && read.alive(read.seen_ms + GONE_MS));
+    assert!(!read.alive(read.seen_ms + GONE_MS + 1));
+    // An idle proxy touches the file in place of rewriting it.
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    assert!(State::read(&path).unwrap().seen_ms < read.seen_ms);
+    State::touch(&path).unwrap();
+    assert!(State::read(&path).unwrap().seen_ms >= read.seen_ms);
+    assert!(State::touch(&path.with_extension("none")).is_err());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
