@@ -36,6 +36,48 @@ pub(crate) fn hanging(lead: &str, body: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
+/// Fewest columns of a summary bar's label, the gap after the longest
+/// one, and the narrowest and widest bar.
+const BAR_LABEL: usize = 14;
+const BAR_LABEL_GAP: usize = 3;
+const BAR_CELLS: std::ops::RangeInclusive<usize> = 12..=36;
+
+/// The label column the summary's bars share: the longest label and a gap,
+/// so `watched 1h 12m` and `requests 3` start their bars in one column.
+pub(crate) fn summary_label(rows: &[crate::run::Row]) -> usize {
+    rows.iter()
+        .filter_map(|row| row.bar.as_ref())
+        .map(|bar| bar.label.chars().count() + BAR_LABEL_GAP)
+        .max()
+        .unwrap_or(0)
+        .max(BAR_LABEL)
+}
+
+/// One line of the session summary: where it is parts of a whole and
+/// `width` holds it, the whole as a bar (`requests 3  ▂▂▂▂▄▄  prompt 85% ·
+/// answer 15%`) in the sessions panel's marks and colours; else its words.
+/// `label` is the label column, from `summary_label`.
+pub(crate) fn summary_line(row: crate::run::Row, label: usize, width: usize) -> Line<'static> {
+    let Some(bar) = row.bar else {
+        return Line::from(row.text);
+    };
+    let room = width.saturating_sub(label + 3 + bar.words.chars().count());
+    if room < *BAR_CELLS.start() {
+        return Line::from(row.text);
+    }
+    let mut spans = vec![Span::raw(format!("{:<label$}", bar.label))];
+    spans.extend(crate::phase_bar::share_spans(
+        bar.parts,
+        bar.whole,
+        room.min(*BAR_CELLS.end()),
+    ));
+    spans.push(Span::styled(
+        format!("   {}", bar.words),
+        Style::default().fg(MUTED),
+    ));
+    Line::from(spans)
+}
+
 impl App {
     /// Whether the selected panel is the sessions panel: the queue's panel,
     /// while the runtime lists its requests.
@@ -205,8 +247,16 @@ impl App {
             ),
         );
     }
-    /// The run's lines: what it amounted to, the change worth making first.
+    /// The run's lines in words, as the exit summary prints them.
     pub(crate) fn summary_lines(&self) -> Vec<String> {
+        self.summary_rows()
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
+    }
+
+    /// The run's lines: what it amounted to, the change worth making first.
+    pub(crate) fn summary_rows(&self) -> Vec<crate::run::Row> {
         let sample = &self.collector.current;
         let saved = sample.llm_watched_cached_tokens.and_then(|cached| {
             cache_impact::saved_seconds(
@@ -214,7 +264,7 @@ impl App {
                 cache_impact::prefill_speed(&self.collector.prefill_history, sample),
             )
         });
-        let mut lines = crate::run::lines(
+        let mut lines = crate::run::rows(
             &self.collector.run,
             &self.collector.request_history,
             sample,
@@ -227,7 +277,7 @@ impl App {
             let mut section = vec!["What limits this server (b for the full list):".to_owned()];
             section.extend(crate::limits::text_lines(&limits));
             let at = 1.min(lines.len());
-            lines.splice(at..at, section);
+            lines.splice(at..at, section.into_iter().map(crate::run::Row::from));
         }
         lines
     }
@@ -323,11 +373,12 @@ impl App {
             .style(Style::default().bg(PANEL));
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
+        let rows = self.summary_rows();
+        let label = summary_label(&rows);
         frame.render_widget(
             Paragraph::new(
-                self.summary_lines()
-                    .into_iter()
-                    .map(Line::from)
+                rows.into_iter()
+                    .map(|row| summary_line(row, label, usize::from(inner.width)))
                     .collect::<Vec<_>>(),
             )
             .wrap(Wrap { trim: false }),

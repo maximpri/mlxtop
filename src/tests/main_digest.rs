@@ -172,6 +172,7 @@ fn five_sessions() -> App {
             tone,
             preview: true,
             conversation: None,
+            request: None,
         });
     }
     app

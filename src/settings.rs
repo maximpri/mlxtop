@@ -226,7 +226,7 @@ pub(crate) const FIELDS: &[Field] = &[
         key: "gpu_critical_load",
         section: "Thresholds",
         label: "GPU saturated",
-        help: "GPU load reported as saturated. Never an alarm by itself.",
+        help: "GPU load reported as saturated and shown in red. Never an alarm by itself.",
         kind: percent(GPU_CRITICAL_LOAD),
     },
     Field {

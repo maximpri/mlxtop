@@ -279,6 +279,14 @@ impl App {
                 // one answer runs faster than another on a healthy machine.
                 if let Some(share) = sample.llm_draft_acceptance {
                     unit.push_str(&format!(" · draft {:.0}%", share * 100.0));
+                    // Its trend, where the panel has the room: the share
+                    // moves with the text being written, and speed with it.
+                    let trend =
+                        crate::chart_render::share_trend(self.collector.draft_history.iter());
+                    if area.width >= 52 && !trend.is_empty() {
+                        unit.push(' ');
+                        unit.push_str(&trend);
+                    }
                 }
                 // The speed slowdowns are judged against, and the work it is
                 // for: the dashed line on the chart, solid while slow.
@@ -318,7 +326,7 @@ impl App {
                 (sampled || usual.is_some() || unit != "tok/s").then(|| usual.unwrap_or(unit))
             }
             ChartMetric::Memory => None,
-            // No load word: the line's height says the load, and a word
+            // No load word: the line's colour grades the load, and a word
             // that changes with it only distracts. What the cards draw
             // against their caps, and a lone card's memory activity, while
             // the edge has room (fields drop whole).

@@ -10,7 +10,7 @@ use crate::chart_render::{
 };
 use crate::cli::VERSION;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
-use crate::formatting::{activity_frame, telemetry_age};
+use crate::formatting::{activity_frame, spinner_frame, telemetry_age};
 use crate::host::Platform;
 use crate::theme::{panel, AREA_FILL, CYAN, DIM, EDGE, MUTED, PANEL, RED, YELLOW};
 use crate::{drop_marks, gpu_dashboard, model_dashboard, operator_charts, request_dashboard};
@@ -20,12 +20,15 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Gauge, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
+use std::time::Instant;
 
 // Throughput is the outcome and moves with every request: it takes the
 // height the other rows leave. Every other row scales with the terminal
 // between a floor and a ceiling.
 /// Short terminals keep each rate in its title; Enter expands the history.
 const RATES_COMPACT_HEIGHT: u16 = 4;
+/// Columns the swap held line's scale takes (`100%` and a space).
+const SWAP_AXIS: u16 = 5;
 /// Prompt bars and Journal stop growing once more rows add no information.
 const REQUEST_MAX_HEIGHT: u16 = 16;
 const JOURNAL_MAX_HEIGHT: u16 = 14;
@@ -620,6 +623,7 @@ impl App {
         frame.render_widget(tabs, chunks[1]);
         // A heartbeat that turns with every sample, the refresh interval, and
         // the one time window every Overview chart shares.
+        let step = self.sampler.progress.current(Instant::now());
         let mut status = if let Some(age) = self.sampling_silent() {
             // The heartbeat would only stand still; say that sampling stopped.
             let text = if self.sampler_disconnected {
@@ -627,15 +631,43 @@ impl App {
             } else {
                 format!("NO SAMPLE {}s", age.as_secs())
             };
-            vec![Span::styled(
-                text,
+            let mut spans = vec![Span::styled(
+                text.clone(),
                 Style::default().fg(RED).add_modifier(Modifier::BOLD),
-            )]
+            )];
+            // A sample still under way says what holds it.
+            if let Some((step, _)) = step.as_ref().filter(|_| !self.sampler_disconnected) {
+                let room = usize::from(chunks[2].width).saturating_sub(text.chars().count() + 2);
+                let words = format!(" · {step}");
+                if words.chars().count() < room {
+                    spans.push(Span::styled(words, Style::default().fg(MUTED)));
+                }
+            }
+            spans
         } else if self.paused {
             vec![Span::styled(
                 "PAUSED",
                 Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
             )]
+        } else if let Some((text, running)) = &step {
+            // A sample is taking long: a spinner that turns with time, what
+            // it is doing, and for how long, so the screen is not taken for
+            // frozen. The name goes where it fits.
+            let seconds = format!(" {:.1}s", running.as_secs_f64());
+            let named = format!(" {text}{seconds}");
+            let room = usize::from(chunks[2].width).saturating_sub(2);
+            let words = if named.chars().count() < room {
+                named
+            } else {
+                seconds
+            };
+            vec![
+                Span::styled(
+                    spinner_frame(*running).to_string(),
+                    Style::default().fg(CYAN),
+                ),
+                Span::styled(words, Style::default().fg(MUTED)),
+            ]
         } else {
             vec![Span::styled(
                 activity_frame(&self.collector.current).to_string(),
@@ -1249,7 +1281,30 @@ impl App {
     /// the cache panel's `weights` row shows the runtime's own reads from
     /// disk. The bottom edge names the processes a compressor spike moved,
     /// while it moves and for half a minute after.
+    /// Paging: swap (and file paging while it counts) in one chart, and on
+    /// macOS compression in a chart of its own under it, on a terminal of
+    /// 30 rows or more whose column has four rows for each. Short of that,
+    /// one panel with a lane each. The terminal decides, not the requests:
+    /// the host row shrinks as they arrive, and the charts must not move.
     pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
+        if self.shows_compression() && frame.area().height >= 30 && area.height >= 8 {
+            let [paging, compression] = crate::overview_layout::stacked(area, None);
+            self.draw_paging_panel(frame, paging, false);
+            self.render_indicator_chart(
+                frame,
+                compression,
+                "compression",
+                &self.collector.compression_history,
+                ChartMetric::Compression,
+            );
+        } else {
+            self.draw_paging_panel(frame, area, self.shows_compression());
+        }
+    }
+
+    /// The paging panel: a lane each for swap, compression where
+    /// `compression`, and file paging while it counts.
+    fn draw_paging_panel(&self, frame: &mut Frame, area: Rect, compression: bool) {
         self.charts.register(Chart::Paging, area);
         let sample = &self.collector.current;
         const GUTTER: u16 = 12;
@@ -1281,7 +1336,7 @@ impl App {
             })
             .collect();
         let mut lanes = vec![("swap", &self.collector.swap_history, ChartMetric::Swap)];
-        if self.shows_compression() {
+        if compression {
             lanes.push((
                 "compression",
                 &self.collector.compression_history,
@@ -1391,17 +1446,123 @@ impl App {
                         crate::formatting::bytes(sample.swap_used),
                         crate::formatting::bytes(sample.swap_total)
                     );
-                    if held.chars().count() as u16 + 2 <= plot.width {
+                    // What swap holds over the window, as a share of its
+                    // size on a 0–100% scale: nothing moves, but what was
+                    // paged out is still there.
+                    let drawn = plot.height >= 3
+                        && plot.width > SWAP_AXIS + 2
+                        && self.draw_swap_held(frame, plot);
+                    if drawn && lane.height >= 3 {
+                        let percent = (u128::from(sample.swap_used.min(sample.swap_total)) * 100
+                            + u128::from(sample.swap_total) / 2)
+                            / u128::from(sample.swap_total);
+                        frame.render_widget(
+                            Paragraph::new(format!("held {percent}%"))
+                                .style(Style::default().fg(MUTED)),
+                            Rect::new(lane.x, lane.y + 2, GUTTER - 1, 1),
+                        );
+                    }
+                    // The words: on the top row beside the scale where the
+                    // line leaves them room, else on the baseline.
+                    let width = held.chars().count() as u16;
+                    let (x, row) = if drawn {
+                        (plot.x + SWAP_AXIS, plot.y)
+                    } else {
+                        (plot.x + 1, plot.bottom() - 1)
+                    };
+                    let room = plot.right().saturating_sub(x) >= width
+                        && (!drawn
+                            || (x..x + width)
+                                .all(|x| frame.buffer_mut()[(x, row)].symbol() == " "));
+                    if room {
                         frame.render_widget(
                             Paragraph::new(held).style(Style::default().fg(MUTED)),
-                            Rect::new(plot.x + 1, plot.bottom() - 1, plot.width - 1, 1),
+                            Rect::new(x, row, width, 1),
                         );
                     }
                 }
                 continue;
             }
+            // Swap moving: the bars are its traffic, and what it holds goes
+            // in the gutter under the rate where the lane has the rows.
+            if metric == ChartMetric::Swap && sample.swap_total > 0 && lane.height >= 4 {
+                for (row, text) in [
+                    (2, "held".to_owned()),
+                    (3, crate::formatting::bytes(sample.swap_used)),
+                ] {
+                    frame.render_widget(
+                        Paragraph::new(text).style(Style::default().fg(MUTED)),
+                        Rect::new(lane.x, lane.y + row, GUTTER - 1, 1),
+                    );
+                }
+            }
             self.draw_sparkline_scaled(frame, plot, history, metric, false);
         }
+    }
+
+    /// Swap held over the window as a share of swap's size: a line on a
+    /// 0–100% scale (`100%` at the top, `0%` at the bottom, in the first
+    /// `SWAP_AXIS` columns), one column per sample at the right edge.
+    /// Returns false when the window holds no swap in use.
+    fn draw_swap_held(&self, frame: &mut Frame, area: Rect) -> bool {
+        let history = &self.collector.swap_held_history;
+        let plot = Rect::new(
+            area.x + SWAP_AXIS,
+            area.y,
+            area.width.saturating_sub(SWAP_AXIS),
+            area.height,
+        );
+        let width = usize::from(plot.width);
+        let start = history.len().saturating_sub(width);
+        let shown: Vec<Option<(u64, u64)>> = history.iter().skip(start).copied().collect();
+        if plot.is_empty() || !shown.iter().flatten().any(|(used, _)| *used > 0) {
+            return false;
+        }
+        for (row, label) in [(area.y, "100%"), (area.bottom() - 1, "0%")] {
+            frame.render_widget(
+                Paragraph::new(format!("{label:>4}")).style(Style::default().fg(MUTED)),
+                Rect::new(area.x, row, 4, 1),
+            );
+        }
+        let rows = u128::from(plot.height - 1);
+        let row_of = |used: u64, total: u64| {
+            let percent = u128::from(used.min(total)) * 100 / u128::from(total);
+            plot.bottom() - 1 - ((percent * rows + 50) / 100) as u16
+        };
+        let offset = width - shown.len();
+        let mut previous: Option<u16> = None;
+        for (index, point) in shown.iter().enumerate() {
+            let Some((used, total)) = point.filter(|(_, total)| *total > 0) else {
+                previous = None;
+                continue;
+            };
+            let x = plot.x + (offset + index) as u16;
+            let row = row_of(used, total);
+            let mut put = |y: u16, glyph: &str| {
+                frame.buffer_mut()[(x, y)]
+                    .set_symbol(glyph)
+                    .set_fg(crate::theme::BLUE);
+            };
+            match previous {
+                Some(before) if before != row => {
+                    let (upper, lower) = (before.min(row), before.max(row));
+                    for y in upper + 1..lower {
+                        put(y, "┃");
+                    }
+                    // A rise ends at the top; a fall leaves it.
+                    if row < before {
+                        put(upper, "┏");
+                        put(lower, "┛");
+                    } else {
+                        put(upper, "┓");
+                        put(lower, "┗");
+                    }
+                }
+                _ => put(row, "━"),
+            }
+            previous = Some(row);
+        }
+        true
     }
 
     /// Prompt load spans two grid columns for its bars; the queue takes the
@@ -1900,7 +2061,7 @@ impl App {
                 None => Line::from(Span::styled(
                     format!(" {summary} "),
                     // The GPU's edge leads with its load word ("saturated"):
-                    // it takes the load's colour, as the line and reading do.
+                    // it takes the load's grade, as the line and reading do.
                     Style::default().fg(match metric {
                         ChartMetric::Memory => MUTED,
                         ChartMetric::Gpu => current_tone.color(),
@@ -2234,6 +2395,12 @@ impl App {
                 if gaps && (column + 1) * samples / plot_width != column * samples / plot_width {
                     continue;
                 }
+                // A cache interval is a full bar, split into hit and computed.
+                let value = if metric == ChartMetric::Cache && point.split.is_some() {
+                    100
+                } else {
+                    value
+                };
                 let display_value = chart_display_value(metric, value, scale);
                 let glyphs = baseline_bar(bar_cells(display_value, plot_height), value);
                 // A bar of two sources: the lower one's cells in its colour,

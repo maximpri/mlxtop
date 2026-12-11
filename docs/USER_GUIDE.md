@@ -27,6 +27,11 @@ The **top bar** holds the views and a heartbeat spinner that turns with every
 sample. When no sample has arrived for three intervals it reads `NO SAMPLE
 12s` in red instead, `STOPPED` when sampling has ended (the assessment then
 says `Sampling stopped`; the log has the reason), and `PAUSED` while paused.
+A sample that takes longer than 300 ms names what it is doing, with a spinner
+that keeps turning and its seconds: `trying port 8080, 2 of 3 0.8s`,
+`finding the runtime's port`, `asking Ollama`. The screen never waits for a
+sample; this says why the numbers have not moved yet. Past three intervals the
+step follows `NO SAMPLE`.
 
 The **runtime strip**, one row with no box, names the provider, engine and
 model with their state, for example `● idle · live`: a dot in the state's
@@ -130,9 +135,15 @@ application pages in its reported percentage and is not used as RAM usage.
 
 ### KV cache and runtime disk
 
-The **KV cache** chart draws the share of each interval's prompt tokens the
-runtime's cache served, as bars on 0–100%, graded green from 50%, orange from
-20% and red below. Its title gives the latest interval (`last 96%` or `hit
+The **KV cache** chart draws the share of prompt tokens the runtime's cache
+served, as bars on 0–100%, graded green from 50%, orange from 20% and red
+below. A prompt is graded as a whole, not second by second: while the same
+requests run, each bar is the share of everything read since the reading
+began. (Splash counts what it restores from the cache once, when a request
+starts, and what it computes over the seconds after; graded second by second,
+a request 98% cached looked like one hit and a run of misses.) A request that
+starts begins a new reading, so a prompt that misses is a miss for as long as
+it is read. Its title gives the latest interval (`last 96%` or `hit
 64%`). Its bottom edge says, with an SSD tier, where the hits came from, the
 prefill time they saved and the SSD's activity (`RAM 55% · SSD 39% · ≈5m 11s
 saved · disk busy`); without one, reuse since start and the prefix hit rate.
@@ -157,11 +168,16 @@ model read from disk while it answers is a verdict of its own (see
 
 ### Paging
 
-The **paging** panel has a lane each for **swap** and, on macOS,
-**compression**, on the time axis every chart shares: the lane's name and
-its reading in a 12-column gutter, its history beside them, scaled to its own
-peak. A lane with nothing in the window keeps two rows (swap's baseline says
-what it holds, `163.6 MiB of 1.0 GiB held`); busy lanes share the rest.
+The **paging** panel shows **swap**, and on macOS **compression** is a chart
+of its own under it (on a terminal of 30 rows or more; shorter, compression
+is a second lane in the paging panel). Each lane has its name and reading in
+a 12-column gutter and its history beside them, scaled to its own peak, on
+the time axis every chart shares. With no swap traffic in the window, swap
+draws what it holds over time as a blue line on a 0–100% scale of swap's
+size, its share in the gutter (`held 16%`) and `163.6 MiB of 1.0 GiB held`
+on the top row where the line leaves it room; with traffic, the bars are the traffic
+and what swap holds stays in the gutter. A lane with nothing in the window
+beside a busy one keeps two rows.
 
 **A bar is coloured by its own rate.** A swap bar is green under the swap
 warning rate (`swap_warn_rate`, 1 MiB/s), orange from it and red from the
@@ -277,7 +293,9 @@ call sends none. The session with the largest set in the window is an
 **agent**, one with half that many tools or fewer a **subagent**. The rows
 then say which is which, agents first, the title counts them (`1 agent · 4
 subagents`), and the rows that do not fit are counted by kind (`+3 more · 3
-subagents`). With no tool set known the panel reads as before, `5 sessions`.
+subagents`). With no tool set known, or no subagent in the window (every
+session sends the same set, so each would be an agent), the panel reads as
+before, `5 sessions`.
 The JSON's `sessions[]` gives each one's `kind` and `tools`.
 
 ### Generation, prefill and GPU
@@ -291,20 +309,21 @@ tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
 Generation's bottom edge says the usual speed it is judged against, for the
 work being done (`tok/s · ┄ usual 152.4 for 1 request · 44.1k context`), and
 a grey dashed line marks it on the chart (see [Slowdowns](#slowdowns)).
+With speculative decoding the edge also gives the share of draft tokens
+accepted, and on a panel 52 columns or wider its trend: `draft 39%
+▃▃▄▅▅▄▃▃▂▃`, the last ten intervals that drafted, oldest first, each bar on
+0–100%. The share moves with the text being written, and speed with it.
 When more than one request writes at once, generation draws a lane per
 request, or per session where sessions are known, all on one scale.
 
-**GPU** is the GPU's busy share as a line on 0–100%, in one colour at every
-load.
+**GPU** is the GPU's busy share as a line on 0–100%, in its load's grade.
 On Apple Silicon it is the share of the poll the GPU spent working, from the
 same counters as its power: macOS's `Device Utilization %` is a moment's
 reading that swings from 0 to 100% several times a second, so one read a poll
-showed a GPU busy all the time as a quarter to half busy. A model server
-runs its GPU flat out, so 99% busy is drawn like 20%: a busy GPU alone never
-turns orange or red and never becomes a finding. The line takes another
-colour only over a slowdown or finding put on the GPU (heat, a held clock, an
-idle GPU), and the words follow the thresholds: `busy` from `gpu_warn_load`
-(75%), `saturated` from `gpu_critical_load` (90%). On Linux
+showed a GPU busy all the time as a quarter to half busy. Bands:
+green below `gpu_warn_load` (75%), orange from it, red from
+`gpu_critical_load` (90%). These are load bands, not a fault: a model server
+runs its GPU flat out, and a busy GPU alone never becomes a finding. On Linux
 and Windows with several cards the chart is the busiest (`GPU max`), and its
 bottom edge gives a lone card's memory activity and, without a power chart,
 the cards' power against their caps.
@@ -344,7 +363,7 @@ not hardware or model limits. See the [chart specification](CHART_SPEC.md)
 for the rules every chart shares.
 
 Each chart's form follows its data. Memory without composition is an area: a
-graded line over a neutral fill. GPU busy is the line alone, since a
+graded line over a neutral fill. GPU busy is the graded line alone, since a
 busy GPU's fill would read as a grey background. Bursty per-sample rates
 (generation, prefill, paging lanes, GPU power) and the cache interval are bars
 from zero, one per sample as measured; a measured zero is a coloured tick on
@@ -914,7 +933,10 @@ default port. It discovers the host, port and optional API key from:
 
 Without that file, it takes the port from `OMLX_PORT`, then from `server.port`
 (and `server.host`) in oMLX's `settings.json`, found in `OMLX_BASE_PATH` or by
-default `~/.omlx`.
+default `~/.omlx`. Where oMLX's processes do not listen on that port, mlxtop
+asks oMLX where they do (see
+[Provider endpoints](#provider-endpoints)); an `omx` host or port in the config is used
+as given.
 
 oMLX's admin statistics (speeds, requests, cache) need its API key. mlxtop
 takes the first it finds: `MLXTOP_PROVIDER_API_KEY`, the **API key** in
@@ -1644,6 +1666,23 @@ be put on. Neither appears on Linux or Windows, or with `compressed_processes`
 off.
 Select a row to see its full command, OS state, CPU, RAM share, RSS and page-ins
 per second. OS footprint/peak/growth appear only for their measured PID.
+
+Where the table leaves six rows or more, a **footprint** chart of the
+runtime's measured process sits between it and the selected process: one bar
+a sample, the newest at the right. A loaded model holds tens of GiB and moves
+by tens of MiB, so the axis spans what the window holds, rounded outward, and
+both its ends are labelled (`27.5 GiB` above `27.1 GiB`); it starts at zero
+only when the window includes a load from near nothing. The lifetime peak is
+a dashed line, named on the bottom edge (`┄ peak 30.5 GiB`), where the axis
+reaches it. With the chart shown, the selected process's line gives the
+footprint and the peak and leaves the growth to the chart.
+
+A runtime that reports latency percentiles (Splash) has them drawn under its
+**ENGINE** line as ranges, one row each:
+`first token  ·····●━━━━━━┥·····  p50 451 ms · p95 4.4 s`. The dot is the
+median, the bar reaches the 95th percentile, and every row is on one log
+scale from 1 ms to 100 s, so a long bar is a long tail and the rows compare.
+The line above leaves those readings out; Diagnostics keeps them in words.
 Provider-wide model/state telemetry is labeled **RUNTIME** in the details;
 it is never assigned to every process row. Remote telemetry does not imply
 that a corresponding process exists on the machine running mlxtop.
@@ -1664,7 +1703,11 @@ worked, [what limited it](#what-limits-this-server) ranked by cost, the
 speed each cause cost, the time first tokens lost, decode by
 context, where requests' time went (queue, prompt, answer) with the slowest
 answers, the time the prompt cache saved, the energy per token, and the peak
-memory of each model load. The same summary
+memory of each model load. Two of its lines are parts of a whole and are
+drawn as bars, in the sessions panel's marks and colours:
+`watched 25s  ▂▂▂▂▂▂▄▄▄▄▁▁▁▁▁  reading prompts 6s · writing 4s` (the rest of
+the track is idle time) and `requests 3  ·▂▂▂▂▂▂▂▄▄▄  waiting 5% · prompt 65%
+· answer 30%`. The same summary, in words,
 is printed when mlxtop exits, if the model did any work. Energy is the whole
 machine's power where macOS reports it; on Linux and Windows it is the power
 every GPU reports (none if one card gives no reading), labelled `GPU power
@@ -1732,6 +1775,16 @@ the number carries the [session](#operator-charts)'s letter: `A·16` is request
 16 of session A; a side call keeps `#16`. The engine's own id stays in exports.
 A long prompt or answer stands out by its place. Requests are not written
 as they start: prompt load and the sessions panel show them while they run.
+
+Where the row is wide enough (about 100 columns of message), both Journals
+draw two of those figures as bars beside the words:
+`#9    32.8k  ████████  98% cached · 1.4k out   ▂▂▂▄▄▄▄▄▄▄▄▄▄   prompt 5s → answer 25s`.
+The first bar is the prompt, the cached share green on the computed blue, as
+prompt load colours it. The second is where the time went, in the sessions
+panel's marks (`·` waiting, `▂` prompt, `▄` answer); its length is the
+request's time against the slowest request on the page, so a slow request is
+the long bar. A narrower Journal draws the time bar half as long, and a
+narrow one the words alone.
 Slowdowns, memory pressure, paging and engine changes keep rows of their own.
 
 The Overview's recent Journal is for what changed. It shows every change,
@@ -2511,8 +2564,8 @@ you leave out keeps its built-in default.
 | `omx.port` | integer | 8000 | oMLX server port; unset, discovered as described in [oMLX telemetry](#omlx-telemetry) |
 | `memory_warn_load` | integer | 70 | Unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `memory_critical_load` | integer | 85 | Critical unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
-| `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on and is called `busy`; never a colour |
-| `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated"; the Journal clears saturation 10 points lower; never an alarm, and never shown in red, by itself |
+| `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on, shown in orange |
+| `gpu_critical_load` | integer | 90 | GPU load (%) reported as "saturated" and shown in red; the Journal clears saturation 10 points lower; never an alarm by itself |
 | `gpu_warn_exit` | integer | 70 | GPU load (%) below which "GPU BUSY" clears |
 | `swap_warn_rate` | integer | 1 MiB/s | Swap churn that counts as light paging |
 | `swap_critical_rate` | integer | 16 MiB/s | Swap rate that counts as thrashing (in and out); a swap bar is red from this rate |
@@ -2794,12 +2847,12 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | memory | the room models have before swapping, over time, on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
 | KV cache | bars on 0–100% | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; what the disk is doing |
-| paging | a lane each for swap and (macOS) compression, bars from zero, each lane on its own peak | what memory is doing now: the pressure level and what moves |
+| paging | swap (and file paging while it counts), bars from zero, each lane on its own peak; compression (macOS) in its own chart under it from 30 rows | what memory is doing now: the pressure level and what moves |
 | prompt load | one bar per request | the selected request |
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
-| GPU | line on 0–100% in one colour at every load | utilization |
+| GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | first token | one bar per request | the latest reported first-token time |
 
@@ -2809,9 +2862,9 @@ history span, not elapsed runtime, and stays fixed while new samples enter on
 the right. Resize the terminal, enlarge a chart or change zoom to change it.
 The sessions panel keeps its own ten minutes.
 
-Paging samples retain green/orange/red value bands. GPU load keeps one
-colour at every level, its reading, device meters and Journal rows included:
-a model server's GPU is meant to be busy. GPU power has no bands: one colour,
+GPU and paging samples retain green/orange/red value bands.
+GPU defaults are green below 75%, orange from 75% and red from 90%; these are
+load bands, not proof of a bottleneck. GPU power has no bands: one colour,
 red only where the clock was held, and in the slowdown colour over a
 slowdown put on the GPU (heat, a held clock, an idle GPU), so a drop in watts
 lines up with the slow samples. Configured thresholds apply consistently
@@ -3032,7 +3085,18 @@ MLXTOP_PROVIDER=llama.cpp MLXTOP_PROVIDER_PORT=8081 mlxtop
 MLXTOP_PROVIDER=vllm MLXTOP_PROVIDER_URL=https://inference.example.net mlxtop
 ```
 
-`MLXTOP_PROVIDER_PORT` overrides the default loopback port.
+**The port is found from the runtime's process.** The ports above are
+defaults. mlxtop asks the OS which TCP ports the runtime's processes listen on
+(`lsof` on macOS, `ss` on Linux; again when the processes change, otherwise
+every 10 s) and asks the runtime there: at its default port when it listens
+there, else at the one port it listens on, else at the first of its ports that
+answers. A default port the runtime does not listen on is never asked, so a
+server started with `--port 9000`, or a container that holds port 8000, does
+not mislead it. Only ports reachable on 127.0.0.1 count. Where the OS gives no
+answer (Windows, or no `lsof`), the defaults are used as before.
+
+`MLXTOP_PROVIDER_PORT` overrides the default loopback port, and the port found
+from the process.
 `MLXTOP_PROVIDER_URL` overrides host/port and can include a reverse-proxy path
 prefix. Supply the server root (for example `https://host/llm`), **without** the
 endpoint suffix such as `/v1` or `/metrics`. HTTP and HTTPS are supported;
@@ -3238,7 +3302,7 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   counted. The details line leads with problems
   (failed or cancelled requests, Metal health, capacity failures, requests waiting for
   memory, gated SSD cache writes, thermal state, pressure), then TTFT and inter-token
-  p50/p95 and Metal headroom. Splash 1.6 also counts what held work up, and the details
+  p50/p95 (drawn as ranges in [Processes](#processes)) and Metal headroom. Splash 1.6 also counts what held work up, and the details
   line says what did since the last capture: requests waiting for more memory and
   Metal pipelines compiled while serving among the problems, then what paused decoding
   (`decode paused 3× for prefill (420 ms)`), what held each first token (`first token

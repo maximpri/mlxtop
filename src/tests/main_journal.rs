@@ -155,6 +155,7 @@ fn overview_journal_retains_three_recent_events_at_screenshot_size() {
             tone: Tone::Cyan,
             preview: true,
             conversation: None,
+            request: None,
         });
     }
     let screen = render_app(&app, 170, 42);
@@ -191,6 +192,7 @@ fn recent_journal_wraps_messages_without_overwriting_the_next_event() {
             tone: Tone::Green,
             preview: true,
             conversation: None,
+            request: None,
         });
     }
     let screen = render_view(80, 6, |frame| app.draw_signal_log(frame, frame.area()));
@@ -223,6 +225,7 @@ fn recent_journal_keeps_two_event_rows_after_header_compaction() {
             tone: Tone::Cyan,
             preview: true,
             conversation: None,
+            request: None,
         },
         SignalEvent {
             time: "12:00:01".into(),
@@ -233,6 +236,7 @@ fn recent_journal_keeps_two_event_rows_after_header_compaction() {
             tone: Tone::Yellow,
             preview: true,
             conversation: None,
+            request: None,
         },
     ]);
     let rendered = render_app(&app, 180, 50);
@@ -382,6 +386,18 @@ fn a_request_reported_again_as_it_finishes_gets_one_row_by_its_name() {
         "the finished record's output: {rows:#?}"
     );
     assert!(!rows[0].contains("967"), "{rows:#?}");
+    // The row carries its numbers too, for the bars a wide Journal draws.
+    let marks = collector
+        .signals
+        .iter()
+        .find(|event| event.state == "DONE")
+        .and_then(|event| event.request.clone())
+        .expect("a finished request's row has its numbers");
+    assert_eq!(
+        (marks.name.as_str(), marks.tail.as_str()),
+        ("#1", "390 out")
+    );
+    assert!(rows[0].contains(&format!("{} prompt", compact_tokens(marks.prompt))));
 }
 
 #[test]
@@ -665,6 +681,7 @@ fn the_recent_journal_keeps_a_finished_requests_time_in_its_column() {
             tone: Tone::Cyan,
             preview: true,
             conversation: None,
+            request: None,
         });
     }
     let screen = render_view(120, 6, |frame| app.draw_signal_log(frame, frame.area()));
@@ -763,6 +780,7 @@ fn the_recent_journal_leaves_ordinary_requests_to_the_full_journal() {
             tone: Tone::Cyan,
             preview,
             conversation: None,
+            request: None,
         });
     }
     let recent = render_view(120, 8, |frame| app.draw_signal_log(frame, frame.area()));
@@ -917,6 +935,7 @@ fn the_full_journal_filters_by_session_after_the_kinds() {
             tone: Tone::Cyan,
             preview: true,
             conversation: conversation.map(str::to_owned),
+            request: None,
         });
     }
     assert_eq!(app.journal_conversations(), ["A", "B"]);
@@ -1236,6 +1255,7 @@ fn no_journal_tag_is_cut_with_an_ellipsis() {
             tone: Tone::Yellow,
             preview: true,
             conversation: None,
+            request: None,
         });
     };
     push(&mut app, "COMPRESSION ACTIVE", "what is compressing");
@@ -1650,5 +1670,206 @@ fn requests_taking_turns_wait_as_one_story_not_a_row_each() {
     assert!(
         done.iter().skip(8).all(|preview| !preview),
         "ordinary once waiting is usual: {done:?}"
+    );
+}
+
+// --- request rows as bars ----------------------------------------------------
+
+fn request_event(time: &str, marks: crate::domain::RequestMarks) -> SignalEvent {
+    SignalEvent {
+        time: time.into(),
+        recorded_at: SystemTime::now(),
+        kind: EventKind::Llm,
+        state: "DONE".into(),
+        summary: crate::collector::done_summary(
+            &RequestUsage {
+                prompt: marks.prompt,
+                cached: marks.cached,
+                output: Some(418),
+                ..RequestUsage::default()
+            },
+            &marks.name,
+            marks.timing,
+        ),
+        tone: Tone::Cyan,
+        preview: true,
+        conversation: None,
+        request: Some(marks),
+    }
+}
+
+fn timed(
+    name: &str,
+    cached: u64,
+    waited: f64,
+    prefill: f64,
+    decode: f64,
+) -> crate::domain::RequestMarks {
+    crate::domain::RequestMarks {
+        name: name.into(),
+        prompt: 20_000,
+        cached: Some(cached),
+        tail: "418 out".into(),
+        timing: Some(crate::request_history::Timing {
+            queued: waited,
+            stalled: 0.0,
+            prefill,
+            decode,
+        }),
+    }
+}
+
+fn journal_buffer(
+    width: u16,
+    height: u16,
+    draw: impl FnOnce(&mut Frame),
+) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal.draw(draw).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+/// A request's row draws the share its cache held and where its time went
+/// as bars, in the colours the prompt load chart and the sessions panel
+/// use, and keeps the exact figures in words.
+#[test]
+fn a_request_row_draws_its_cache_share_and_its_time_as_bars() {
+    let line = crate::view_journal::request_row(&timed("#3", 17_600, 1.0, 8.0, 2.0), 22.0, 120)
+        .expect("fits 120 columns");
+    let text: String = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        text.starts_with("#3     20.0k  ███████  88% cached · 418 out"),
+        "{text:?}"
+    );
+    // Eleven seconds of the slowest's twenty-two: half of sixteen cells.
+    assert!(
+        text.contains(&format!(
+            "  ·▂▂▂▂▂▂▄{}waited 1s → prompt 8s → answer 2s",
+            " ".repeat(10)
+        )),
+        "{text:?}"
+    );
+    let color_of = |mark: &str| {
+        line.spans
+            .iter()
+            .find(|span| span.content.starts_with(mark))
+            .and_then(|span| span.style.fg)
+    };
+    assert_eq!(color_of("█"), Some(GREEN));
+    assert_eq!(
+        line.spans
+            .iter()
+            .find(|span| span.content.starts_with('█'))
+            .unwrap()
+            .style
+            .bg,
+        Some(BLUE)
+    );
+    assert_eq!(color_of("·"), Some(YELLOW));
+    assert_eq!(color_of("▂"), Some(BLUE));
+    assert_eq!(color_of("▄"), Some(CYAN));
+    // A narrower Journal draws the shorter bar, and a narrow one the words.
+    let narrower = crate::view_journal::request_row(&timed("#3", 17_600, 1.0, 8.0, 2.0), 22.0, 98)
+        .expect("fits with the shorter bar");
+    let text: String = narrower
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(text.contains("  ·▂▂▄      waited 1s"), "{text:?}");
+    assert!(
+        crate::view_journal::request_row(&timed("#3", 17_600, 1.0, 8.0, 2.0), 22.0, 80).is_none()
+    );
+    // No cached count from the runtime: no bar, and no share in words.
+    let mut unknown = timed("#4", 0, 0.0, 2.0, 0.0);
+    unknown.cached = None;
+    let text: String = crate::view_journal::request_row(&unknown, 22.0, 120)
+        .unwrap()
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        text.starts_with(&format!("#4     20.0k{}418 out", " ".repeat(11))),
+        "{text:?}"
+    );
+}
+
+/// Both Journals draw the bars where they fit, the slowest row's bar full,
+/// and fall back to the row's words where they do not.
+#[test]
+fn both_journals_draw_request_bars_wide_and_words_narrow() {
+    let mut app = test_app(0);
+    app.collector.signals.push_back(request_event(
+        "12:00:00",
+        timed("#1", 20_000, 0.0, 2.0, 2.0),
+    ));
+    app.collector
+        .signals
+        .push_back(request_event("12:00:09", timed("#2", 0, 4.0, 8.0, 4.0)));
+    for (width, full) in [(150u16, false), (150, true)] {
+        let buffer = journal_buffer(width, 8, |frame| {
+            if full {
+                app.draw_journal_events(frame, frame.area())
+            } else {
+                app.draw_signal_log(frame, frame.area())
+            }
+        });
+        let rows = buffer_rows(&buffer);
+        let row = |name: &str| rows.iter().position(|row| row.contains(name)).unwrap();
+        // The slowest fills sixteen cells; a quarter of its time, four.
+        assert!(
+            rows[row("#2")].contains(&format!(
+                "{}{}{}",
+                "·".repeat(4),
+                "▂".repeat(8),
+                "▄".repeat(4)
+            )),
+            "{rows:#?}"
+        );
+        assert!(
+            rows[row("#1")].contains(&format!(
+                "  {}{}{}  prompt 2s",
+                "▂".repeat(2),
+                "▄".repeat(2),
+                " ".repeat(12)
+            )),
+            "{rows:#?}"
+        );
+        // A whole prompt from the cache is green; none of it, the blue track.
+        let cell = |name: &str| {
+            let y = row(name) as u16;
+            let x = rows[y as usize].chars().position(|c| c == 'k').unwrap() as u16 + 3;
+            (
+                buffer[(x, y)].symbol().to_owned(),
+                buffer[(x, y)].fg,
+                buffer[(x, y)].bg,
+            )
+        };
+        assert_eq!(
+            cell("#1"),
+            ("█".to_owned(), GREEN, BLUE),
+            "full journal: {full}"
+        );
+        assert_eq!(
+            cell("#2"),
+            (" ".to_owned(), GREEN, BLUE),
+            "full journal: {full}"
+        );
+    }
+    // Eighty columns: the words, as before.
+    let narrow = render_view(80, 8, |frame| app.draw_signal_log(frame, frame.area()));
+    assert!(
+        narrow.contains("20.0k prompt · 100% cached · 418 out") && !narrow.contains('▂'),
+        "{narrow}"
+    );
+    let narrow = render_view(80, 8, |frame| app.draw_journal_events(frame, frame.area()));
+    assert!(
+        narrow.contains("20.0k prompt · 0% cached") && !narrow.contains('▂'),
+        "{narrow}"
     );
 }

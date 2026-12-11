@@ -35,37 +35,202 @@ fn whole_readings(text: &str, room: usize) -> String {
     }
 }
 
+/// Columns of a latency range's name, and the fewest and most cells of its
+/// scale.
+const LATENCY_NAME: usize = 13;
+const LATENCY_CELLS: (usize, usize) = (20, 40);
+/// The scale every latency range shares, in decades from 1 ms: to 100 s.
+const LATENCY_DECADES: f64 = 5.0;
+
+/// A latency as a figure: `451 ms`, `4.4 s`.
+fn latency_label(ms: f64) -> String {
+    if ms < 1000.0 {
+        format!("{ms:.0} ms")
+    } else {
+        format!("{:.1} s", ms / 1000.0)
+    }
+}
+
+/// The figures after a range: `p50 451 ms · p95 4.4 s`.
+fn latency_words((p50, p95): (f64, Option<f64>)) -> String {
+    let mut words = format!("p50 {}", latency_label(p50));
+    if let Some(p95) = p95 {
+        words.push_str(&format!(" · p95 {}", latency_label(p95)));
+    }
+    words
+}
+
+/// The cells of the scale `ranges` share in `room` columns: what the
+/// longest of their figures leaves, so every range is drawn on the same
+/// one. `None` where that is too few to read.
+pub(crate) fn latency_cells(ranges: &[(f64, Option<f64>)], room: usize) -> Option<usize> {
+    let words = ranges
+        .iter()
+        .map(|pair| latency_words(*pair).chars().count())
+        .max()?;
+    let cells = room
+        .checked_sub(1 + LATENCY_NAME + 3 + words)?
+        .min(LATENCY_CELLS.1);
+    (cells >= LATENCY_CELLS.0).then_some(cells)
+}
+
+/// A runtime's latency percentiles as a range on a log scale from 1 ms to
+/// 100 s, `cells` wide: the median a dot, a bar from it to the 95th
+/// percentile, the two figures after. A long bar is a long tail: requests
+/// far slower than the usual one, which two numbers in a line of readings
+/// did not show. One scale for every range, so first token and inter-token
+/// compare.
+pub(crate) fn latency_line(name: &str, pair: (f64, Option<f64>), cells: usize) -> Line<'static> {
+    let cell = |ms: f64| {
+        let decades = ms.clamp(1.0, 10f64.powf(LATENCY_DECADES)).log10();
+        (decades / LATENCY_DECADES * (cells - 1) as f64).round() as usize
+    };
+    let from = cell(pair.0);
+    let to = pair.1.map_or(from, |p95| cell(p95).max(from));
+    let mut range = String::from("●");
+    if to > from {
+        range.push_str(&"━".repeat(to - from - 1));
+        range.push('┥');
+    }
+    let track = Style::default().fg(crate::theme::DIM);
+    Line::from(vec![
+        Span::styled(
+            format!(" {name:<LATENCY_NAME$}"),
+            Style::default().fg(MUTED),
+        ),
+        Span::styled("·".repeat(from), track),
+        Span::styled(range, Style::default().fg(CYAN)),
+        Span::styled("·".repeat(cells - 1 - to), track),
+        Span::styled(
+            format!("   {}", latency_words(pair)),
+            Style::default().fg(Color::White),
+        ),
+    ])
+}
+
+/// `text`'s ` · `-separated readings without the reading `words`.
+fn without_reading(text: &str, words: &str) -> String {
+    text.replace(&format!(" · {words}"), "")
+        .replace(&format!("{words} · "), "")
+        .replace(words, "")
+}
+
+/// Rows of the selected process's panel, and the fewest and most the
+/// footprint chart takes when the table leaves them.
+const SELECTED_ROWS: u16 = 7;
+const FOOTPRINT_ROWS: (u16, u16) = (6, 10);
+
 impl App {
     pub(crate) fn draw_llm_top(&self, frame: &mut Frame, area: Rect) {
         let details = self.collector.current.llm_details.as_deref();
         // The table title carries the totals; a panel above it only when the
         // runtime reports engine details worth reading.
-        let rows = Layout::vertical([
-            Constraint::Length(if details.is_some() { 3 } else { 0 }),
-            Constraint::Min(6),
-            Constraint::Length(7),
-        ])
-        .split(area);
         let sample = &self.collector.current;
         let filtered = self.filtered_llm_processes();
+        // The runtime's footprint over time, where the table leaves the
+        // rows: between it and the selected process.
+        // The engine's latency percentiles as ranges, under its line of
+        // readings, where the panel is wide enough for every one of them.
+        let room = usize::from(area.width.saturating_sub(3));
+        let readings = self
+            .collector
+            .current
+            .llm_latency
+            .map(|latency| latency.readings())
+            .unwrap_or_default();
+        let pairs: Vec<(f64, Option<f64>)> = readings.iter().map(|(_, pair, _)| *pair).collect();
+        let ranges: Vec<Line> = latency_cells(&pairs, room)
+            .filter(|_| details.is_some())
+            .map(|cells| {
+                readings
+                    .iter()
+                    .map(|(name, pair, _)| latency_line(name, *pair, cells))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The line of readings, without those the ranges show.
+        let details = details.map(|text| {
+            readings
+                .iter()
+                .filter(|_| !ranges.is_empty())
+                .fold(text.to_owned(), |text, (_, _, words)| {
+                    without_reading(&text, words)
+                })
+        });
+        let strip = match &details {
+            Some(text) => 2 + u16::from(!text.is_empty()) + ranges.len() as u16,
+            None => 0,
+        };
+        let table_needs = (filtered.len() as u16).saturating_add(3).max(6);
+        let spare = area
+            .height
+            .saturating_sub(strip + table_needs + SELECTED_ROWS);
+        let measured = sample.process_memory.as_ref();
+        let footprint_rows = if measured.is_some()
+            && spare >= FOOTPRINT_ROWS.0
+            && crate::footprint_chart::has_trend(&self.collector.footprint_history)
+        {
+            spare.min(FOOTPRINT_ROWS.1)
+        } else {
+            0
+        };
+        let rows = Layout::vertical([
+            Constraint::Length(strip),
+            Constraint::Min(6),
+            Constraint::Length(footprint_rows),
+            Constraint::Length(SELECTED_ROWS),
+        ])
+        .split(area);
+        let selected_area = rows[3];
+        if let Some(reading) = measured.filter(|_| footprint_rows > 0) {
+            let block = panel(&format!("footprint · PID {}", reading.pid), Tone::Cyan).title(
+                Line::from(Span::styled(
+                    format!(" {}  ", bytes(reading.footprint)),
+                    Style::default().fg(CYAN),
+                ))
+                .alignment(ratatui::layout::Alignment::Right),
+            );
+            let inner = block.inner(rows[2]);
+            frame.render_widget(block, rows[2]);
+            let peak_drawn = crate::footprint_chart::draw(
+                frame,
+                inner,
+                &self.collector.footprint_history,
+                Some(reading.peak),
+            );
+            // The dashed line is named on the border under it.
+            if peak_drawn {
+                frame.buffer_mut().set_string(
+                    rows[2].x + 1,
+                    rows[2].bottom() - 1,
+                    format!(" ┄ peak {} ", bytes(reading.peak)),
+                    Style::default().fg(MUTED),
+                );
+            }
+        }
         let total_rss = filtered.iter().map(|p| p.rss).sum::<u64>();
         // An empty f64 sum is -0.0; adding 0.0 keeps the title at "0.0%".
         let total_cpu = filtered.iter().map(|p| p.cpu).sum::<f64>() + 0.0;
-        if let Some(text) = details {
+        if let Some(text) = &details {
             // One line inside the border: later readings drop whole before
             // one is cut. Diagnostics has them all.
-            let room = usize::from(rows[0].width.saturating_sub(3));
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
+            let mut lines = Vec::new();
+            if !text.is_empty() {
+                lines.push(Line::from(Span::styled(
                     format!(" {}", whole_readings(text, room)),
                     Style::default().fg(CYAN),
-                )))
-                .block(panel(
-                    &format!("{} ENGINE", sample.llm_provider),
-                    Tone::Cyan,
-                )),
-                rows[0],
-            );
+                )));
+            }
+            let mut block = panel(&format!("{} ENGINE", sample.llm_provider), Tone::Cyan);
+            if !ranges.is_empty() {
+                // What the ranges are drawn on.
+                block = block.title_bottom(Line::from(Span::styled(
+                    " log scale, 1 ms to 100 s ",
+                    Style::default().fg(MUTED),
+                )));
+            }
+            lines.extend(ranges);
+            frame.render_widget(Paragraph::new(lines).block(block), rows[0]);
         }
         let selected = self.top_selected.min(filtered.len().saturating_sub(1));
         let visible = rows[1].height.saturating_sub(3).max(1) as usize;
@@ -290,7 +455,7 @@ impl App {
                 Paragraph::new(message)
                     .wrap(Wrap { trim: true })
                     .block(panel("SELECTED PROCESS", Tone::Muted)),
-                rows[2],
+                selected_area,
             );
             return;
         };
@@ -325,7 +490,7 @@ impl App {
             detail.push(Line::from(format!(
                 "OS footprint {} · {}",
                 bytes(sample.process_memory.as_ref().unwrap().footprint),
-                process_memory::detail(sample)
+                process_memory::detail(sample, footprint_rows > 0)
             )));
         }
         // Provider telemetry is runtime-wide; never attribute it to every PID.
@@ -357,7 +522,7 @@ impl App {
                     &format!("SELECTED PROCESS · PID {} · {}", process.pid, process.name),
                     Tone::Cyan,
                 )),
-            rows[2],
+            selected_area,
         );
     }
 }

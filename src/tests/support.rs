@@ -709,3 +709,28 @@ pub(crate) fn held_interface_address() -> Option<std::net::IpAddr> {
     let ip = socket.local_addr().ok()?.ip();
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
+
+/// The share of prompt tokens the cache held in the interval since the
+/// last poll, from the runtime's running totals.
+pub(crate) fn cache_interval_efficiency(
+    previous: &mut Option<crate::collector::CacheCounters>,
+    telemetry: Option<&crate::domain::LlmTelemetry>,
+    stale: bool,
+) -> Option<f64> {
+    crate::collector::cache_interval_tokens(previous, telemetry, stale)
+        .map(|(prompt, cached)| cached as f64 / prompt as f64 * 100.0)
+}
+
+/// The session summary as lines of words, most useful first: what the
+/// exit summary prints (through `App::summary_lines`).
+pub(crate) fn run_lines(
+    run: &crate::run::Run,
+    requests: &crate::request_history::History,
+    sample: &Sample,
+    saved: Option<f64>,
+) -> Vec<String> {
+    crate::run::rows(run, requests, sample, saved)
+        .into_iter()
+        .map(|row| row.text)
+        .collect()
+}

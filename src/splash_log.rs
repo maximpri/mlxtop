@@ -52,6 +52,19 @@ pub(crate) fn parse_done(line: &str) -> Option<(String, Option<String>)> {
     Some((id, tools))
 }
 
+/// The cached prompt tokens a `Done` line gives (`cached 164,288`): the
+/// count Splash's `/status` never says per request. With several prompts
+/// read at once, its totals cannot tell them apart; this line can.
+pub(crate) fn parse_cached(line: &str) -> Option<u64> {
+    let rest = &line[line.find(" Done · request ")?..];
+    rest.split(" · ").find_map(|part| {
+        let digits = part.strip_prefix("cached ")?.trim().replace(',', "");
+        (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+            .then(|| digits.parse().ok())
+            .flatten()
+    })
+}
+
 /// How many tools a set `34·9569e382` holds.
 pub(crate) fn tool_count(tools: &str) -> Option<u32> {
     tools.split_once('·')?.0.parse().ok()
@@ -77,7 +90,8 @@ pub(crate) struct ToolLog {
     /// Where the next read starts: after the last whole line read.
     offset: u64,
     searched_at: Option<Instant>,
-    tools: VecDeque<(String, Option<String>)>,
+    /// Each finished request's tool set and cached prompt tokens.
+    tools: VecDeque<(String, Option<String>, Option<u64>)>,
 }
 
 impl ToolLog {
@@ -141,14 +155,14 @@ impl ToolLog {
         self.offset += end as u64 + 1;
         for line in String::from_utf8_lossy(&bytes[start..=end]).lines() {
             if let Some((id, tools)) = parse_done(line) {
-                self.remember(id, tools);
+                self.remember(id, tools, parse_cached(line));
             }
         }
     }
 
-    fn remember(&mut self, id: String, tools: Option<String>) {
-        self.tools.retain(|(known, _)| *known != id);
-        self.tools.push_back((id, tools));
+    fn remember(&mut self, id: String, tools: Option<String>, cached: Option<u64>) {
+        self.tools.retain(|(known, ..)| *known != id);
+        self.tools.push_back((id, tools, cached));
         while self.tools.len() > KEPT {
             self.tools.pop_front();
         }
@@ -159,8 +173,17 @@ impl ToolLog {
         self.tools
             .iter()
             .rev()
-            .find(|(known, _)| known == id)
-            .and_then(|(_, tools)| tools.as_deref())
+            .find(|(known, ..)| known == id)
+            .and_then(|(_, tools, _)| tools.as_deref())
+    }
+
+    /// The cached prompt tokens the log gave request `id`, once it has ended.
+    pub(crate) fn cached_of(&self, id: &str) -> Option<u64> {
+        self.tools
+            .iter()
+            .rev()
+            .find(|(known, ..)| known == id)
+            .and_then(|(.., cached)| *cached)
     }
 }
 

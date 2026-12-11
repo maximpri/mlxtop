@@ -55,6 +55,8 @@ fn macos_collector_reads_hardware_memory_paging_and_processes() {
         collector.gpu_memory_history.back().copied().flatten(),
         Some(2 * 1024 * MIB)
     );
+    // Every sample has its place in the draft trend, measured or not.
+    assert_eq!(collector.draft_history.len(), 1);
     assert_eq!(first.metal.renderer_util, Some(91));
     assert_eq!(first.metal.tiler_util, Some(12));
     assert_eq!(first.thermal_state.level, Some(ThermalLevel::Nominal));
@@ -738,6 +740,7 @@ fn app_applies_new_views_and_keeps_the_selected_gpu_by_uuid() {
         commands,
         views,
         handle: None,
+        progress: Default::default(),
     };
     let mut app = App::with_sampler(
         3,
@@ -2139,20 +2142,19 @@ fn a_zero_gpu_reading_while_generating_on_unified_memory_is_not_taken() {
     assert_eq!(idle.gpu_util, Some(0));
 }
 
-/// A model server's GPU is meant to be busy: every load is the chart's own
-/// colour in every runtime phase, whatever the configured bands.
+/// The load bands describe utilization in every runtime phase.
 #[test]
-fn gpu_history_is_one_colour_at_every_load_in_every_phase() {
+fn gpu_history_preserves_configured_load_bands_in_every_phase() {
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
     collector.thresholds.gpu_warn_load = 65;
     collector.thresholds.gpu_critical_load = 85;
     for status in ["prefilling", "generating", "untracked", "idle"] {
         for (load, tone) in [
             (None, Tone::Muted),
-            (Some(64), Tone::Blue),
-            (Some(65), Tone::Blue),
-            (Some(85), Tone::Blue),
-            (Some(99), Tone::Blue),
+            (Some(64), Tone::Green),
+            (Some(65), Tone::Yellow),
+            (Some(85), Tone::Red),
+            (Some(99), Tone::Red),
         ] {
             collector.conclude(
                 Sample {
@@ -2260,9 +2262,9 @@ fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_tota
 }
 
 #[test]
-fn sustained_gpu_load_reaches_both_views_as_one_colour_without_fill() {
+fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
     use crate::chart_navigation::Chart;
-    use crate::theme::{Theme, AREA_FILL};
+    use crate::theme::{Theme, AREA_FILL, RED};
     use ratatui::{backend::TestBackend, Terminal};
 
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
@@ -2301,7 +2303,7 @@ fn sustained_gpu_load_reaches_both_views_as_one_colour_without_fill() {
             let y = (area.top() + 1..area.bottom() - 1)
                 .find(|y| buffer[(x, *y)].symbol() == "━")
                 .expect("sustained 99% trace");
-            assert_eq!(buffer[(x, y)].fg, theme.color(Tone::Blue.color(), false));
+            assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
             // The terminal theme's fill is the terminal's own background.
             let fill = theme.color(AREA_FILL, true);
             if fill != ratatui::style::Color::Reset {
@@ -2502,4 +2504,212 @@ fn a_llama_servers_gguf_is_its_own_never_a_server_beside_it() {
         crate::collector::llama_weights_file(path("other.gguf"), &[embed, chat]),
         None
     );
+}
+
+/// The GPU's wired limit can be changed while mlxtop runs (by hand, or by a
+/// runtime as it loads and unloads a model): it is read again every ten
+/// samples, so the memory panel's room and scale follow it.
+#[test]
+fn a_gpu_wired_limit_changed_while_running_is_read_again() {
+    let mib = 1024 * 1024;
+    // Startup reads 28000 MB; the next reads say the limit was reset (0),
+    // then set to 16 GiB.
+    let host = scripted_macos_host(&[scripted_vm_stat(1)], &[MACOS_PS])
+        .command("/usr/sbin/sysctl -n iogpu.wired_limit_mb", "0\n")
+        .command("/usr/sbin/sysctl -n iogpu.wired_limit_mb", "16384\n");
+    let mut collector = collector(host, Platform::MacOs, None);
+    let limits: Vec<Option<u64>> = (0..21)
+        .map(|_| collector.sample().metal.resource_limit)
+        .collect();
+    assert_eq!(limits[0], Some(28000 * mib), "{limits:?}");
+    // Nine samples keep what startup read; the tenth reads it again.
+    assert_eq!(limits[8], Some(28000 * mib), "{limits:?}");
+    assert_eq!(limits[9], None, "a reset limit is no limit: {limits:?}");
+    assert_eq!(limits[19], Some(16384 * mib), "{limits:?}");
+}
+
+// --- the KV cache chart grades a reading as a whole --------------------------
+
+/// Splash counts what a request restores from the cache once, when it
+/// starts, and what it computes over the seconds after, a chunk at a time:
+/// graded poll by poll, a request 98% cached was one good interval and a
+/// run of misses. The polls below are as its server gave them.
+#[test]
+fn a_request_read_over_several_polls_is_graded_as_one_reading() {
+    let mut stretch = ReadingStretch::default();
+    let a = || vec!["3390".to_owned()];
+    // The restore, then the rest computed 2,048 tokens at a time, with
+    // polls between in which nothing is counted.
+    let polls = [
+        Some((20_686, 18_528)),
+        None,
+        Some((2_048, 0)),
+        Some((2_048, 0)),
+        Some((0, 0)),
+        Some((2_048, 0)),
+        Some((4_096, 0)),
+        None,
+        // Its last tokens, counted as it starts to answer.
+        Some((2_121, 0)),
+    ];
+    let shares: Vec<Option<f64>> = polls
+        .into_iter()
+        .map(|tokens| stretch.observe(tokens, a()))
+        .collect();
+    let read: Vec<f64> = shares.iter().flatten().copied().collect();
+    assert_eq!(shares.iter().filter(|share| share.is_none()).count(), 3);
+    assert!((read[0] - 89.6).abs() < 0.1, "{read:?}");
+    // Never a miss: the share falls to what the request as a whole had.
+    assert!(read.windows(2).all(|pair| pair[1] < pair[0]), "{read:?}");
+    assert!((read.last().unwrap() - 56.1).abs() < 0.1, "{read:?}");
+    assert_eq!(stretch.share(), read.last().copied());
+    // It answers: nothing is read, and nothing is drawn.
+    assert_eq!(stretch.observe(None, a()), None);
+    assert_eq!(stretch.share(), None);
+    // It is gone, and the next poll's tokens are a reading of their own.
+    assert_eq!(stretch.observe(None, Vec::new()), None);
+    assert_eq!(stretch.observe(Some((1_000, 1_000)), a()), Some(100.0));
+}
+
+/// A prompt that misses is a miss for as long as it is read, also right
+/// after one that hit and beside one still being read.
+#[test]
+fn a_request_that_starts_is_graded_on_its_own() {
+    let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let mut stretch = ReadingStretch::default();
+    assert_eq!(
+        stretch.observe(Some((100_000, 100_000)), ids(&["a"])),
+        Some(100.0)
+    );
+    // `b` starts in the very next poll, with nothing in the cache.
+    assert_eq!(stretch.observe(Some((4_000, 0)), ids(&["b"])), Some(0.0));
+    assert_eq!(stretch.observe(Some((4_000, 0)), ids(&["b"])), Some(0.0));
+    // `c` joins while `b` reads, and finds its prompt cached.
+    let joined = stretch
+        .observe(Some((54_000, 50_000)), ids(&["b", "c"]))
+        .unwrap();
+    assert!((joined - 92.6).abs() < 0.1, "{joined}");
+    // `b` ends; `c` reads on in the same stretch.
+    let on = stretch.observe(Some((1_000, 0)), ids(&["c"])).unwrap();
+    assert!((on - 90.9).abs() < 0.1, "{on}");
+}
+
+/// The prompts a stretch's tokens belong to are those being read, and
+/// where the runtime counts them as the request already answers (a short
+/// prompt, a long one's last chunk), the requests that began the stretch:
+/// a new conversation's first prompt is not graded as a missed follow-up.
+#[test]
+fn tokens_counted_as_a_request_answers_are_still_its_prompt() {
+    let request = |id: &str, prefilled: Option<u64>| crate::domain::RequestUsage {
+        id: id.into(),
+        prompt: 805,
+        prefilled,
+        ..Default::default()
+    };
+    let ids = |requests: &[crate::domain::RequestUsage]| {
+        requests.iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+    };
+    let names = |readers: Vec<&crate::domain::RequestUsage>| {
+        readers.iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+    };
+    let mut stretch = ReadingStretch::default();
+    // An 805-token prompt, first seen as it answers: its tokens are its own.
+    let answering = [request("a", None)];
+    stretch.observe(Some((805, 0)), ids(&answering));
+    assert_eq!(names(stretch.readers(&answering)), ["a"]);
+    // `b` starts and reads beside it: the prompt in hand is `b`'s.
+    let beside = [request("a", None), request("b", Some(2_048))];
+    stretch.observe(Some((2_048, 0)), ids(&beside));
+    assert_eq!(names(stretch.readers(&beside)), ["b"]);
+    // `b`'s last tokens come as it answers too: still `b`'s, not `a`'s.
+    let both = [request("a", None), request("b", None)];
+    stretch.observe(Some((500, 0)), ids(&both));
+    assert_eq!(names(stretch.readers(&both)), ["b"]);
+    // A request still queued reads nothing.
+    let mut queued = request("c", None);
+    queued.queued = true;
+    stretch.observe(None, Vec::new());
+    assert!(stretch.readers(&[queued]).is_empty());
+    // No request list: nobody to name.
+    stretch.observe(Some((1_000, 0)), Vec::new());
+    assert!(stretch.readers(&[]).is_empty());
+}
+
+/// A short prompt is counted in the poll its request first appears in,
+/// already answering. The request history meets the request in that same
+/// poll, after the bar is drawn; the bar must still come out as a new
+/// conversation's (not graded), and a follow-up's miss as a miss. As on
+/// the server: three one-off calls of about 800 tokens, nothing cached.
+#[test]
+fn a_prompt_counted_in_the_poll_its_request_appears_is_graded_as_its_conversations() {
+    let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
+    let request = |id: &str, prompt: u64| crate::domain::RequestUsage {
+        provider: "Splash".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt,
+        output: Some(20),
+        ..Default::default()
+    };
+    let mut second = 0;
+    let mut poll = |collector: &mut Collector,
+                    requests: Vec<crate::domain::RequestUsage>,
+                    tokens: Option<(u64, u64)>| {
+        second += 1;
+        collector.reading_stretch.observe(
+            tokens,
+            requests.iter().map(|request| request.id.clone()).collect(),
+        );
+        collector.conclude(
+            Sample {
+                llm_provider: "Splash".into(),
+                llm_model: "m".into(),
+                llm_source: TelemetrySource::Live,
+                llm_status: if requests.is_empty() {
+                    "idle"
+                } else {
+                    "generating"
+                }
+                .into(),
+                llm_requests: requests,
+                updated: format!("21:06:{second:02}"),
+                ..Sample::default()
+            },
+            Instant::now(),
+        );
+        let point = collector.view.cache_history.back().unwrap();
+        (
+            point.value,
+            point.tone,
+            point.split.map(|split| split.upper_tone),
+        )
+    };
+    // Two one-off calls, each seen first with its prompt already counted.
+    for (id, prompt) in [("1", 824), ("2", 789)] {
+        assert_eq!(
+            poll(&mut collector, vec![request(id, prompt)], Some((prompt, 0))),
+            (Some(0), Tone::Cyan, Some(Tone::Blue)),
+            "request {id}"
+        );
+        assert_eq!(poll(&mut collector, Vec::new(), None).0, None);
+    }
+    // A follow-up of the second (its prompt grown) that finds nothing
+    // cached is a miss, also when counted in its first poll.
+    assert_eq!(
+        poll(&mut collector, vec![request("3", 1_400)], Some((1_400, 0))),
+        (Some(0), Tone::Red, Some(Tone::Red))
+    );
+}
+
+/// A runtime that lists no requests gives nothing to tell two prompts
+/// apart: each interval is graded on its own, as it always was.
+#[test]
+fn without_a_request_list_each_interval_is_its_own() {
+    let mut stretch = ReadingStretch::default();
+    assert_eq!(
+        stretch.observe(Some((1_000, 1_000)), Vec::new()),
+        Some(100.0)
+    );
+    assert_eq!(stretch.observe(Some((1_000, 0)), Vec::new()), Some(0.0));
+    assert_eq!(stretch.observe(Some((1_000, 500)), Vec::new()), Some(50.0));
 }

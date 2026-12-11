@@ -29,6 +29,7 @@ fn settings_app(dir: &TempDir) -> (App, Receiver<SamplerCommand>) {
         commands,
         views,
         handle: None,
+        progress: Default::default(),
     };
     app.settings = Settings::new(dir.0.join("mlxtop/config.json"));
     press(&mut app, &[KeyCode::Char('4')]);

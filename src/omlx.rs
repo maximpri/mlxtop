@@ -22,7 +22,12 @@ pub(crate) struct LlmTelemetryClient {
     pub(crate) provider_adapter: providers::Adapter,
     pub(crate) home: Option<PathBuf>,
     pub(crate) host: String,
+    /// The port asked: where oMLX's processes listen, else `named_port`.
     pub(crate) port: u16,
+    /// The port configured, or found in oMLX's files, else its default.
+    named_port: u16,
+    /// The TCP ports the runtime's processes listen on, from the OS.
+    listening: Vec<u16>,
     pub(crate) session_cookie: Option<String>,
     pub(crate) cached: Option<LlmTelemetry>,
     pub(crate) mlx_metadata: MlxTelemetry,
@@ -62,6 +67,8 @@ impl LlmTelemetryClient {
             home,
             host,
             port,
+            named_port: port,
+            listening: Vec::new(),
             session_cookie: None,
             cached: None,
             mlx_metadata: MlxTelemetry::default(),
@@ -98,6 +105,7 @@ impl LlmTelemetryClient {
         if !self.login_allowed {
             return self.no_runtime();
         }
+        self.follow_listening();
         let now = Instant::now();
         if now < self.next_poll {
             return self.cached.clone();
@@ -157,6 +165,56 @@ impl LlmTelemetryClient {
             self.retry_backoff = providers::next_backoff(self.retry_backoff, timed_out);
         }
         self.cached.clone()
+    }
+
+    /// The ports the runtime's processes listen on now (`listening::read`).
+    pub(crate) fn set_listening(&mut self, ports: &[u16]) {
+        self.provider_adapter.set_listening(ports);
+        self.listening = ports.to_vec();
+    }
+
+    /// Ask oMLX where its processes listen: the port named for it where it
+    /// listens there; else the one it listens on,
+    /// or of several the first that answers `/health`. A configured
+    /// endpoint, or one on another machine, is asked as given.
+    fn follow_listening(&mut self) {
+        // Where the OS does not say, the port stays as it is.
+        if self.listening.is_empty() {
+            return;
+        }
+        let port = if self.configured_endpoint
+            || !is_local_host(&self.host)
+            || self.listening.contains(&self.named_port)
+        {
+            self.named_port
+        } else if self.listening.contains(&self.port) {
+            self.port
+        } else {
+            match self.listening.as_slice() {
+                [only] => *only,
+                ports => {
+                    let host = self.host.clone();
+                    providers::first_answering_port(ports, |port| {
+                        http_request(&host, port, "GET", "/health", &[], None)
+                            .map(|response| response.body)
+                    })
+                    .unwrap_or(ports[0])
+                }
+            }
+        };
+        if port != self.port {
+            diagnostics_log(
+                "INFO",
+                "omlx_port_followed",
+                format!("named={} listening={port}", self.named_port),
+            );
+            self.port = port;
+            // A login belongs to the server it was made with.
+            self.session_cookie = None;
+            self.open_admin = None;
+            self.login_refused_at = None;
+            self.next_poll = Instant::now();
+        }
     }
 
     /// No oMLX process was found, and oMLX was neither chosen nor configured:

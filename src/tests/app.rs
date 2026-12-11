@@ -886,6 +886,7 @@ fn journal_keys_scroll_newest_first_and_cycle_filters() {
             tone: Tone::Yellow,
             preview: true,
             conversation: None,
+            request: None,
         });
     }
     press(&mut app, &[KeyCode::Down, KeyCode::PageDown]);
@@ -961,6 +962,7 @@ fn global_keys_pause_resize_interval_switch_tabs_and_reset() {
         commands,
         views,
         handle: None,
+        progress: Default::default(),
     };
     press(&mut app, &[KeyCode::Char('p')]);
     assert!(app.paused);

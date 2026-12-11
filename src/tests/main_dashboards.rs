@@ -392,7 +392,7 @@ fn native_last_prefill_labels_itself_last_instead_of_live() {
 }
 
 #[test]
-fn consolidated_dashboard_keeps_metrics_once_and_gpu_load_in_one_colour() {
+fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
@@ -436,8 +436,14 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_load_in_one_colour() {
         assert!(!screen.contains("GPU / COMPUTE"));
         assert!(!screen.contains("0–100 log"));
     }
-    for value in [74, 75, 89, 90, 100] {
-        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), Tone::Blue);
+    for (value, tone) in [
+        (74, Tone::Green),
+        (75, Tone::Yellow),
+        (89, Tone::Yellow),
+        (90, Tone::Red),
+        (100, Tone::Red),
+    ] {
+        assert_eq!(ChartMetric::Gpu.tone(value, defaults()), tone);
     }
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(90, 12)).unwrap();
     terminal
@@ -451,18 +457,16 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_load_in_one_colour() {
             )
         })
         .unwrap();
-    // The trace runs from 40% to 95% busy, all of it in the chart's colour.
-    let trace: Vec<_> = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .filter(|cell| matches!(cell.symbol(), "━" | "┃"))
-        .map(|cell| cell.fg)
-        .collect();
-    assert!(!trace.is_empty());
     for color in [GREEN, YELLOW, RED] {
-        assert!(!trace.contains(&color), "GPU load drawn in {color:?}");
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|cell| cell.fg == color && matches!(cell.symbol(), "━" | "┃")),
+            "missing GPU load band {color:?}"
+        );
     }
 }
 
@@ -574,6 +578,7 @@ fn dashboard_terminal_preview() {
         tone,
         preview: true,
         conversation: None,
+        request: None,
     })
     .collect();
     if preview_state == "single-idle" {
@@ -598,6 +603,7 @@ fn dashboard_terminal_preview() {
                 tone: Tone::Green,
                 preview: true,
                 conversation: None,
+                request: None,
             });
         }
     }
@@ -1080,10 +1086,14 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         assert!(region(Chart::Generation).right() <= region(Chart::Prefill).x);
         assert!(region(Chart::Prompt).bottom() <= region(Chart::Generation).y);
         assert_eq!(region(Chart::Prompt).y, region(Chart::Queue).y);
-        assert_eq!(
-            region(Chart::Paging).bottom(),
-            region(Chart::Memory).bottom()
-        );
+        // Paging, with compression under it where the column has the rows,
+        // ends the host row with memory.
+        let column_bottom = empty_regions
+            .iter()
+            .find(|(id, _)| *id == Chart::Compression)
+            .map_or(region(Chart::Paging), |(_, area)| *area)
+            .bottom();
+        assert_eq!(column_bottom, region(Chart::Memory).bottom());
         assert_eq!(region(Chart::Memory).y, region(Chart::Cache).y);
         assert_eq!(
             region(Chart::Queue).bottom(),
@@ -1103,9 +1113,13 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         for chart in [Chart::Memory, Chart::Cache] {
             assert!(region(chart).height >= 6);
         }
-        // Swap, file I/O and compression are one panel, as tall as memory.
+        // Paging, and compression under it, end with memory.
         assert_eq!(
-            region(Chart::Paging).bottom(),
+            empty_regions
+                .iter()
+                .find(|(id, _)| *id == Chart::Compression)
+                .map_or(region(Chart::Paging), |(_, area)| *area)
+                .bottom(),
             region(Chart::Memory).bottom()
         );
         assert_eq!(region(Chart::Generation).y, region(Chart::Gpu).y);
@@ -1342,8 +1356,37 @@ fn stepped_chart_connectors_follow_the_level_being_crossed() {
     assert_eq!(cells[6][1].glyph, '┗');
     assert_eq!(cells[6][1].tone, Tone::Green);
 
-    // GPU load is not graded: a connector takes its newer sample's colour,
-    // so a slowdown's mark keeps its colour all the way down.
+    // A GPU step is graded by the height of each cell: a rise from idle to
+    // saturated passes green, orange, then red, whatever colour its ends.
+    let mut cells = blank();
+    trace_connector(
+        &mut cells,
+        2,
+        6,
+        0,
+        TraceStyle {
+            metric: ChartMetric::Gpu,
+            previous_tone: Tone::Green,
+            tone: Tone::Red,
+            thresholds: defaults(),
+            scale: (0, 100),
+        },
+    );
+    let tones: Vec<Tone> = (0..7).map(|row| cells[row][2].tone).collect();
+    for (row, tone) in tones.iter().enumerate().take(6).skip(1) {
+        let height = chart_row_value(row, 7);
+        assert_eq!(
+            *tone,
+            ChartMetric::Gpu.tone(height, defaults()),
+            "row {row}"
+        );
+    }
+    // The corners keep their samples' grades: red on top, green below.
+    assert_eq!(tones[0], Tone::Red, "{tones:?}");
+    assert_eq!(tones[1], Tone::Yellow, "{tones:?}");
+    assert_eq!(tones[6], Tone::Green, "{tones:?}");
+
+    // A step into a slowdown's mark keeps the mark's colour all the way.
     let mut cells = blank();
     trace_connector(
         &mut cells,
@@ -1953,10 +1996,13 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     assert_eq!((memory.y, cache.y), (paging.y, paging.y));
     assert!(memory.right() <= cache.x && cache.right() <= paging.x);
     let queue = region(Chart::Queue).unwrap();
-    // Paging, compression with it, ends the host's third column; the queue
-    // has the slot beside prompt load to itself.
-    assert!(screen.contains("│compression"), "{screen}");
-    assert_eq!(paging.bottom(), memory.bottom());
+    // Paging, then compression in a chart of its own under it, ends the
+    // host's third column; the queue has the slot beside prompt load to
+    // itself.
+    let compression = region(Chart::Compression).unwrap();
+    assert!(screen.contains("┌ compression "), "{screen}");
+    assert_eq!(compression.y, paging.bottom());
+    assert_eq!(compression.bottom(), memory.bottom());
     assert_eq!(queue.y, region(Chart::Prompt).unwrap().y);
     assert_eq!(paging.x, queue.x);
     // Expanding compression keeps its own history and readings, the ratio among them.
@@ -2075,9 +2121,14 @@ fn chart_colors_agree_with_the_assessment_at_every_threshold() {
     // Pages read back at the warning rate, none compressed: blue.
     assert_eq!(compression_tone(64 * MIB, false, t), Tone::Blue);
     assert_eq!(compression_tone(63 * MIB, false, t), Tone::Green);
-    // GPU load is one colour at every level: a busy GPU is not a warning.
-    for load in [0, 74, 75, 89, 90, 100] {
-        assert_eq!(ChartMetric::Gpu.tone(load, t), Tone::Blue);
+    // GPU utilization uses its configured bands.
+    for (load, tone) in [
+        (74, Tone::Green),
+        (75, Tone::Yellow),
+        (89, Tone::Yellow),
+        (90, Tone::Red),
+    ] {
+        assert_eq!(ChartMetric::Gpu.tone(load, t), tone);
     }
 }
 
@@ -2225,7 +2276,16 @@ fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
         (90, Tone::Red),
         (99, Tone::Red),
     ] {
-        let history = VecDeque::from(vec![ChartPoint::new(Some(load), tone); 40]);
+        // The colour comes from the GPU's own rule, not from the test: a
+        // test that hands the renderer its colour passes whatever the rule.
+        assert_eq!(ChartMetric::Gpu.tone(load, defaults()), tone, "{load}%");
+        let history = VecDeque::from(vec![
+            ChartPoint::new(
+                Some(load),
+                ChartMetric::Gpu.tone(load, defaults())
+            );
+            40
+        ]);
         let buffer = render_chart(ChartMetric::Gpu, &history, 50);
         let edge = (1..11)
             .find(|y| buffer[(47, *y)].symbol() == "━")
@@ -3386,6 +3446,7 @@ fn the_oldest_journal_event_is_reachable_with_wrapped_rows() {
             tone: Tone::Unusual,
             preview: true,
             conversation: None,
+            request: None,
         });
     }
     render_app(&app, 80, 24);
@@ -3890,7 +3951,7 @@ fn themes_recolour_the_palette_and_dark_leaves_it_alone() {
 }
 
 #[test]
-fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
+fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression_its_own() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     app.collector.current.pressure = "GREEN".into();
@@ -3939,22 +4000,61 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     assert!(screen.contains("memory not tight  ┐"), "{screen}");
     assert!(!screen.contains("file I/O"), "{screen}");
     assert!(!screen.contains("│file paging"), "{screen}");
-    assert_eq!(
-        lane(&screen, "compression") - lane(&screen, "swap"),
-        2,
-        "{screen}"
-    );
+    // Compression is a chart of its own under paging, not a lane in it.
+    let compression = region(&app, Chart::Compression);
+    assert_eq!(compression.y, paging.bottom(), "{screen}");
+    assert!(screen.contains("┌ compression "), "{screen}");
+    assert!(!screen.contains("│compression "), "{screen}");
     assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
     assert!(paging.height > 6, "{screen}");
+    // With the swap it held over the window, the quiet lane draws it as a
+    // level against swap's size, the words above it.
+    let (used, total) = (
+        app.collector.current.swap_used,
+        app.collector.current.swap_total,
+    );
+    app.collector.swap_held_history = std::iter::repeat_n(Some((used, total)), 80).collect();
+    let screen = render_app(&app, 180, 50);
+    let rows: Vec<&str> = screen.lines().collect();
+    let swap = lane(&screen, "swap");
+    assert!(rows[swap].contains("1.1 GiB of 2.0 GiB held"), "{screen}");
+    // Swap alone in its panel: what it holds is a line on a 0–100% scale,
+    // its share in the gutter. 1.1 of 2.0 GiB is about 54%: the line runs
+    // in a middle row, every column of the window on it.
+    let percent = (used * 100 + total / 2) / total;
+    assert!(
+        rows[swap + 2].contains(&format!("│held {percent}%")),
+        "{screen}"
+    );
+    assert!(rows[swap].contains("100%"), "{screen}");
+    let line: Vec<usize> = (swap..paging.bottom() as usize)
+        .filter(|row| rows[*row].contains("━━━━━━━━━━"))
+        .collect();
+    assert_eq!(line.len(), 1, "{screen}");
+    assert!(
+        line[0] > swap && line[0] + 2 < paging.bottom() as usize,
+        "{screen}"
+    );
+    assert!(!screen.contains("████"), "{screen}");
+    // Swap moving: the bars are traffic, and what it holds stays named.
+    fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
+    let screen = render_app(&app, 180, 50);
+    let rows: Vec<&str> = screen.lines().collect();
+    let swap = lane(&screen, "swap");
+    assert!(rows[swap + 2].contains("│held "), "{screen}");
+    assert!(rows[swap + 3].contains("│1.1 GiB "), "{screen}");
+    fill(&mut app.collector.swap_history, 0, Tone::Green);
+    app.collector.swap_held_history.clear();
     // File paging that counts, with no swapping: the title says so, with
-    // its rate, and a lane of its own opens below compression, so a red
-    // HEAVY PAGING always has its samples on the chart.
+    // its rate, and a lane of its own opens below swap, so a red HEAVY
+    // PAGING always has its samples on the chart.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
     assert!(screen.contains(" file paging 8.0 MiB/s  ┐"), "{screen}");
-    assert!(
-        lane(&screen, "file paging") > lane(&screen, "compression"),
-        "{screen}"
+    assert_eq!(
+        lane(&screen, "file paging") - lane(&screen, "swap"),
+        2,
+        "quiet swap keeps two rows\n{screen}"
     );
     // Swapping too: the title names the worst, with its rate, and swap's
     // lane opens.
@@ -3962,7 +4062,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now() {
     let screen = render_app(&app, 180, 50);
     assert!(screen.contains(" swapping 2.0 MiB/s  ┐"), "{screen}");
     assert!(
-        lane(&screen, "compression") - lane(&screen, "swap") > 2,
+        lane(&screen, "file paging") - lane(&screen, "swap") > 2,
         "{screen}"
     );
     // Under the OS's own warning the title leads with the level.
@@ -4237,8 +4337,8 @@ fn the_gpu_column_stacks_its_load_over_what_it_draws() {
             .any(|cell| cell.fg == RED && cell.symbol() != " "),
         "{text}"
     );
-    // A saturated GPU keeps the chart's own colour.
-    assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Blue);
+    // The load keeps its grade: a saturated GPU is red on its own chart.
+    assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Red);
     // The header gives no watts.
     let rendered = render_app(&app, 180, 50);
     let top: String = rendered.lines().take(3).collect();
@@ -4834,4 +4934,176 @@ fn sharing_the_model_paints_no_chart_and_tags_no_panel() {
     sample.correlation.lead = "paging 80 MiB/s".into();
     collector.mark_unusual(&sample);
     assert!(tones(&collector).contains(&Tone::Unusual));
+}
+
+/// Each KV cache interval that read prompts is a full bar: the hit share in
+/// green under the computed share. A follow-up that missed its cache is a
+/// full red bar; a new conversation's first prompt, which has nothing to
+/// hit, a full bar in the computed colour.
+#[test]
+fn a_cache_miss_is_a_full_bar_red_only_for_follow_ups() {
+    let mut history = VecDeque::new();
+    for (reuse, opening) in [(0, false), (60, false), (0, true), (100, false)] {
+        let (tone, split) = crate::collector::cache_interval(Some(reuse), opening, defaults());
+        for _ in 0..10 {
+            crate::history::push_split_history(&mut history, Some(reuse), tone, split, 300);
+        }
+    }
+    let buffer = render_chart(ChartMetric::Cache, &history, 60);
+    // The plot's last 40 columns hold the four intervals, ten each; read
+    // each one's middle column from the bottom up.
+    let rows: Vec<u16> = (1..11).collect();
+    // A full cell of a bar is its colour as the background.
+    let filled = |x: u16, y: u16| {
+        let cell = &buffer[(x, y)];
+        (cell.bg != crate::theme::PANEL && cell.bg != ratatui::style::Color::Reset)
+            .then_some(cell.bg)
+    };
+    let plot_right = (0..59)
+        .rev()
+        .find(|x| rows.iter().any(|y| filled(*x, *y).is_some()))
+        .expect("bars");
+    let column = |interval: u16| plot_right - 39 + interval * 10 + 4;
+    let colours = |x: u16| {
+        rows.iter()
+            .rev()
+            .filter_map(|y| filled(x, *y))
+            .collect::<Vec<_>>()
+    };
+    let full = colours(column(3)).len();
+    assert!(full >= 6, "a full bar: {full} rows");
+    let missed = colours(column(0));
+    assert_eq!(missed.len(), full);
+    assert!(missed.iter().all(|fg| *fg == RED), "{missed:?}");
+    let part = colours(column(1));
+    assert_eq!(part.len(), full);
+    assert_eq!(part[0], GREEN);
+    assert_eq!(*part.last().unwrap(), crate::theme::BLUE, "{part:?}");
+    let opening = colours(column(2));
+    assert_eq!(opening.len(), full);
+    assert!(
+        opening.iter().all(|fg| *fg == crate::theme::BLUE),
+        "{opening:?}"
+    );
+    assert!(colours(column(3)).iter().all(|fg| *fg == GREEN));
+}
+
+/// A sample that takes long (finding the runtime's port, a slow server)
+/// shows what it is doing and for how long, with a spinner, instead of a
+/// heartbeat that stands still.
+#[test]
+fn a_long_sample_step_is_shown_in_the_header() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let header = |app: &App, width| {
+        render_app(app, width, 40)
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    // A step younger than 300 ms: the heartbeat only.
+    let step = |started| Some(("trying port 8080, 2 of 3".to_owned(), started));
+    app.sampler.progress.swap(step(Instant::now()));
+    assert!(!header(&app, 140).contains("trying port"));
+    app.sampler
+        .progress
+        .swap(step(Instant::now() - Duration::from_millis(1250)));
+    let line = header(&app, 140);
+    assert!(
+        line.contains("trying port 8080, 2 of 3 1.2s")
+            || line.contains("trying port 8080, 2 of 3 1.3s"),
+        "{line}"
+    );
+    // Where the name does not fit, the seconds still turn.
+    let narrow = header(&app, 80);
+    assert!(
+        !narrow.contains("trying port") && narrow.contains("s "),
+        "{narrow}"
+    );
+    // A sample past the stale limit says what holds it.
+    app.last_view_at = Instant::now() - Duration::from_secs(12);
+    let line = header(&app, 140);
+    assert!(
+        line.contains("NO SAMPLE 12s · trying port 8080, 2 of 3"),
+        "{line}"
+    );
+}
+
+/// The Processes view charts the runtime's footprint where the table
+/// leaves the rows, and then no longer says its growth as a number; a
+/// short terminal keeps the line as it was.
+#[test]
+fn processes_charts_the_runtimes_footprint_where_there_is_room() {
+    let mut app = test_app(1);
+    app.collector.current.llm_processes = vec![LlmProcess {
+        pid: 25532,
+        name: "splash".into(),
+        command: "/opt/homebrew/bin/splash serve-native".into(),
+        rss: 2 << 30,
+        cpu: 3.0,
+        memory_percent: Some(5.0),
+        state: "S".into(),
+        pageins: None,
+        pagein_rate: None,
+        footprint: Some(28_050 * MIB),
+    }];
+    app.collector.current.process_memory = Some(process_memory::Reading {
+        pid: 25532,
+        started: 1,
+        resident: 2 * 1024 * MIB,
+        footprint: 28_050 * MIB,
+        peak: 28_100 * MIB,
+        disk_read: 0,
+        disk_written: 0,
+        at: Instant::now(),
+    });
+    app.collector.current.process_memory_growth = Some(-36 * MIB as i64);
+    // One reading is no trend: the line as it was.
+    app.collector.footprint_history = [Some(28_050 * MIB)].into_iter().collect();
+    let single = render_app(&app, 170, 52);
+    assert!(
+        single.contains("growth -36.0 MiB/s") && !single.contains("footprint · PID"),
+        "{single}"
+    );
+
+    app.collector.footprint_history = (0..60)
+        .map(|at| Some((27_850 + at * 200 / 59) * MIB))
+        .collect();
+    let tall = render_app(&app, 170, 52);
+    assert!(tall.contains("footprint · PID 25532"), "{tall}");
+    // Both ends of the axis, the reading, and the peak named under its line.
+    for expected in ["27.5 GiB", "27.1 GiB", "27.4 GiB  ", "┄ peak 27.4 GiB"] {
+        assert!(tall.contains(expected), "missing {expected:?}\n{tall}");
+    }
+    assert!(
+        tall.contains("OS footprint 27.4 GiB · peak 27.4 GiB"),
+        "{tall}"
+    );
+    assert!(!tall.contains("growth"), "{tall}");
+    // The panels still stack in order, the selected process last.
+    let row = |text: &str| tall.lines().position(|line| line.contains(text)).unwrap();
+    assert!(
+        row("LLM PROCESSES") < row("footprint · PID")
+            && row("footprint · PID") < row("SELECTED PROCESS")
+    );
+
+    // Twenty-four rows with the engine's line and four processes leave
+    // none for it: the line as it was.
+    app.collector.current.llm_details = Some("4 cancelled of 2667 requests".into());
+    let first = app.collector.current.llm_processes[0].clone();
+    for pid in 1..4 {
+        app.collector.current.llm_processes.push(LlmProcess {
+            pid,
+            rss: 1 << 20,
+            footprint: None,
+            ..first.clone()
+        });
+    }
+    let short = render_app(&app, 100, 24);
+    assert!(!short.contains("footprint · PID"), "{short}");
+    assert!(
+        short.contains("OS footprint 27.4 GiB · peak 27.4 GiB · growth -36.0 MiB/s"),
+        "{short}"
+    );
 }

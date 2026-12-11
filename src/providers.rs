@@ -393,7 +393,10 @@ pub(super) struct Adapter {
     configured: Option<String>,
     usage_file: Option<PathBuf>,
     selected: Option<String>,
-    port: Option<u16>,
+    /// The configured port. A test that follows a runtime to where its
+    /// processes listen clears it: tests start with port 1
+    /// (`UNCONFIGURED_PORT`), which counts as configured.
+    pub(crate) port: Option<u16>,
     cached: Option<LlmTelemetry>,
     next_poll: Instant,
     backoff: Duration,
@@ -409,7 +412,20 @@ pub(super) struct Adapter {
     splash_tools: crate::splash_log::ToolLog,
     diagnostics: RefCell<RuntimeReport>,
     config_error: Option<ProbeIssue>,
+    /// The TCP ports the runtime's processes listen on, from the OS; empty
+    /// where it does not say. A default port the runtime does not listen
+    /// on is not asked: what answers there is something else.
+    listening: Vec<u16>,
+    /// The listening port found to answer, while the runtime listens on
+    /// several.
+    found: Cell<Option<u16>>,
 }
+
+/// The port a runtime is polled on when none is configured: its own
+/// defaults. In tests, port 1, where nothing listens: a test reaches a
+/// runtime only through a port it set, never whatever runs on the machine
+/// (a model server on 11434 or 8080 changed what tests saw).
+const UNCONFIGURED_PORT: Option<u16> = if cfg!(test) { Some(1) } else { None };
 
 impl Adapter {
     pub fn new(api_key: Option<String>) -> Self {
@@ -420,7 +436,8 @@ impl Adapter {
             port: env::var("MLXTOP_PROVIDER_PORT")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .filter(|p| *p > 0),
+                .filter(|p| *p > 0)
+                .or(UNCONFIGURED_PORT),
             cached: None,
             next_poll: Instant::now(),
             backoff: Duration::from_secs(1),
@@ -432,7 +449,9 @@ impl Adapter {
             metrics: native::MetricsHistory::default(),
             splash: splash::SplashHistory::default(),
             splash_tools: crate::splash_log::ToolLog::in_folder(
-                crate::config::home_dir().map(|home| home.join("Library/Logs")),
+                crate::config::home_dir()
+                    .map(|home| home.join("Library/Logs"))
+                    .filter(|_| !cfg!(test)),
             ),
             diagnostics: RefCell::default(),
             config_error: env::var("MLXTOP_PROVIDER_PORT").ok().and_then(|s| {
@@ -442,7 +461,54 @@ impl Adapter {
                     Some(ProbeIssue::InvalidPort)
                 }
             }),
+            listening: Vec::new(),
+            found: Cell::default(),
         }
+    }
+
+    /// The ports the runtime's processes listen on now (`listening::read`).
+    pub(crate) fn set_listening(&mut self, ports: &[u16]) {
+        if self.listening != ports {
+            self.listening = ports.to_vec();
+            self.found.set(None);
+            self.answered.set(None);
+        }
+    }
+
+    /// Whether the port is the user's to say: configured, or a URL given.
+    fn port_configured(&self) -> bool {
+        self.port.is_some() || self.endpoint.url.is_some()
+    }
+
+    /// Where to ask `path` of a runtime whose default port is `default`: a
+    /// configured port as given; else the default where the runtime
+    /// listens there (or the OS does not say); else the port it listens on,
+    /// or of several the first that answers `path`.
+    fn port_for(&self, default: u16, path: &str) -> u16 {
+        if self.port_configured() {
+            return self.port.unwrap_or(default);
+        }
+        if self.listening.is_empty() || self.listening.contains(&default) {
+            return default;
+        }
+        let port = match self.listening.as_slice() {
+            [only] => *only,
+            ports => self
+                .found
+                .get()
+                .filter(|port| ports.contains(port))
+                .unwrap_or_else(|| {
+                    // Only a port that answered is kept: with none, the
+                    // next poll tries them all again.
+                    let found = first_answering_port(ports, |port| self.endpoint.get(port, path));
+                    self.found.set(found);
+                    found.unwrap_or(ports[0])
+                }),
+        };
+        if let Ok(url) = self.endpoint.base_url(port) {
+            self.diagnostics.borrow_mut().endpoint = url;
+        }
+        port
     }
 
     pub fn selected(&mut self, detected: Option<&str>) -> bool {
@@ -463,6 +529,7 @@ impl Adapter {
             self.metrics = native::MetricsHistory::default();
             self.splash = splash::SplashHistory::default();
             self.kobold_session = self.kobold_session.saturating_add(1);
+            self.found.set(None);
         }
         self.usage_file.is_some() || self.selected.as_deref().is_some_and(|s| s != "oMLX")
     }
@@ -566,6 +633,14 @@ impl Adapter {
                         for request in telemetry.requests.iter_mut().filter(|r| r.completed) {
                             request.tools =
                                 self.splash_tools.tools_of(&request.id).map(str::to_owned);
+                            // Its cached count, which /status never gives
+                            // and the totals can't split between prompts
+                            // read at once.
+                            request.cached = request.cached.or_else(|| {
+                                self.splash_tools
+                                    .cached_of(&request.id)
+                                    .filter(|cached| *cached <= request.prompt)
+                            });
                         }
                     }
                     telemetry
@@ -597,6 +672,7 @@ impl Adapter {
         if result.is_none() {
             // The runtime may have moved to another of its ports.
             self.answered.set(None);
+            self.found.set(None);
         }
         if let Some(mut result) = result {
             // A successful poll does not make KoboldCpp's last completion new.
@@ -656,7 +732,7 @@ impl Adapter {
     }
 
     fn get(&self, port: u16, path: &str) -> Option<String> {
-        let mut reply = self.endpoint.get(self.port.unwrap_or(port), path);
+        let mut reply = self.endpoint.get(self.port_for(port, path), path);
         if self.selected.as_deref() == Some("GPT4All") && reply == Err(ProbeIssue::Http(401)) {
             reply = Err(ProbeIssue::ApiServerOff);
         }
@@ -694,6 +770,22 @@ impl Adapter {
     /// The first of `ports` that answers `path` (the first of them when none
     /// does), remembered until a poll fails.
     fn first_answering(&self, ports: &[u16], path: &str) -> u16 {
+        // Where the OS says what the runtime listens on, only its own
+        // default ports are tried; with none of them, the request goes to
+        // where it listens (`port_for`), and no default is asked at all.
+        let own: Vec<u16> = if self.listening.is_empty() {
+            ports.to_vec()
+        } else {
+            ports
+                .iter()
+                .copied()
+                .filter(|port| self.listening.contains(port))
+                .collect()
+        };
+        if own.is_empty() {
+            return ports[0];
+        }
+        let ports = own.as_slice();
         let port = self
             .answered
             .get()
@@ -852,14 +944,27 @@ impl Adapter {
 
 /// The first port with a server on it: any HTTP reply counts, so a server
 /// that wants a key (401) or is still loading a model (503) is found.
-pub(super) fn first_answering_port(
+pub(crate) fn first_answering_port(
     ports: &[u16],
     mut probe: impl FnMut(u16) -> Result<String, ProbeIssue>,
 ) -> Option<u16> {
-    ports
-        .iter()
-        .copied()
-        .find(|port| matches!(probe(*port), Ok(_) | Err(ProbeIssue::Http(_))))
+    // Each try has an even share of the time left, so a port that takes
+    // the connection and never answers cannot use it all and leave none for
+    // the runtime's real port after it. The header names each try.
+    ports.iter().enumerate().find_map(|(at, &port)| {
+        let _step =
+            crate::progress::step(|| format!("trying port {port}, {} of {}", at + 1, ports.len()));
+        let previous = POLL_DEADLINE.with(Cell::get);
+        let now = Instant::now();
+        let left = previous.map_or(POLL_BUDGET, |deadline| {
+            deadline.saturating_duration_since(now)
+        });
+        let share = left / u32::try_from(ports.len() - at).unwrap_or(u32::MAX);
+        POLL_DEADLINE.with(|deadline| deadline.set(Some(now + share)));
+        let answered = matches!(probe(port), Ok(_) | Err(ProbeIssue::Http(_)));
+        POLL_DEADLINE.with(|deadline| deadline.set(previous));
+        answered.then_some(port)
+    })
 }
 
 fn parse_kobold(perf: &Value) -> Option<LlmTelemetry> {

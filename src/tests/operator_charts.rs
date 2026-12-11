@@ -1632,6 +1632,28 @@ fn without_tool_sets_the_panel_reads_as_before() {
     assert!(!text.contains("agent"), "{text}");
 }
 
+/// The owner's server on 2026-12-08: every request sent the same 4 tools,
+/// and one session had not finished a request yet. Calling each an agent,
+/// and the newest a "session", said nothing: with no subagent the panel
+/// reads as it does without tool sets.
+#[test]
+fn one_tool_set_for_every_session_names_no_kinds() {
+    let mut history = five_sessions();
+    let ids: Vec<u64> = history
+        .conversations
+        .conversations
+        .iter()
+        .map(|conversation| conversation.id)
+        .collect();
+    for id in &ids[..4] {
+        history.conversations.note_tools(*id, "4·f088f416");
+    }
+    let (text, _) = panel_at(&history, 80, 13);
+    assert!(sessions_of(&text).contains("5 sessions"), "{text}");
+    assert!(!text.contains("agent"), "{text}");
+    assert!(!text.contains(" session "), "{text}");
+}
+
 #[test]
 fn an_agent_is_the_largest_tool_set_and_a_subagent_half_it_or_less() {
     use crate::conversations::{kind, Kind};

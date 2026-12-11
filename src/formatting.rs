@@ -197,8 +197,15 @@ pub(crate) fn duration_label(seconds: f64) -> String {
 
 /// A spinner frame that advances with every sample: from its sequence
 /// number, or (for samples not taken this run) from its clock.
+const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// A spinner that turns with time, ten frames a second: for a step under
+/// way, while no sample comes to turn the heartbeat.
+pub(crate) fn spinner_frame(running: std::time::Duration) -> char {
+    FRAMES[(running.as_millis() / 100 % 10) as usize]
+}
+
 pub(crate) fn activity_frame(sample: &Sample) -> char {
-    const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
     if sample.sequence > 0 {
         return FRAMES[(sample.sequence % 10) as usize];
     }
@@ -329,6 +336,13 @@ impl RequestUsage {
                 progress_percent(cached.min(self.prompt), self.prompt)
             ));
         }
+        parts.extend(self.journal_tail());
+        parts.join(" · ")
+    }
+
+    /// What a Journal row says after the prompt and its cached share.
+    pub(crate) fn journal_tail(&self) -> Vec<String> {
+        let mut parts = Vec::new();
         if self.queued {
             parts.push("queued".into());
         }
@@ -341,7 +355,7 @@ impl RequestUsage {
         if let Some(ttft) = self.ttft_ms {
             parts.push(format!("first token {ttft} ms"));
         }
-        parts.join(" · ")
+        parts
     }
 
     pub fn summary(&self) -> String {

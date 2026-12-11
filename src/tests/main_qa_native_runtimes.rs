@@ -239,3 +239,142 @@ fn the_engine_line_in_processes_drops_whole_readings_at_every_width() {
     assert!(screen.contains(" long long"), "{screen}");
     assert!(screen.contains("long…"), "{screen}");
 }
+
+// --- latency percentiles as ranges -------------------------------------------
+
+fn spans_text(line: &ratatui::text::Line) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// A latency range is the median as a dot and a bar to the 95th
+/// percentile, on one log scale from 1 ms to 100 s for every range.
+#[test]
+fn a_latency_range_is_a_dot_at_the_median_and_a_bar_to_the_tail() {
+    use crate::view_processes::{latency_cells, latency_line};
+    // Forty cells over five decades: 451 ms is cell 21, 4,435 ms cell 28.
+    let first = latency_line("first token", (451.0, Some(4435.0)), 40);
+    assert_eq!(
+        spans_text(&first),
+        format!(
+            " first token  {}●{}┥{}   p50 451 ms · p95 4.4 s",
+            "·".repeat(21),
+            "━".repeat(6),
+            "·".repeat(11)
+        )
+    );
+    assert_eq!(first.spans[2].style.fg, Some(CYAN));
+    // The same scale: tokens come three decades sooner, and closer together.
+    let between = latency_line("inter-token", (8.0, Some(25.0)), 40);
+    assert_eq!(
+        spans_text(&between),
+        format!(
+            " inter-token  {}●{}┥{}   p50 8 ms · p95 25 ms",
+            "·".repeat(7),
+            "━".repeat(3),
+            "·".repeat(28)
+        )
+    );
+    // A median alone is its dot; a tail in the median's cell, no bar.
+    let alone = spans_text(&latency_line("first token", (451.0, None), 40));
+    assert!(
+        alone.contains("·●·") && alone.ends_with("p50 451 ms"),
+        "{alone}"
+    );
+    let close = spans_text(&latency_line("first token", (451.0, Some(460.0)), 40));
+    assert!(close.contains("·●·") && !close.contains('┥'), "{close}");
+    // Past the scale's ends, the ends.
+    let fast = spans_text(&latency_line("inter-token", (0.2, Some(900_000.0)), 40));
+    assert!(
+        fast.contains(&format!("  ●{}┥   p50", "━".repeat(38))),
+        "{fast}"
+    );
+    // Every range has the scale the longest figures leave, forty cells at
+    // most; under twenty there is none, and the line of readings says it.
+    let pairs = [(451.0, Some(4435.0)), (8.0, Some(25.0))];
+    assert_eq!(latency_cells(&pairs, 100), Some(40));
+    assert_eq!(latency_cells(&pairs, 77), Some(38));
+    assert_eq!(latency_cells(&pairs, 58), None);
+    assert_eq!(latency_cells(&[], 100), None);
+}
+
+/// The Processes view draws the engine's percentiles as ranges under its
+/// line of readings, which then leaves them out; Diagnostics keeps the
+/// words, and a narrow view the line as it was.
+#[test]
+fn the_engine_panel_draws_latency_as_ranges_and_says_it_once() {
+    const DETAILS: &str = "4 cancelled of 2667 requests · DFlash draft acceptance 60% · server \
+        TTFT p50 451 ms · p95 4435 ms · inter-token p50 8 ms · p95 25 ms · Metal peak 29.7 GiB";
+    let latency = crate::domain::Latency {
+        first_token: Some((451.0, Some(4435.0))),
+        inter_token: Some((8.0, Some(25.0))),
+    };
+    let mut app = serving("Splash", DETAILS, |sample| {
+        sample.llm_latency = Some(latency)
+    });
+    app.tab = 1;
+    let screen = render_app(&app, 170, 52);
+    let rows: Vec<&str> = screen.lines().collect();
+    let title = rows
+        .iter()
+        .position(|row| row.contains("Splash ENGINE"))
+        .unwrap();
+    // The readings the ranges do not show, in order and whole.
+    assert!(
+        rows[title + 1].contains(
+            "4 cancelled of 2667 requests · DFlash draft acceptance 60% · Metal peak 29.7 GiB"
+        ),
+        "{screen}"
+    );
+    assert!(
+        rows[title + 2].contains("first token")
+            && rows[title + 2].contains("p50 451 ms · p95 4.4 s"),
+        "{screen}"
+    );
+    assert!(
+        rows[title + 3].contains("inter-token") && rows[title + 3].contains("p50 8 ms · p95 25 ms"),
+        "{screen}"
+    );
+    assert!(
+        rows[title + 4].contains("log scale, 1 ms to 100 s"),
+        "{screen}"
+    );
+    // Said once: the words are not also in the line.
+    assert!(!screen.contains("server TTFT"), "{screen}");
+    // The two medians on one scale: first token's dot is right of inter-token's.
+    let dot = |row: &str| row.chars().position(|c| c == '●').unwrap();
+    assert!(dot(rows[title + 2]) > dot(rows[title + 3]), "{screen}");
+    // Diagnostics has every reading in words.
+    app.diagnostics_open = true;
+    let diagnostics = render_app(&app, 170, 52);
+    assert!(
+        diagnostics.contains("server TTFT p50 451 ms · p95 4435 ms"),
+        "{diagnostics}"
+    );
+    // Eighty columns still hold them, both on a scale of the same length.
+    app.diagnostics_open = false;
+    let narrow = render_app(&app, 80, 24);
+    let rows: Vec<&str> = narrow.lines().collect();
+    let title = rows
+        .iter()
+        .position(|row| row.contains("Splash ENGINE"))
+        .unwrap();
+    let track = |row: &str| {
+        let chars: Vec<char> = row.chars().collect();
+        let end = chars.iter().position(|c| *c == 'p').unwrap();
+        chars[14..end]
+            .iter()
+            .filter(|c| "·●━┥".contains(**c))
+            .count()
+    };
+    assert_eq!(
+        (track(rows[title + 2]), track(rows[title + 3])),
+        (38, 38),
+        "{narrow}"
+    );
+    // A runtime with no percentiles keeps its line.
+    app.collector.current.llm_latency = None;
+    assert!(render_app(&app, 170, 52).contains("server TTFT p50 451 ms"));
+}

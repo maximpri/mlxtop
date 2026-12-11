@@ -105,11 +105,21 @@ pub(crate) struct CollectorView {
     /// RAM by kind (wired, app, compressed, cache, free) for each memory
     /// sample, aligned one to one with `load_history`.
     pub(crate) composition_history: VecDeque<Option<[u64; 5]>>,
+    /// The runtime's measured process footprint for each sample: the
+    /// Processes view's footprint chart.
+    pub(crate) footprint_history: VecDeque<Option<u64>>,
     /// GPU memory in use for each memory sample, the cards' own or the
     /// GPU's part of RAM: aligned one to one with `load_history`.
     pub(crate) gpu_memory_history: VecDeque<Option<u64>>,
+    /// The share of draft tokens accepted (0–1) in each sample's interval,
+    /// `None` where none was drafted: the trend beside the generation
+    /// chart's `draft 39%`.
+    pub(crate) draft_history: VecDeque<Option<f64>>,
     /// Swap traffic: swap-ins at the bottom of each bar, swap-outs above.
     pub(crate) swap_history: VecDeque<ChartPoint>,
+    /// Swap held (used, total) for each swap sample, aligned one to one with
+    /// `swap_history`: what a lane with no traffic draws.
+    pub(crate) swap_held_history: VecDeque<Option<(u64, u64)>>,
     /// File paging: page-ins at the bottom of each bar, page-outs above.
     pub(crate) file_history: VecDeque<ChartPoint>,
     pub(crate) compression_history: VecDeque<ChartPoint>,
@@ -266,6 +276,8 @@ pub(crate) struct Collector {
     pub(crate) correlation: CorrelationEngine,
     pub(crate) previous: Option<PreviousCounters>,
     pub(crate) previous_llm_cache: Option<CacheCounters>,
+    /// The prompt reading under way, as the KV cache chart grades it.
+    pub(crate) reading_stretch: ReadingStretch,
     /// The runtime's cached-token total when mlxtop first saw it, with the
     /// runtime it belongs to: what was saved before then is not counted.
     pub(crate) cached_at_start: Option<(String, u64)>,
@@ -276,6 +288,8 @@ pub(crate) struct Collector {
     pub(crate) previous_soc: Option<crate::ioreport::Snapshot>,
     /// The last process listing read, and how many reads have failed since.
     pub(crate) last_processes: Option<(crate::domain::ProcessSnapshot, u32)>,
+    /// The ports the runtime's processes listen on, read from the OS.
+    pub(crate) listening: crate::listening::Listening,
     /// Each process's compressed memory from reading to reading, and the
     /// compressor spike being followed: what names the processes a spike
     /// moved.
@@ -431,8 +445,10 @@ impl Collector {
             correlation: CorrelationEngine::default(),
             previous: None,
             previous_llm_cache: None,
+            reading_stretch: ReadingStretch::default(),
             cached_at_start: None,
             last_processes: None,
+            listening: Default::default(),
             compressed: crate::compressed_memory::Tracker::from_config(&config),
             variants: crate::model_variant::Variants::default(),
             rate_identity: None,
@@ -479,6 +495,17 @@ impl Collector {
     pub(crate) fn sample(&mut self) -> Sample {
         let sample_started = Instant::now();
         let now = sample_started;
+        // The GPU's wired limit is a setting anyone can change while mlxtop
+        // runs (and runtimes do as they load and unload models): read it
+        // again every ten samples, so the memory panel's room and scale
+        // follow it.
+        if self.platform == Platform::MacOs && self.current.sequence % 10 == 9 {
+            self.metal.resource_limit = self
+                .host
+                .command_u64("/usr/sbin/sysctl", &["-n", "iogpu.wired_limit_mb"])
+                .filter(|value| *value > 0)
+                .map(|value| value.saturating_mul(MIB));
+        }
         let mut sample = Sample {
             sequence: self.current.sequence + 1,
             total_memory: self.total_memory,
@@ -697,7 +724,27 @@ impl Collector {
             }
         }
         sample.llm_processes = llm_processes;
-        let live_stats = self.llm_client.poll(detected_provider.as_deref());
+        // Where the runtime listens, from the OS: asked there, not at a
+        // default port that may hold something else.
+        let pids: Vec<u32> = sample
+            .llm_processes
+            .iter()
+            .map(|process| process.pid)
+            .collect();
+        let ports = self
+            .listening
+            .update(self.host.as_ref(), self.platform, &pids, Instant::now())
+            .to_vec();
+        self.llm_client.set_listening(&ports);
+        let live_stats = {
+            let _step = crate::progress::step(|| {
+                format!(
+                    "asking {}",
+                    detected_provider.as_deref().unwrap_or("the runtime")
+                )
+            });
+            self.llm_client.poll(detected_provider.as_deref())
+        };
         sample.runtime = self.llm_client.report();
         self.log_runtime_change(&sample.runtime);
         let should_read_log = !self
@@ -717,6 +764,7 @@ impl Collector {
         let llm_stats = live_stats.as_ref();
         sample.llm_remote = sample.runtime.remote || llm_stats.is_some_and(|stats| stats.remote);
         sample.llm_details = llm_stats.and_then(|stats| stats.details.clone());
+        sample.llm_latency = llm_stats.and_then(|stats| stats.latency);
         sample.mlx = llm_stats.map(|stats| stats.mlx.clone()).unwrap_or_default();
         sample.metal.resource_limit = sample.metal.resource_limit.or(sample.mlx.resource_limit);
         sample.llm_requests = llm_stats
@@ -832,13 +880,26 @@ impl Collector {
         sample.llm_watched_cached_tokens = sample
             .llm_total_cached_tokens
             .map(|cached| watched(&mut self.cached_at_start, &sample.llm_provider, cached));
-        sample.llm_cache_interval_efficiency =
-            cache_interval_efficiency(&mut self.previous_llm_cache, llm_stats, live_is_stale)
-                .or_else(|| {
-                    (!live_is_stale)
-                        .then(|| llm_stats.and_then(|s| s.cache_interval_efficiency))
-                        .flatten()
-                });
+        let cache_tokens =
+            cache_interval_tokens(&mut self.previous_llm_cache, llm_stats, live_is_stale);
+        // What the KV cache chart grades: the reading as a whole, not each
+        // poll of it.
+        self.reading_stretch.observe(
+            cache_tokens,
+            sample
+                .llm_requests
+                .iter()
+                .filter(|request| !request.queued && !request.completed)
+                .map(|request| request.id.clone())
+                .collect(),
+        );
+        sample.llm_cache_interval_efficiency = cache_tokens
+            .map(|(prompt, cached)| cached as f64 / prompt as f64 * 100.0)
+            .or_else(|| {
+                (!live_is_stale)
+                    .then(|| llm_stats.and_then(|s| s.cache_interval_efficiency))
+                    .flatten()
+            });
         sample.llm_prefix_hit_rate = llm_stats.and_then(|stats| stats.prefix_hit_rate);
         sample.llm_draft_acceptance = llm_stats
             .and_then(|stats| stats.draft_acceptance)
@@ -968,27 +1029,19 @@ impl Collector {
         );
         // An interval whose prompts all open their conversations reads them
         // for the first time: its low reuse is expected, so it is not graded.
-        let reuse = sample
-            .llm_cache_interval_efficiency
+        let reuse = self
+            .reading_stretch
+            .share()
+            .or(sample.llm_cache_interval_efficiency)
             .filter(|value| value.is_finite() && *value >= 0.0)
             .map(|value| value.round() as u64);
-        let reading: Vec<&crate::domain::RequestUsage> = sample
-            .llm_requests
-            .iter()
-            .filter(|request| request.prefilled.is_some() && !request.queued)
-            .collect();
-        let opening = !reading.is_empty()
-            && reading
-                .iter()
-                .all(|request| self.view.request_history.opens_conversation(request));
-        push_history_with_tone(
+        let opening = self.reading_opens(&sample);
+        let (tone, split) = cache_interval(reuse, opening, self.thresholds);
+        push_split_history(
             &mut self.view.cache_history,
             reuse,
-            match reuse {
-                Some(_) if opening => Tone::Cyan,
-                Some(value) => ChartMetric::Cache.tone(value, self.thresholds),
-                None => Tone::Muted,
-            },
+            tone,
+            split,
             self.history_limit,
         );
         // The engine's reads and writes (cache saves), each in its own lane;
@@ -1045,6 +1098,15 @@ impl Collector {
         while self.view.composition_history.len() > self.history_limit {
             self.view.composition_history.pop_front();
         }
+        self.view.footprint_history.push_back(
+            sample
+                .process_memory
+                .as_ref()
+                .map(|reading| reading.footprint),
+        );
+        while self.view.footprint_history.len() > self.history_limit {
+            self.view.footprint_history.pop_front();
+        }
         // What the GPU holds: its own memory in use where the cards have
         // any, else its part of RAM where the OS counts that.
         self.view
@@ -1071,6 +1133,19 @@ impl Collector {
         let swap_tone = swap
             .map(|churn| swap_tone(churn, self.thresholds))
             .unwrap_or(Tone::Muted);
+        self.view
+            .draft_history
+            .push_back(sample.llm_draft_acceptance);
+        while self.view.draft_history.len() > self.history_limit {
+            self.view.draft_history.pop_front();
+        }
+        self.view.swap_held_history.push_back(
+            (sample.swap_available && sample.swap_total > 0)
+                .then_some((sample.swap_used, sample.swap_total)),
+        );
+        while self.view.swap_held_history.len() > self.history_limit {
+            self.view.swap_held_history.pop_front();
+        }
         push_split_history(
             &mut self.view.swap_history,
             swap,
@@ -1186,6 +1261,23 @@ impl Collector {
 
         self.mark_unusual(&sample);
         self.record_journal_events(previous.as_ref(), &sample);
+        // The request history met this poll's new requests just above. A
+        // prompt counted in the poll its request appears in (a short one)
+        // could not be known to open its conversation before: its bar is
+        // graded again now that it can.
+        if !opening && self.reading_opens(&sample) {
+            let thresholds = self.thresholds;
+            if let Some(point) = self
+                .view
+                .cache_history
+                .back_mut()
+                .filter(|point| point.value.is_some() && point.tone != Tone::Unusual)
+            {
+                let (tone, split) = cache_interval(point.value, true, thresholds);
+                point.tone = tone;
+                point.split = Some(split);
+            }
+        }
         sample.request_findings = self.view.run.request_findings.evidence();
         self.view.run.observe(&sample);
         self.view
@@ -1211,6 +1303,16 @@ impl Collector {
     /// anomaly colour on the generation chart, and what was unusual beside
     /// it on that signal's own chart. A slowdown is known at its third slow
     /// sample, so the two samples before that are marked then.
+    /// Whether the prompts this poll's KV cache bar is of all open their
+    /// conversations, as far as the request history knows them.
+    fn reading_opens(&self, sample: &Sample) -> bool {
+        let reading = self.reading_stretch.readers(&sample.llm_requests);
+        !reading.is_empty()
+            && reading
+                .iter()
+                .all(|request| self.view.request_history.opens_conversation(request))
+    }
+
     pub(crate) fn mark_unusual(&mut self, sample: &Sample) {
         let insight = &sample.correlation;
         // Colour means impact: nothing is painted while the model keeps
@@ -1384,6 +1486,9 @@ impl Collector {
         let mut ordinary: Vec<String> = Vec::new();
         // The conversation each finished request's row is about, by its summary.
         let mut done_conversations: Vec<(String, String)> = Vec::new();
+        // A request row's numbers, by its summary, for the bars a wide
+        // Journal draws.
+        let mut marks: Vec<(String, crate::domain::RequestMarks)> = Vec::new();
         let mut add = |state: &str, summary: String, tone: Tone| {
             events.push((state.to_string(), summary, tone));
         };
@@ -1451,7 +1556,23 @@ impl Collector {
             {
                 let history = &self.view.request_history;
                 let summary = match history.entry_for(request) {
-                    Some(entry) => summary.replacen(&request.id, &history.entry_name(entry), 1),
+                    Some(entry) => {
+                        let name = history.entry_name(entry);
+                        let summary = summary.replacen(&request.id, &name, 1);
+                        if request.prompt > 0 {
+                            marks.push((
+                                summary.clone(),
+                                crate::domain::RequestMarks {
+                                    name,
+                                    prompt: request.prompt,
+                                    cached: request.cached.map(|cached| cached.min(request.prompt)),
+                                    tail: request.journal_tail().join(" · "),
+                                    timing: None,
+                                },
+                            ));
+                        }
+                        summary
+                    }
                     None => summary,
                 };
                 add("PROMPT", summary, Tone::Cyan);
@@ -1625,6 +1746,18 @@ impl Collector {
                 let history = &self.view.request_history;
                 let timing = history.timing(done);
                 let summary = done_summary(done, &history.name(done), timing);
+                if done.prompt > 0 {
+                    marks.push((
+                        summary.clone(),
+                        crate::domain::RequestMarks {
+                            name: history.name(done),
+                            prompt: done.prompt,
+                            cached: done.cached.filter(|cached| *cached <= done.prompt),
+                            tail: done_tail(done),
+                            timing,
+                        },
+                    ));
+                }
                 if !stands_out(
                     done,
                     timing,
@@ -2019,6 +2152,14 @@ impl Collector {
                         .map(|(_, letter)| letter.clone())
                 })
                 .flatten();
+            let request = matches!(state.as_str(), "DONE" | "PROMPT")
+                .then(|| {
+                    marks
+                        .iter()
+                        .find(|(row, _)| *row == summary)
+                        .map(|(_, marks)| marks.clone())
+                })
+                .flatten();
             let recorded_at = SystemTime::now();
             // A state that went back to the one it left within half a
             // minute was flip-flopping: its rows are not news for the
@@ -2055,6 +2196,7 @@ impl Collector {
                 tone,
                 preview,
                 conversation,
+                request,
             });
         }
         // A state that flip-flopping ended in and that has held since is
@@ -2115,6 +2257,7 @@ impl Collector {
         self.first_token_wait = None;
         self.memory = crate::memory_episode::Episodes::default();
         self.previous_llm_cache = None;
+        self.reading_stretch = ReadingStretch::default();
         self.gpu_band = None;
         self.telemetry_online = None;
         self.compressed.reset();
@@ -2480,17 +2623,22 @@ pub(crate) fn done_summary(
             what.push(format!("{}% cached", cached * 100 / done.prompt));
         }
     }
-    what.push(match done.output.filter(|out| *out > 0) {
+    what.push(done_tail(done));
+    let left = format!("{name:<5} {}", what.join(" · "));
+    match timing {
+        Some(timing) => format!("{left:<46}  {}", timing_label(&timing)),
+        None => left,
+    }
+}
+
+/// What a finished request wrote, as its row says it after the prompt.
+pub(crate) fn done_tail(done: &crate::domain::RequestUsage) -> String {
+    match done.output.filter(|out| *out > 0) {
         Some(out) => format!("{} out", compact_tokens(out)),
         // Last seen reading its prompt: the answer may have come and gone
         // between two polls, so this says what was seen, not that it was cut off.
         None if done.prefilled.is_some() => "no answer seen".into(),
         None => "no output".into(),
-    });
-    let left = format!("{name:<5} {}", what.join(" · "));
-    match timing {
-        Some(timing) => format!("{left:<46}  {}", timing_label(&timing)),
-        None => left,
     }
 }
 
@@ -2600,11 +2748,100 @@ pub(crate) fn sample_log_details(sample: &Sample, duration_ms: u128) -> String {
     )
 }
 
-pub(crate) fn cache_interval_efficiency(
+/// One stretch of prompt reading, for the KV cache chart: the prompt
+/// tokens read since it began and those of them the cache held.
+///
+/// A runtime's totals are graded poll by poll, but a request is not read
+/// in one poll. Splash counts what it restores from the cache once, when a
+/// request starts, and what it computes as it computes it, over the
+/// seconds that follow: a request that was 98% cached is one interval at
+/// 99% and then a run of intervals at 0%, which the chart drew as misses.
+/// A stretch grades the reading as a whole instead: its share is of all it
+/// has read so far.
+///
+/// A stretch lasts while the same requests run, through the polls between
+/// two chunks in which nothing is counted (Splash counts computed tokens
+/// about two thousand at a time). A request that starts begins a new one,
+/// so a prompt that misses right after one that hit is graded on its own.
+/// Where the runtime lists no requests there is nothing to tell two
+/// prompts apart, and each interval is its own stretch, as before.
+#[derive(Debug, Default)]
+pub(crate) struct ReadingStretch {
+    prompt: u64,
+    cached: u64,
+    running: Vec<String>,
+    /// The requests whose start began the stretch.
+    began: Vec<String>,
+    /// The share after the last interval, for the chart's history.
+    share: Option<f64>,
+}
+
+impl ReadingStretch {
+    /// The cached share (%) of the stretch after an interval that read
+    /// `tokens` (prompt tokens, and those of them from the cache) while
+    /// the requests `running` ran; `None` when the interval read nothing.
+    pub(crate) fn observe(
+        &mut self,
+        tokens: Option<(u64, u64)>,
+        running: Vec<String>,
+    ) -> Option<f64> {
+        let started: Vec<String> = running
+            .iter()
+            .filter(|id| !self.running.contains(id))
+            .cloned()
+            .collect();
+        if running.is_empty() || !started.is_empty() {
+            self.prompt = 0;
+            self.cached = 0;
+            self.began = started;
+        }
+        self.running = running;
+        self.share = tokens
+            .filter(|(prompt, _)| *prompt > 0)
+            .map(|(prompt, cached)| {
+                self.prompt = self.prompt.saturating_add(prompt);
+                self.cached = self.cached.saturating_add(cached);
+                self.cached as f64 / self.prompt as f64 * 100.0
+            });
+        self.share
+    }
+
+    /// The share after the last interval; `None` when it read nothing.
+    pub(crate) fn share(&self) -> Option<f64> {
+        self.share
+    }
+
+    /// The requests of `requests` whose prompts the stretch's tokens are:
+    /// those in their prompt phase, and where none is, those whose start
+    /// began the stretch. A runtime counts a short prompt, and a long
+    /// one's last tokens, in the poll in which the request already
+    /// answers; they are still that request's prompt.
+    pub(crate) fn readers<'a>(
+        &self,
+        requests: &'a [crate::domain::RequestUsage],
+    ) -> Vec<&'a crate::domain::RequestUsage> {
+        let reading: Vec<_> = requests
+            .iter()
+            .filter(|request| request.prefilled.is_some() && !request.queued)
+            .collect();
+        if !reading.is_empty() {
+            return reading;
+        }
+        requests
+            .iter()
+            .filter(|request| !request.queued && self.began.contains(&request.id))
+            .collect()
+    }
+}
+
+/// The prompt tokens read in the interval since the last poll, and those
+/// of them the cache held, from the runtime's running totals; `None` when
+/// none were read or the totals do not follow from the last ones.
+pub(crate) fn cache_interval_tokens(
     previous: &mut Option<CacheCounters>,
     telemetry: Option<&LlmTelemetry>,
     stale: bool,
-) -> Option<f64> {
+) -> Option<(u64, u64)> {
     if stale {
         *previous = None;
         return None;
@@ -2637,7 +2874,7 @@ pub(crate) fn cache_interval_efficiency(
     if cached_delta > prompt_delta {
         return None;
     }
-    Some(cached_delta as f64 / prompt_delta as f64 * 100.0)
+    Some((prompt_delta, cached_delta))
 }
 
 /// Whether the Journal settings keep this event. A toggle mutes only its
@@ -2706,4 +2943,32 @@ pub(crate) fn gpu_journal_transition(
         format!("{label} · {current}% busy"),
         ChartMetric::Gpu.tone(current, thresholds),
     ))
+}
+
+/// A KV cache interval's grade and its bar: each interval that read prompts
+/// is a full bar, the share the cache held (`reuse`, %) in green and the
+/// share computed above it. What was computed is the ordinary colour of
+/// computed prompt (prompt load's), orange or red only where follow-ups
+/// missed a cache they should have hit; prompts that `open` their
+/// conversations have nothing to hit, so their interval is not graded.
+pub(crate) fn cache_interval(
+    reuse: Option<u64>,
+    opening: bool,
+    thresholds: Thresholds,
+) -> (Tone, crate::domain::Split) {
+    let tone = match reuse {
+        Some(_) if opening => Tone::Cyan,
+        Some(value) => ChartMetric::Cache.tone(value, thresholds),
+        None => Tone::Muted,
+    };
+    let split = crate::domain::Split {
+        lower: reuse.unwrap_or(0),
+        lower_tone: Tone::Green,
+        upper_tone: match tone {
+            Tone::Yellow | Tone::Red => tone,
+            _ => Tone::Blue,
+        },
+        table: 0,
+    };
+    (tone, split)
 }

@@ -121,6 +121,7 @@ fn noticed(tab: usize) -> App {
         tone: Tone::Cyan,
         preview: true,
         conversation: None,
+        request: None,
     });
     app
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::domain::{CorrelationInsight, DropEpisode, RequestUsage, ThroughputDirection};
+use crate::test_support::run_lines as lines;
 use std::time::{Duration, SystemTime};
 
 fn at(second: u64) -> Option<SystemTime> {
@@ -96,7 +97,8 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
         "generation stalled",
         "Requests: 1 · time went to waiting 9% · prompt 45% · answer 45%",
         "first token: median 12s · slowest 12s",
-        "slowest: a · 40 tok/s · 30.0k prompt",
+        // Named as every panel names it, not by the runtime's id.
+        "slowest: #1 · 40 tok/s · 30.0k prompt",
         "KV cache: 91% of prompt tokens served from cache since the runtime started · ≈5m 0s of prefill saved while watched",
         "Energy: 1.53 J per token written",
     ] {
@@ -104,6 +106,25 @@ fn a_session_counts_work_energy_and_the_speed_each_cause_cost() {
     }
     // The biggest cost comes first.
     assert!(text.find("paging").unwrap() < text.find("generation stalled").unwrap());
+
+    // The two lines that are parts of a whole carry them as numbers, for
+    // the bars the screen draws; their words are unchanged.
+    let rows = rows(&run, &requests, &sample, Some(300.0));
+    let bar = |start: &str| {
+        rows.iter()
+            .find(|row| row.text.starts_with(start))
+            .and_then(|row| row.bar.clone())
+            .unwrap()
+    };
+    let watched = bar("Watched");
+    assert_eq!(watched.label, "watched 1m 40s");
+    assert_eq!((watched.parts, watched.whole), ([0.0, 0.0, 14.0], 100.0));
+    assert_eq!(watched.words, "writing 14s");
+    let went = bar("Requests:");
+    assert_eq!(went.label, "requests 1");
+    assert_eq!((went.parts, went.whole), ([2.0, 10.0, 10.0], 22.0));
+    assert_eq!(went.words, "waiting 9% · prompt 45% · answer 45%");
+    assert_eq!(rows.iter().filter(|row| row.bar.is_some()).count(), 2);
 
     let quiet = lines(
         &Run::default(),
@@ -197,3 +218,92 @@ fn energy_counts_the_gpus_own_power_where_the_machine_reports_none() {
 // Peak memory per model load, in a file of its own.
 #[path = "run_loads.rs"]
 mod loads;
+
+/// The session summary draws a line that is parts of a whole as a bar, in
+/// the sessions panel's marks and colours; a narrow one keeps the words.
+#[test]
+fn the_summary_draws_time_splits_as_bars_where_they_fit() {
+    use crate::theme::{BLUE, CYAN, EDGE, YELLOW};
+    let row = Row {
+        text: "Requests: 3 · time went to waiting 10% · prompt 60% · answer 30%".into(),
+        bar: Some(Bar {
+            label: "requests 3".into(),
+            parts: [2.0, 12.0, 6.0],
+            whole: 20.0,
+            words: "waiting 10% · prompt 60% · answer 30%".into(),
+        }),
+    };
+    let line = crate::view_chrome::summary_line(row.clone(), 14, 100);
+    let text: String = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    // Thirty-six cells at most: a tenth, six tenths, three tenths.
+    assert_eq!(
+        text,
+        format!(
+            "requests 3    {}{}{}   waiting 10% · prompt 60% · answer 30%",
+            "·".repeat(4),
+            "▂".repeat(21),
+            "▄".repeat(11)
+        )
+    );
+    let colors: Vec<_> = line.spans[1..4].iter().map(|span| span.style.fg).collect();
+    assert_eq!(colors, [Some(YELLOW), Some(BLUE), Some(CYAN)]);
+    // What was neither reading nor writing is an empty track.
+    let idle = Row {
+        text: "Watched 25s · writing 4s · reading prompts 6s".into(),
+        bar: Some(Bar {
+            label: "watched 25s".into(),
+            parts: [0.0, 6.0, 4.0],
+            whole: 25.0,
+            words: "reading prompts 6s · writing 4s".into(),
+        }),
+    };
+    let line = crate::view_chrome::summary_line(idle.clone(), 14, 72);
+    let text: String = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(
+        text,
+        format!(
+            "watched 25s   {}{}{}   reading prompts 6s · writing 4s",
+            "▂".repeat(6),
+            "▄".repeat(4),
+            "▁".repeat(14)
+        )
+    );
+    assert_eq!(line.spans[3].style.fg, Some(EDGE));
+    // Too narrow for a bar worth reading: the words, as printed on exit.
+    let narrow = crate::view_chrome::summary_line(row.clone(), 14, 60);
+    assert_eq!(narrow.spans.len(), 1);
+    assert_eq!(narrow.spans[0].content, row.text);
+    // The bars share a label column that holds the longest label: a
+    // session past a minute keeps its bar, and both bars start together.
+    let long = Row {
+        bar: Some(Bar {
+            label: "watched 1h 12m".into(),
+            ..idle.bar.clone().unwrap()
+        }),
+        ..idle
+    };
+    let rows = [long.clone(), row.clone(), Row::from("Energy".to_owned())];
+    let label = crate::view_chrome::summary_label(&rows);
+    assert_eq!(label, 17);
+    assert_eq!(
+        crate::view_chrome::summary_label(std::slice::from_ref(&row)),
+        14
+    );
+    let starts: Vec<usize> = [long, row]
+        .into_iter()
+        .map(|row| {
+            let line = crate::view_chrome::summary_line(row, label, 100);
+            assert!(line.spans.len() > 1, "{line:?}");
+            line.spans[0].content.chars().count()
+        })
+        .collect();
+    assert_eq!(starts, [17, 17]);
+}

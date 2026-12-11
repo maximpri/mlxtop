@@ -98,6 +98,8 @@ fn usage_file_supplements_live_slots_and_filters_other_providers() {
         splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
+        listening: Vec::new(),
+        found: Default::default(),
     };
     let result = adapter.with_usage().unwrap();
     assert_eq!(result.source, TelemetrySource::Live);
@@ -145,6 +147,8 @@ fn llama_http_polls_metrics_even_when_slots_are_disabled() {
         splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
+        listening: Vec::new(),
+        found: Default::default(),
     };
     let result = adapter.poll().unwrap();
     assert_eq!(result.waiting_requests, Some(2));
@@ -530,6 +534,8 @@ fn kobold_restart_does_not_reuse_request_identity() {
         splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
+        listening: Vec::new(),
+        found: Default::default(),
     };
     let first = adapter
         .kobold_result(&json!({"total_gens":1,"last_input_count":100,"uptime":500.5}))
@@ -598,7 +604,9 @@ fn provider_switch_drops_cached_counts() {
         configured: None,
         usage_file: None,
         selected: Some("KoboldCpp".into()),
-        port: None,
+        // Nothing listens on port 1: the poll fails whatever runs on this
+        // machine's Ollama port.
+        port: Some(1),
         cached: parse_kobold(&json!({"total_gens":1,"last_input_count":20})),
         next_poll: Instant::now(),
         backoff: Duration::from_secs(30),
@@ -612,6 +620,8 @@ fn provider_switch_drops_cached_counts() {
         splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
+        listening: Vec::new(),
+        found: Default::default(),
     };
     assert!(adapter.selected(Some("Ollama")));
     assert!(adapter.cached.is_none());
@@ -667,6 +677,8 @@ fn native_poll_uses_get_and_preserves_last_result_age() {
         splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
+        listening: Vec::new(),
+        found: Default::default(),
     };
     let first = adapter.poll().unwrap();
     adapter.next_poll = Instant::now();
@@ -905,6 +917,8 @@ fn every_new_adapter_polls_its_native_read_only_endpoint() {
             splash_tools: crate::splash_log::ToolLog::in_folder(None),
             diagnostics: Default::default(),
             config_error: None,
+            listening: Vec::new(),
+            found: Default::default(),
         };
         assert!(adapter.selected(Some("oMLX")));
         let result = adapter.poll().unwrap();
@@ -964,6 +978,8 @@ fn diagnostic_adapter(provider: &str, port: u16) -> Adapter {
         splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
+        listening: Vec::new(),
+        found: Default::default(),
     }
 }
 
@@ -1125,6 +1141,8 @@ fn mlx_serve_stops_asking_for_metrics_json_after_a_404_until_restart() {
         splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
+        listening: Vec::new(),
+        found: Default::default(),
     };
     for _ in 0..3 {
         adapter.next_poll = Instant::now();
@@ -1337,6 +1355,8 @@ fn hung_runtime_costs_one_sample_at_most_the_poll_budget() {
         splash_tools: crate::splash_log::ToolLog::in_folder(None),
         diagnostics: Default::default(),
         config_error: None,
+        listening: Vec::new(),
+        found: Default::default(),
     };
     let started = Instant::now();
     let _ = with_poll_deadline(|| adapter.poll());
