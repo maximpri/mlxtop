@@ -36,7 +36,9 @@ fn clock_stamp(at: SystemTime, utc_offset: Option<i32>) -> String {
 
 /// A runtime can list a prefill before publishing the tokenized length.
 fn pending_size(usage: &domain::RequestUsage) -> bool {
-    !usage.completed && usage.prefilled.is_some() && usage.prompt == 0
+    // Mid-prefill on a runtime that counts as it reads, or passing through
+    // `mlxtop proxy`, where the engine says its size when it ends.
+    !usage.completed && usage.prompt == 0
 }
 
 /// The change from the request before in its conversation (`letter`), when there

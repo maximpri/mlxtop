@@ -2446,3 +2446,36 @@ fn a_server_on_an_address_this_machine_holds_is_local_but_still_gets_no_credenti
         Err(ProbeIssue::RemoteAuthBlocked)
     );
 }
+
+#[test]
+fn strata_fills_request_history_from_its_json_metrics() {
+    let (port, server) = recording(move |_, path| {
+        match path {
+        "/metrics?format=prometheus" => (200, "vllm:num_requests_running 0\n".into()),
+        "/v1/models" => (200, r#"{"data":[{"id":"qwen4-35b"}]}"#.into()),
+        "/metrics" => (
+            200,
+            r#"{"requests":[{"id":"a1","time":1765400000,"prompt_tokens":2048,"reused":1024,"output_tokens":64,"decode_tok_s":80.5,"prompt_ms":512}]}"#.into(),
+        ),
+        _ => (404, "{}".into()),
+    }
+    });
+    let mut strata = adapter("strata", port);
+    let result = strata.poll().unwrap();
+    let requests = stop(port, server);
+    assert_eq!(
+        requests,
+        [
+            "GET /metrics?format=prometheus",
+            "GET /v1/models",
+            "GET /metrics"
+        ]
+    );
+    assert_eq!(result.requests.len(), 1, "{:?}", result.requests);
+    let request = &result.requests[0];
+    assert_eq!(request.model, "qwen4-35b");
+    assert_eq!((request.prompt, request.cached), (2048, Some(1024)));
+    assert_eq!(request.output_tps, Some(80.5));
+    assert!(request.completed);
+    assert_eq!(result.request_timings[0].prefill_tps, Some(2000.0));
+}

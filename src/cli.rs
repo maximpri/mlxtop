@@ -81,6 +81,12 @@ pub(crate) enum CliAction {
         /// Judge it against the usual speeds kept in this file.
         baselines: Option<std::path::PathBuf>,
     },
+    /// Forward an engine's requests through a loopback port and count them.
+    Proxy {
+        provider: &'static str,
+        listen: std::net::SocketAddr,
+        to: crate::proxy::Target,
+    },
     /// Replace this binary with the newest release (`rc`: or release candidate).
     Update {
         rc: bool,
@@ -89,10 +95,13 @@ pub(crate) enum CliAction {
 
 pub(crate) fn help_text(platform: Platform) -> String {
     format!(
-        "Usage: mlxtop [refresh-seconds] [options]\n       mlxtop stream [--interval N] [--schema 1]\n       mlxtop serve [--listen ADDR] [--interval N]\n       mlxtop doctor [--interval N]\n       mlxtop update [--rc]\n       mlxtop replay FILE [--baselines KEPT]\n\n\
+        "Usage: mlxtop [refresh-seconds] [options]\n       mlxtop stream [--interval N] [--schema 1]\n       mlxtop serve [--listen ADDR] [--interval N]\n       mlxtop doctor [--interval N]\n       mlxtop proxy ENGINE [--to URL] [--listen ADDR]\n       mlxtop update [--rc]\n       mlxtop replay FILE [--baselines KEPT]\n\n\
          stream writes the --json snapshot of every sample, a line each, until stopped\n\
          serve answers /metrics (Prometheus), /snapshot and /health on loopback only;\n\
          \x20 another machine reaches it with ssh -L {port}:127.0.0.1:{port} HOST\n\
+         proxy forwards an engine that reports nothing live (Ollama, LM Studio, mlx-lm,\n\
+         \x20 LocalAI, Jan, GPT4All, Magnitude) through loopback port {proxy} and counts its\n\
+         \x20 requests as they run; point the client at that port. Nothing is stored.\n\
          update installs the latest release in place; --rc includes release candidates\n\
          replay reads a recording back through the detection rules and counts what fires;\n\
          \x20 --baselines judges it against the usual speeds kept in KEPT, read only\n\
@@ -126,6 +135,7 @@ pub(crate) fn help_text(platform: Platform) -> String {
         },
         port = crate::exporter::DEFAULT_LISTEN.port(),
         listen = crate::exporter::DEFAULT_LISTEN,
+        proxy = crate::proxy::DEFAULT_LISTEN.port(),
     )
 }
 
@@ -133,6 +143,12 @@ pub(crate) fn parse_args(
     args: &[String],
     config: &Config,
 ) -> Result<CliAction, Box<dyn std::error::Error>> {
+    if let Some(("proxy", options)) = args
+        .split_first()
+        .map(|(first, rest)| (first.as_str(), rest))
+    {
+        return proxy_args(options);
+    }
     if let Some(("update", options)) = args
         .split_first()
         .map(|(first, rest)| (first.as_str(), rest))
@@ -323,6 +339,56 @@ pub(crate) fn parse_args(
     })
 }
 
+/// `mlxtop proxy ENGINE [--to URL] [--listen ADDR]`.
+fn proxy_args(options: &[String]) -> Result<CliAction, Box<dyn std::error::Error>> {
+    let engines = crate::proxy::ENGINES.join(", ");
+    let mut provider = None;
+    let (mut listen, mut to) = (None, None);
+    let mut i = 0;
+    while i < options.len() {
+        match options[i].as_str() {
+            "-h" | "--help" => return Ok(CliAction::Print(help_text(Platform::current()))),
+            "--listen" => {
+                i += 1;
+                let value = options.get(i).ok_or("missing listen address")?;
+                listen = Some(
+                    crate::exporter::listen_address(value)
+                        .map_err(|error| error.replace("serve listens", "proxy listens"))?,
+                );
+            }
+            "--to" => {
+                i += 1;
+                let value = options.get(i).ok_or("missing address to forward to")?;
+                to = Some(crate::proxy::Target::parse(value)?);
+            }
+            value if value.starts_with('-') => {
+                return Err(format!("unknown option for proxy: {value}").into())
+            }
+            value if provider.is_none() => {
+                provider = Some(
+                    crate::providers::canonical_provider(value)
+                        .filter(|name| crate::proxy::ENGINES.contains(name))
+                        .ok_or_else(|| match crate::providers::canonical_provider(value) {
+                            Some(name) => format!(
+                                "{name} reports its requests itself and needs no proxy; proxy is for {engines}"
+                            ),
+                            None => format!("unknown engine: {value}; proxy is for {engines}"),
+                        })?,
+                );
+            }
+            value => return Err(format!("unknown option for proxy: {value}").into()),
+        }
+        i += 1;
+    }
+    let provider = provider
+        .ok_or_else(|| format!("proxy needs an engine: mlxtop proxy ENGINE ({engines})"))?;
+    Ok(CliAction::Proxy {
+        provider,
+        listen: listen.unwrap_or(crate::proxy::DEFAULT_LISTEN),
+        to: to.unwrap_or_else(|| crate::proxy::Target::of(provider)),
+    })
+}
+
 /// Take two samples `interval` apart, so rates are measured, and report:
 /// as text, or as the JSON snapshot `stream` writes when `json` is set.
 pub(crate) fn run_once(
@@ -465,6 +531,36 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             return Ok(());
         }
+        CliAction::Proxy {
+            provider,
+            listen,
+            to,
+        } => {
+            let listener = crate::exporter::bind(listen)
+                .map_err(|error| format!("cannot listen on {listen}: {error}"))?;
+            let address = listener.local_addr()?;
+            let engine = to.authority();
+            diagnostics_log(
+                "INFO",
+                "proxy",
+                format!("provider={provider} listen={address} to={engine}"),
+            );
+            eprintln!(
+                "mlxtop: forwarding http://{address} to {provider} at http://{engine}; Ctrl-C stops"
+            );
+            eprintln!(
+                "mlxtop: point the client at http://{address} in place of http://{engine}. Prompts and answers pass through and are not stored."
+            );
+            crate::terminal::stop_on_signals();
+            crate::proxy::run(
+                provider,
+                listener,
+                to,
+                crate::proxy::State::path(provider),
+                &crate::terminal::stop_requested,
+            )?;
+            return Ok(());
+        }
         CliAction::Run {
             interval,
             history,
@@ -511,6 +607,11 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     crate::terminal::watch_for_a_lost_terminal();
     enable_raw_mode()?;
     let mut terminal_guard = TerminalGuard::new();
+    // In raw mode and before crossterm reads input, which would take the
+    // terminal's answer for key presses.
+    if crate::app::follows_terminal(&config) {
+        crate::terminal_background::detect();
+    }
     let mut out = stdout();
     execute!(
         out,

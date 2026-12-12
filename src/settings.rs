@@ -111,10 +111,10 @@ pub(crate) const FIELDS: &[Field] = &[
         key: "theme",
         section: "General",
         label: "Theme",
-        help: "Colours: dark, light (for a light terminal), contrast (black panels, brighter text), colorblind (Okabe–Ito hues: no grade relies on red against green) or terminal (your terminal's own colours and background).",
+        help: "Colours: auto (light or dark to match the terminal's background, asked when mlxtop starts; dark if the terminal does not say), dark, light, contrast (black panels, brighter text), colorblind (Okabe–Ito hues: no grade relies on red against green) or terminal (your terminal's own colours and background).",
         kind: Kind::Choice {
-            options: &crate::theme::Theme::NAMES,
-            default: "dark",
+            options: &crate::theme::Theme::CHOICES,
+            default: "auto",
         },
     },
     Field {

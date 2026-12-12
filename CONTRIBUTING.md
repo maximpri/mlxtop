@@ -20,6 +20,13 @@ shellcheck scripts/cicd.sh scripts/coverage.sh scripts/install.sh scripts/packag
 cargo build --release --locked
 ~~~
 
+CI runs these on macOS, Linux and Windows. On Windows it runs only the usage
+recorder's tests (`scripts/test_record_usage.py`), because that is the one
+script Windows users run. The others expect a Unix shell.
+
+A new test must fail without the change it tests. To check, copy the file
+aside, undo the change, run the one test, then copy the file back.
+
 ### Coverage gate
 
 Production line coverage must stay at or above 90 percent on macOS and
@@ -72,8 +79,30 @@ Use SemVer release candidates before a final release: `1.1.2-rc.1`,
 candidate of the same target version. When starting a new target version,
 restart at `rc.1`.
 
-Update the package version in `Cargo.toml` and the `mlxtop` entry in
-`Cargo.lock` together, and add the candidate's changes to `CHANGELOG.md`.
+A candidate is a series of commits, one per change, each with its tests and
+its documentation. The last commit changes only the version and the
+changelog. Its message is `X.Y.Z-rc.N: summary`.
+
+1. Run the [local checks](#before-opening-a-change) and the
+   [coverage gate](#coverage-gate). Coverage is the gate that most often
+   stops a release, so run it for every candidate, not only the last one.
+2. Update `docs/USER_GUIDE.md`, and `docs/CHART_SPEC.md` for a chart, for
+   anything a user sees. Update the README's runtime table when a runtime's
+   readings change.
+3. Bump the version. The `mlxtop` entry in `Cargo.lock` must change with
+   `Cargo.toml`:
+
+   ~~~sh
+   sed -i '' 's/^version = "X.Y.Z-rc.N"/version = "X.Y.Z-rc.M"/' Cargo.toml   # GNU sed: sed -i
+   cargo update -p mlxtop --offline -q
+   ~~~
+
+4. Add `## X.Y.Z-rc.N — YYYY-MM-DD` at the top of `CHANGELOG.md`. Write it
+   to [Writing release notes](#writing-release-notes): a short summary, then
+   one item per change. Each item says what the user sees now and what was
+   wrong before. Check it with `python3 scripts/check_release_notes.py`. CI
+   fails a newest section that breaks the rules.
+
 The CLI and dashboard obtain their version from Cargo. Rebuild with
 `cargo build --locked` and check `./target/debug/mlxtop --version`.
 
@@ -81,7 +110,25 @@ Build and test candidates on your own machine: `python3 scripts/rc.py push
 HOST` builds a native RC locally, stages it on a matching remote test host
 (for example an Apple Silicon Mac running the runtime under test) and leaves
 stable installs untouched; `python3 scripts/rc.py run HOST` opens it there.
-See [Private RC testing over SSH](docs/USER_GUIDE.md#private-rc-testing-over-ssh).
+`rc.py` refuses a version that is not `X.Y.Z-rc.N`. When a script runs
+`push`, give it `< /dev/null` so nothing waits on the terminal. See
+[Private RC testing over SSH](docs/USER_GUIDE.md#private-rc-testing-over-ssh).
+
+Then try the candidate against a real runtime and read every view it
+changes, at a large and a small terminal size. Tests miss what depends on
+real request timing, real terminal sizes and real terminals. Three bugs in
+3.7.1 showed up only there: a label one column too long and two KV cache
+colours wrong. Check these by hand too:
+
+- a change to what mlxtop sends or reads at start-up (the background query
+  for theme `auto`): run it with an empty `HOME`, so a saved theme does not
+  take part, in a terminal that answers and in one that does not;
+- a change to keys: type them on another layout (`в` is the D key on a
+  Russian layout), plus one key that does nothing, as a control;
+- `mlxtop proxy`: send a streamed request through it, read its state file
+  while the request runs, then stop the proxy and check it says so.
+
+Say in the pull request what was tried live and what was not.
 
 To offer a candidate to testers, publish it as a GitHub prerelease: follow
 [Publishing a release](#publishing-a-release) with a `vX.Y.Z-rc.N` tag.
@@ -153,7 +200,14 @@ releases and for release candidates offered as prereleases.
    `## X.Y.Z-rc.N — YYYY-MM-DD`; without one its notes are a one-line
    placeholder), and merge the change through a pull request. Write the
    section to [Writing release notes](#writing-release-notes). A final
-   release has one section for the whole release, not one per candidate.
+   release has one section for the whole release, not one per candidate:
+   the final section replaces the candidates' sections and is written new
+   for someone updating from the last final release. Run
+   `python3 scripts/check_release_notes.py` on it. The same commit updates
+   the README's "What's new" section and adds every external contributor
+   in the release to the README's Credits. Merge only when every check on
+   the pull request has passed. Fix a failure and push again, never merge
+   past it.
 2. Pass the QA judge. `cargo test` already runs its rules on every screen
    (`every_screen_passes_the_qa_judge`: the anomaly colour only where the
    model is slowed, no noise phrases, panels and borders whole, at five
@@ -173,11 +227,13 @@ releases and for release candidates offered as prereleases.
    ~~~
 
 4. The `Release` workflow tests and builds on native runners: the Apple
-   Silicon macOS archive and DMG installer, and static musl archives for Linux
-   x86_64 and ARM64. `scripts/collect_licenses.py` bundles the dependency
-   license texts once for all targets, `scripts/package-release.sh` assembles
-   each archive with `BUILD-INFO.json`, and one `SHA256SUMS` covers all four
-   downloads. The release's notes are the version's changelog section, so
+   Silicon macOS archive and DMG installer, static musl archives for Linux
+   x86_64 and ARM64, and a Windows x86_64 zip. `scripts/collect_licenses.py`
+   bundles the dependency license texts once for all targets,
+   `scripts/package-release.sh` assembles each archive with
+   `BUILD-INFO.json`, and one `SHA256SUMS` covers all five downloads. The
+   job checks that the tag matches the packaged version before it creates
+   the release. The release's notes are the version's changelog section, so
    they are reviewed in the pull request of step 1.
 5. A final `vX.Y.Z` tag needs nothing more. The workflow publishes the
    release once every asset is attached, as Latest when it is the highest
@@ -195,6 +251,17 @@ releases and for release candidates offered as prereleases.
    ~~~sh
    brew update && brew info --json=v2 maximpri/tap/mlxtop | jq -r '.formulae[0].versions.stable'
    ~~~
+
+   Check that the release is Latest and has six files: the DMG, three
+   `.tar.gz`, the Windows `.zip` and `SHA256SUMS`:
+
+   ~~~sh
+   gh release view vX.Y.Z -R maximpri/mlxtop --json isLatest,assets --jq '[.isLatest, (.assets | length)]'
+   ~~~
+
+7. Tell the reporters of the issues the release fixes that it is out, then
+   close the issues. An issue stays open until its fix is in a final
+   release, even if a candidate already has it.
 
 Merged pull request branches are deleted by GitHub in both repositories, and
 the tap deletes a bump's branch after publishing it.
@@ -268,6 +335,13 @@ conversations from how their prompts grow.
 
 `host`, `platform`, `processes`, `gpu`, and `process_memory` own system inputs.
 `omlx`, `providers`, `provider_native`, and `transport` own API collection.
+`proxy` is `mlxtop proxy`, which forwards a client's requests to an engine
+that reports nothing while it works and writes counts and timings to a
+state file that `providers` reads. `proxy_observe` reads those counts from
+the responses passing through.
+`terminal_background` asks the terminal for its background colour at start
+for theme `auto`, and `key_layout` maps keys typed on a Cyrillic or Greek
+layout to the Latin keys in the same place.
 `runtime_diagnostics` carries sanitized connection observations and capability
 information. `report` supplies the shared doctor/panel text and the static report.
 `config`, `logging`, `formatting`, `parsing`, `json`, and `theme` provide scoped support.

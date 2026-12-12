@@ -1291,6 +1291,10 @@ none; neither do several cards.
 
 ## Controls
 
+Letter keys work by position on a Cyrillic or Greek keyboard layout, such as
+Ukrainian or Russian: the key marked D opens Diagnostics whether it types `d`
+or `в`. Text you type, such as a process filter, keeps the letters as typed.
+
 ### Global
 
 | Key | Action |
@@ -1906,11 +1910,19 @@ one in the file, mlxtop opens Settings on this field with the cursor in it:
 type or paste the key and press Enter. Esc carries on without it; host
 readings do not need a key.
 
-**Theme** sets the colours: `dark` (the default), `light` for a light
-terminal, `contrast` (black panels, brighter text and fuller colours),
-`colorblind` (Okabe–Ito hues, so no grade relies on telling red from green)
-or `terminal` (your terminal's own sixteen colours and background). Enter or
-Space steps to the next; it is `"theme"` in `config.json`.
+**Theme** sets the colours: `auto` (the default), `dark`, `light`,
+`contrast` (black panels, brighter text and fuller colours), `colorblind`
+(Okabe–Ito hues, so no grade relies on telling red from green) or `terminal`
+(your terminal's own sixteen colours and background). Enter or Space steps to
+the next; it is `"theme"` in `config.json`.
+
+`auto` asks the terminal for its background colour when mlxtop starts and
+draws `light` on a light background, `dark` otherwise. A terminal that does
+not answer, and the Windows console, get `dark`; `COLORFGBG` is read when
+the terminal sets it. The answer is read once, so after switching the
+terminal between light and dark, restart mlxtop. A terminal that answers
+nothing at all delays the start by up to a second; choose a theme by name to
+skip the question.
 
 **Keep usual speeds** keeps each model's usual generation speed by context
 across sessions (see [Usual speeds across sessions](#usual-speeds-across-sessions));
@@ -3340,8 +3352,12 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   gauge counts as live only while `strata:live_state` says the engine reads a prompt, since it
   keeps the prompt pass's mean through decode. Without the gauges the completion counters give
   averages that are excluded from live throughput charts and slowdown alarms. An unloaded
-  model shows as `unloaded`. Request history and individual prompt/cache counts require the client
-  usage recorder. No dashboard flag is required. For an authenticated local server, replace
+  model shows as `unloaded`. The JSON `/metrics` lists the requests Strata
+  finished; mlxtop reads the newest 128 of them into request history and the
+  prompt load chart, each with its prompt size, the tokens it reused from the
+  cache, its output, its decode speed and how fast it read the rest of its
+  prompt. A request appears when it finishes, not while it runs. No dashboard
+  flag is required. For an authenticated local server, replace
   `/path/to/api-key` with the key file configured for that server:
 
   ```sh
@@ -3381,6 +3397,71 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   local ones. Jan is detected by its `Jan-Desktop` app and the `jan-llama-worker`
   and `mlx-server` engines in its resources. GPT4All answers 401 while its local
   API server is off; mlxtop says to enable it rather than asking for a key.
+
+### Live readings through mlxtop proxy
+
+Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude report nothing
+while a request runs. Their speed and token counts exist only inside each
+response, which goes to the client. `mlxtop proxy` sits between the client
+and the engine and counts each response as it passes.
+
+Start it with the engine's name, then point the client at the proxy's port
+in place of the engine's:
+
+```sh
+mlxtop proxy ollama          # forwards 127.0.0.1:10064 to 127.0.0.1:11434
+OLLAMA_HOST=127.0.0.1:10064 ollama run llama3
+```
+
+An OpenAI client changes its base URL the same way, for example
+`http://127.0.0.1:10064/v1`. Run `mlxtop` as usual in another terminal. It
+finds the proxy by itself and shows, for that engine:
+
+- each request while it runs, with its wait for a first token;
+- the speed of each answer as it streams;
+- how many requests are in flight;
+- each finished request with the engine's own counts: prompt tokens, cached
+  tokens, output tokens, and the engine's speeds where it gives them.
+
+| Option | Meaning |
+| --- | --- |
+| `--to http://HOST:PORT` | The engine's address. The default is the engine's usual port on this machine. |
+| `--listen ADDR:PORT` | The loopback address clients connect to. The default is `127.0.0.1:10064`. |
+
+What the proxy does with a request:
+
+- It forwards every request, not only completions. Completions are counted:
+  `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`,
+  `/api/chat` and `/api/generate`.
+- It keeps counts and timings only. A prompt and its answer pass through
+  memory and are never stored, logged or sent anywhere but the engine.
+- It adds `stream_options.include_usage` to a streaming OpenAI request that
+  sets no stream options, because most engines send no token counts without
+  it. The extra usage chunk is removed before the client sees the stream.
+  If the engine refuses the field, the proxy sends the request again
+  unchanged and stops adding it.
+- It asks the engine for an uncompressed answer to a completion, so it can
+  read it.
+- When the client hangs up, the proxy closes its connection to the engine,
+  so the engine stops working on the request.
+- A WebSocket connection is passed through and not counted.
+
+Limits to know:
+
+- The live speed counts pieces of the stream, one a token from these
+  engines. The finished request shows the engine's own count.
+- A request waiting for its first token may be queued or may be reading its
+  prompt. The proxy cannot tell which, so mlxtop shows it as reading.
+- A request that does not stream is counted when it ends.
+- The proxy listens on loopback only and forwards over plain HTTP.
+- Requests sent straight to the engine's own port are not seen.
+- The proxy must keep running for the client to reach the engine. Run one
+  proxy per engine, each on its own port.
+
+The proxy writes its counts to `proxy-ENGINE.json` beside the kept baselines
+(`~/Library/Application Support/mlxtop/` on macOS, `~/.local/state/mlxtop/`
+on Linux), readable by you only. It holds the requests in flight and the
+last 128 finished, with model names and numbers and no text.
 
 ### Client-reported usage file
 
@@ -3459,7 +3540,9 @@ MLXTOP_PROVIDER=mlx-lm MLXTOP_USAGE_FILE=/absolute/path/usage.jsonl mlxtop
 
 The helper writes only allowlisted identifiers, counters and explicit timing.
 It excludes messages, generated content, reasoning, tool results and keys. New
-files have mode `0600`; cooperating writers use a file lock. It neither proxies
+files have mode `0600` on macOS and Linux. Cooperating writers share a file lock
+on every platform, Windows included. On Windows, run it with `python` or `py`
+in place of `python3`. It neither proxies
 requests nor changes a serving runtime. Python is needed only for this optional
 helper, not for mlxtop itself.
 
@@ -3516,6 +3599,10 @@ such a machine spikes are mostly told without names. Turn the setting off
 to run no `top` at all.
 
 ## Data sources and privacy
+
+`mlxtop proxy` is the one part of mlxtop that requests pass through, and it
+runs only when you start it. It keeps counts and timings, never a prompt or
+an answer: see [Live readings through mlxtop proxy](#live-readings-through-mlxtop-proxy).
 
 mlxtop reads macOS counters from `sysctl`, `memory_pressure`, `vm_stat`,
 `ioreg`, `notifyutil`, `pmset` and `ps`, and each process's compressed
@@ -3614,8 +3701,15 @@ python3 scripts/rc.py run
 ```
 
 Replace `omlx-server` with your SSH host alias. `push`, `fetch` and remote `run`
-accept `--port`, `--identity` and `--dry-run`. To test only on this Mac, run
-`python3 scripts/rc.py build` followed by `python3 scripts/rc.py run`.
+accept `--port`, `--identity` and `--dry-run`. `run --record FILE` also
+appends every sample to `FILE` on the machine that runs mlxtop, so a session
+that showed a problem can be replayed later with `mlxtop replay FILE`. To
+test only on this Mac, run `python3 scripts/rc.py build` followed by
+`python3 scripts/rc.py run`.
+
+`rc.py` accepts only an `X.Y.Z-rc.N` version in `Cargo.toml`. When a script
+runs `push` without a terminal, give it `< /dev/null` so the command never
+waits on input.
 
 The build includes uncommitted changes and requires Rust plus the native build
 tools. On macOS it selects the SDK belonging to the active Xcode toolchain.

@@ -366,7 +366,7 @@ pub(super) fn omlx_requests(stats: &Value) -> Vec<RequestUsage> {
     result
 }
 
-fn canonical_provider(name: &str) -> Option<&'static str> {
+pub(crate) fn canonical_provider(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
         "omlx" => Some("oMLX"),
         "tensorfold" => Some("TensorFold"),
@@ -392,6 +392,8 @@ fn canonical_provider(name: &str) -> Option<&'static str> {
 pub(super) struct Adapter {
     configured: Option<String>,
     usage_file: Option<PathBuf>,
+    /// The folder `mlxtop proxy` writes its state to; `None` reads none.
+    pub(crate) proxy_folder: Option<PathBuf>,
     selected: Option<String>,
     /// The configured port. A test that follows a runtime to where its
     /// processes listen clears it: tests start with port 1
@@ -432,6 +434,10 @@ impl Adapter {
         Self {
             configured: env::var("MLXTOP_PROVIDER").ok(),
             usage_file: env::var_os("MLXTOP_USAGE_FILE").map(PathBuf::from),
+            // A test reads only a proxy state it wrote, never this machine's.
+            proxy_folder: crate::baseline_store::default_path()
+                .filter(|_| !cfg!(test))
+                .and_then(|path| path.parent().map(Path::to_path_buf)),
             selected: None,
             port: env::var("MLXTOP_PROVIDER_PORT")
                 .ok()
@@ -707,7 +713,31 @@ impl Adapter {
         self.with_usage()
     }
 
+    /// What the runtime and the usage file said, with what `mlxtop proxy`
+    /// counted for this runtime: its finished requests, and the requests
+    /// passing through it now.
+    fn with_proxy(&self, reported: Option<LlmTelemetry>) -> Option<LlmTelemetry> {
+        let provider = self
+            .selected
+            .as_deref()
+            .filter(|provider| crate::proxy::ENGINES.contains(provider));
+        let state = provider
+            .zip(self.proxy_folder.as_deref())
+            .and_then(|(provider, folder)| {
+                crate::proxy::State::read(&crate::proxy::State::path_in(folder, provider))
+                    .filter(|state| state.provider == provider)
+            });
+        match state {
+            Some(state) => Some(proxied(reported, &state, SystemTime::now())),
+            None => reported,
+        }
+    }
+
     fn with_usage(&self) -> Option<LlmTelemetry> {
+        self.with_proxy(self.with_recorder())
+    }
+
+    fn with_recorder(&self) -> Option<LlmTelemetry> {
         let reported = self
             .usage_file
             .as_ref()
@@ -858,6 +888,15 @@ impl Adapter {
                 .or_else(|| result.model.clone());
         } else {
             result = models;
+        }
+        if let Some(result) = &mut result {
+            if let Some(value) = self.get_json(port, "/metrics") {
+                let model = result.model.clone();
+                for finished in strata_requests(&value, provider, model.as_deref()) {
+                    result.requests.extend(finished.requests);
+                    result.request_timings.extend(finished.request_timings);
+                }
+            }
         }
         result
     }
@@ -1026,6 +1065,66 @@ fn parse_kobold(perf: &Value) -> Option<LlmTelemetry> {
 /// runtime sent with them. llama-server's own `timings` are read whatever
 /// runtime the record names, since Splash and proxies send the same shape;
 /// Ollama's, LM Studio's and oMLX's native fields only from those runtimes.
+/// The requests Strata finished, from the `requests` list of its JSON
+/// `/metrics` (its last 500, newest last), as the usage recorder would have
+/// written them: the newest 128, each with its prompt, the tokens it reused
+/// from the cache, its output and decode speed, and how fast the tokens it
+/// did not reuse were read (`prompt_ms`). `time` is when it ended, in Unix
+/// seconds; it is also part of the id, so a server restart that numbers its
+/// requests from the start again never merges two of them. `model` names
+/// a request that does not name its own.
+fn strata_requests(value: &Value, provider: &str, model: Option<&str>) -> Vec<LlmTelemetry> {
+    let Some(requests) = value.get("requests").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let skip = requests.len().saturating_sub(128);
+    requests
+        .iter()
+        .skip(skip)
+        .filter_map(|request| {
+            let id = identifier(request, "id")?;
+            let ended = request["time"]
+                .as_f64()
+                .filter(|time| time.is_finite() && *time > 0.0)?;
+            let prompt = counter(request, &["prompt_tokens"])?;
+            let reused = counter(request, &["reused"]).filter(|reused| *reused <= prompt);
+            let mut usage = serde_json::json!({ "prompt_tokens": prompt });
+            if let Some(output) = counter(request, &["output_tokens"]) {
+                usage["completion_tokens"] = output.into();
+            }
+            if let Some(reused) = reused {
+                usage["prompt_tokens_details"] = serde_json::json!({ "cached_tokens": reused });
+            }
+            let mut timings = serde_json::Map::new();
+            if let Some(speed) = request["decode_tok_s"].as_f64() {
+                timings.insert("output_tokens_per_second".into(), speed.into());
+            }
+            let computed = prompt.saturating_sub(reused.unwrap_or(0));
+            if let Some(seconds) = request["prompt_ms"]
+                .as_f64()
+                .map(|ms| ms / 1000.0)
+                .filter(|seconds| *seconds > 0.0 && computed > 0)
+            {
+                timings.insert(
+                    "prompt_tokens_per_second".into(),
+                    (computed as f64 / seconds).into(),
+                );
+            }
+            let name = identifier(request, "model")
+                .or_else(|| model.map(str::to_string))
+                .unwrap_or_default();
+            parse_usage(&serde_json::json!({
+                "provider": provider,
+                "request_id": format!("{id}@{}", (ended * 1000.0) as u64),
+                "observed_at": ended as u64,
+                "model": name,
+                "usage": usage,
+                "timings": timings,
+            }))
+        })
+        .collect()
+}
+
 fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
     if record.get("done").and_then(Value::as_bool) == Some(false) {
         return None;
@@ -1174,6 +1273,128 @@ fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
         }],
         ..LlmTelemetry::default()
     })
+}
+
+/// `telemetry` with what a proxy's `state` adds as of `now`: the requests
+/// that finished through it (the engine's own counts) and the ones in
+/// flight (tokens counted as they stream).
+pub(crate) fn proxied(
+    telemetry: Option<LlmTelemetry>,
+    state: &crate::proxy::State,
+    now: SystemTime,
+) -> LlmTelemetry {
+    let mut result = telemetry.unwrap_or_else(|| LlmTelemetry {
+        provider: Some(state.provider.clone()),
+        ..LlmTelemetry::default()
+    });
+    result.source = TelemetrySource::Live;
+    result.observed_at = Some(now);
+    let at = |millis: u64| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+    for record in &state.finished {
+        let Some(finished) = parse_usage(record) else {
+            continue;
+        };
+        // When it ended, on the proxy's clock: the history takes a record
+        // only when it is no older than its request's last sighting.
+        let ended = counter(record, &["finished_ms"]).map(at);
+        for mut request in finished.requests {
+            if !result.requests.iter().any(|known| known.id == request.id) {
+                request.observed_at = ended.or(request.observed_at);
+                result.requests.push(request);
+            }
+        }
+        result.request_timings.extend(finished.request_timings);
+    }
+    // What the cache held of the prompts that passed, for the KV cache chart.
+    if let Some((prompt, cached)) = state
+        .prompt_tokens_total
+        .zip(state.cached_tokens_total)
+        .filter(|(prompt, cached)| cached <= prompt && result.total_cached_tokens.is_none())
+    {
+        result.total_prompt_tokens = Some(prompt);
+        result.total_cached_tokens = Some(cached);
+        if prompt > 0 {
+            result.prefix_hit_rate = Some(cached as f64 / prompt as f64 * 100.0);
+            result.cache_efficiency = result.prefix_hit_rate;
+        }
+    }
+    let now_ms = crate::proxy::unix_ms(now);
+    let alive = state.alive(now_ms);
+    let running = state.running(now_ms);
+    if alive && !state.listen.is_empty() {
+        let through = format!("through mlxtop proxy on {}", state.listen);
+        result.details = Some(match result.details.take() {
+            Some(details) => format!("{details} · {through}"),
+            None => through,
+        });
+    }
+    // The catalogue lists every model; a request names the one it uses.
+    let mut models = running
+        .iter()
+        .filter_map(|request| request.model.as_deref());
+    let model = models
+        .next()
+        .filter(|first| models.all(|next| next == *first));
+    let fallback = model
+        .map(str::to_owned)
+        .or_else(|| result.model.clone())
+        .unwrap_or_else(|| "unknown".into());
+    if running.is_empty() {
+        // A proxy that is there and has nothing passing: the engine is
+        // idle, as far as its clients go through the proxy. One that
+        // stopped says nothing about now.
+        if alive {
+            result.active_requests = Some(0);
+            result.status = Some("idle".into());
+        }
+        return result;
+    }
+    if let Some(model) = model {
+        result.model = Some(model.into());
+    }
+    let answering = running.iter().filter(|request| request.pieces > 0);
+    let speeds: Vec<f64> = answering
+        .clone()
+        .filter_map(|request| request.per_second)
+        .collect();
+    if !speeds.is_empty() {
+        result.generation_tps = Some(speeds.iter().sum());
+        result.generation_tps_live = true;
+    }
+    result.status = Some(
+        if answering.clone().next().is_some() {
+            "generating"
+        } else {
+            "prefilling"
+        }
+        .into(),
+    );
+    result.active_requests = Some(running.len() as u64);
+    if let [only] = running {
+        result.output_tokens = (only.pieces > 0).then_some(only.pieces);
+        result.prompt_tokens = only.prompt.or(result.prompt_tokens);
+    }
+    result
+        .requests
+        .extend(running.iter().map(|request| RequestUsage {
+            provider: state.provider.clone(),
+            model: request.model.clone().unwrap_or_else(|| fallback.clone()),
+            id: request.id.clone(),
+            // Unknown until the engine counts it: 0, as everywhere.
+            prompt: request.prompt.unwrap_or(0),
+            cached: None,
+            output: (request.pieces > 0).then_some(request.pieces),
+            output_tps: request.per_second,
+            completed: false,
+            queued: false,
+            prefilled: None,
+            ttft_ms: request.first_token_ms,
+            idle_for: request.quiet_ms.map(Duration::from_millis),
+            // Seen when the proxy wrote it, not when the dashboard read it.
+            observed_at: Some(at(state.written_ms)),
+            tools: None,
+        }));
+    result
 }
 
 fn read_usage_file(path: &Path, provider: Option<&str>) -> Option<LlmTelemetry> {

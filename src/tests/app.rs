@@ -781,6 +781,37 @@ fn capital_q_quits_except_where_text_is_typed() {
     assert_eq!(app.top_filter, "Q");
 }
 
+/// With a Ukrainian layout active the D key types в: it still opens
+/// Diagnostics, and the other letter shortcuts act by key position. Typed
+/// text keeps the letters.
+#[test]
+fn shortcuts_work_on_a_cyrillic_keyboard_layout() {
+    let mut app = test_app(0);
+    press(&mut app, &[KeyCode::Char('в')]);
+    assert!(app.diagnostics_open);
+    press(&mut app, &[KeyCode::Char('в')]);
+    assert!(!app.diagnostics_open);
+    press(&mut app, &[KeyCode::Char('г')]);
+    assert!(app.summary_open);
+
+    let mut app = test_app(0);
+    press(&mut app, &[KeyCode::Char('о')]);
+    assert_eq!(app.tab, 2, "j opens the Journal");
+
+    let mut app = test_app(0);
+    app.handle_key(KeyEvent::new(KeyCode::Char('Й'), KeyModifiers::SHIFT));
+    assert!(app.quit, "Shift and Caps Lock quit as Q does");
+
+    let mut app = test_app(1);
+    press(
+        &mut app,
+        &[KeyCode::Char('/'), KeyCode::Char('й'), KeyCode::Char('в')],
+    );
+    assert!(app.top_filtering);
+    assert_eq!(app.top_filter, "йв");
+    assert!(!app.quit);
+}
+
 fn process(pid: u32, name: &str, rss: u64, cpu: f64) -> LlmProcess {
     LlmProcess {
         pid,

@@ -455,8 +455,19 @@ impl App {
             return;
         }
         // Caps Lock or Shift: Q quits as q does, except where a key is
-        // typed as text (the process filter, a Settings value).
+        // typed as text (the process filter, a Settings value). A Cyrillic
+        // or Greek layout's letter acts as the Latin key it sits on.
         let typing = self.top_filtering || self.settings.editing.is_some();
+        let key = match key.code {
+            KeyCode::Char(typed) if !typing => match crate::key_layout::latin(typed) {
+                Some(latin) => KeyEvent {
+                    code: KeyCode::Char(latin),
+                    ..key
+                },
+                None => key,
+            },
+            _ => key,
+        };
         let key = if key.code == KeyCode::Char('Q') && !typing {
             KeyEvent {
                 code: KeyCode::Char('q'),
@@ -1420,11 +1431,17 @@ impl App {
     }
 }
 
-/// The configured theme; a name mlxtop does not know keeps the default.
+/// The configured theme; `auto`, none or a name mlxtop does not know follow
+/// the terminal's background.
 pub(crate) fn theme_of(config: &Config) -> crate::theme::Theme {
+    crate::theme::Theme::chosen(config.theme.as_deref(), crate::terminal_background::light())
+}
+
+/// Whether starting with `config` needs the terminal's background asked.
+pub(crate) fn follows_terminal(config: &Config) -> bool {
     config
         .theme
         .as_deref()
         .and_then(crate::theme::Theme::parse)
-        .unwrap_or_default()
+        .is_none()
 }

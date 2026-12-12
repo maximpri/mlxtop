@@ -123,8 +123,25 @@ pub(crate) enum Theme {
 }
 
 impl Theme {
-    pub(crate) const NAMES: [&'static str; 5] =
-        ["dark", "light", "contrast", "colorblind", "terminal"];
+    /// The Settings choices: `auto`, then every theme.
+    pub(crate) const CHOICES: [&'static str; 6] = [
+        "auto",
+        "dark",
+        "light",
+        "contrast",
+        "colorblind",
+        "terminal",
+    ];
+
+    /// The theme a configured name selects. `auto`, no name or a name mlxtop
+    /// does not know follow the terminal: light on a light background.
+    pub(crate) fn chosen(name: Option<&str>, light_background: bool) -> Self {
+        name.and_then(Self::parse).unwrap_or(if light_background {
+            Self::Light
+        } else {
+            Self::Dark
+        })
+    }
 
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Some(match name.trim().to_ascii_lowercase().as_str() {

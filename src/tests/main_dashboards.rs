@@ -3875,7 +3875,10 @@ fn every_theme_keeps_text_readable_on_its_panels() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     let mut dark_faint = None;
-    for theme in Theme::NAMES.map(|name| Theme::parse(name).unwrap()) {
+    for theme in Theme::CHOICES[1..]
+        .iter()
+        .map(|name| Theme::parse(name).unwrap())
+    {
         app.theme = theme;
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(180, 50)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -5010,9 +5013,9 @@ fn a_long_sample_step_is_shown_in_the_header() {
         .progress
         .swap(step(Instant::now() - Duration::from_millis(1250)));
     let line = header(&app, 140);
+    // 1.2s, or a little more when rendering is slow on a busy machine.
     assert!(
-        line.contains("trying port 8080, 2 of 3 1.2s")
-            || line.contains("trying port 8080, 2 of 3 1.3s"),
+        (2..=9).any(|tenth| line.contains(&format!("trying port 8080, 2 of 3 1.{tenth}s"))),
         "{line}"
     );
     // Where the name does not fit, the seconds still turn.

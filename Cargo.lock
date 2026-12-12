@@ -439,13 +439,14 @@ dependencies = [
 
 [[package]]
 name = "mlxtop"
-version = "3.7.1"
+version = "3.8.0"
 dependencies = [
  "crossterm",
  "jiff",
  "libproc",
  "ratatui",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "signal-hook",

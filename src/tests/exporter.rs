@@ -1102,11 +1102,10 @@ fn serve_answers_from_the_latest_sample_and_never_samples_for_a_request() {
     let stopping = Instant::now();
     stop.store(true, Ordering::SeqCst);
     serving.join().unwrap().unwrap();
+    // The listener is closed once serve returns: it is owned by a scoped
+    // thread that serve joins. Connecting to the old port to check would race
+    // with other tests, which may already have been given that port.
     assert!(stopping.elapsed() < Duration::from_secs(2));
-    assert!(
-        TcpStream::connect(("127.0.0.1", port)).is_err(),
-        "still listening"
-    );
 }
 
 #[test]

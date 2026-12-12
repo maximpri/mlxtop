@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Append allowlisted completion counters to MLXTOP_USAGE_FILE (macOS/Linux).
+"""Append allowlisted completion counters to MLXTOP_USAGE_FILE (macOS, Linux, Windows).
 
 Import append_usage in your client, or pipe one completed JSON response to this
 script. It performs no network requests and never writes response content.
 """
 
 import argparse
-import fcntl
 import json
 import math
 import os
@@ -15,6 +14,11 @@ import sys
 import time
 import uuid
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 PROVIDERS = {
     "tensorfold": "TensorFold", "omlx": "oMLX", "mlx-lm": "mlx-lm", "mlx_lm": "mlx-lm",
@@ -170,12 +174,45 @@ def append_usage(path, provider, response, **kwargs):
     """Append one record, using a file lock for cooperating concurrent clients."""
     record = usage_record(provider, response, **kwargs)
     data = (json.dumps(record, separators=(",", ":")) + "\n").encode()
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "wb") as output:
-        fcntl.flock(output, fcntl.LOCK_EX)
-        output.write(data)
-        output.flush()
+        with _locked(output):
+            output.write(data)
+            output.flush()
     return record["request_id"]
+
+
+class _locked:
+    """Holds the file's lock while a record is written.
+
+    fcntl.flock on macOS and Linux. On Windows, msvcrt locks the file's first
+    byte: every writer takes the same byte, and appends still go to the end.
+    """
+
+    def __init__(self, output):
+        self.output = output
+
+    def __enter__(self):
+        if fcntl is not None:
+            fcntl.flock(self.output, fcntl.LOCK_EX)
+            return
+        fd = self.output.fileno()
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError:
+                # LK_LOCK gives up after about ten seconds; keep waiting.
+                continue
+
+    def __exit__(self, *exc):
+        if fcntl is not None:
+            return
+        fd = self.output.fileno()
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 def main():

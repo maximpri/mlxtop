@@ -1,6 +1,6 @@
 [package]
 name = "mlxtop"
-version = "3.7.1"
+version = "3.8.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Full-screen memory and local-LLM performance monitor"
@@ -35,6 +35,9 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Ends the session through its normal path on SIGTERM, SIGHUP and SIGINT,
 # so the terminal is restored. Already in the tree through crossterm.
 signal-hook = { version = "0.3.18", default-features = false }
+# Reads the terminal's answer to the colour query at start, before crossterm
+# reads input. Already in the tree through crossterm.
+rustix = { version = "0.38.44", default-features = false, features = ["std", "event"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "0.14.11"
