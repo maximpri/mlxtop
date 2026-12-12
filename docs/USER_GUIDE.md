@@ -1910,11 +1910,19 @@ one in the file, mlxtop opens Settings on this field with the cursor in it:
 type or paste the key and press Enter. Esc carries on without it; host
 readings do not need a key.
 
-**Theme** sets the colours: `dark` (the default), `light` for a light
-terminal, `contrast` (black panels, brighter text and fuller colours),
-`colorblind` (Okabe–Ito hues, so no grade relies on telling red from green)
-or `terminal` (your terminal's own sixteen colours and background). Enter or
-Space steps to the next; it is `"theme"` in `config.json`.
+**Theme** sets the colours: `auto` (the default), `dark`, `light`,
+`contrast` (black panels, brighter text and fuller colours), `colorblind`
+(Okabe–Ito hues, so no grade relies on telling red from green) or `terminal`
+(your terminal's own sixteen colours and background). Enter or Space steps to
+the next; it is `"theme"` in `config.json`.
+
+`auto` asks the terminal for its background colour when mlxtop starts and
+draws `light` on a light background, `dark` otherwise. A terminal that does
+not answer, and the Windows console, get `dark`; `COLORFGBG` is read when
+the terminal sets it. The answer is read once, so after switching the
+terminal between light and dark, restart mlxtop. A terminal that answers
+nothing at all delays the start by up to a second; choose a theme by name to
+skip the question.
 
 **Keep usual speeds** keeps each model's usual generation speed by context
 across sessions (see [Usual speeds across sessions](#usual-speeds-across-sessions));

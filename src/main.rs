@@ -78,6 +78,7 @@ mod settings;
 mod splash_log;
 mod swap_usage;
 mod terminal;
+mod terminal_background;
 mod theme;
 mod transport;
 mod ui;

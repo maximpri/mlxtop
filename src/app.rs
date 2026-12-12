@@ -1431,11 +1431,17 @@ impl App {
     }
 }
 
-/// The configured theme; a name mlxtop does not know keeps the default.
+/// The configured theme; `auto`, none or a name mlxtop does not know follow
+/// the terminal's background.
 pub(crate) fn theme_of(config: &Config) -> crate::theme::Theme {
+    crate::theme::Theme::chosen(config.theme.as_deref(), crate::terminal_background::light())
+}
+
+/// Whether starting with `config` needs the terminal's background asked.
+pub(crate) fn follows_terminal(config: &Config) -> bool {
     config
         .theme
         .as_deref()
         .and_then(crate::theme::Theme::parse)
-        .unwrap_or_default()
+        .is_none()
 }

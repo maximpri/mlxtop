@@ -607,6 +607,11 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     crate::terminal::watch_for_a_lost_terminal();
     enable_raw_mode()?;
     let mut terminal_guard = TerminalGuard::new();
+    // In raw mode and before crossterm reads input, which would take the
+    // terminal's answer for key presses.
+    if crate::app::follows_terminal(&config) {
+        crate::terminal_background::detect();
+    }
     let mut out = stdout();
     execute!(
         out,

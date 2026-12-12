@@ -3875,7 +3875,10 @@ fn every_theme_keeps_text_readable_on_its_panels() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     let mut dark_faint = None;
-    for theme in Theme::NAMES.map(|name| Theme::parse(name).unwrap()) {
+    for theme in Theme::CHOICES[1..]
+        .iter()
+        .map(|name| Theme::parse(name).unwrap())
+    {
         app.theme = theme;
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(180, 50)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();

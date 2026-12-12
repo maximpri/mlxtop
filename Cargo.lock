@@ -446,6 +446,7 @@ dependencies = [
  "libproc",
  "ratatui",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "signal-hook",
