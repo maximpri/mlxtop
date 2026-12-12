@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.8.0-rc.5 — 2026-12-11
+
+This build answers three open issues. Shortcuts work on Cyrillic and Greek
+keyboards, the theme can follow the terminal, and Strata servers fill
+request history. The usage recorder now runs on Windows.
+
+### Added
+
+- **The theme follows the terminal.** The new default, `auto`, asks the
+  terminal for its background when mlxtop starts and draws light on a light
+  background. Before, a light terminal needed `light` chosen in Settings.
+  A theme you chose keeps working ([#91](https://github.com/maximpri/mlxtop/issues/91)).
+- **Strata fills request history and the prompt load chart.** mlxtop reads
+  the finished requests Strata lists, with each one's prompt, cached share
+  and speeds. Before, both stayed empty unless the client ran the usage
+  recorder ([#92](https://github.com/maximpri/mlxtop/issues/92)).
+
+### Fixed
+
+- **Shortcuts did nothing on a Ukrainian, Russian or Greek keyboard.** The
+  D key typed `в`, which mlxtop ignored. Letter keys now act by position, so
+  the key marked D opens Diagnostics on any of these layouts
+  ([#93](https://github.com/maximpri/mlxtop/issues/93)).
+- **The usage recorder failed to start on Windows.** It used a lock that
+  exists only on macOS and Linux. It now locks the file on Windows too.
+
 ## 3.8.0-rc.4 — 2026-12-11
 
 An engine behind `mlxtop proxy` with no request in flight now reads as
