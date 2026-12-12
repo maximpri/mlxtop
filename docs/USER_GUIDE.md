@@ -3701,8 +3701,15 @@ python3 scripts/rc.py run
 ```
 
 Replace `omlx-server` with your SSH host alias. `push`, `fetch` and remote `run`
-accept `--port`, `--identity` and `--dry-run`. To test only on this Mac, run
-`python3 scripts/rc.py build` followed by `python3 scripts/rc.py run`.
+accept `--port`, `--identity` and `--dry-run`. `run --record FILE` also
+appends every sample to `FILE` on the machine that runs mlxtop, so a session
+that showed a problem can be replayed later with `mlxtop replay FILE`. To
+test only on this Mac, run `python3 scripts/rc.py build` followed by
+`python3 scripts/rc.py run`.
+
+`rc.py` accepts only an `X.Y.Z-rc.N` version in `Cargo.toml`. When a script
+runs `push` without a terminal, give it `< /dev/null` so the command never
+waits on input.
 
 The build includes uncommitted changes and requires Rust plus the native build
 tools. On macOS it selects the SDK belonging to the active Xcode toolchain.
