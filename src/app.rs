@@ -455,8 +455,19 @@ impl App {
             return;
         }
         // Caps Lock or Shift: Q quits as q does, except where a key is
-        // typed as text (the process filter, a Settings value).
+        // typed as text (the process filter, a Settings value). A Cyrillic
+        // or Greek layout's letter acts as the Latin key it sits on.
         let typing = self.top_filtering || self.settings.editing.is_some();
+        let key = match key.code {
+            KeyCode::Char(typed) if !typing => match crate::key_layout::latin(typed) {
+                Some(latin) => KeyEvent {
+                    code: KeyCode::Char(latin),
+                    ..key
+                },
+                None => key,
+            },
+            _ => key,
+        };
         let key = if key.code == KeyCode::Char('Q') && !typing {
             KeyEvent {
                 code: KeyCode::Char('q'),

@@ -41,6 +41,7 @@ mod host;
 mod ioreport;
 mod journal_turns;
 mod json;
+mod key_layout;
 mod lane_chart;
 mod limits;
 mod listening;

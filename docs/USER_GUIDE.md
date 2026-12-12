@@ -1291,6 +1291,10 @@ none; neither do several cards.
 
 ## Controls
 
+Letter keys work by position on a Cyrillic or Greek keyboard layout, such as
+Ukrainian or Russian: the key marked D opens Diagnostics whether it types `d`
+or `в`. Text you type, such as a process filter, keeps the letters as typed.
+
 ### Global
 
 | Key | Action |
