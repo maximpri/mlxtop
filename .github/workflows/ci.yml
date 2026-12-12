@@ -35,6 +35,10 @@ jobs:
       - name: Test scripts and the JSON output
         if: runner.os != 'Windows'
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      # The usage recorder is the one script Windows users run.
+      - name: Test the usage recorder on Windows
+        if: runner.os == 'Windows'
+        run: python -m unittest discover -s scripts -p 'test_record_usage.py'
 
   coverage:
     strategy:

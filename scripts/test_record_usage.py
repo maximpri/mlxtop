@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -189,7 +190,36 @@ class UsageWriterTests(unittest.TestCase):
             records = [json.loads(line) for line in path.read_text().splitlines()]
             self.assertEqual(len(records), 40)
             self.assertEqual(len(set(ids)), 40)
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":  # Windows has no permission bits
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_windows_writers_lock_the_first_byte_around_each_append(self):
+        import record_usage
+        calls = []
+
+        class FakeMsvcrt:
+            LK_LOCK, LK_UNLCK = 1, 0
+            failures = 1
+
+            def locking(self, fd, mode, size):
+                calls.append((mode, os.lseek(fd, 0, os.SEEK_CUR), size))
+                if mode == self.LK_LOCK and self.failures:
+                    self.failures -= 1
+                    raise OSError("busy")  # LK_LOCK gave up; the writer waits again
+
+        saved = record_usage.fcntl, getattr(record_usage, "msvcrt", None)
+        record_usage.fcntl, record_usage.msvcrt = None, FakeMsvcrt()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "usage.jsonl"
+                path.write_text('{"earlier":1}\n')
+                append_usage(path, "ollama", {"prompt_eval_count": 7, "eval_count": 2})
+                lines = path.read_text().splitlines()
+        finally:
+            record_usage.fcntl, record_usage.msvcrt = saved
+        self.assertEqual(calls, [(1, 0, 1), (1, 0, 1), (0, 0, 1)])
+        self.assertEqual(lines[0], '{"earlier":1}')
+        self.assertEqual(json.loads(lines[1])["usage"]["prompt_tokens"], 7)
 
 
 if __name__ == "__main__":

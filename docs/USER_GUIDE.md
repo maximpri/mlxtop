@@ -3524,7 +3524,9 @@ MLXTOP_PROVIDER=mlx-lm MLXTOP_USAGE_FILE=/absolute/path/usage.jsonl mlxtop
 
 The helper writes only allowlisted identifiers, counters and explicit timing.
 It excludes messages, generated content, reasoning, tool results and keys. New
-files have mode `0600`; cooperating writers use a file lock. It neither proxies
+files have mode `0600` on macOS and Linux. Cooperating writers share a file lock
+on every platform, Windows included. On Windows, run it with `python` or `py`
+in place of `python3`. It neither proxies
 requests nor changes a serving runtime. Python is needed only for this optional
 helper, not for mlxtop itself.
 
