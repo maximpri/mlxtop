@@ -1,21 +1,43 @@
 # Changelog
 
-## 3.8.0-rc.5 — 2026-12-11
+## 3.8.0 — 2026-12-12
 
-This build answers three open issues. Shortcuts work on Cyrillic and Greek
-keyboards, the theme can follow the terminal, and Strata servers fill
-request history. The usage recorder now runs on Windows.
+Ollama, LM Studio and five other engines that report nothing while they
+work can now show live speed and requests in flight, through the new
+`mlxtop proxy`. This release also answers three issues: shortcuts on
+Cyrillic and Greek keyboards, a theme that follows the terminal, and
+request history for Strata.
 
-### Added
+### Highlights
 
+- **`mlxtop proxy` makes quiet engines live.** Ollama, LM Studio, MLX-LM,
+  LocalAI, Jan, GPT4All and Magnitude report nothing while a request runs.
+  Before, mlxtop showed a request only after a client reported it. Run
+  `mlxtop proxy ollama` and point the client at `127.0.0.1:10064`. Each
+  request then shows as it runs, with its wait for a first token and its
+  speed.
+- **Finished requests carry the engine's own counts.** Prompt, cached and
+  output tokens come from the engine's response, with no recorder in the
+  client. The KV cache chart and the Journal work for these engines as they
+  do for the others.
+- **No prompt is kept.** Prompts and answers pass through the proxy's memory
+  and are never stored or logged. It writes only counts and timings, to a
+  file only you can read. It listens on loopback only.
 - **The theme follows the terminal.** The new default, `auto`, asks the
   terminal for its background when mlxtop starts and draws light on a light
-  background. Before, a light terminal needed `light` chosen in Settings.
-  A theme you chose keeps working ([#91](https://github.com/maximpri/mlxtop/issues/91)).
+  one. Before, a light terminal needed `light` chosen in Settings. A theme
+  you chose keeps working ([#91](https://github.com/maximpri/mlxtop/issues/91)).
 - **Strata fills request history and the prompt load chart.** mlxtop reads
   the finished requests Strata lists, with each one's prompt, cached share
   and speeds. Before, both stayed empty unless the client ran the usage
   recorder ([#92](https://github.com/maximpri/mlxtop/issues/92)).
+
+### Also improved
+
+- `mlxtop doctor` and the Diagnostics view suggest the proxy for these
+  engines.
+- When a client hangs up, the proxy closes the engine's connection, so the
+  engine stops working on the request.
 
 ### Fixed
 
@@ -23,85 +45,22 @@ request history. The usage recorder now runs on Windows.
   D key typed `в`, which mlxtop ignored. Letter keys now act by position, so
   the key marked D opens Diagnostics on any of these layouts
   ([#93](https://github.com/maximpri/mlxtop/issues/93)).
-- **The usage recorder failed to start on Windows.** It used a lock that
-  exists only on macOS and Linux. It now locks the file on Windows too.
-
-## 3.8.0-rc.4 — 2026-12-11
-
-An engine behind `mlxtop proxy` with no request in flight now reads as
-idle. Nothing else changes from rc.3.
-
-### Fixed
-
-- **An idle engine read "Live generation rate unavailable".** mlxtop could
-  not tell a proxy with nothing passing from a proxy that had stopped. The
-  proxy now marks its file every five seconds and says when it stops, so an
-  idle engine reads "idle".
-
-## 3.8.0-rc.3 — 2026-12-11
-
-One more fault from running `mlxtop proxy` in front of a real engine is
-fixed. Nothing else changes from rc.2.
-
-### Fixed
-
-- **A request never got its prompt size.** The prompt load chart kept
-  showing "awaiting size" after a request ended, and the sessions panel
-  listed every request as a one-off call. A request's finished record is
-  now timed to the millisecond, so it replaces the running one.
-
-## 3.8.0-rc.2 — 2026-12-11
-
-Three faults found when `mlxtop proxy` ran in front of a real engine are
-fixed. Nothing else changes from rc.1.
-
-### Fixed
-
-- **Each request was counted twice.** A running request was named by the
-  model the client asked for and its finished record by the engine's own
-  name for it. Both now use the name the client asked for.
-- **The KV cache chart stayed empty.** The proxy now totals prompt tokens
-  and cached tokens, so the chart shows each interval's cached share.
-- **A running request showed "0 tokens".** These engines count a prompt
-  only when the answer ends. Until then the request reads "Awaiting prompt
-  size".
-
-## 3.8.0-rc.1 — 2026-12-11
-
-Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude can now show
-live speed and requests in flight. A new command, `mlxtop proxy`, forwards
-the client's requests to the engine and counts each answer as it streams.
-
-### Highlights
-
-**`mlxtop proxy ENGINE` makes these engines live.** They report nothing
-while a request runs, so mlxtop could only show a request after a client
-reported it. Run `mlxtop proxy ollama` and point the client at
-`127.0.0.1:10064`. mlxtop then shows each request as it runs, its wait for a
-first token and its speed.
-
-**Finished requests carry the engine's own counts.** Prompt tokens, cached
-tokens and output tokens come from the engine's response, with no recorder
-in the client. The KV cache chart and the Journal work for these engines as
-they do for the others.
-
-**No prompt is kept.** Prompts and answers pass through the proxy's memory
-and are never stored or logged. It writes counts and timings to a file only
-you can read. It listens on loopback only.
-
-### Also improved
-
-- `mlxtop doctor` and the Diagnostics view now suggest the proxy for these
-  engines.
-- When the client hangs up, the proxy closes the engine's connection, so the
-  engine stops working on the request.
+- **The usage recorder failed to start on Windows.** It used a file lock
+  that exists only on macOS and Linux. It now locks the file on Windows too.
 
 ### Update
 
-This is a release candidate for testing. Nothing changes unless you start
-`mlxtop proxy`. The live speed counts pieces of the stream, and a request
-waiting for its first token is shown as reading its prompt. Requests sent
-straight to the engine's own port are not seen.
+```sh
+brew upgrade maximpri/tap/mlxtop    # Homebrew
+mlxtop update                       # installed with the script
+```
+
+Nothing changes for the quiet engines until you start `mlxtop proxy`.
+Requests sent straight to the engine's own port are not seen. The live
+speed counts pieces of the stream, not tokens. A terminal that does not
+answer the background question gets the dark theme, after a wait of up to
+a second. mlxtop cannot ask the terminal on Windows, so choose `light` in
+Settings there.
 
 ## 3.7.1 — 2026-12-11
 

@@ -247,18 +247,16 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.7
+## What's new in 3.8
 
-- **Qwen4-35B-A3B support.** Its 20 GiB n-gram table, streamed from SSD, has
-  its own lane on the runtime disk chart and is never mistaken for weights
-  read from disk.
-- **The engine's port is found from its process** (3.7.1), so a server on a
-  port other than its default needs no configuration.
-- **Bars in place of numbers** (3.7.1). Each Journal row draws a request's
-  cached share and where its time went, the KV cache chart grades a prompt
-  as a whole, and Processes charts the engine's memory footprint.
-- **What a token reads**, from the GGUF header: bytes per pass, active
-  parameters and bits per weight for Splash and llama.cpp models.
+- **Live readings for quiet engines.** `mlxtop proxy ollama` (or another
+  engine's name) shows each request as it runs on Ollama, LM Studio,
+  MLX-LM, LocalAI, Jan, GPT4All and Magnitude. No prompt is stored.
+- **The theme follows the terminal**: light on a light background, dark on
+  a dark one.
+- **Strata request history**, read from Strata's own list of finished
+  requests.
+- **Shortcuts on Cyrillic and Greek keyboards** act by the key's position.
 
 Every release is in the [changelog](CHANGELOG.md).
 
