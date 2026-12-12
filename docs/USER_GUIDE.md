@@ -3352,8 +3352,12 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   gauge counts as live only while `strata:live_state` says the engine reads a prompt, since it
   keeps the prompt pass's mean through decode. Without the gauges the completion counters give
   averages that are excluded from live throughput charts and slowdown alarms. An unloaded
-  model shows as `unloaded`. Request history and individual prompt/cache counts require the client
-  usage recorder. No dashboard flag is required. For an authenticated local server, replace
+  model shows as `unloaded`. The JSON `/metrics` lists the requests Strata
+  finished; mlxtop reads the newest 128 of them into request history and the
+  prompt load chart, each with its prompt size, the tokens it reused from the
+  cache, its output, its decode speed and how fast it read the rest of its
+  prompt. A request appears when it finishes, not while it runs. No dashboard
+  flag is required. For an authenticated local server, replace
   `/path/to/api-key` with the key file configured for that server:
 
   ```sh

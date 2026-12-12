@@ -2098,3 +2098,64 @@ fn a_request_seen_through_the_proxy_gets_its_size_when_it_ends() {
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
     );
 }
+
+/// Strata's JSON `/metrics` keeps its last 500 finished requests: each
+/// becomes a finished request with its cache split and speeds (#92).
+#[test]
+fn strata_lists_its_finished_requests_in_its_json_metrics() {
+    // The entry from the issue, with an id and time.
+    let value = json!({"requests": [
+        {"id": 7, "time": 1_765_400_000.25, "duration_s": 60.3, "finish": "stop",
+         "prompt_tokens": 106_530, "reused": 99_830, "hit_rate": 0.937,
+         "output_tokens": 5297, "decode_tok_s": 94.3, "prompt_ms": 4123.5,
+         "decode_ms": 56_172.0},
+        // No time: when it ended is unknown, so it is left out.
+        {"id": 8, "prompt_tokens": 10},
+        // More reused than read is not a cache split.
+        {"id": 9, "time": 1_765_400_010.0, "prompt_tokens": 10, "reused": 50,
+         "model": "own-name"},
+    ]});
+    let requests: Vec<_> = strata_requests(&value, "Strata", Some("qwen4"))
+        .into_iter()
+        .map(|finished| {
+            (
+                finished.requests[0].clone(),
+                finished.request_timings.first().cloned(),
+            )
+        })
+        .collect();
+    assert_eq!(requests.len(), 2);
+    let (first, timing) = &requests[0];
+    assert_eq!(first.provider, "Strata");
+    assert_eq!(first.model, "qwen4");
+    assert_eq!(first.id, "7@1765400000250");
+    assert!(first.completed);
+    assert_eq!(first.prompt, 106_530);
+    assert_eq!(first.cached, Some(99_830));
+    assert_eq!(first.output, Some(5297));
+    assert_eq!(first.output_tps, Some(94.3));
+    assert_eq!(
+        first.observed_at,
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_400_000))
+    );
+    // 6,700 tokens read in 4.12 s.
+    let read = timing.as_ref().unwrap().prefill_tps.unwrap();
+    assert!((read - 6700.0 / 4.1235).abs() < 0.01, "{read}");
+    let (second, _) = &requests[1];
+    assert_eq!(second.model, "own-name");
+    assert_eq!(second.cached, None);
+    // No list, or not JSON's shape: nothing.
+    assert!(strata_requests(&json!({}), "Strata", None).is_empty());
+    assert!(strata_requests(&json!({"requests": 3}), "Strata", None).is_empty());
+}
+
+#[test]
+fn strata_keeps_its_newest_128_requests() {
+    let requests: Vec<Value> = (0..500)
+        .map(|n| json!({"id": n, "time": 1_765_400_000 + n, "prompt_tokens": 100}))
+        .collect();
+    let kept = strata_requests(&json!({ "requests": requests }), "Strata", None);
+    assert_eq!(kept.len(), 128);
+    assert_eq!(kept[0].requests[0].id, "372@1765400372000");
+    assert_eq!(kept[127].requests[0].id, "499@1765400499000");
+}

@@ -177,7 +177,7 @@ what each engine adds.
 | [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Prefill progress, DFlash acceptance, first-token time, the model's quant, Engram table and loop adapter |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | 🟢 live | ✅ | ✅ | ✅ | Each running request's own speed (mlx-serve needs `--metrics`) |
 | [TensorFold](https://github.com/ashhart/TensorFold) | 🟢 live | ✅ | ✅ | ✅ | Draft tokens per pass, preemptions, refused requests |
-| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, first-token time |
+| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, first-token time, each finished request's prompt and cache share |
 | [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | First-token time; loading, asleep and unloaded models |
 
 - 🟢 **live**: the speed while a request runs.

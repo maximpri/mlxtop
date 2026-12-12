@@ -889,6 +889,15 @@ impl Adapter {
         } else {
             result = models;
         }
+        if let Some(result) = &mut result {
+            if let Some(value) = self.get_json(port, "/metrics") {
+                let model = result.model.clone();
+                for finished in strata_requests(&value, provider, model.as_deref()) {
+                    result.requests.extend(finished.requests);
+                    result.request_timings.extend(finished.request_timings);
+                }
+            }
+        }
         result
     }
 
@@ -1056,6 +1065,66 @@ fn parse_kobold(perf: &Value) -> Option<LlmTelemetry> {
 /// runtime sent with them. llama-server's own `timings` are read whatever
 /// runtime the record names, since Splash and proxies send the same shape;
 /// Ollama's, LM Studio's and oMLX's native fields only from those runtimes.
+/// The requests Strata finished, from the `requests` list of its JSON
+/// `/metrics` (its last 500, newest last), as the usage recorder would have
+/// written them: the newest 128, each with its prompt, the tokens it reused
+/// from the cache, its output and decode speed, and how fast the tokens it
+/// did not reuse were read (`prompt_ms`). `time` is when it ended, in Unix
+/// seconds; it is also part of the id, so a server restart that numbers its
+/// requests from the start again never merges two of them. `model` names
+/// a request that does not name its own.
+fn strata_requests(value: &Value, provider: &str, model: Option<&str>) -> Vec<LlmTelemetry> {
+    let Some(requests) = value.get("requests").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let skip = requests.len().saturating_sub(128);
+    requests
+        .iter()
+        .skip(skip)
+        .filter_map(|request| {
+            let id = identifier(request, "id")?;
+            let ended = request["time"]
+                .as_f64()
+                .filter(|time| time.is_finite() && *time > 0.0)?;
+            let prompt = counter(request, &["prompt_tokens"])?;
+            let reused = counter(request, &["reused"]).filter(|reused| *reused <= prompt);
+            let mut usage = serde_json::json!({ "prompt_tokens": prompt });
+            if let Some(output) = counter(request, &["output_tokens"]) {
+                usage["completion_tokens"] = output.into();
+            }
+            if let Some(reused) = reused {
+                usage["prompt_tokens_details"] = serde_json::json!({ "cached_tokens": reused });
+            }
+            let mut timings = serde_json::Map::new();
+            if let Some(speed) = request["decode_tok_s"].as_f64() {
+                timings.insert("output_tokens_per_second".into(), speed.into());
+            }
+            let computed = prompt.saturating_sub(reused.unwrap_or(0));
+            if let Some(seconds) = request["prompt_ms"]
+                .as_f64()
+                .map(|ms| ms / 1000.0)
+                .filter(|seconds| *seconds > 0.0 && computed > 0)
+            {
+                timings.insert(
+                    "prompt_tokens_per_second".into(),
+                    (computed as f64 / seconds).into(),
+                );
+            }
+            let name = identifier(request, "model")
+                .or_else(|| model.map(str::to_string))
+                .unwrap_or_default();
+            parse_usage(&serde_json::json!({
+                "provider": provider,
+                "request_id": format!("{id}@{}", (ended * 1000.0) as u64),
+                "observed_at": ended as u64,
+                "model": name,
+                "usage": usage,
+                "timings": timings,
+            }))
+        })
+        .collect()
+}
+
 fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
     if record.get("done").and_then(Value::as_bool) == Some(false) {
         return None;
