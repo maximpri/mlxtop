@@ -15,15 +15,16 @@
 //! the keys typed after one.
 
 use std::sync::OnceLock;
-use std::time::Duration;
 
 static LIGHT: OnceLock<bool> = OnceLock::new();
 
 /// How long to wait for the terminal's answer: long enough for a terminal
 /// over SSH, and spent only by a terminal that answers neither query.
-const WAIT: Duration = Duration::from_secs(1);
+#[cfg(unix)]
+const WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The colour query, then the device attributes request.
+#[cfg(unix)]
 const QUERY: &[u8] = b"\x1b]11;?\x1b\\\x1b[c";
 
 /// True when [`detect`] found a light background.
@@ -80,6 +81,7 @@ pub(crate) fn colorfgbg(value: &str) -> Option<bool> {
 
 /// True once `reply` holds the answer to the device attributes request,
 /// `ESC [ ? … c`, which comes after any answer to the colour query.
+#[cfg(unix)]
 pub(crate) fn answered(reply: &[u8]) -> bool {
     reply.windows(3).enumerate().any(|(at, window)| {
         window == b"\x1b[?"

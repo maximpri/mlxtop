@@ -38,6 +38,7 @@ fn colorfgbg_names_the_background_last() {
     assert_eq!(colorfgbg("0;12"), None);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_wait_ends_once_device_attributes_arrive() {
     assert!(!answered(b""));
