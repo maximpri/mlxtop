@@ -181,13 +181,8 @@ what each engine adds.
 | [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | First-token time; loading, asleep and unloaded models |
 
 - 🟢 **live**: the speed while a request runs.
-- **proxy**: these engines report nothing while they work. Run
-  `mlxtop proxy ollama` (or another engine's name) and point the client at
-  `127.0.0.1:10064`. mlxtop then counts each answer as it streams and keeps
-  no prompt. See the
-  [user guide](docs/USER_GUIDE.md#live-readings-through-mlxtop-proxy).
-  Without the proxy, a client can report finished requests with the
-  [usage recorder](docs/USER_GUIDE.md#request-token-telemetry).
+- 🟢 **proxy**: live, once you run `mlxtop proxy`. See
+  [proxy mode](#proxy-mode-for-quiet-engines) below.
 - 🟡 **last request**: the counts of the request that last finished.
 - ✅ the engine reports it. — it doesn't.
 
@@ -195,6 +190,71 @@ mlxtop monitors one server at a time and finds its port from the engine's
 process. See [provider endpoints](docs/USER_GUIDE.md#provider-endpoints) for
 custom URLs and authentication, and the
 [user guide](docs/USER_GUIDE.md#omlx-telemetry) for each engine's details.
+
+### Proxy mode for quiet engines
+
+Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude report
+nothing while a request runs. Their speed and token counts travel only
+inside each answer, and the answer goes straight to your client. On its own,
+mlxtop shows these engines' memory and GPU, but no tokens per second, no
+queue and no cache reuse.
+
+`mlxtop proxy` closes that gap. It is a small pass-through on your machine.
+Your client talks to the proxy, the proxy forwards every request to the
+engine, and it counts each answer as it streams back. The dashboard picks up
+those counts by itself.
+
+1. Start the proxy with the engine's name. Leave it running.
+
+   ```sh
+   mlxtop proxy ollama
+   ```
+
+2. Point your client at port `10064` instead of the engine's own port.
+
+   ```sh
+   OLLAMA_HOST=127.0.0.1:10064 ollama run llama3
+   ```
+
+   An OpenAI-compatible client or agent sets its base URL to
+   `http://127.0.0.1:10064/v1`.
+
+3. Run `mlxtop` in another terminal.
+
+Overview then shows each request while it runs, its wait for the first
+token, the live speed, and how many requests are in flight. Each finished
+request keeps the engine's own counts: prompt, cached and output tokens.
+
+| Engine | Start with | Forwards to |
+| --- | --- | --- |
+| Ollama | `mlxtop proxy ollama` | `127.0.0.1:11434` |
+| LM Studio | `mlxtop proxy lmstudio` | `127.0.0.1:1234` |
+| MLX-LM | `mlxtop proxy mlx-lm` | `127.0.0.1:8080` |
+| LocalAI | `mlxtop proxy localai` | `127.0.0.1:8080` |
+| Jan | `mlxtop proxy jan` | `127.0.0.1:1337` |
+| GPT4All | `mlxtop proxy gpt4all` | `127.0.0.1:4891` |
+| Magnitude | `mlxtop proxy magnitude` | `127.0.0.1:10100` |
+
+If your engine listens elsewhere, add `--to http://HOST:PORT`. To run a
+second proxy for a second engine, give it its own port with
+`--listen 127.0.0.1:PORT`.
+
+What it means for you:
+
+- Your client gets the same answers. Nothing about the conversation changes.
+- Prompts and answers are never stored, logged or sent anywhere but the
+  engine. The proxy keeps counts and timings only.
+- It listens on loopback only, so other machines can't reach it.
+- While your client points at the proxy, the proxy must keep running. Stop
+  it, and the client can't reach the engine until you point it back.
+- Requests sent straight to the engine's own port aren't counted.
+
+`mlxtop doctor` and the Diagnostics view (`d`) suggest the proxy when they
+see one of these engines. If you'd rather not put mlxtop in the request
+path, a client can report finished requests with the
+[usage recorder](docs/USER_GUIDE.md#request-token-telemetry) instead. The
+[user guide](docs/USER_GUIDE.md#live-readings-through-mlxtop-proxy) covers
+exactly what the proxy does with each request.
 
 ## Platforms
 
@@ -251,7 +311,8 @@ work. For local inference, it is the only one of these that reads the engine.
 
 - **Live readings for quiet engines.** `mlxtop proxy ollama` (or another
   engine's name) shows each request as it runs on Ollama, LM Studio,
-  MLX-LM, LocalAI, Jan, GPT4All and Magnitude. No prompt is stored.
+  MLX-LM, LocalAI, Jan, GPT4All and Magnitude. No prompt is stored. See
+  [proxy mode](#proxy-mode-for-quiet-engines).
 - **The theme follows the terminal**: light on a light background, dark on
   a dark one.
 - **Strata request history**, read from Strata's own list of finished
