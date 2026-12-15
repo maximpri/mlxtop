@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.9.0-rc.2 — 2026-12-15
+
+mlxtop adds a new Advisor tab (`4`) that shows which models, quantizations and
+engine parameters fit this server, across all 17 supported engines. Panel
+borders also return as thin rounded frames, skipping borders only on compact
+panels to save screen space.
+
+### Highlights
+
+- **New Advisor tab (`4`) for all 17 engines.** Press `4` to see this server's
+  usable memory budget, peak bandwidth and a live Model × Quant fit matrix
+  (`●` fits, `◐` tight, `✕` over). Each tier shows estimated decode speed and a
+  best-fit memory bar. Use `←`/`→` to switch engines, `c` for context
+  (`4k`–`256k`), `k` for KV precision and `n` for slots.
+- **Engine-specific parameter advice tuned to your machine.** Advisor lists
+  concrete flags and settings for oMLX, Splash, llama.cpp, Ollama, LM Studio,
+  vLLM, SGLang, mlx-lm, mlx-serve, KoboldCpp, LocalAI, Jan, GPT4All,
+  TensorFold, Strata, Basalt and Magnitude. Live bottlenecks such as disk
+  weight reads, CPU offload or memory pressure pin to the top when active.
+- **Thin rounded borders return where panels have room.** Panels of five rows
+  or more draw quiet rounded borders (`╭─╮│╰─╯`) with titles and footers
+  embedded in the edges. Shorter panels skip borders to keep vertical plot
+  space, while stippled tracks (`░`), hero digits and visual indicators stay
+  across every view.
+
+### Also improved
+
+- Settings moves to `5` (`1`–`5` switch Overview, Processes, Journal, Advisor
+  and Settings), with all five full tab names still fitting at 80 columns.
+- Narrow 80-column paging titles no longer clip `memory not tight`.
+
 ## 3.9.0-rc.1 — 2026-12-15
 
 mlxtop now opens with a flat, borderless canvas across every view. Panels sit
