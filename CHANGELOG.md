@@ -1,5 +1,38 @@
 # Changelog
 
+## 3.9.0-rc.1 — 2026-12-15
+
+mlxtop now opens with a flat, borderless canvas across every view. Panels sit
+in clean whitespace on a true-black background, and colour is reserved strictly
+for live data, states and slowdowns.
+
+### Highlights
+
+- **Borderless panels replace the box grid.** Every Overview, Processes,
+  Journal, Settings and GPU panel now separates with open gutters instead of
+  box outlines. Floating overlays such as Diagnostics, Limits, Help and
+  confirmation prompts keep thin rounded borders (`╭─╮│╰─╯`).
+- **Colour belongs to data, not chrome.** Panel titles, the top bar and the
+  footer are now monochrome white and muted grey. The focused panel shows a
+  quiet `▸` marker in its left gutter, and yellow marks only generation
+  slowdowns and their causes.
+- **Stippled tracks and large rate numbers make readings easier to scan.**
+  Memory, GPU, prefill, process and Limits meters use stippled `░` tracks for
+  headroom. Tall and expanded `generation` and `prefill` charts show the live
+  speed in three-row block digits above the plot.
+- **Drag guides appear only when you point at a gap.** Pointing between
+  Overview panels reveals a heavy white `━` or `┃` resize guide in the empty
+  gutter. The selected panel marker steps aside while you drag.
+
+### Also improved
+
+- The Journal's cached-share bars use half-height blocks (`▄`), so adjacent
+  request rows stay separate instead of fusing together.
+- The `what limits this server` overlay (`b`) adds a visual time-lost bar on
+  each limit row and sizes to its content.
+- All five themes (`dark`, `light`, `contrast`, `colorblind` and `terminal`)
+  follow the new flat canvas and updated palette.
+
 ## 3.8.0 — 2026-12-12
 
 Ollama, LM Studio and five other engines that report nothing while they
