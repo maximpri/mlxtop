@@ -80,38 +80,35 @@ pub(crate) fn tag(insight: &CorrelationInsight, room: usize) -> String {
     .unwrap_or_else(|| short.to_owned())
 }
 
-/// Room for the tag on a panel `width` cells wide: the corner, a rule cell
-/// on each side, and the other corner.
+/// Room for the tag on a panel `width` cells wide: one gutter cell on each side.
 pub(crate) fn tag_room(width: u16) -> usize {
-    usize::from(width).saturating_sub(4)
+    usize::from(width).saturating_sub(2)
 }
 
-/// Marks the panel at `area` as the one behind the slowdown: its border in
-/// the slowdown's colour and the tag at the right of its bottom edge.
+/// Marks the panel at `area` as the one behind the slowdown: an anomaly marker
+/// beside its title and the tag right-aligned on its footer row.
 pub(crate) fn mark(frame: &mut Frame, area: Rect, insight: &CorrelationInsight) {
     let tag = tag(insight, tag_room(area.width) / 2);
-    let width = Line::from(tag.as_str()).width() as u16;
+    let trimmed = tag.trim();
+    let width = Line::from(trimmed).width() as u16;
     if area.height < 2 || area.width < width + 4 {
         return;
     }
     let color = crate::domain::Tone::Unusual.color();
+    let frame_bottom = frame.area().bottom().saturating_sub(1);
+    let tag_y = crate::theme::panel_footer_row(area, frame_bottom).unwrap_or(area.bottom() - 1);
     let buffer = frame.buffer_mut();
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            let edge = y == area.top()
-                || y + 1 == area.bottom()
-                || x == area.left()
-                || x + 1 == area.right();
-            let cell = &mut buffer[(x, y)];
-            if edge && matches!(cell.symbol(), "─" | "│" | "┌" | "┐" | "└" | "┘") {
-                cell.set_fg(color);
-            }
-        }
-    }
+    // Accent the leading gutter cell on the title row in the anomaly colour.
+    let marker = &mut buffer[(area.x, area.y)];
+    marker.set_symbol("▲");
+    marker.set_fg(color);
+    marker.modifier.insert(Modifier::BOLD);
+    // Place the slowdown attribution cleanly at the right edge of the footer row.
+    let tag_x = area.right().saturating_sub(1 + width);
     buffer.set_string(
-        area.right() - 2 - width,
-        area.bottom() - 1,
-        &tag,
+        tag_x,
+        tag_y,
+        trimmed,
         Style::default().fg(color).add_modifier(Modifier::BOLD),
     );
 }

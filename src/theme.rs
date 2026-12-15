@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: MIT
-//! The shared terminal palette, semantic tones and panel primitives.
+//! The shared terminal palette, semantic tones and borderless canvas primitives.
 use crate::domain::Tone;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders};
-pub(crate) const GREEN: Color = Color::Rgb(88, 211, 147);
-/// Warnings: orange, so that yellow means impact alone.
-pub(crate) const YELLOW: Color = Color::Rgb(251, 146, 60);
-pub(crate) const RED: Color = Color::Rgb(248, 113, 113);
-pub(crate) const CYAN: Color = Color::Rgb(90, 202, 225);
-pub(crate) const BLUE: Color = Color::Rgb(120, 153, 255);
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::Frame;
+
+/// Fresh mint-sage for healthy state, cached tokens and headroom.
+pub(crate) const GREEN: Color = Color::Rgb(130, 224, 148);
+/// Warnings and waiting: warm amber, so that yellow means impact alone.
+pub(crate) const YELLOW: Color = Color::Rgb(245, 176, 86);
+/// Critical, saturated and error markers: coral red.
+pub(crate) const RED: Color = Color::Rgb(244, 114, 114);
+/// Active work and live streams: calm aqua.
+pub(crate) const CYAN: Color = Color::Rgb(106, 212, 224);
+/// Computed work, bars and GPU memory: clean sky blue.
+pub(crate) const BLUE: Color = Color::Rgb(116, 178, 255);
 /// Reserved for impact: no grade or series uses it. A clear yellow; the
-/// warning grade is orange beside it.
-pub(crate) const UNUSUAL: Color = Color::Rgb(250, 230, 70);
-pub(crate) const MUTED: Color = Color::Rgb(139, 151, 168);
-pub(crate) const DIM: Color = Color::Rgb(78, 90, 108);
-pub(crate) const PANEL: Color = Color::Rgb(18, 24, 34);
-pub(crate) const PANEL_RAISED: Color = Color::Rgb(24, 32, 46);
-pub(crate) const EDGE: Color = Color::Rgb(54, 68, 88);
+/// warning grade is amber beside it.
+pub(crate) const UNUSUAL: Color = Color::Rgb(250, 224, 96);
+pub(crate) const MUTED: Color = Color::Rgb(138, 146, 158);
+pub(crate) const DIM: Color = Color::Rgb(72, 78, 90);
+/// Flat true-black canvas: panels share the background and separate with whitespace.
+pub(crate) const PANEL: Color = Color::Rgb(0, 0, 0);
+/// Subtle near-black surface for selected rows and floating overlays.
+pub(crate) const PANEL_RAISED: Color = Color::Rgb(18, 20, 26);
+pub(crate) const EDGE: Color = Color::Rgb(42, 46, 54);
+/// The subtle highlight behind a selected row in Processes or Settings.
+pub(crate) const SELECTED_ROW: Color = Color::Rgb(24, 28, 36);
 
 impl Tone {
     pub(crate) fn color(self) -> Color {
@@ -48,14 +58,24 @@ pub(crate) fn card_block<'a>(title: Line<'a>, tone: Tone) -> Block<'a> {
     Block::default()
         .title(title)
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(EDGE))
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(DIM))
         .style(Style::default().bg(PANEL_RAISED).fg(tone.color()))
 }
 
-/// The body of an area beneath its line: one quiet slate for every chart.
-/// The line carries the level and its grade; a graded fill would only repeat
-/// it, and stripe wherever the grade changes from one sample to the next.
-pub(crate) const AREA_FILL: Color = Color::Rgb(33, 42, 56);
+/// A thin rounded frame for floating modals and overlays so they separate
+/// cleanly from the live borderless canvas underneath.
+pub(crate) fn modal_block<'a>(title: Line<'a>, border: Color) -> Block<'a> {
+    Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+        .style(Style::default().bg(PANEL_RAISED))
+}
+
+/// The body of an area beneath its line: one quiet dark veil for every chart.
+pub(crate) const AREA_FILL: Color = Color::Rgb(20, 24, 30);
 
 pub(crate) fn llm_status_tone(status: &str) -> Tone {
     match status.to_ascii_lowercase().as_str() {
@@ -68,17 +88,145 @@ pub(crate) fn llm_status_tone(status: &str) -> Tone {
     }
 }
 
-pub(crate) fn panel(title: &str, tone: Tone) -> Block<'static> {
-    Block::default()
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default()
-                .fg(tone.color())
-                .add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM))
-        .style(Style::default().bg(PANEL))
+/// Bold white heading span for a borderless canvas panel: structure stays
+/// monochrome so colour belongs exclusively to live data and states.
+pub(crate) fn heading_span(title: impl Into<String>) -> Span<'static> {
+    Span::styled(
+        title.into(),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+/// A horizontal meter with filled blocks in `color` and a stippled `░` empty
+/// track in `DIM`, matching the borderless canvas share bars.
+pub(crate) fn stipple_meter(percent: f64, width: usize, color: Color) -> Vec<Span<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let eighths = ((percent.clamp(0.0, 100.0) / 100.0) * (width * 8) as f64).round() as usize;
+    let full = eighths / 8;
+    let remainder = eighths % 8;
+    let mut filled = "█".repeat(full);
+    if full < width && remainder > 0 {
+        const PARTIALS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+        filled.push(PARTIALS[remainder]);
+    }
+    let filled_cells = full + usize::from(full < width && remainder > 0);
+    let empty = width.saturating_sub(filled_cells);
+    let mut spans = Vec::new();
+    if !filled.is_empty() {
+        spans.push(Span::styled(filled, Style::default().fg(color)));
+    }
+    if empty > 0 {
+        spans.push(Span::styled("░".repeat(empty), Style::default().fg(DIM)));
+    }
+    spans
+}
+
+/// Whether a borderless panel at `area` keeps its bottom row (`area.bottom() - 1`)
+/// blank as a vertical gutter separating it from the panel below.
+pub(crate) fn has_bottom_gutter(area: Rect, frame_bottom: u16) -> bool {
+    area.height >= 5 && area.bottom() < frame_bottom
+}
+
+/// The row where a borderless panel's footer caption sits, when it has room.
+pub(crate) fn panel_footer_row(area: Rect, frame_bottom: u16) -> Option<u16> {
+    if area.height < 3 {
+        return None;
+    }
+    if has_bottom_gutter(area, frame_bottom) {
+        Some(area.bottom() - 2)
+    } else {
+        Some(area.bottom() - 1)
+    }
+}
+
+/// Draws a borderless canvas panel into `area` and returns its inner body rect.
+///
+/// - Left and right edges keep a 1-cell margin (`area.x` and `area.right() - 1`),
+///   giving side-by-side panels a 2-column black gutter and leaving `(area.x, area.y)`
+///   free for the focus marker (`▸`) and `(area.right() - 2, area.y)` clear for
+///   the hover close mark (`X`).
+/// - `area.y` renders the left-aligned `title` and optional right-aligned `reading`.
+/// - When `area.height >= 5` and the panel is above another row, `area.bottom() - 1`
+///   stays blank as a 1-row horizontal gutter (and mouse drag handle).
+/// - If `footer` is present and non-empty, it sits directly above that gutter
+///   (or on `area.bottom() - 1` in compact panels).
+pub(crate) fn draw_canvas_panel(
+    frame: &mut Frame,
+    area: Rect,
+    title: Line<'_>,
+    reading: Option<Line<'_>>,
+    footer: Option<Line<'_>>,
+) -> Rect {
+    if area.is_empty() {
+        return Rect::default();
+    }
+    frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
+    if area.width < 3 {
+        return Rect::default();
+    }
+    let content_x = area.x + 1;
+    let content_w = area.width - 2;
+    let header_area = Rect::new(content_x, area.y, content_w, 1);
+
+    let reading = reading.filter(|line| line.width() > 0);
+    if let Some(reading) = reading {
+        // Keep the panel's title readable on narrow terminals before giving the
+        // remaining columns to the right-aligned reading.
+        let title_w = (title.width() as u16).min(content_w);
+        let right_w = (reading.width() as u16).min(content_w);
+        let (left_w, right_x, right_room) = if title_w + 1 + right_w <= content_w {
+            (title_w, content_x + content_w - right_w, right_w)
+        } else {
+            let keep = title_w.min(content_w.saturating_sub(1));
+            let room = content_w.saturating_sub(keep + 1);
+            (keep, content_x + keep + 1, room)
+        };
+        if left_w > 0 {
+            frame.render_widget(
+                Paragraph::new(title),
+                Rect::new(content_x, area.y, left_w, 1),
+            );
+        }
+        if right_room > 0 {
+            frame.render_widget(
+                Paragraph::new(reading),
+                Rect::new(right_x, area.y, right_room, 1),
+            );
+        }
+    } else {
+        frame.render_widget(Paragraph::new(title), header_area);
+    }
+
+    if area.height < 2 {
+        return Rect::default();
+    }
+
+    let frame_bottom = frame.area().bottom().saturating_sub(1);
+    let footer = footer.filter(|line| line.width() > 0);
+    let gutter = u16::from(
+        area.bottom() < frame_bottom
+            && (area.height >= 5 || (area.height >= 3 && footer.is_none())),
+    );
+    let has_footer = footer.is_some() && area.height >= 3;
+    if let (Some(footer), true) = (footer, has_footer) {
+        let footer_y = area.bottom() - 1 - gutter;
+        frame.render_widget(
+            Paragraph::new(footer),
+            Rect::new(content_x, footer_y, content_w, 1),
+        );
+    }
+
+    let body_height = area
+        .height
+        .saturating_sub(1 + gutter + u16::from(has_footer));
+    if body_height == 0 {
+        return Rect::default();
+    }
+    Rect::new(content_x, area.y + 1, content_w, body_height)
 }
 
 pub(crate) fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
@@ -100,8 +248,20 @@ pub(crate) fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect 
         .split(vertical[1])[1]
 }
 
-/// The window's own background behind every panel.
-pub(crate) const BACKGROUND: Color = Color::Rgb(10, 14, 21);
+/// A centred rectangle sized to `width` × `height`, clamped to `area`.
+pub(crate) fn centered_box(width: u16, height: u16, area: Rect) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    )
+}
+
+/// The window's own background behind every panel: pure black.
+pub(crate) const BACKGROUND: Color = Color::Rgb(0, 0, 0);
 
 /// A colour scheme, chosen in Settings (`theme` in the config). Every view
 /// draws in the dark palette above; a frame is then recoloured cell by cell,
@@ -111,7 +271,7 @@ pub(crate) enum Theme {
     #[default]
     Dark,
     Light,
-    /// Black panels, brighter text and fuller colours.
+    /// Pure black canvas, brighter muted text and fuller primaries.
     Contrast,
     /// Okabe–Ito hues: no grade relies on telling red from green.
     Colorblind,
@@ -195,50 +355,46 @@ impl Theme {
     }
 }
 
-const GPU_OTHER: Color = Color::Rgb(170, 190, 255);
-const OTHER_WIRED: Color = Color::Rgb(74, 96, 178);
-const COMPRESSED: Color = Color::Rgb(128, 140, 158);
-const CACHED: Color = Color::Rgb(84, 98, 120);
-const SELECTED_ROW: Color = Color::Rgb(35, 48, 67);
+pub(crate) const GPU_OTHER: Color = Color::Rgb(170, 198, 255);
+pub(crate) const OTHER_WIRED: Color = Color::Rgb(78, 108, 184);
+pub(crate) const COMPRESSED: Color = Color::Rgb(128, 138, 152);
+pub(crate) const CACHED: Color = Color::Rgb(84, 94, 110);
 
-const LIGHT: [(Color, Color); 20] = [
+const LIGHT: [(Color, Color); 19] = [
     (BACKGROUND, Color::Rgb(255, 255, 255)),
-    (PANEL, Color::Rgb(250, 251, 252)),
-    (PANEL_RAISED, Color::Rgb(241, 244, 248)),
-    (EDGE, Color::Rgb(208, 215, 224)),
-    (AREA_FILL, Color::Rgb(226, 232, 240)),
-    (DIM, Color::Rgb(150, 160, 175)),
-    (MUTED, Color::Rgb(88, 100, 118)),
-    (Color::White, Color::Rgb(20, 24, 32)),
+    (PANEL_RAISED, Color::Rgb(242, 244, 248)),
+    (EDGE, Color::Rgb(210, 216, 226)),
+    (AREA_FILL, Color::Rgb(230, 236, 244)),
+    (DIM, Color::Rgb(165, 174, 188)),
+    (MUTED, Color::Rgb(92, 102, 118)),
+    (Color::White, Color::Rgb(18, 22, 30)),
     (Color::Black, Color::Rgb(255, 255, 255)),
     (GREEN, Color::Rgb(22, 140, 80)),
-    (YELLOW, Color::Rgb(205, 90, 10)),
-    (RED, Color::Rgb(200, 40, 40)),
-    (CYAN, Color::Rgb(0, 122, 160)),
-    (BLUE, Color::Rgb(50, 90, 210)),
-    (UNUSUAL, Color::Rgb(150, 120, 0)),
-    (GPU_OTHER, Color::Rgb(120, 150, 240)),
-    (OTHER_WIRED, Color::Rgb(40, 60, 150)),
-    (COMPRESSED, Color::Rgb(150, 160, 175)),
-    (CACHED, Color::Rgb(190, 198, 210)),
-    (SELECTED_ROW, Color::Rgb(220, 228, 240)),
+    (YELLOW, Color::Rgb(200, 96, 12)),
+    (RED, Color::Rgb(202, 42, 42)),
+    (CYAN, Color::Rgb(0, 126, 158)),
+    (BLUE, Color::Rgb(46, 94, 208)),
+    (UNUSUAL, Color::Rgb(156, 124, 0)),
+    (GPU_OTHER, Color::Rgb(116, 150, 238)),
+    (OTHER_WIRED, Color::Rgb(42, 64, 150)),
+    (COMPRESSED, Color::Rgb(146, 156, 170)),
+    (CACHED, Color::Rgb(186, 194, 206)),
+    (SELECTED_ROW, Color::Rgb(224, 232, 244)),
 ];
 
-const CONTRAST: [(Color, Color); 14] = [
-    (BACKGROUND, Color::Rgb(0, 0, 0)),
-    (PANEL, Color::Rgb(0, 0, 0)),
-    (PANEL_RAISED, Color::Rgb(0, 0, 0)),
-    (EDGE, Color::Rgb(150, 150, 150)),
-    (AREA_FILL, Color::Rgb(45, 45, 45)),
-    (DIM, Color::Rgb(175, 175, 175)),
+const CONTRAST: [(Color, Color); 12] = [
+    (PANEL_RAISED, Color::Rgb(20, 20, 20)),
+    (EDGE, Color::Rgb(140, 140, 140)),
+    (AREA_FILL, Color::Rgb(40, 40, 40)),
+    (DIM, Color::Rgb(165, 165, 165)),
     (MUTED, Color::Rgb(220, 220, 220)),
     (GREEN, Color::Rgb(0, 255, 120)),
-    (YELLOW, Color::Rgb(255, 150, 0)),
+    (YELLOW, Color::Rgb(255, 165, 0)),
     (RED, Color::Rgb(255, 70, 70)),
     (CYAN, Color::Rgb(0, 230, 255)),
-    (BLUE, Color::Rgb(120, 160, 255)),
+    (BLUE, Color::Rgb(120, 170, 255)),
     (UNUSUAL, Color::Rgb(255, 255, 0)),
-    (SELECTED_ROW, Color::Rgb(60, 60, 60)),
+    (SELECTED_ROW, Color::Rgb(55, 55, 55)),
 ];
 
 /// Okabe–Ito: healthy is bluish green, a warning orange, critical
@@ -252,9 +408,8 @@ const COLORBLIND: [(Color, Color); 6] = [
     (UNUSUAL, Color::Rgb(240, 228, 66)),
 ];
 
-const TERMINAL: [(Color, Color); 20] = [
+const TERMINAL: [(Color, Color); 19] = [
     (BACKGROUND, Color::Reset),
-    (PANEL, Color::Reset),
     (PANEL_RAISED, Color::Reset),
     (AREA_FILL, Color::Reset),
     (EDGE, Color::DarkGray),
@@ -303,10 +458,12 @@ fn terminal_cell(cell: &mut ratatui::buffer::Cell) {
 
 /// Whether a cell holds a bar's block rather than text.
 fn is_block(symbol: &str) -> bool {
-    symbol
-        .chars()
-        .all(|c| matches!(c, '▁'..='█' | '▔' | '━' | '┃' | '┏' | '┓' | '┗' | '┛' | '─'))
-        && !symbol.is_empty()
+    symbol.chars().all(|c| {
+        matches!(
+            c,
+            '▁'..='█' | '▔' | '░' | '▒' | '▓' | '━' | '┃' | '┏' | '┓' | '┗' | '┛' | '─'
+        )
+    }) && !symbol.is_empty()
 }
 
 /// Whether a colour is dark enough to be a background in the dark palette.

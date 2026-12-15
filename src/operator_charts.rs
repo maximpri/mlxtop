@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
-use crate::chart_render::{bar_cells, chart_window_label, meter_cells};
+use crate::chart_render::{bar_cells, chart_window_label};
 use crate::chart_scale;
 use crate::conversations::Lane;
 use crate::domain::Tone;
 use crate::formatting::{compact_tokens, count, progress_percent, telemetry_age};
 use crate::operator_history::{History, Phase, Running};
-use crate::theme::{panel, BLUE, CYAN, DIM, EDGE, MUTED, PANEL, YELLOW};
+use crate::theme::{
+    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, MUTED, PANEL, YELLOW,
+};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::time::Duration;
 // At 1×, one column per sample; no connections across missing readings
@@ -70,27 +72,16 @@ fn panel_area(
     name: &str,
     caption: String,
     subtitle: String,
-    footer: Option<String>,
+    footer: Option<Line<'_>>,
 ) -> Rect {
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM))
-        .style(Style::default().bg(PANEL))
-        .title(Line::from(vec![
-            Span::styled(
-                format!(" {name} "),
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(caption, Style::default().fg(MUTED)),
-        ]));
-    if let Some(footer) = footer {
-        block = block.title_bottom(Line::from(Span::styled(
-            format!(" {footer} "),
+    let title = Line::from(heading_span(name));
+    let right = (!caption.trim().is_empty()).then(|| {
+        Line::from(Span::styled(
+            format!("{}  ", caption.trim()),
             Style::default().fg(MUTED),
-        )));
-    }
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+        ))
+    });
+    let inner = draw_canvas_panel(frame, area, title, right, footer);
     if inner.is_empty() || subtitle.is_empty() {
         return inner;
     }
@@ -239,10 +230,7 @@ fn request_row(request: &Running, width: usize) -> Line<'static> {
                 spans.push(Span::styled(size, Style::default().fg(MUTED)));
             }
             if bar >= 3 {
-                spans.push(Span::styled(
-                    meter_cells(percent as f64, bar),
-                    Style::default().fg(CYAN).bg(EDGE),
-                ));
+                spans.extend(stipple_meter(percent as f64, bar, CYAN));
             }
             spans.push(Span::styled(tail, reading));
         }
@@ -298,46 +286,45 @@ fn request_list(frame: &mut Frame, area: Rect, history: &History, counts: bool) 
     let counts_line = if words.chars().count() + 10 <= inner_width {
         vec![
             Span::styled(
-                format!(" {} active", count(active)),
+                format!("{} active", count(active)),
                 Style::default().fg(Color::White),
             ),
-            Span::styled(" · ", Style::default().fg(MUTED)),
+            Span::styled(" · ", Style::default().fg(DIM)),
             Span::styled(
-                format!("{} waiting ", count(waiting)),
+                format!("{} waiting  ", count(waiting)),
                 Style::default().fg(waiting_color),
             ),
         ]
     } else {
         vec![
-            Span::styled(format!(" ●{}", count(active)), Style::default().fg(CYAN)),
+            Span::styled(format!("●{}", count(active)), Style::default().fg(CYAN)),
             Span::styled(
-                format!(" ○{} ", count(waiting)),
+                format!(" ○{}  ", count(waiting)),
                 Style::default().fg(waiting_color),
             ),
         ]
     };
-    let mut block = panel(if counts { "queue" } else { "now" }, Tone::Cyan);
-    // Enlarged, the timeline below names the counts.
-    if counts {
-        block = block.title(Line::from(counts_line).right_aligned());
-    }
     let hidden = history.running.len().saturating_sub(rows);
-    if hidden > 0 {
-        block = block.title_bottom(
-            Line::from(Span::styled(
-                format!(" +{hidden} more "),
-                Style::default().fg(MUTED),
-            ))
-            .right_aligned(),
-        );
-    }
+    let footer = (hidden > 0).then(|| {
+        Line::from(Span::styled(
+            format!("+{hidden} more"),
+            Style::default().fg(MUTED),
+        ))
+    });
+    let inner = draw_canvas_panel(
+        frame,
+        area,
+        Line::from(heading_span(if counts { "queue" } else { "now" })),
+        counts.then(|| Line::from(counts_line)),
+        footer,
+    );
     let lines: Vec<Line> = history
         .running
         .iter()
-        .take(rows)
-        .map(|request| request_row(request, inner_width))
+        .take(usize::from(inner.height))
+        .map(|request| request_row(request, usize::from(inner.width)))
         .collect();
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 pub(super) fn queue_plot_width(history: &History, width: u16) -> u16 {
@@ -385,11 +372,17 @@ pub(super) fn queue(
             return;
         }
         if area.height >= STRIP_FROM {
-            let split = area.height - QUEUE_STRIP;
+            let frame_bottom = frame.area().bottom().saturating_sub(1);
+            let strip = if area.bottom() < frame_bottom {
+                QUEUE_STRIP
+            } else {
+                QUEUE_STRIP - 1
+            };
+            let split = area.height - strip;
             conversation_panel(frame, Rect::new(area.x, area.y, area.width, split), history);
             queue_history(
                 frame,
-                Rect::new(area.x, area.y + split, area.width, QUEUE_STRIP),
+                Rect::new(area.x, area.y + split, area.width, strip),
                 history,
                 interval,
                 zoom,
@@ -774,25 +767,24 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
             ));
         }
     }
-    title.push(Span::raw(" "));
+    title.push(Span::raw("  "));
     let mut title = Line::from(title);
     if title.width() + 12 > usize::from(area.width) {
         title = Line::from(Span::styled(
-            format!(" {total} · {answering} answering "),
+            format!("{total} · {answering} answering  "),
             Style::default().fg(Color::White),
         ));
     }
-    let mut block = panel("sessions", Tone::Cyan).title(title.right_aligned());
     // The bottom edge: the key, then the measured trade-off and the longest
     // wait as room allows.
-    let inner_width = usize::from(area.width.saturating_sub(4));
+    let inner_width = usize::from(area.width.saturating_sub(2));
     let key = vec![
-        Span::styled(format!(" {WAITING_MARK}"), Style::default().fg(YELLOW)),
-        Span::styled(" waiting ", Style::default().fg(MUTED)),
+        Span::styled(WAITING_MARK, Style::default().fg(YELLOW)),
+        Span::styled(" waiting  ", Style::default().fg(MUTED)),
         Span::styled(PROMPT_MARK, Style::default().fg(BLUE)),
-        Span::styled(" prompt ", Style::default().fg(MUTED)),
+        Span::styled(" prompt  ", Style::default().fg(MUTED)),
         Span::styled(ANSWER_MARK, Style::default().fg(CYAN)),
-        Span::styled(" answer ", Style::default().fg(MUTED)),
+        Span::styled(" answer", Style::default().fg(MUTED)),
     ];
     // What contention costs first: how long requests waited for their first
     // token in the window, in the longest wording that fits beside the key
@@ -829,7 +821,7 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
     }
     let mut edge = Line::from(key.clone());
     for note in notes {
-        let span = Span::styled(format!("· {note} "), Style::default().fg(MUTED));
+        let span = Span::styled(format!(" · {note}"), Style::default().fg(MUTED));
         if edge.width() + span.width() <= inner_width {
             edge.spans.push(span);
         }
@@ -837,9 +829,37 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
     if edge.width() > inner_width {
         edge = Line::default();
     }
-    block = block.title_bottom(edge);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    // Sessions and its queue strip belong to one dashboard, so keep every row
+    // inside `sessions` for conversations (the queue strip carries the bottom
+    // gutter separating from the row below).
+    let inner = if area.height >= 5 && area.height <= 8 && area.bottom() < frame.area().bottom() {
+        let mut inner = draw_canvas_panel(
+            frame,
+            Rect::new(area.x, area.y, area.width, area.height),
+            Line::from(heading_span("sessions")),
+            Some(title),
+            None,
+        );
+        // Place the key/metrics footer directly on `area.bottom() - 1` so the
+        // conversations keep all rows above it.
+        if edge.width() > 0 && area.height >= 3 {
+            let footer_y = area.bottom() - 1;
+            frame.render_widget(
+                Paragraph::new(edge),
+                Rect::new(area.x + 1, footer_y, area.width.saturating_sub(2), 1),
+            );
+            inner.height = footer_y.saturating_sub(inner.y);
+        }
+        inner
+    } else {
+        draw_canvas_panel(
+            frame,
+            area,
+            Line::from(heading_span("sessions")),
+            Some(title),
+            Some(edge),
+        )
+    };
     if inner.height < 2 || inner.width <= 4 {
         return;
     }
@@ -1126,16 +1146,15 @@ fn queue_history(
         };
         let counts = Line::from(vec![
             Span::styled(
-                format!(" {} active", count(active)),
+                format!("{} active", count(active)),
                 Style::default().fg(active_color),
             ),
-            Span::styled(" · ", Style::default().fg(MUTED)),
+            Span::styled(" · ", Style::default().fg(DIM)),
             Span::styled(
-                format!("{} waiting ", count(waiting)),
+                format!("{} waiting  ", count(waiting)),
                 Style::default().fg(waiting_color(queued)),
             ),
-        ])
-        .right_aligned();
+        ]);
         let active_line = Line::from(Span::styled(
             format!("{} active", count(active)),
             Style::default().fg(active_color),
@@ -1145,29 +1164,37 @@ fn queue_history(
             Style::default().fg(waiting_color(queued)),
         ));
         // Too narrow for the counts beside the name: they take the rows.
-        if counts.width() + "queue".len() + 6 > usize::from(area.width) {
-            let mut block = panel("queue", Tone::Cyan);
-            let mut lines = vec![active_line.clone(), waiting_line.clone()];
-            if area.height < 4 {
-                // Too short for both rows: the waiting count on the edge.
-                block = block.title_bottom(waiting_line);
-                lines.pop();
-            }
-            if area.height < 3 {
-                block = panel(&format!("queue {} active", count(active)), Tone::Cyan).title_bottom(
-                    Line::from(Span::styled(
-                        format!(" {} waiting ", count(waiting)),
-                        Style::default().fg(waiting_color(queued)),
-                    )),
-                );
-                lines.clear();
-            }
-            frame.render_widget(Paragraph::new(lines).block(block), area);
+        if counts.width() + "queue".len() + 4 > usize::from(area.width) {
+            let (title, footer, lines) = if area.height < 3 {
+                (
+                    Line::from(heading_span(format!("queue {} active", count(active)))),
+                    None,
+                    vec![waiting_line],
+                )
+            } else if area.height < 4 {
+                (
+                    Line::from(heading_span("queue")),
+                    Some(waiting_line),
+                    vec![active_line],
+                )
+            } else {
+                (
+                    Line::from(heading_span("queue")),
+                    None,
+                    vec![active_line, waiting_line],
+                )
+            };
+            let inner = draw_canvas_panel(frame, area, title, None, footer);
+            frame.render_widget(Paragraph::new(lines), inner);
             return;
         }
-        let block = panel("queue", Tone::Cyan).title(counts);
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        let inner = draw_canvas_panel(
+            frame,
+            area,
+            Line::from(heading_span("queue")),
+            Some(counts),
+            None,
+        );
         stacked_counts(frame, inner, history);
         return;
     }
@@ -1203,22 +1230,7 @@ fn queue_history(
     } else {
         window
     };
-    let plot = panel_area(
-        frame,
-        area,
-        "queue",
-        if narrow {
-            String::new()
-        } else {
-            format!("{} active · {} waiting ", count(active), count(waiting))
-        },
-        subtitle,
-        None,
-    );
-    if plot.height < 2 || plot.width <= label_width {
-        return;
-    }
-    let legend_width = usize::from(area.width.saturating_sub(if narrow { 2 } else { 4 }));
+    let legend_width = usize::from(area.width.saturating_sub(2));
     let legend = if narrow {
         Line::from(vec![
             Span::styled(
@@ -1246,17 +1258,21 @@ fn queue_history(
         }
         legend
     };
-    frame.render_widget(
-        Paragraph::new(legend),
-        // Keep the legend in the bottom border so a six-row panel still has
-        // three plot rows: the 0, 1 and 2 levels must remain distinguishable.
-        Rect::new(
-            area.x + if narrow { 1 } else { 2 },
-            area.bottom() - 1,
-            area.width.saturating_sub(if narrow { 2 } else { 4 }),
-            1,
-        ),
+    let plot = panel_area(
+        frame,
+        area,
+        "queue",
+        if narrow {
+            String::new()
+        } else {
+            format!("{} active · {} waiting", count(active), count(waiting))
+        },
+        subtitle,
+        Some(legend),
     );
+    if plot.height < 2 || plot.width <= label_width {
+        return;
+    }
     let graph = Rect::new(
         plot.x + label_width,
         plot.y,

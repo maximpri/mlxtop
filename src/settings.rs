@@ -13,11 +13,13 @@ use crate::config::{
     SWAP_WARN_RATE,
 };
 use crate::domain::MIB;
-use crate::theme::{CYAN, DIM, GREEN, MUTED, PANEL_RAISED, RED, YELLOW};
+use crate::theme::{
+    draw_canvas_panel, heading_span, CYAN, DIM, GREEN, MUTED, RED, SELECTED_ROW, YELLOW,
+};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use serde_json::{Map, Value};
 use std::fs;
@@ -737,23 +739,23 @@ impl App {
                     lines.push(Line::from(""));
                 }
                 section = field.section;
-                lines.push(Line::from(Span::styled(
-                    format!(" {section}"),
-                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                )));
+                lines.push(Line::from(vec![
+                    Span::styled("◆ ", Style::default().fg(DIM)),
+                    heading_span(section),
+                ]));
             }
             let selected = index == settings.selected;
             if selected {
                 selected_line = lines.len();
             }
             let row_style = if selected {
-                Style::default().bg(PANEL_RAISED)
+                Style::default().bg(SELECTED_ROW)
             } else {
                 Style::default()
             };
             let mut spans = vec![
                 Span::styled(
-                    if selected { " ▶ " } else { "   " },
+                    if selected { "▸ " } else { "  " },
                     Style::default().fg(CYAN),
                 ),
                 Span::styled(
@@ -801,18 +803,18 @@ impl App {
             }
             lines.push(Line::from(spans).style(row_style));
         }
-        let visible = usize::from(list_area.height.saturating_sub(2));
+        let list_inner = draw_canvas_panel(
+            frame,
+            list_area,
+            Line::from(heading_span("settings")),
+            None,
+            None,
+        );
+        let visible = usize::from(list_inner.height);
         let scroll = (selected_line + 1).saturating_sub(visible);
         frame.render_widget(
-            Paragraph::new(lines)
-                .scroll((u16::try_from(scroll).unwrap_or(0), 0))
-                .block(
-                    Block::default()
-                        .title(" settings ")
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(DIM)),
-                ),
-            list_area,
+            Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(0), 0)),
+            list_inner,
         );
 
         let field = settings.field();
@@ -883,14 +885,19 @@ impl App {
             let last = detail.len() - 1;
             detail[..last].rotate_right(1);
         }
-        frame.render_widget(
-            Paragraph::new(detail).wrap(Wrap { trim: true }).block(
-                Block::default()
-                    .title(format!(" {} ", settings.display_path()))
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(DIM)),
-            ),
+        let detail_inner = draw_canvas_panel(
+            frame,
             detail_area,
+            Line::from(Span::styled(
+                settings.display_path(),
+                Style::default().fg(MUTED),
+            )),
+            None,
+            None,
+        );
+        frame.render_widget(
+            Paragraph::new(detail).wrap(Wrap { trim: true }),
+            detail_inner,
         );
     }
 }

@@ -14,7 +14,7 @@
 use crate::domain::{Sample, Tone};
 use crate::formatting::bytes;
 use crate::memory_composition::{draw_composition, gpu_limit, kind_colors, segments};
-use crate::theme::{CYAN, EDGE, MUTED, PANEL, RED};
+use crate::theme::{CYAN, DIM, GPU_OTHER, MUTED, OTHER_WIRED, PANEL, RED};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -108,12 +108,6 @@ pub(crate) fn gpu_fill() -> Color {
     kind_colors()[0]
 }
 
-/// The part of GPU memory that is not the model's weights.
-const GPU_OTHER: Color = Color::Rgb(170, 190, 255);
-
-/// Wired RAM the GPU does not hold: the kernel and locked pages.
-const OTHER_WIRED: Color = Color::Rgb(74, 96, 178);
-
 /// The warning colour of GPU memory near its limit, as the header's meter.
 pub(crate) fn gpu_tone(used: u64, limit: u64) -> Option<Tone> {
     let percent = used as f64 * 100.0 / limit as f64;
@@ -195,7 +189,7 @@ fn legend_rows(parts: &[Part], room: usize, rows: usize) -> Option<Vec<Vec<Span<
 }
 
 /// A swatch with its space, and the gap between entries: roomy first.
-const SPACINGS: [(&str, usize); 3] = [("█ ", 2), ("█ ", 1), ("█", 1)];
+const SPACINGS: [(&str, usize); 3] = [("▪ ", 2), ("▪ ", 1), ("▪", 1)];
 
 fn legend_rows_spaced(
     parts: &[Part],
@@ -297,7 +291,7 @@ pub(crate) fn draw_for(
     // Each meter gets a second row once there is room for it.
     let detailed = area.height >= 2 * (1 + u16::from(dedicated.is_some()));
     let mut y = area.y;
-    let mut bottom = area.bottom();
+    let bottom = area.bottom();
     let row = |y: u16| Rect::new(area.x, y, area.width, 1);
     let tone = sample.pressure_tone.color();
 
@@ -313,13 +307,13 @@ pub(crate) fn draw_for(
         let filled =
             (u128::from(vram.min(total)) * u128::from(bar.width) / u128::from(total)) as u16;
         for x in 0..bar.width {
-            frame.buffer_mut()[(bar.x + x, bar.y)]
-                .set_symbol(" ")
-                .set_bg(if x < filled {
-                    near_full.unwrap_or_else(gpu_fill)
-                } else {
-                    EDGE
-                });
+            let cell = &mut frame.buffer_mut()[(bar.x + x, bar.y)];
+            if x < filled {
+                cell.set_symbol(" ")
+                    .set_bg(near_full.unwrap_or_else(gpu_fill));
+            } else {
+                cell.set_symbol("░").set_fg(DIM).set_bg(PANEL);
+            }
         }
         y += 1;
         if detailed && y < bottom {
@@ -450,15 +444,14 @@ pub(crate) fn draw_for(
     let points = (area.width > AXIS_GUTTER + 2)
         .then(|| columns(usize::from(area.width - AXIS_GUTTER)))
         .filter(|points| points.iter().any(Option::is_some));
-    // The kinds and their sizes on the panel's bottom edge, the most
-    // detailed that fits; without an edge under this area, its last rows
-    // (two where the sizes need them and the panel is tall enough).
-    // Names alone are the last resort: the sizes are the point.
+    // On tall panels, place the breakdown directly under the RAM bar (like a
+    // share bar's inline key); on compact panels (<= 6 rows), keep headroom
+    // and context forecast first so nothing is lost at 80×24.
     let names = || {
         breakdowns.iter().find_map(|parts| {
             let mut spans = Vec::new();
             for part in parts {
-                spans.push(Span::styled("█", Style::default().fg(part.color)));
+                spans.push(Span::styled("▪", Style::default().fg(part.color)));
                 spans.push(Span::styled(
                     format!("{} ", part.name),
                     Style::default().fg(MUTED),
@@ -472,37 +465,41 @@ pub(crate) fn draw_for(
             .iter()
             .find_map(|parts| legend_rows(parts, room, rows))
     };
-    let (legend, at) = if area.bottom() < frame.area().bottom() {
-        match sized(1) {
-            Some(legend) => (Some(legend), area.bottom()),
-            // Too narrow for the sizes on the edge: two rows inside, where
-            // the history keeps rows of its own; else the names on the edge.
-            None => match sized(2).filter(|_| y + 2 + 4 <= bottom) {
-                Some(legend) => {
-                    bottom -= legend.len() as u16;
-                    (Some(legend), bottom)
-                }
-                None => (names(), area.bottom()),
-            },
-        }
-    } else if y + 1 < bottom {
+    let mut bottom = bottom;
+    if area.height >= 7 {
         let legend = sized(1)
             .or_else(|| sized(2).filter(|_| y + 4 < bottom))
             .or_else(names);
-        bottom -= legend.as_ref().map_or(0, |rows| rows.len() as u16);
-        (legend, bottom)
-    } else {
-        (None, bottom)
-    };
-    for (offset, spans) in legend.unwrap_or_default().into_iter().enumerate() {
-        let spans: Vec<Span> = spans
-            .into_iter()
-            .skip_while(|span| span.content.trim().is_empty())
-            .collect();
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)),
-            Rect::new(area.x, at + offset as u16, area.width, 1),
-        );
+        if let Some(legend_lines) = legend {
+            for spans in legend_lines {
+                if y >= bottom {
+                    break;
+                }
+                let spans: Vec<Span> = spans
+                    .into_iter()
+                    .skip_while(|span| span.content.trim().is_empty())
+                    .collect();
+                frame.render_widget(
+                    Paragraph::new(Line::from(spans)),
+                    Rect::new(area.x, y, area.width, 1),
+                );
+                y += 1;
+            }
+        }
+    } else if area.height >= 6 {
+        if let Some(legend_lines) = sized(1).or_else(names) {
+            bottom = bottom.saturating_sub(legend_lines.len() as u16);
+            for (offset, spans) in legend_lines.into_iter().enumerate() {
+                let spans: Vec<Span> = spans
+                    .into_iter()
+                    .skip_while(|span| span.content.trim().is_empty())
+                    .collect();
+                frame.render_widget(
+                    Paragraph::new(Line::from(spans)),
+                    Rect::new(area.x, bottom + offset as u16, area.width, 1),
+                );
+            }
+        }
     }
     // What models can still use before macOS pages or swaps, on the right;
     // under it, where RAM is the cap, the GPU limit's larger room; then how

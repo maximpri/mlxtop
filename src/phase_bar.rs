@@ -8,9 +8,8 @@
 //! shape. The marks and colours are the ones the sessions panel and the
 //! prompt load chart already teach: waiting `·`, prompt `▂`, answer `▄`;
 //! cached green on a computed blue.
-use crate::chart_render::meter_cells;
 use crate::operator_charts::{ANSWER_MARK, PROMPT_MARK, WAITING_MARK};
-use crate::theme::{BLUE, CYAN, EDGE, GREEN, YELLOW};
+use crate::theme::{BLUE, CYAN, DIM, GREEN, YELLOW};
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 
@@ -110,25 +109,38 @@ pub(crate) fn share_spans(parts: [f64; 3], whole: f64, cells: usize) -> Vec<Span
     let drawn: usize = widths.iter().sum();
     if drawn < cells {
         spans.push(Span::styled(
-            "▁".repeat(cells - drawn),
-            Style::default().fg(EDGE),
+            "░".repeat(cells - drawn),
+            Style::default().fg(DIM),
         ));
     }
     spans
 }
 
-/// The share of a prompt the cache held, as the prompt load chart colours
-/// it: cached green from the left, the computed rest blue.
-pub(crate) fn cached_span(cached: u64, prompt: u64, cells: usize) -> Span<'static> {
-    let percent = if prompt == 0 {
-        0.0
+/// The share of a prompt the cache held, as half-height lower bars (`▄`) so
+/// consecutive Journal rows never fuse into a solid vertical wall: cached green
+/// on the left, computed blue on the right.
+pub(crate) fn cached_spans(cached: u64, prompt: u64, cells: usize) -> Vec<Span<'static>> {
+    if cells == 0 {
+        return Vec::new();
+    }
+    let filled = if prompt == 0 {
+        0
     } else {
-        cached.min(prompt) as f64 * 100.0 / prompt as f64
-    };
-    Span::styled(
-        meter_cells(percent, cells),
-        Style::default().fg(GREEN).bg(BLUE),
-    )
+        ((cached.min(prompt) as f64 / prompt as f64) * cells as f64).round() as usize
+    }
+    .min(cells);
+    let computed = cells - filled;
+    let mut spans = Vec::new();
+    if filled > 0 {
+        spans.push(Span::styled("▄".repeat(filled), Style::default().fg(GREEN)));
+    }
+    if computed > 0 {
+        spans.push(Span::styled(
+            "▄".repeat(computed),
+            Style::default().fg(BLUE),
+        ));
+    }
+    spans
 }
 
 #[cfg(test)]

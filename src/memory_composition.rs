@@ -4,7 +4,7 @@
 //! headroom. A marker shows the GPU working-set limit when a runtime reports it;
 //! it turns yellow, with a legend reason, once wired memory exceeds the limit.
 use crate::domain::Sample;
-use crate::theme::{BLUE, CYAN, EDGE, YELLOW};
+use crate::theme::{BLUE, CACHED, COMPRESSED, CYAN, DIM, EDGE, PANEL, YELLOW};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::Frame;
@@ -17,12 +17,8 @@ struct Kind {
 
 const WIRED: Kind = Kind { color: BLUE };
 const APP: Kind = Kind { color: CYAN };
-const COMPRESSED: Kind = Kind {
-    color: Color::Rgb(128, 140, 158),
-};
-const CACHE: Kind = Kind {
-    color: Color::Rgb(84, 98, 120),
-};
+const COMPRESSED_KIND: Kind = Kind { color: COMPRESSED };
+const CACHE_KIND: Kind = Kind { color: CACHED };
 const FREE: Kind = Kind { color: EDGE };
 
 /// Each kind's fill, in stacking order from the bottom: wired, app,
@@ -64,7 +60,7 @@ pub(crate) fn segments(sample: &Sample) -> Option<[u64; 5]> {
 }
 
 fn kinds() -> [Kind; 5] {
-    [WIRED, APP, COMPRESSED, CACHE, FREE]
+    [WIRED, APP, COMPRESSED_KIND, CACHE_KIND, FREE]
 }
 
 /// The composition bar, with the GPU limit marked on it or left to a meter
@@ -94,11 +90,16 @@ pub(crate) fn draw_composition(
         columns[i] += 1;
     }
     let mut x = area.x;
-    for (kind, count) in kinds().iter().zip(columns) {
+    for (index, (kind, count)) in kinds().iter().zip(columns).enumerate() {
         for _ in 0..count {
-            frame.buffer_mut()[(x, area.y)]
-                .set_symbol(" ")
-                .set_bg(kind.color);
+            let cell = &mut frame.buffer_mut()[(x, area.y)];
+            if index == 4 {
+                // Free headroom as a light stippled track, matching the
+                // borderless canvas share bars.
+                cell.set_symbol("░").set_fg(DIM).set_bg(PANEL);
+            } else {
+                cell.set_symbol(" ").set_bg(kind.color);
+            }
             x += 1;
         }
     }

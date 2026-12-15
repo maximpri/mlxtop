@@ -52,9 +52,9 @@ fn shares_of_a_whole_leave_the_rest_as_a_track() {
     let spans = share_spans([0.0, 6.0, 4.0], 25.0, 25);
     assert_eq!(
         text(&spans),
-        format!("{}{}{}", "▂".repeat(6), "▄".repeat(4), "▁".repeat(15))
+        format!("{}{}{}", "▂".repeat(6), "▄".repeat(4), "░".repeat(15))
     );
-    assert_eq!(spans[2].style.fg, Some(EDGE));
+    assert_eq!(spans[2].style.fg, Some(DIM));
     // The parts are the whole: no track.
     assert_eq!(
         text(&share_spans([0.0, 85.0, 15.0], 100.0, 20)),
@@ -63,10 +63,19 @@ fn shares_of_a_whole_leave_the_rest_as_a_track() {
 }
 
 #[test]
-fn the_cached_share_is_green_on_the_computed_blue() {
-    let span = cached_span(880, 1000, 8);
-    assert_eq!(span.content, "███████ ");
-    assert_eq!((span.style.fg, span.style.bg), (Some(GREEN), Some(BLUE)));
-    assert_eq!(cached_span(0, 1000, 8).content, "        ");
-    assert_eq!(cached_span(5000, 1000, 8).content, "████████");
+fn the_cached_share_is_green_and_computed_blue_without_fusing_rows() {
+    let spans = cached_spans(880, 1000, 8);
+    assert_eq!(text(&spans), "▄▄▄▄▄▄▄▄");
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].content, "▄▄▄▄▄▄▄");
+    assert_eq!((spans[0].style.fg, spans[0].style.bg), (Some(GREEN), None));
+    assert_eq!(spans[1].content, "▄");
+    assert_eq!((spans[1].style.fg, spans[1].style.bg), (Some(BLUE), None));
+    let none = cached_spans(0, 1000, 8);
+    assert_eq!(none.len(), 1);
+    assert_eq!(none[0].style.fg, Some(BLUE));
+    let full = cached_spans(5000, 1000, 8);
+    assert_eq!(full.len(), 1);
+    assert_eq!(full[0].style.fg, Some(GREEN));
+    assert!(cached_spans(500, 1000, 0).is_empty());
 }

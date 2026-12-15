@@ -5,18 +5,19 @@ use crate::domain::ChartMetric;
 use crate::formatting::{bytes, compact_label};
 use crate::gpu;
 use crate::gpu_findings::VRAM_FULL_ENTER;
-use crate::theme::{BLUE, CYAN, DIM, MUTED, PANEL, PANEL_RAISED, YELLOW};
+use crate::theme::{
+    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, MUTED, PANEL, SELECTED_ROW, YELLOW,
+};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 use std::ops::Range;
 
 pub(crate) fn height(count: usize, available: u16) -> u16 {
-    // Border + column labels + at most eight devices. The caller reserves
-    // room for serving status and request history before giving us a budget.
-    (count.min(8) as u16 + 3).min(available)
+    // Header + column labels + at most eight devices + footer + 1-row gutter.
+    (count.min(8) as u16 + 4).min(available)
 }
 
 fn visible(count: usize, rows: usize, selected: usize) -> Range<usize> {
@@ -204,14 +205,10 @@ fn text(frame: &mut Frame, area: Rect, value: impl Into<String>, color: Color) {
 fn meter(frame: &mut Frame, area: Rect, percent: Option<u16>, color: Color) {
     let bar_width = area.width.saturating_sub(6);
     if let Some(percent) = percent {
+        let spans = stipple_meter(f64::from(percent), usize::from(bar_width), color);
         frame.render_widget(
-            Block::default().style(Style::default().bg(DIM)),
+            Paragraph::new(Line::from(spans)),
             Rect::new(area.x, area.y, bar_width, 1),
-        );
-        let filled = (u32::from(bar_width) * u32::from(percent.min(100))).div_ceil(100) as u16;
-        frame.render_widget(
-            Block::default().style(Style::default().bg(color)),
-            Rect::new(area.x, area.y, filled, 1),
         );
     } else {
         text(frame, Rect::new(area.x, area.y, bar_width, 1), "—", MUTED);
@@ -242,46 +239,45 @@ pub(crate) fn draw(
     if area.width < 4 || area.height < 4 || devices.is_empty() {
         return;
     }
-    let range = visible(
-        devices.len(),
-        area.height.saturating_sub(3) as usize,
-        selected,
-    );
+    let frame_bottom = frame.area().bottom().saturating_sub(1);
+    let gutter = u16::from(area.bottom() < frame_bottom && area.height >= 5);
+    let visible_rows = area.height.saturating_sub(3 + gutter) as usize;
+    let range = visible(devices.len(), visible_rows.max(1), selected);
     let footer = if range.len() < devices.len() {
         format!(
-            " device-wide · cards {}–{} / {} · [ / ] select GPU ",
+            "device-wide · cards {}–{} / {} · [ / ] select GPU",
             range.start + 1,
             range.end,
             devices.len()
         )
     } else if devices.len() > 1 {
-        " device-wide · VRAM belongs to each card · [ / ] select GPU ".into()
+        "device-wide · VRAM belongs to each card · [ / ] select GPU".into()
     } else {
-        format!(" device-wide · {} ", gpu::source(devices))
+        format!("device-wide · {}", gpu::source(devices))
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM))
-        .style(Style::default().bg(PANEL))
-        .title(Line::from(vec![
-            Span::styled(
-                " GPU DEVICES ",
-                Style::default().fg(BLUE).add_modifier(Modifier::BOLD),
+    let title = Line::from(vec![
+        heading_span("GPU devices"),
+        Span::styled(
+            format!(
+                "  {} · {} {}",
+                gpu::vendors(devices),
+                devices.len(),
+                if devices.len() == 1 { "card" } else { "cards" }
             ),
-            Span::styled(
-                format!(
-                    "{} · {} {} ",
-                    gpu::vendors(devices),
-                    devices.len(),
-                    if devices.len() == 1 { "card" } else { "cards" }
-                ),
-                Style::default().fg(MUTED),
-            ),
-        ]))
-        .title_bottom(Line::from(Span::styled(footer, Style::default().fg(MUTED))));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let header = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1);
+            Style::default().fg(MUTED),
+        ),
+    ]);
+    let inner = draw_canvas_panel(
+        frame,
+        area,
+        title,
+        None,
+        Some(Line::from(Span::styled(footer, Style::default().fg(MUTED)))),
+    );
+    if inner.height < 2 || inner.width < 2 {
+        return;
+    }
+    let header = Rect::new(inner.x, inner.y, inner.width, 1);
     let plan = plan(header.width, devices);
     let held = Held::of(devices);
     for (area, column) in columns(header, &plan).into_iter().zip(&plan) {
@@ -289,11 +285,15 @@ pub(crate) fn draw(
     }
     for (row, i) in range.enumerate() {
         let device = &devices[i];
-        let row_area = Rect::new(header.x, header.y + 1 + row as u16, header.width, 1);
+        let y = header.y + 1 + row as u16;
+        if y >= inner.bottom() {
+            break;
+        }
+        let row_area = Rect::new(header.x, y, header.width, 1);
         let selected = i == selected.min(devices.len() - 1);
         frame.render_widget(
             Block::default().style(Style::default().bg(if selected {
-                PANEL_RAISED
+                SELECTED_ROW
             } else {
                 PANEL
             })),

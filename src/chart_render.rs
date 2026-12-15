@@ -320,6 +320,35 @@ pub(crate) fn chart_display_delta(
     (left - right).abs()
 }
 
+/// Three-row geometric block digits for hero KPI readouts (`196.6`, `1.1`).
+/// Only digits and `.` are drawn; other characters become a single space.
+pub(crate) fn big_digits(text: &str) -> [String; 3] {
+    let mut rows = [String::new(), String::new(), String::new()];
+    for (index, ch) in text.chars().enumerate() {
+        let glyph: [&str; 3] = match ch {
+            '0' => ["█▀█", "█ █", "█▄█"],
+            '1' => ["▄█ ", " █ ", "▄█▄"],
+            '2' => ["▀▀█", "▄▀ ", "█▄▄"],
+            '3' => ["▀▀█", " ▀█", "▄▄█"],
+            '4' => ["█ █", "▀▀█", "  █"],
+            '5' => ["█▀▀", "▀▀█", "▄▄█"],
+            '6' => ["█▀▀", "█▀█", "█▄█"],
+            '7' => ["▀▀█", "  █", "  █"],
+            '8' => ["█▀█", "█▀█", "█▄█"],
+            '9' => ["█▀█", "▀▀█", "▄▄█"],
+            '.' => [" ", " ", "▄"],
+            _ => [" ", " ", " "],
+        };
+        for row in 0..3 {
+            if index > 0 {
+                rows[row].push(' ');
+            }
+            rows[row].push_str(glyph[row]);
+        }
+    }
+    rows
+}
+
 /// A bar's cells from the bottom up for a 0–100 display value: full cells,
 /// then the eighth-block that tops it. A measured rate above zero always shows.
 pub(crate) fn bar_cells(value: u64, height: usize) -> Vec<char> {
@@ -351,19 +380,6 @@ pub(crate) fn share_trend<'a>(history: impl DoubleEndedIterator<Item = &'a Optio
             let percent = (share.clamp(0.0, 1.0) * 100.0).round() as u64;
             // A share of nothing is still a reading: the lowest bar.
             bar_cells(percent, 1).first().copied().unwrap_or('▁')
-        })
-        .collect()
-}
-
-/// A small horizontal meter for a 0–100 share, `cells` wide, filled in
-/// eighths from the left; the unfilled rest is spaces for a track to show.
-pub(crate) fn meter_cells(percent: f64, cells: usize) -> String {
-    const PARTS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
-    let eighths = (percent.clamp(0.0, 100.0) / 100.0 * (cells * 8) as f64).round() as usize;
-    (0..cells)
-        .map(|cell| match eighths.saturating_sub(cell * 8).min(8) {
-            0 => ' ',
-            part => PARTS[part - 1],
         })
         .collect()
 }

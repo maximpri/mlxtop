@@ -934,13 +934,13 @@ fn journal_keys_scroll_newest_first_and_cycle_filters() {
     );
     press(&mut app, &[KeyCode::Home]);
     let newest = render_app(&app, 120, 30);
-    assert!(newest.contains("JOURNAL"));
+    assert!(newest.contains("journal"));
     assert!(newest.contains("30 events · latest"));
     assert!(
         !newest.contains("SCOPE"),
         "no description of the journal itself"
     );
-    assert!(newest.contains("EVENTS · ALL · 1–"));
+    assert!(newest.contains("events  ALL · 1–"));
     assert!(newest.contains("of 30"));
 
     let mut seen = Vec::new();
@@ -974,7 +974,7 @@ fn journal_keys_scroll_newest_first_and_cycle_filters() {
     press(&mut app, &[KeyCode::Char(']')]);
     let thermal = render_app(&app, 120, 30);
     assert!(thermal.contains("No events yet."));
-    assert!(thermal.contains("EVENTS · THERMAL · 0–0 of 0"));
+    assert!(thermal.contains("events  THERMAL · 0–0 of 0"));
     assert!(
         !thermal.contains("age —"),
         "no placeholder age without an event"
@@ -1070,7 +1070,7 @@ fn esc_asks_before_quitting_and_any_other_key_stays() {
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
     let screen = format!("{:?}", terminal.backend().buffer());
-    assert!(screen.contains("QUIT MLXTOP?"), "the prompt is drawn");
+    assert!(screen.contains("quit mlxtop?"), "the prompt is drawn");
     // Esc again, or any other key, cancels and is not acted on.
     press(&mut app, &[KeyCode::Esc]);
     assert!(!app.quit_prompt && !app.quit);
@@ -1273,7 +1273,7 @@ fn help_and_controls_describe_the_active_view() {
         let mut app = test_app(tab);
         app.help = true;
         let screen = render_app(&app, 140, 40);
-        assert!(screen.contains("HELP"));
+        assert!(screen.contains("help"));
         assert!(screen.contains(text), "tab {tab}: {text}");
     }
     let journal = render_app(&test_app(2), 140, 40);
@@ -1281,7 +1281,7 @@ fn help_and_controls_describe_the_active_view() {
     assert!(journal.contains("Journal"));
     let mut small = test_app(0);
     small.help = true;
-    assert!(render_app(&small, 80, 24).contains("HELP"));
+    assert!(render_app(&small, 80, 24).contains("help"));
 }
 
 #[test]

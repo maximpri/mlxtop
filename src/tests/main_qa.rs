@@ -319,17 +319,25 @@ fn judge_screen(case: &Case, buffer: &Buffer, width: u16, height: u16) -> Vec<St
             if region.width < 4 || region.height < 2 {
                 continue;
             }
-            let corners = [
-                (region.x, region.y, "┌╔╭┏"),
-                (region.right() - 1, region.bottom() - 1, "┘╝╯┛"),
-            ];
-            for (x, y, glyphs) in corners {
-                if x < width && y < height && !glyphs.contains(buffer[(x, y)].symbol()) {
-                    problems.push(format!(
-                        "{chart:?} border broken at ({x}, {y}): {:?}",
-                        buffer[(x, y)].symbol()
-                    ));
-                }
+            // Borderless canvas invariant: the left gutter cell holds only
+            // whitespace or a focus/anomaly marker, and the right gutter cell
+            // stays clean whitespace so neighbouring panels never collide.
+            let left = (region.x, region.y);
+            if left.0 < width
+                && left.1 < height
+                && !matches!(buffer[left].symbol(), " " | "▸" | "▲")
+            {
+                problems.push(format!(
+                    "{chart:?} left gutter broken at {left:?}: {:?}",
+                    buffer[left].symbol()
+                ));
+            }
+            let right = (region.right() - 1, region.y);
+            if right.0 < width && right.1 < height && buffer[right].symbol() != " " {
+                problems.push(format!(
+                    "{chart:?} right gutter broken at {right:?}: {:?}",
+                    buffer[right].symbol()
+                ));
             }
         }
     }
@@ -595,7 +603,7 @@ fn gpu_device_layouts_pass_the_qa_judge() {
             // whole at every width.
             let rows = text(&screen).join("\n");
             if !case.app.diagnostics_open {
-                for label in ["GPU DEVICES", "UTILIZATION", "TEMP"] {
+                for label in ["GPU devices", "UTILIZATION", "TEMP"] {
                     if !rows.contains(label) {
                         failures.push(format!("{} at {width}×{height}: lost {label}", case.name));
                     }
@@ -610,13 +618,16 @@ fn gpu_device_layouts_pass_the_qa_judge() {
 fn the_gpu_panel_edge_adds_power_and_memory_activity_while_it_has_room() {
     let app = linux_cards(1);
     let narrow = text(&draw_devices(&app, 80, 24)).join("\n");
-    assert!(narrow.contains("└ 448/450 W"), "{narrow}");
+    assert!(narrow.contains("448/450 W"), "{narrow}");
     assert!(!narrow.contains("mem busy"), "{narrow}");
     let wide = text(&draw_devices(&app, 200, 60)).join("\n");
-    assert!(wide.contains("└ 448/450 W · mem busy 93%"), "{wide}");
+    assert!(wide.contains("448/450 W · mem busy 93%"), "{wide}");
     // Two cards: what they draw together; no single card's memory.
     let two = text(&draw_devices(&linux_cards(2), 200, 60)).join("\n");
-    assert!(two.contains("└ 750/900 W ─"), "{two}");
+    assert!(
+        two.contains("750/900 W") && !two.contains("mem busy"),
+        "{two}"
+    );
 }
 
 // Model facts in Diagnostics, judged as every screen is.

@@ -280,27 +280,28 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
             .map(|x| buffer[(x, 49)].symbol().to_owned())
             .collect()
     };
-    // At rest: thin borders, and the selected chart's frame in cyan.
+    // At rest: clean blank gutters, and the selected chart marked with `▸` in cyan.
     let selected = region(&app, app.charts.focused);
     let buffer = draw(&app);
-    assert_eq!(buffer[(selected.x, selected.y + 1)].fg, cyan);
+    assert_eq!(buffer[(selected.x, selected.y)].symbol(), "▸");
+    assert_eq!(buffer[(selected.x, selected.y)].fg, cyan);
     let edge = rows(&app)[0].bottom() - 1;
-    // A cell of that edge that is plain line, not a legend's text.
+    // A blank gutter cell along the horizontal split.
     let line = (0..180u16)
-        .find(|x| *x != 40 && buffer[(*x, edge)].symbol() == "─")
+        .find(|x| *x != 40 && buffer[(*x, edge)].symbol() == " ")
         .unwrap();
     assert!(footer(&buffer).contains("Enter expand"));
 
-    // Over a row border: that line alone, heavy and white, an up-down arrow
+    // Over a row gutter: that line alone becomes heavy and white, an up-down arrow
     // at the pointer, and nothing else marked (not the selected chart).
     mouse(&mut app, MouseEventKind::Moved, 40, edge);
     let buffer = draw(&app);
     assert_eq!(buffer[(line, edge)].symbol(), "━");
     assert_eq!(buffer[(line, edge)].fg, white);
     assert_eq!(buffer[(40, edge)].symbol(), "↕");
-    // The title row under it is a click, so it stays as it was.
-    assert_ne!(buffer[(line, edge + 1)].fg, white);
-    assert_ne!(buffer[(selected.x, selected.y + 1)].fg, cyan);
+    // The title row under it is a click, so it stays untouched.
+    assert_ne!(buffer[(line, edge + 1)].symbol(), "━");
+    assert_ne!(buffer[(selected.x, selected.y)].symbol(), "▸");
     assert!(
         footer(&buffer).contains("drag ↕ to resize rows · double-click resets"),
         "{}",
@@ -350,14 +351,14 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
         footer(&buffer)
     );
 
-    // Away from every border: plain again, the selection back, the usual keys.
+    // Away from every gutter: blank again, the selection back, the usual keys.
     mouse(&mut app, MouseEventKind::Moved, 40, moved - 4);
     let buffer = draw(&app);
-    assert_eq!(buffer[(line, moved)].symbol(), "─");
-    assert_ne!(buffer[(line, moved)].fg, white);
+    assert_eq!(buffer[(line, moved)].symbol(), " ");
     // (The press on the border selected the chart under it.)
     let selected = region(&app, app.charts.focused);
-    assert_eq!(buffer[(selected.x, selected.y + 1)].fg, cyan);
+    assert_eq!(buffer[(selected.x, selected.y)].symbol(), "▸");
+    assert_eq!(buffer[(selected.x, selected.y)].fg, cyan);
     assert!(footer(&buffer).contains("Enter expand"));
 }
 
@@ -514,7 +515,14 @@ fn x_hides_the_selected_dashboards_panel_and_capital_x_shows_them_all() {
 
     app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
     let screen = render_app(&app, 160, 42);
-    assert!(!screen.contains("┌ GPU "), "{screen}");
+    assert!(
+        !app.charts
+            .regions
+            .borrow()
+            .iter()
+            .any(|(chart, _)| *chart == Chart::Gpu),
+        "{screen}"
+    );
     // Its charts are no longer focusable, and the selection moved off one.
     assert_ne!(app.charts.focused, Chart::Gpu);
     assert_ne!(app.charts.focused, Chart::GpuPower);
@@ -534,7 +542,14 @@ fn x_hides_the_selected_dashboards_panel_and_capital_x_shows_them_all() {
     // Capital X shows every dashboard again, and the key goes away.
     app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT));
     let screen = render_app(&app, 160, 42);
-    assert!(screen.contains("┌ GPU "), "{screen}");
+    assert!(
+        app.charts
+            .regions
+            .borrow()
+            .iter()
+            .any(|(chart, _)| *chart == Chart::Gpu),
+        "{screen}"
+    );
     assert!(saved(&dir).get("panels").is_none(), "{}", saved(&dir));
     // And again, with nothing hidden, writes nothing.
     app.handle_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT));

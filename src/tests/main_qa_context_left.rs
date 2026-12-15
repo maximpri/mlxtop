@@ -300,13 +300,13 @@ fn at_80_by_24_the_forecast_fits_beside_ram_and_the_legend() {
     // over time; the kinds are on the bottom edge.
     let rows = memory_rows(&splash(&[63_673]), 80, 24);
     let rows: Vec<&str> = rows.iter().map(|row| row.trim()).collect();
+    assert!(
+        rows[0].starts_with("RAM") && rows[0].ends_with("17.2 / 36.0 GiB"),
+        "{rows:#?}"
+    );
     assert_eq!(
-        rows[..3],
-        [
-            "RAM       17.2 / 36.0 GiB",
-            "9.0 GiB to GPU limit",
-            "≈67k more tokens",
-        ],
+        rows[1..3],
+        ["9.0 GiB to GPU limit", "≈67k more tokens"],
         "{rows:#?}"
     );
     assert!(rows[3..].iter().any(|row| scale_row(row)), "{rows:#?}");

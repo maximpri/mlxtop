@@ -679,7 +679,7 @@ on their own; they are what you asked the runtime to do.
 During a slowdown the same colour ties the panels together:
 
 - the usual-speed line turns yellow and the reason is named under the bars;
-- the border of the panel that shows the reason is tagged `▲ with gen drop ↓50%`;
+- the panel that shows the reason gets a yellow `▲` marker and `▲ with gen drop ↓50%` on its bottom edge;
 - the sessions panel (or the queue chart) is tagged when the reason is how
   many requests waited.
 
@@ -1470,18 +1470,19 @@ space. The complete Journal remains accessible with `3`.
 
 #### Arrange the Overview
 
-Every border between two Overview panels can be dragged: between the host
+Every gap between two Overview panels can be dragged: between the host
 row, prompt load, throughput and the recent Journal; between the grid's
-columns (the column borders line up through every row that shares them, so
+columns (the column gaps line up through every row that shares them, so
 memory, generation and the panels in between move together); and between
 two stacked charts, the KV cache over runtime disk and GPU load over GPU
-power. Grab a horizontal border by the lower panel edge above it (a panel's
-title row stays a click that selects it) and a vertical one by either edge.
-Where a row border meets a column border, dragging moves both. While the
-pointer is over a border, the line to grab is drawn heavy and white (`━`,
-`┃`), with arrows at the pointer for the way it moves: `◀▶` across a column
-border, `↕` on a row border. Only that line is marked: the selected chart's
-cyan frame steps back until the pointer leaves, so the two are not confused.
+power. Grab a horizontal gap by the blank gutter below the upper panel (a
+panel's title row stays a click that selects it) and a vertical one by the
+gutter between columns. Where a row gap meets a column gap, dragging moves
+both. While the pointer is over a gap, a heavy white guide (`━`, `┃`)
+appears in that gutter, with arrows at the pointer for the way it moves:
+`◀▶` across a column gap, `↕` on a row gap. Only that guide is drawn: the
+selected chart's `▸` marker steps back until the pointer leaves, so the two
+are not confused.
 The footer says what a drag does there (`drag ◀▶ to resize columns ·
 double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
 corner). It stays marked while dragged. No panel
@@ -1910,8 +1911,9 @@ one in the file, mlxtop opens Settings on this field with the cursor in it:
 type or paste the key and press Enter. Esc carries on without it; host
 readings do not need a key.
 
-**Theme** sets the colours: `auto` (the default), `dark`, `light`,
-`contrast` (black panels, brighter text and fuller colours), `colorblind`
+**Theme** sets the colours: `auto` (the default), `dark` (true-black
+borderless canvas with monochrome chrome and pastel-vivid data hues), `light`,
+`contrast` (pure black, brighter text and fuller colours), `colorblind`
 (Okabe–Ito hues, so no grade relies on telling red from green) or `terminal`
 (your terminal's own sixteen colours and background). Enter or Space steps to
 the next; it is `"theme"` in `config.json`.

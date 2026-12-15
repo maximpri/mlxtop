@@ -12,12 +12,15 @@ use crate::cli::VERSION;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
 use crate::formatting::{activity_frame, spinner_frame, telemetry_age};
 use crate::host::Platform;
-use crate::theme::{panel, AREA_FILL, CYAN, DIM, EDGE, MUTED, PANEL, RED, YELLOW};
+use crate::theme::{
+    draw_canvas_panel, heading_span, modal_block, stipple_meter, AREA_FILL, CYAN, DIM, MUTED,
+    PANEL_RAISED, RED, YELLOW,
+};
 use crate::{drop_marks, gpu_dashboard, model_dashboard, operator_charts, request_dashboard};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Clear, Gauge, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Clear, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -414,13 +417,15 @@ impl App {
             Paragraph::new(text)
                 .alignment(Alignment::Center)
                 .wrap(Wrap { trim: true })
-                .block(
-                    Block::default()
-                        .title(" RESET? ")
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(YELLOW))
-                        .style(Style::default().bg(PANEL)),
-                ),
+                .block(modal_block(
+                    Line::from(Span::styled(
+                        " reset? ",
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    YELLOW,
+                )),
             popup,
         );
     }
@@ -453,13 +458,15 @@ impl App {
             Paragraph::new(text)
                 .alignment(Alignment::Center)
                 .wrap(Wrap { trim: true })
-                .block(
-                    Block::default()
-                        .title(" QUIT MLXTOP? ")
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(YELLOW))
-                        .style(Style::default().bg(PANEL)),
-                ),
+                .block(modal_block(
+                    Line::from(Span::styled(
+                        " quit mlxtop? ",
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    YELLOW,
+                )),
             popup,
         );
     }
@@ -516,7 +523,7 @@ impl App {
                     Style::default().fg(MUTED),
                 ),
             ]))
-            .style(Style::default().bg(PANEL)),
+            .style(Style::default().bg(PANEL_RAISED)),
             strip,
         );
     }
@@ -555,12 +562,7 @@ impl App {
             ),
         ]);
         frame.render_widget(
-            Paragraph::new(text).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(RED))
-                    .style(Style::default().bg(PANEL)),
-            ),
+            Paragraph::new(text).block(modal_block(Line::default(), RED)),
             banner,
         );
     }
@@ -593,15 +595,12 @@ impl App {
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("v{VERSION}"),
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("v{VERSION}"), Style::default().fg(MUTED)),
         ]);
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Length(u16::try_from(title.width() + 1).unwrap_or(21)),
+                Constraint::Length(u16::try_from(title.width() + 2).unwrap_or(22)),
                 // One cell keeps the last tab off the status.
                 Constraint::Length(u16::try_from(tabs_width + 1).unwrap_or(50)),
                 Constraint::Fill(1),
@@ -613,9 +612,8 @@ impl App {
             .select(self.tab)
             .highlight_style(
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(CYAN)
-                    .add_modifier(Modifier::BOLD),
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
             )
             .style(Style::default().fg(MUTED))
             .padding("", "")
@@ -1044,11 +1042,14 @@ impl App {
                 .into_iter()
                 .filter(|(x, y)| *x < area.right() && *y < area.bottom())
                 .collect();
+            let line_glyph = match split {
+                Split::Column(_) => "┃",
+                _ => "━",
+            };
             for (x, y) in &cells {
                 let cell = &mut frame.buffer_mut()[(*x, *y)];
                 let heavy = match cell.symbol() {
-                    "─" | "═" => Some("━"),
-                    "│" | "║" => Some("┃"),
+                    " " | "─" | "═" | "│" | "║" => Some(line_glyph),
                     "┌" | "╔" => Some("┏"),
                     "┐" | "╗" => Some("┓"),
                     "└" | "╚" => Some("┗"),
@@ -1350,40 +1351,24 @@ impl App {
         }
         let verdict = self.paging_verdict();
         // Short of room, the level alone, else what moves.
-        let title = Some(verdict.text())
+        let title_text = Some(verdict.text())
             .filter(|title| title.chars().count() + 14 <= usize::from(area.width))
             .unwrap_or_else(|| verdict.short());
         let tone = verdict.tone;
-        let mut block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(DIM))
-            .style(Style::default().bg(PANEL))
-            .title(Span::styled(
-                " paging ",
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-            ))
-            // Two spaces after the verdict, so the last one is free for the
-            // dashboard's close mark.
-            .title(
-                Line::from(Span::styled(
-                    format!(" {title}  "),
-                    Style::default().fg(tone.color()),
-                ))
-                .right_aligned(),
-            );
-        // The processes a recent spike moved: the bottom edge, which nothing
-        // else of this panel uses.
-        if let Some((who, spike_tone)) = verdict
+        let header_left = Line::from(heading_span("paging"));
+        // Two spaces after the verdict, so the last one is free for the
+        // dashboard's close mark.
+        let header_right = Line::from(Span::styled(
+            format!("{title_text}  "),
+            Style::default().fg(tone.color()),
+        ));
+        let footer = verdict
             .who
             .filter(|(who, _)| who.chars().count() + 4 <= usize::from(area.width))
-        {
-            block = block.title_bottom(Line::from(Span::styled(
-                format!(" {who} "),
-                Style::default().fg(spike_tone.color()),
-            )));
-        }
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+            .map(|(who, spike_tone)| {
+                Line::from(Span::styled(who, Style::default().fg(spike_tone.color())))
+            });
+        let inner = draw_canvas_panel(frame, area, header_left, Some(header_right), footer);
         self.mark_if_linked(frame, area, Chart::Paging);
         if inner.height == 0 || inner.width <= GUTTER {
             return;
@@ -1824,7 +1809,6 @@ impl App {
         let sample = &self.collector.current;
         let current = history.back().and_then(|point| point.value);
         let current_label = self.chart_reading(area, history, metric);
-        let chart_tone = metric.chart_tone();
         let current_tone = history
             .back()
             .map(|point| point.tone)
@@ -1913,31 +1897,25 @@ impl App {
         } else {
             name
         };
-        let mut title = Line::from(vec![Span::styled(
-            format!(" {name} "),
-            Style::default()
-                .fg(chart_tone.color())
-                .add_modifier(Modifier::BOLD),
-        )]);
+        let mut title = Line::from(vec![heading_span(name)]);
         // Which colour or shade is which source, where the edge holds it.
         let legend = chart_legend(metric, history, visible_count);
         let legend_width: usize = legend.iter().map(Span::width).sum();
         if !legend.is_empty()
-            && title.width() + legend_width + current_label.chars().count() + 6
+            && title.width() + 2 + legend_width + current_label.chars().count() + 4
                 <= usize::from(area.width)
         {
+            title.spans.push(Span::raw("  "));
             title.spans.extend(legend);
         }
         // Two spaces after the reading, so the last one is free for the
-        // dashboard's close mark: right-aligned, the reading would otherwise
-        // run into the corner and leave no room for it.
+        // dashboard's close mark.
         let reading = Line::from(Span::styled(
-            format!(" {current_label}  "),
+            format!("{current_label}  "),
             Style::default()
                 .fg(current_tone.color())
                 .add_modifier(Modifier::BOLD),
-        ))
-        .alignment(Alignment::Right);
+        ));
         // Whole metadata fields fit or disappear. Never clip a token rate,
         // unit, time window or PID to squeeze in lower-priority statistics.
         let mut details = vec![window.clone()];
@@ -1966,8 +1944,7 @@ impl App {
         // expanded chart, which zooms on its own, names its window here.
         if self.charts.expanded && area.width >= 38 {
             for detail in details {
-                // The name ends in a space of its own.
-                let span = Span::styled(format!("· {detail} "), Style::default().fg(MUTED));
+                let span = Span::styled(format!(" · {detail}"), Style::default().fg(MUTED));
                 if title.width() + span.width() + reading.width() + 2
                     <= usize::from(area.width.saturating_sub(2))
                 {
@@ -1975,12 +1952,6 @@ impl App {
                 }
             }
         }
-        let mut block = Block::default()
-            .title(title)
-            .title(reading)
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(DIM))
-            .style(Style::default().bg(PANEL));
         let summary = self
             .chart_summary(area, history, metric)
             .map(|summary| whole_fields(&summary, usize::from(area.width.saturating_sub(4))));
@@ -2000,7 +1971,7 @@ impl App {
         } else {
             summary
         };
-        if let Some(summary) = summary {
+        let footer = summary.map(|summary| {
             let summary = if rate_chart {
                 if area.width < 38 {
                     summary
@@ -2014,7 +1985,7 @@ impl App {
                 summary
             };
             // The panel behind a slowdown carries its tag at the right of
-            // this border; a summary that would run into it gives way.
+            // this footer; a summary that would run into it gives way.
             let tag = if drop_marks::linked(insight) == Some(Chart::from(metric)) {
                 let room = drop_marks::tag_room(area.width) / 2;
                 Line::from(drop_marks::tag(insight, room).as_str()).width()
@@ -2022,7 +1993,7 @@ impl App {
                 0
             };
             let summary = if tag > 0
-                && Line::from(summary.as_str()).width() + tag + 6 > usize::from(area.width)
+                && Line::from(summary.as_str()).width() + tag + 4 > usize::from(area.width)
             {
                 String::new()
             } else {
@@ -2035,8 +2006,6 @@ impl App {
                 (insight.concerns(metric) && insight.is_material_drop() && !insight.is_sharing())
                     .then(|| {
                         let lead = insight.lead.split(" → ").next().unwrap_or("");
-                        // With nothing else unusual the label says so, rather
-                        // than leave the arrow on its own.
                         let mut reasons = Vec::new();
                         if !lead.is_empty() {
                             reasons.push(format!("▼ {lead}"));
@@ -2050,28 +2019,24 @@ impl App {
                             .find(|text| Line::from(text.as_str()).width() + 2 <= room)
                     })
                     .flatten();
-            block = block.title_bottom(match reason {
+            match reason {
                 Some(reason) => Line::from(Span::styled(
-                    format!(" {reason} "),
+                    reason,
                     Style::default()
                         .fg(Tone::Unusual.color())
                         .add_modifier(Modifier::BOLD),
                 )),
                 None if summary.is_empty() => held.clone().unwrap_or_default(),
                 None => Line::from(Span::styled(
-                    format!(" {summary} "),
-                    // The GPU's edge leads with its load word ("saturated"):
-                    // it takes the load's grade, as the line and reading do.
+                    summary,
                     Style::default().fg(match metric {
-                        ChartMetric::Memory => MUTED,
                         ChartMetric::Gpu => current_tone.color(),
-                        _ => chart_tone.color(),
+                        _ => MUTED,
                     }),
                 )),
-            });
-        }
-        let mut inner = block.inner(area);
-        frame.render_widget(block, area);
+            }
+        });
+        let mut inner = draw_canvas_panel(frame, area, title, Some(reading), footer);
         self.mark_if_linked(frame, area, Chart::from(metric));
         if inner.is_empty() {
             return;
@@ -2158,12 +2123,12 @@ impl App {
         if compact_percent {
             let measured = current.map(|value| (value as f64, format!("{value}%"), current_tone));
             if let Some((value, label, tone)) = measured {
+                let tail = format!(" {label}");
+                let bar_w = usize::from(inner.width).saturating_sub(tail.len());
+                let mut spans = stipple_meter(value, bar_w, tone.color());
+                spans.push(Span::styled(tail, Style::default().fg(tone.color())));
                 frame.render_widget(
-                    Gauge::default()
-                        .ratio((value / 100.0).clamp(0.0, 1.0))
-                        .label(label)
-                        .use_unicode(true)
-                        .gauge_style(Style::default().fg(tone.color()).bg(EDGE)),
+                    Paragraph::new(Line::from(spans)),
                     Rect::new(inner.x, inner.y, inner.width, 1),
                 );
                 if inner.height > 1 {
@@ -2316,6 +2281,57 @@ impl App {
         {
             return;
         }
+        // On tall rate panels (and expanded charts), anchor the eye with a
+        // three-row hero number above the trend sparkline.
+        if rate_chart && inner.height >= 10 && inner.width >= 40 {
+            if let Some(value) = current.filter(|value| *value > 0) {
+                let figure = format!("{:.1}", value as f64 / 10.0);
+                let digits = crate::chart_render::big_digits(&figure);
+                let digit_w = Line::from(digits[0].as_str()).width();
+                if digit_w + 10 <= usize::from(inner.width) {
+                    let live = match metric {
+                        ChartMetric::Generation => sample.llm_generation_tps_live,
+                        ChartMetric::Prefill => sample.llm_prefill_tps_live,
+                        _ => false,
+                    };
+                    let unit_line = if live {
+                        "tok/s · live"
+                    } else {
+                        "tok/s · last"
+                    };
+                    let compare = insight
+                        .usual_speed
+                        .filter(|_| insight.concerns(metric))
+                        .map(|(usual, _)| format!("usual {usual:.1} ──▶ now"))
+                        .unwrap_or_default();
+                    let color = current_tone.color();
+                    for (row, glyph_row) in digits.iter().enumerate() {
+                        let mut spans =
+                            vec![Span::styled(glyph_row.clone(), Style::default().fg(color))];
+                        match row {
+                            0 => {
+                                spans.push(Span::raw("  "));
+                                spans.push(Span::styled(unit_line, Style::default().fg(MUTED)));
+                            }
+                            1 if !compare.is_empty() => {
+                                spans.push(Span::raw("  "));
+                                spans.push(Span::styled(
+                                    compare.clone(),
+                                    Style::default().fg(MUTED),
+                                ));
+                            }
+                            _ => {}
+                        }
+                        frame.render_widget(
+                            Paragraph::new(Line::from(spans)),
+                            Rect::new(inner.x, inner.y + row as u16, inner.width, 1),
+                        );
+                    }
+                    inner.y += 4;
+                    inner.height -= 4;
+                }
+            }
+        }
         let plot_height = inner.height as usize;
         // Render the newest sample at the right edge and let older samples
         // leave from the left. Every displayed column maps to one captured
@@ -2354,9 +2370,8 @@ impl App {
         };
         for (row, row_cells) in cells.iter_mut().enumerate() {
             let guide = if row + 1 == axis_rows {
-                // Bars stand on the bottom of the cell, so their baseline
-                // is drawn there too, not through its middle.
-                Some((if bars { '▁' } else { '─' }, Tone::Muted))
+                // Thin quiet baseline beneath both trend bars and stepped lines.
+                Some(('─', Tone::Muted))
             } else if Some(row) == guide_row {
                 Some((
                     if normal.is_some() { '━' } else { '┄' },
@@ -2520,9 +2535,11 @@ impl App {
             let mut run = String::new();
             let mut run_tone = None;
             // A full block is drawn as a filled cell: terminals leave a gap
-            // between rows of glyphs, but not of backgrounds.
-            let style = |(tone, filled, fill): (Tone, bool, bool)| {
-                let style = Style::default().fg(tone.color());
+            // between rows of glyphs, but not of backgrounds. Quiet guide rules
+            // stay in DIM so colored data floats above the baseline.
+            let style = |(tone, filled, fill, quiet_guide): (Tone, bool, bool, bool)| {
+                let fg = if quiet_guide { DIM } else { tone.color() };
+                let style = Style::default().fg(fg);
                 match (filled, fill) {
                     (true, _) => style.bg(tone.color()),
                     (false, true) => style.bg(AREA_FILL),
@@ -2531,7 +2548,8 @@ impl App {
             };
             for cell in row_cells.iter().take(plot_width).copied() {
                 let filled = cell.glyph == '█';
-                let key = (cell.tone, filled, cell.fill);
+                let quiet_guide = cell.tone == Tone::Muted && matches!(cell.glyph, '─' | '┄');
+                let key = (cell.tone, filled, cell.fill, quiet_guide);
                 if run_tone != Some(key) {
                     if let Some(key) = run_tone {
                         spans.push(Span::styled(std::mem::take(&mut run), style(key)));
@@ -2579,7 +2597,7 @@ impl App {
     pub(crate) fn draw_journal(&self, frame: &mut Frame, area: Rect) {
         let rows = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(3), Constraint::Min(10)])
+            .constraints([Constraint::Length(2), Constraint::Min(8)])
             .split(area);
         self.draw_journal_header(frame, rows[0]);
         self.draw_journal_events(frame, rows[1]);
@@ -2591,19 +2609,21 @@ impl App {
         let filtered_events = self.filtered_journal_events();
         let event_count = filtered_events.len();
         let total_count = self.collector.signals.len();
-        let mut line = Line::from(Span::styled(
-            if event_count == total_count {
-                format!(" {total_count} events")
-            } else {
-                format!(
-                    " {event_count} {} of {total_count} events",
-                    self.journal_filter_label()
-                )
-            },
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ));
+        let mut line = Line::from(vec![
+            Span::styled(" ◆ ", Style::default().fg(DIM)),
+            heading_span("journal"),
+            Span::styled(
+                if event_count == total_count {
+                    format!("  {total_count} events")
+                } else {
+                    format!(
+                        "  {event_count} {} of {total_count} events",
+                        self.journal_filter_label()
+                    )
+                },
+                Style::default().fg(MUTED),
+            ),
+        ]);
         if let Some(event) = filtered_events.last() {
             line.spans.push(Span::styled(
                 format!(" · latest {}", telemetry_age(Some(event.recorded_at))),
@@ -2611,8 +2631,8 @@ impl App {
             ));
         }
         frame.render_widget(
-            Paragraph::new(line).block(panel("JOURNAL", Tone::Cyan)),
-            area,
+            Paragraph::new(line),
+            Rect::new(area.x, area.y, area.width, 1),
         );
     }
 }

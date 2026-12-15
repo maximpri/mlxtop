@@ -211,13 +211,7 @@ fn a_terminal_one_row_short_of_24_keeps_its_charts() {
         keep(&format!("five_sessions_{width}x{height}.txt"), &screen);
         assert!(!app.compact.get(), "{width}x{height}");
         assert!(!screen.contains("needs at least"), "{screen}");
-        for panel in [
-            "┌ memory",
-            "┌ KV cache",
-            "┌ paging",
-            "prompt load",
-            "sessions",
-        ] {
+        for panel in [" memory", " KV cache", " paging", "prompt load", "sessions"] {
             assert!(
                 screen.contains(panel),
                 "no {panel} at {width}x{height}: {screen}"
@@ -248,7 +242,7 @@ fn a_terminal_one_row_short_of_24_keeps_its_charts() {
         app.tab = tab;
         render_app(&app, DASHBOARD_MIN_WIDTH, DASHBOARD_MIN_HEIGHT);
         app.help = true;
-        assert!(render_app(&app, DASHBOARD_MIN_WIDTH, DASHBOARD_MIN_HEIGHT).contains("HELP"));
+        assert!(render_app(&app, DASHBOARD_MIN_WIDTH, DASHBOARD_MIN_HEIGHT).contains("help"));
         app.help = false;
         app.diagnostics_open = true;
         render_app(&app, DASHBOARD_MIN_WIDTH, DASHBOARD_MIN_HEIGHT);
@@ -426,10 +420,10 @@ fn the_digest_acts_on_pause_quit_and_help_and_on_nothing_it_cannot_show() {
     // Help lists the keys that act here; the same key closes it.
     press(&mut app, KeyCode::Char('?'));
     let screen = render_app(&app, 60, 16);
-    assert!(screen.contains("HELP"), "{screen}");
+    assert!(screen.contains("help"), "{screen}");
     assert!(screen.contains("pause or resume"), "{screen}");
     press(&mut app, KeyCode::Char('?'));
-    assert!(!render_app(&app, 60, 16).contains("HELP"));
+    assert!(!render_app(&app, 60, 16).contains("pause or resume"));
     // A key whose effect the digest cannot show does nothing: no view
     // change, no reset prompt, no zoom from the wheel.
     press(&mut app, KeyCode::Char('2'));
@@ -453,7 +447,7 @@ fn the_digest_acts_on_pause_quit_and_help_and_on_nothing_it_cannot_show() {
     // Quitting asks first with Esc, at once with q.
     press(&mut app, KeyCode::Esc);
     assert!(app.quit_prompt);
-    assert!(render_app(&app, 60, 16).contains("QUIT MLXTOP?"));
+    assert!(render_app(&app, 60, 16).contains("quit mlxtop?"));
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Char('q'));
     assert!(app.quit);
@@ -474,7 +468,7 @@ fn the_digest_is_every_view_below_the_dashboards_size() {
     // At the dashboard's size the charts come back.
     let app = five_sessions();
     let screen = render_app(&app, DASHBOARD_MIN_WIDTH, DASHBOARD_MIN_HEIGHT);
-    assert!(screen.contains("┌ memory"), "{screen}");
+    assert!(screen.contains(" memory"), "{screen}");
     assert!(!app.compact.get());
 }
 
@@ -713,7 +707,7 @@ fn the_overview_renders_at_the_sizes_people_use() {
     for (width, height) in [(100, 30), (120, 40), (180, 43)] {
         let screen = render_app(&app, width, height);
         keep(&format!("five_sessions_{width}x{height}.txt"), &screen);
-        assert!(screen.contains("┌ memory"), "{width}x{height}\n{screen}");
+        assert!(screen.contains(" memory"), "{width}x{height}\n{screen}");
         assert!(screen.contains("sessions"), "{width}x{height}\n{screen}");
     }
 }

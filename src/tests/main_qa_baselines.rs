@@ -233,7 +233,7 @@ fn the_finding_against_earlier_sessions_reads_where_a_slowdown_does() {
 fn reset_asks_first_and_offers_to_forget_kept_speeds() {
     let prompt = render_app(&reset_prompt(true), 80, 24);
     for line in [
-        "RESET?",
+        "reset?",
         "Clears charts, the Journal and session totals.",
         "y reset · any other key keeps everything",
         "f also forgets usual speeds kept across sessions",
@@ -278,7 +278,7 @@ fn reset_asks_first_and_offers_to_forget_kept_speeds() {
     // Too small a terminal still shows the question it is answering.
     let mut app = reset_prompt(true);
     render_app(&app, 60, 15);
-    assert!(render_app(&app, 60, 15).contains("RESET?"));
+    assert!(render_app(&app, 60, 15).contains("reset?"));
     app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
     assert!(!app.reset_prompt);
     // While it asks, the mouse does not reach the charts underneath.

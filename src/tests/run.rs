@@ -223,7 +223,7 @@ mod loads;
 /// the sessions panel's marks and colours; a narrow one keeps the words.
 #[test]
 fn the_summary_draws_time_splits_as_bars_where_they_fit() {
-    use crate::theme::{BLUE, CYAN, EDGE, YELLOW};
+    use crate::theme::{BLUE, CYAN, YELLOW};
     let row = Row {
         text: "Requests: 3 · time went to waiting 10% · prompt 60% · answer 30%".into(),
         bar: Some(Bar {
@@ -273,10 +273,10 @@ fn the_summary_draws_time_splits_as_bars_where_they_fit() {
             "watched 25s   {}{}{}   reading prompts 6s · writing 4s",
             "▂".repeat(6),
             "▄".repeat(4),
-            "▁".repeat(14)
+            "░".repeat(14)
         )
     );
-    assert_eq!(line.spans[3].style.fg, Some(EDGE));
+    assert_eq!(line.spans[3].style.fg, Some(crate::theme::DIM));
     // Too narrow for a bar worth reading: the words, as printed on exit.
     let narrow = crate::view_chrome::summary_line(row.clone(), 14, 60);
     assert_eq!(narrow.spans.len(), 1);

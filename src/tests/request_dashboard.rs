@@ -207,7 +207,7 @@ fn the_rows_under_the_bars_are_named_at_the_plots_left_edge() {
     // line above the bars starts with `out` too.
     let named = |name: &str| {
         rows.iter()
-            .rposition(|row| row.starts_with(&format!("│{name} ")))
+            .rposition(|row| row.starts_with(&format!(" {name} ")))
             .unwrap_or_else(|| panic!("no row named {name}\n{screen}"))
     };
     let (sizes, speeds, out) = (named("prompt"), named("tok/s"), named("out"));
@@ -229,7 +229,11 @@ fn the_rows_under_the_bars_are_named_at_the_plots_left_edge() {
     // A narrow plot gives every column to its bars and names nothing.
     let narrow = render(38);
     assert!(
-        !narrow.contains("│prompt") && !narrow.contains("│tok/s") && narrow.contains("54.5k▲"),
+        narrow
+            .lines()
+            .skip(1)
+            .all(|row| !row.starts_with(" prompt ") && !row.starts_with(" tok/s "))
+            && narrow.contains("54.5k▲"),
         "{narrow}"
     );
     assert!(narrow.contains("119/s"), "{narrow}");
@@ -823,13 +827,15 @@ fn sparse_requests_stay_at_the_right_edge_with_fixed_spacing() {
                     .draw(|frame| draw(frame, frame.area(), &history, &Sample::default(), 0, zoom))
                     .unwrap();
                 let buffer = terminal.backend().buffer();
-                // Sizes sit above the row kept for generated tokens, which
-                // stays blank while no request has generated any. None of
-                // these finished requests has a speed, so the speed row has
-                // given its place to the bars.
-                let labels: String = (1..width - 1).map(|x| buffer[(x, 9)].symbol()).collect();
+                // With one request there is no median footer, so the borderless
+                // panel gives that row to the plot (row 10 vs row 9 once the
+                // median footer appears from two requests).
+                let label_row = if index == 0 { 10 } else { 9 };
+                let labels: String = (1..width - 1)
+                    .map(|x| buffer[(x, label_row)].symbol())
+                    .collect();
                 assert!(labels.trim_end().ends_with("2.9k▲"));
-                assert!((1..width - 1).all(|x| buffer[(x, 10)].symbol() == " "));
+                assert!((1..width - 1).all(|x| buffer[(x, label_row + 1)].symbol() == " "));
                 // The newest body and label stay in the last slot even
                 // with a single request, at every supported zoom/width.
                 let last_bar = (1..width - 1)
@@ -1064,7 +1070,7 @@ fn a_prompt_whose_cached_share_was_never_seen_is_grey_and_says_so() {
     let buffer = terminal.backend().buffer();
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("cached unknown"), "{text}");
-    assert!(text.contains("█ unknown"), "{text}");
+    assert!(text.contains("▪ unknown"), "{text}");
     // The newest bar is grey, never blue; the one before keeps its split.
     // A whole cell is its background; a part of one, its glyph.
     let mut colors = Vec::new();
@@ -1257,7 +1263,7 @@ fn one_huge_prompt_is_cut_at_the_top_and_the_others_keep_their_heights() {
     // The scale is the session's, said in the title with what is cut.
     assert_eq!(chart_scale::ceiling(53_200, 1), 60_000);
     assert!(
-        rows[0].contains("prompt load · 0–60,000 tokens · ↑ above scale"),
+        rows[0].contains("prompt load  0–60,000 tokens · ↑ above scale"),
         "{screen}"
     );
     assert!(!screen.contains("300,000"), "{screen}");
@@ -1372,7 +1378,7 @@ fn a_speed_row_of_mostly_blanks_gives_its_row_to_the_bars() {
         sparse_labels,
         "the bars give the row back\n{screen}"
     );
-    assert!(rows[labels + 1].starts_with("│tok/s"), "{screen}");
+    assert!(rows[labels + 1].starts_with(" tok/s"), "{screen}");
     for speed in ["120.0", "126.5", "134.0"] {
         assert!(rows[labels + 1].contains(speed), "{screen}");
     }
@@ -1418,7 +1424,7 @@ fn a_count_settled_from_totals_does_not_make_the_next_requests_gap_news() {
     let screen = rows_of(&drawn(&history, &sample, 110, 12)).join("\n");
     assert!(!screen.contains("cached unknown"), "{screen}");
     // The grey bars and the legend's key still say which are unknown.
-    assert!(screen.contains("█ unknown"), "{screen}");
+    assert!(screen.contains("▪ unknown"), "{screen}");
 
     // A runtime that lists each request's count: one without it is a gap.
     let mut listed = usage("listed", 54_000);
@@ -1708,7 +1714,7 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     keep("prompt_load_reading_166x42.txt", &screen);
     // Prompt load: the session's scale, the test prompt cut at the top.
     assert!(
-        screen.contains("prompt load · 0–60,000 tokens · ↑ above scale"),
+        screen.contains("prompt load  0–60,000 tokens · ↑ above scale"),
         "{screen}"
     );
     assert!(!screen.contains("300,000"), "{screen}");
@@ -1733,7 +1739,7 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     );
     let generation = screen
         .lines()
-        .position(|line| line.contains("┌ generation"))
+        .position(|line| line.contains(" generation "))
         .unwrap();
     assert!(
         !screen
@@ -1778,7 +1784,7 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     let screen = render_app(&app, 166, 42);
     keep("prompt_load_after_166x42.txt", &screen);
     assert!(
-        screen.contains("prompt load · 0–80,000 tokens · ↑ above scale"),
+        screen.contains("prompt load  0–80,000 tokens · ↑ above scale"),
         "{screen}"
     );
     assert!(!screen.contains("300,000"), "{screen}");

@@ -94,14 +94,6 @@ impl ChartMetric {
         )
     }
 
-    pub(crate) fn chart_tone(self) -> Tone {
-        match self {
-            Self::Generation | Self::Prefill | Self::Cache => Tone::Cyan,
-            Self::Memory | Self::Swap | Self::FileIo | Self::Compression | Self::Disk => Tone::Cyan,
-            Self::Gpu | Self::GpuPower => Tone::Blue,
-        }
-    }
-
     pub(crate) fn tone(self, value: u64, thresholds: Thresholds) -> Tone {
         match self {
             // Throughput is graded against its rolling baseline when captured.

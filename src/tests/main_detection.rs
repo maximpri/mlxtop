@@ -638,10 +638,14 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         ChartMetric::Swap,
     );
     let rows = buffer_rows(&buffer);
-    assert!(rows[9].ends_with(" ▲ with gen drop ↓50% ─┘"), "{}", rows[9]);
-    // The border takes the anomaly colour; the summary keeps its own.
+    assert!(
+        rows[9].trim_end().ends_with("▲ with gen drop ↓50%"),
+        "{}",
+        rows[9]
+    );
+    // The left gutter marker takes the anomaly colour; the summary keeps its own.
+    assert_eq!(buffer[(0, 0)].symbol(), "▲");
     assert_eq!(buffer[(0, 0)].fg, UNUSUAL);
-    assert_eq!(buffer[(59, 5)].fg, UNUSUAL);
     assert!(rows[9].contains("swapping: memory is short"), "{}", rows[9]);
     // A summary that would run into the tag gives way to it.
     let narrow = chart_buffer(
@@ -654,7 +658,7 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
     );
     let bottom = buffer_rows(&narrow).pop().unwrap();
     assert!(
-        bottom.ends_with(" ▼ gen ─┘") && !bottom.contains("in "),
+        bottom.trim_end().ends_with("▼ gen") && !bottom.contains("in "),
         "{bottom}"
     );
     // Other panels are left alone.
@@ -751,7 +755,9 @@ fn the_panel_behind_a_slowdown_is_tagged_in_the_anomaly_colour() {
         &paging_history,
         ChartMetric::Swap,
     );
-    assert!(buffer_rows(&buffer)[9].ends_with(" ▲ with gen stall ─┘"));
+    assert!(buffer_rows(&buffer)[9]
+        .trim_end()
+        .ends_with("▲ with gen stall"));
     app.collector.current.correlation.cause = CorrelationCause::Queueing;
     let queue = render_view(60, 8, |frame| {
         app.draw_operator_chart(frame, frame.area(), Chart::Queue)
@@ -1851,7 +1857,7 @@ fn lanes_short_of_a_row_each_keep_the_sessions_that_wrote_most_recently() {
     assert!(rows[4].contains("per request · +2 more"), "{text}");
     assert_eq!(
         rows.iter()
-            .filter(|row| row.contains(" #") && row.starts_with('│'))
+            .filter(|row| row.contains(" #") && row.starts_with(' '))
             .count(),
         3,
         "{text}"
@@ -1889,11 +1895,11 @@ fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
         .iter()
         .position(|row| row.contains('┄'))
         .expect("the usual-speed line");
-    let label = rows[usual].trim_start_matches('│').trim_start();
+    let label = rows[usual].trim_start();
     assert!(label.starts_with("50 "), "{text}");
     assert!((1..59)
         .filter(|x| buffer[(*x, usual as u16)].symbol() == "┄")
-        .all(|x| buffer[(x, usual as u16)].fg == Tone::Muted.color()));
+        .all(|x| buffer[(x, usual as u16)].fg == crate::theme::DIM));
     // The line sits inside the axis, not on its top row.
     assert!(usual > 0, "{text}");
     // The border names the line. No reason is given: nothing slowed.

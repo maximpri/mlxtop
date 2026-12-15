@@ -258,26 +258,16 @@ impl Navigation {
         let Some((_, area)) = regions.iter().find(|(chart, _)| *chart == self.focused) else {
             return;
         };
-        let buffer = frame.buffer_mut();
-        for x in area.x..area.right() {
-            for y in [area.y, area.bottom() - 1] {
-                if matches!(buffer[(x, y)].symbol(), "─" | "┌" | "┐" | "└" | "┘") {
-                    buffer[(x, y)].set_fg(CYAN);
-                }
-            }
-        }
-        for y in area.y..area.bottom() {
-            buffer[(area.x, y)].set_fg(CYAN);
-            buffer[(area.right() - 1, y)].set_fg(CYAN);
-        }
-        // Focus remains recognizable without relying on color.
-        if area.height < 3 {
-            buffer[(area.x, area.y)].set_symbol("▸");
+        if area.is_empty() {
             return;
         }
-        buffer[(area.x, area.y)].set_symbol("╔");
-        buffer[(area.right() - 1, area.y)].set_symbol("╗");
-        buffer[(area.x, area.bottom() - 1)].set_symbol("╚");
-        buffer[(area.right() - 1, area.bottom() - 1)].set_symbol("╝");
+        // A quiet leading glyph in the panel's left gutter marks focus without
+        // wrapping the canvas in a wireframe box, and remains recognizable
+        // without relying on colour.
+        let buffer = frame.buffer_mut();
+        let cell = &mut buffer[(area.x, area.y)];
+        cell.set_symbol("▸");
+        cell.set_fg(CYAN);
+        cell.modifier.insert(ratatui::style::Modifier::BOLD);
     }
 }

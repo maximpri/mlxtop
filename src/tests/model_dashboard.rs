@@ -130,9 +130,9 @@ fn dense_sysinfo_preserves_state_work_and_hardware_at_supported_sizes() {
             }
         }
         assert_eq!(
-            screen.matches('┌').count(),
+            screen.matches('╭').count(),
             1,
-            "SYSINFO should use one border\n{screen}"
+            "SYSINFO should use one rounded border\n{screen}"
         );
     }
 }

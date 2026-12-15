@@ -2,11 +2,11 @@
 //! What frames every view: the key bar, help, and the session summary.
 use crate::app::App;
 use crate::cache_impact;
-use crate::theme::{centered_rect, CYAN, MUTED, PANEL, PANEL_RAISED};
+use crate::theme::{centered_box, centered_rect, modal_block, CYAN, DIM, MUTED, PANEL};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 /// `body` after `lead`, wrapped at words to `width` columns, the lines
@@ -87,62 +87,49 @@ impl App {
     }
 
     pub(crate) fn draw_controls(&self, frame: &mut Frame, area: Rect) {
-        frame.render_widget(
-            Block::default().style(Style::default().bg(PANEL_RAISED)),
-            area,
-        );
+        frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
+        let sep = || Span::styled(" · ", Style::default().fg(DIM));
+        let key_style = Style::default().fg(Color::White);
+        let label_style = Style::default().fg(MUTED);
         let help = Line::from(vec![
-            Span::styled(
-                " d",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled("d", key_style),
             Span::styled(
                 if self.diagnostics_open {
-                    " close "
+                    " close"
                 } else {
-                    " diagnostics "
+                    " diagnostics"
                 },
-                Style::default().fg(MUTED),
+                label_style,
             ),
-            Span::styled(
-                " ?",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" help ", Style::default().fg(MUTED)),
-            Span::styled(
-                " q",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" quit ", Style::default().fg(MUTED)),
+            sep(),
+            Span::styled("?", key_style),
+            Span::styled(" help", label_style),
+            sep(),
+            Span::styled("q", key_style),
+            Span::styled(" quit ", label_style),
         ]);
         let available = usize::from(area.width).saturating_sub(help.width());
         let mut line = Line::from(Span::styled(
             if self.diagnostics_open {
-                " Diagnostics ".into()
+                " diagnostics".into()
             } else if self.tab == 0 && self.shows_conversations() {
                 // The queue's panel holds the sessions and the queue under
                 // them while the runtime lists its requests. The sessions
                 // are on their own ten-minute axis, which the charts' zoom
                 // does not touch.
-                " sessions · queue ".into()
+                " sessions · queue".into()
             } else if self.tab == 0 {
                 format!(
-                    " {} · {}× ",
+                    " {} · {}×",
                     self.charts.focused.label(),
                     self.charts.zoom(self.charts.focused)
                 )
             } else if self.tab == 1 {
-                " Processes ".into()
+                " processes".into()
             } else if self.tab == 2 {
-                " Journal ".into()
+                " journal".into()
             } else {
-                " Settings ".into()
+                " settings".into()
             },
             Style::default().fg(CYAN),
         ));
@@ -222,15 +209,11 @@ impl App {
             }
         };
         for (key, label) in hints.into_iter().filter(|(key, _)| !key.is_empty()) {
-            let key = Span::styled(
-                format!(" {key}"),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            );
-            let label = Span::styled(format!(" {label} "), Style::default().fg(MUTED));
-            if line.width() + key.width() + label.width() <= available {
-                line.spans.extend([key, label]);
+            let divider = sep();
+            let key = Span::styled(key, key_style);
+            let label = Span::styled(format!(" {label}"), label_style);
+            if line.width() + divider.width() + key.width() + label.width() < available {
+                line.spans.extend([divider, key, label]);
             }
         }
         frame.render_widget(
@@ -286,23 +269,12 @@ impl App {
     /// was measured, the step it supports and how it was measured, ranked
     /// by cost. The arrows scroll a list longer than the panel.
     pub(crate) fn draw_limits(&self, frame: &mut Frame, area: Rect) {
-        let popup = if area.width < 110 {
-            centered_rect(96, 84, area)
+        let popup_width = if area.width < 110 {
+            (area.width * 96 / 100).max(20)
         } else {
-            centered_rect(76, 72, area)
+            (area.width * 76 / 100).min(112)
         };
-        frame.render_widget(Clear, popup);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(Span::styled(
-                " what limits this server ",
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-            ))
-            .title_bottom(" ↑↓ scroll · any other key closes ")
-            .border_style(Style::default().fg(CYAN))
-            .style(Style::default().bg(PANEL));
-        let inner = block.inner(popup);
-        frame.render_widget(block, popup);
+        let inner_width = usize::from(popup_width.saturating_sub(4)).max(16);
         let limits = crate::limits::of(&self.collector);
         let mut text: Vec<Line> = Vec::new();
         if limits.is_empty() {
@@ -310,16 +282,25 @@ impl App {
             // ranked: the two must not disagree.
             let lead = crate::limits::unranked_line(&self.collector.run)
                 .unwrap_or_else(|| "Nothing has limited this server so far.".into());
-            text.push(Line::from(Span::styled(
-                lead,
-                Style::default().fg(Color::White),
-            )));
+            for line in hanging("", &lead, inner_width) {
+                text.push(Line::from(Span::styled(
+                    line,
+                    Style::default().fg(Color::White),
+                )));
+            }
             text.push(Line::from(""));
-            text.push(Line::from(Span::styled(
+            for line in hanging(
+                "",
                 "Findings appear once the session has measured them: answers slowed by weights read from disk, requests waiting for the model, memory pressure, prompts that lost their cache, heat, and what answers side by side cost each other.",
-                Style::default().fg(MUTED),
-            )));
+                inner_width,
+            ) {
+                text.push(Line::from(Span::styled(line, Style::default().fg(MUTED))));
+            }
         }
+        let max_lost = limits
+            .iter()
+            .filter_map(|limit| limit.lost_s)
+            .fold(0.0_f64, f64::max);
         for (index, limit) in limits.iter().enumerate() {
             let mut head = vec![Span::styled(
                 format!("{}. {}", index + 1, limit.title),
@@ -328,62 +309,127 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )];
             if !limit.cost.is_empty() {
-                head.push(Span::styled(" · ", Style::default().fg(MUTED)));
+                head.push(Span::styled(" · ", Style::default().fg(DIM)));
                 head.push(Span::styled(
                     limit.cost.clone(),
                     Style::default().fg(crate::theme::YELLOW),
                 ));
             }
             text.push(Line::from(head));
+            if let Some(lost) = limit.lost_s.filter(|lost| max_lost > 0.0 && *lost > 0.0) {
+                if inner_width >= 24 {
+                    let bar_w = inner_width.saturating_sub(4).min(28);
+                    let pct = (lost / max_lost * 100.0).clamp(4.0, 100.0);
+                    let mut bar = vec![Span::raw("   ")];
+                    bar.extend(crate::theme::stipple_meter(
+                        pct,
+                        bar_w,
+                        crate::theme::YELLOW,
+                    ));
+                    text.push(Line::from(bar));
+                }
+            }
             // Each part wrapped under its own start, so a long sentence
             // keeps its place under the finding.
-            let width = usize::from(inner.width);
             for (lead, body, color) in [
                 ("   ", limit.what.clone(), Color::White),
                 ("   → ", limit.step.clone(), CYAN),
                 ("   measured ", limit.measured.clone(), MUTED),
             ] {
-                for line in hanging(lead, &body, width) {
+                for line in hanging(lead, &body, inner_width) {
                     text.push(Line::from(Span::styled(line, Style::default().fg(color))));
                 }
             }
-            text.push(Line::from(""));
+            if index + 1 < limits.len() {
+                text.push(Line::from(""));
+            }
         }
+        let max_height = if area.width < 110 {
+            area.height * 84 / 100
+        } else {
+            area.height * 76 / 100
+        }
+        .max(6);
+        let desired_height = (text.len() as u16 + 4).clamp(7, max_height);
+        let popup = centered_box(popup_width, desired_height, area);
+        frame.render_widget(Clear, popup);
+        let block = modal_block(
+            Line::from(Span::styled(
+                " what limits this server ",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            DIM,
+        )
+        .title_bottom(Line::from(Span::styled(
+            " ↑↓ scroll · any other key closes ",
+            Style::default().fg(MUTED),
+        )));
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let content = Rect::new(
+            inner.x + 1,
+            inner.y,
+            inner.width.saturating_sub(2),
+            inner.height,
+        );
         // Never scrolled past its last line.
-        let last = text.len().saturating_sub(usize::from(inner.height)) as u16;
+        let last = text.len().saturating_sub(usize::from(content.height)) as u16;
         frame.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: false })
-                .scroll((self.limits_scroll.min(last), 0)),
-            inner,
+            Paragraph::new(text).scroll((self.limits_scroll.min(last), 0)),
+            content,
         );
     }
     pub(crate) fn draw_summary(&self, frame: &mut Frame, area: Rect) {
-        let popup = if area.width < 100 {
-            centered_rect(96, 80, area)
+        let popup_width = if area.width < 100 {
+            (area.width * 96 / 100).max(20)
         } else {
-            centered_rect(70, 60, area)
+            (area.width * 72 / 100).min(104)
         };
-        frame.render_widget(Clear, popup);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(" Session summary ")
-            .title_bottom(" any key closes ")
-            .border_style(Style::default().fg(CYAN))
-            .style(Style::default().bg(PANEL));
-        let inner = block.inner(popup);
-        frame.render_widget(block, popup);
         let rows = self.summary_rows();
         let label = summary_label(&rows);
-        frame.render_widget(
-            Paragraph::new(
-                rows.into_iter()
-                    .map(|row| summary_line(row, label, usize::from(inner.width)))
-                    .collect::<Vec<_>>(),
-            )
-            .wrap(Wrap { trim: false }),
-            inner,
+        let inner_width = usize::from(popup_width.saturating_sub(4)).max(16);
+        let rendered: Vec<Line> = rows
+            .into_iter()
+            .map(|row| summary_line(row, label, inner_width))
+            .collect();
+        let max_height = if area.width < 100 {
+            area.height * 84 / 100
+        } else {
+            area.height * 74 / 100
+        }
+        .max(6);
+        // Allow extra rows for wrapped prose lines.
+        let wrapped_rows: usize = rendered
+            .iter()
+            .map(|line| line.width().div_ceil(inner_width).max(1))
+            .sum();
+        let desired_height = (wrapped_rows as u16 + 4).clamp(7, max_height);
+        let popup = centered_box(popup_width, desired_height, area);
+        frame.render_widget(Clear, popup);
+        let block = modal_block(
+            Line::from(Span::styled(
+                " Session summary ",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            DIM,
+        )
+        .title_bottom(Line::from(Span::styled(
+            " any key closes ",
+            Style::default().fg(MUTED),
+        )));
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let content = Rect::new(
+            inner.x + 1,
+            inner.y,
+            inner.width.saturating_sub(2),
+            inner.height,
         );
+        frame.render_widget(Paragraph::new(rendered).wrap(Wrap { trim: false }), content);
     }
     pub(crate) fn draw_help(&self, frame: &mut Frame, area: Rect) {
         let popup = if area.width < 120 || area.height < 36 {
@@ -396,7 +442,7 @@ impl App {
         frame.render_widget(Clear, popup);
         let mut text = vec![
             Line::from(Span::styled(
-                "CONTROLS",
+                "◆ CONTROLS",
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
@@ -449,15 +495,29 @@ impl App {
                 Line::from("f / [ / ]       cycle event filters"),
             ],
         });
+        let block = modal_block(
+            Line::from(Span::styled(
+                " help ",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            DIM,
+        )
+        .title_bottom(Line::from(Span::styled(
+            " ? / h / Esc closes ",
+            Style::default().fg(MUTED),
+        )));
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
         frame.render_widget(
-            Paragraph::new(text).wrap(Wrap { trim: true }).block(
-                Block::default()
-                    .title(" HELP ")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(CYAN))
-                    .style(Style::default().bg(PANEL)),
+            Paragraph::new(text).wrap(Wrap { trim: true }),
+            Rect::new(
+                inner.x + 1,
+                inner.y,
+                inner.width.saturating_sub(2),
+                inner.height,
             ),
-            popup,
         );
     }
 }
