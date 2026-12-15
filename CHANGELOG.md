@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.9.0-rc.3 — 2026-12-15
+
+The Advisor tab (`4`) now focuses strictly on the model running on your server
+and how every combination of quantization, context window, KV precision and
+concurrency fits and performs. Generic placeholder models are gone.
+
+### Highlights
+
+- **Context × Slots matrix for your active model.** Advisor uses the loaded
+  model's real resident weights, per-slot state and measured KV bytes per token
+  to map `8k`–`256k` context against `1`, `2`, `4` and `8` slots. Before, it
+  listed synthetic model sizes and misestimated dynamic quants like `UD-Q4_K_XL`.
+- **Interactive weight quant and KV precision simulation.** Press `w` to test
+  the loaded model across its current quant, 4-bit, 6-bit, 8-bit and 16-bit,
+  seeing exact weights, total memory, max context and estimated tok/s. Press
+  `k` to compare `FP16`, `Q8`/`int8`/`FP8` and `Q4` KV cache savings.
+- **Exact stacked memory bar in the header.** The top bar splits the server
+  budget into weights, per-slot state, KV cache and remaining headroom for the
+  selected combination. When no model is loaded, Advisor shows the server's
+  usable budget without inventing models.
+
 ## 3.9.0-rc.2 — 2026-12-15
 
 mlxtop adds a new Advisor tab (`4`) that shows which models, quantizations and
