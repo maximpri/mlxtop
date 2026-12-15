@@ -201,11 +201,12 @@ impl App {
                 ],
                 3 => vec![
                     ("←→", "engine"),
+                    ("w", "quant"),
                     ("c", "context"),
                     ("k", "kv quant"),
                     ("n", "slots"),
                     ("↑↓", "scroll"),
-                    ("0", "auto"),
+                    ("0", "reset"),
                     ("Tab", "view"),
                 ],
                 _ if self.settings.editing.is_some() => {
@@ -496,10 +497,11 @@ impl App {
             ],
             3 => vec![
                 Line::from("←→ or [ / ]     switch inference engine (17 supported)"),
-                Line::from("c / C           cycle target context window (4k–256k)"),
+                Line::from("w               cycle simulated weight quantization for this model"),
+                Line::from("c / C           cycle target context window (8k–256k)"),
                 Line::from("k               cycle KV cache precision (FP16 / Q8 / Q4)"),
                 Line::from("n               cycle concurrent request slots (1 / 2 / 4 / 8)"),
-                Line::from("0 / a           snap back to auto-detected live engine"),
+                Line::from("0 / a           reset to live engine and loaded quant"),
                 Line::from("↑↓ / PgUp/PgDn  scroll engine parameter advice"),
             ],
             4 => vec![

@@ -5,8 +5,9 @@ use crate::gpu::{Device, Limits as GpuLimits, Vendor};
 use crate::limits::Limit;
 
 const GIB: u64 = 1 << 30;
+const MIB: u64 = 1 << 20;
 
-fn apple_m4_max_sample() -> Sample {
+fn splash_m4_max_sample() -> Sample {
     let mut sample = Sample {
         total_memory: 36 * GIB,
         pressure: "GREEN".into(),
@@ -20,27 +21,34 @@ fn apple_m4_max_sample() -> Sample {
         llm_generation_tps: Some(35.5),
         llm_generation_tps_live: true,
         llm_prefix_hit_rate: Some(96.5),
+        llm_draft_acceptance: Some(0.40),
+        llm_tokens_per_pass: Some(2.4),
         ..Sample::default()
     };
     sample.metal.device_name = Some("Apple M4 Max".into());
     sample.metal.gpu_cores = Some(32);
     sample.metal.resource_limit = Some(32 * GIB);
+    // Real measured Splash telemetry for Qwen4-35B-A3B UD-Q4_K_XL on 36 GiB M4 Max.
+    sample.model.resident_weights_bytes = Some(26_800 * MIB);
+    sample.model.quantization = Some("UD-Q4_K_XL".into());
     sample.model.parameters = Some(35_000_000_000);
     sample.model.active_parameters = Some(3_000_000_000);
-    sample.model.experts = Some(128);
-    sample.model.experts_per_token = Some(8);
-    sample.model.quantization = Some("Q6_K".into());
-    sample.model.kv_bytes_per_token_reported = Some(48 * 1024);
+    sample.model.bytes_per_pass = Some(2_400 * MIB);
+    sample.model.kv_bytes_per_token_reported = Some(5_740);
     sample.model.kv_bytes_per_element = Some(1.015625);
+    sample.model.sequence_state_bytes = Some(720 * MIB);
+    sample.model.fixed_state_bytes = Some(256 * MIB);
+    sample.model.context_trained = Some(262_144);
     sample
 }
 
 fn nvidia_4090_sample(count: usize) -> Sample {
-    Sample {
+    let mut sample = Sample {
         total_memory: 64 * GIB,
         pressure: "GREEN".into(),
         llm_provider: "vLLM".into(),
         llm_model: "Qwen/Qwen3-32B-AWQ".into(),
+        llm_model_memory: Some(18 * GIB),
         gpus: (0..count)
             .map(|idx| Device {
                 index: idx as u32,
@@ -48,7 +56,7 @@ fn nvidia_4090_sample(count: usize) -> Sample {
                 vendor: Vendor::Nvidia,
                 name: "NVIDIA GeForce RTX 4090".into(),
                 utilization: Some(45),
-                used: Some(16 * GIB),
+                used: Some(18 * GIB),
                 total: Some(24 * GIB),
                 temperature: Some(62),
                 throttle_reasons: None,
@@ -57,12 +65,14 @@ fn nvidia_4090_sample(count: usize) -> Sample {
             })
             .collect(),
         ..Sample::default()
-    }
+    };
+    sample.model.quantization = Some("AWQ4".into());
+    sample
 }
 
 #[test]
 fn every_supported_engine_produces_tailored_advice_and_quant_labels() {
-    let sample = apple_m4_max_sample();
+    let sample = splash_m4_max_sample();
     for engine in EngineKind::ALL {
         let state = AdvisorState {
             engine_override: Some(engine),
@@ -75,12 +85,14 @@ fn every_supported_engine_produces_tailored_advice_and_quant_labels() {
             "{} should have multiple tailored recommendations",
             engine.label()
         );
-        // Step forward and backward cleanly wraps around all 17 engines.
         assert_eq!(engine.step(true).step(false), engine);
-        // Every quant tier has a non-empty engine-specific label.
-        for tier in QuantTier::ALL {
-            assert!(!tier.label(engine.quant_family()).is_empty());
-            assert!(!tier.short_header(engine.quant_family()).is_empty());
+        for choice in QuantChoice::ALL {
+            assert!(!choice
+                .label(engine.quant_family(), Some("Q4_K_M"))
+                .is_empty());
+            assert!(!choice
+                .short_label(engine.quant_family(), Some("Q4_K_M"))
+                .is_empty());
         }
         assert!(!engine.kv_allocation_label().is_empty());
     }
@@ -124,59 +136,79 @@ fn provider_mapping_covers_all_seventeen_engines_and_hosted_splash() {
 }
 
 #[test]
-fn apple_silicon_fit_matrix_marks_small_comfortable_and_70b_overflow() {
-    let sample = apple_m4_max_sample();
-    let state = AdvisorState::default();
-    let report = AdvisorReport::build(&sample, &[], &state);
+fn live_loaded_model_uses_real_measured_bytes_and_builds_parameter_combinations() {
+    let sample = splash_m4_max_sample();
+    let report = AdvisorReport::build(&sample, &[], &AdvisorState::default());
 
     assert_eq!(report.engine, EngineKind::Splash);
     assert!(report.engine_is_live);
-    assert_eq!(report.budget.budget_bytes, 32 * GIB);
-    assert!(report.budget.peak_gb_s.is_some_and(|bw| bw > 400.0));
+    let model = report.active_model.as_ref().expect("active model");
+    assert_eq!(model.name, "Qwen4-35B-A3B-GGUF");
+    assert_eq!(model.weight_bytes, 26_800 * MIB);
+    assert!(model.kv_measured);
+
+    // At 32k ctx x 1 slot, the real running model fits comfortably inside the 32 GiB Metal limit!
+    let selected = report.selected_eval.as_ref().expect("selected combo");
+    assert_eq!(selected.grade, FitGrade::Comfortable);
+    assert!(selected.headroom_bytes > 0);
+    assert!(selected.est_tps.is_some_and(|tps| tps > 50.0));
     assert!(report.kv_savings_vs_fp16 > 0);
-    assert!(report
-        .live_summary
-        .as_deref()
-        .unwrap()
-        .contains("Qwen4-35B-A3B-GGUF"));
+    assert_eq!(report.context_matrix.len(), CONTEXT_PRESETS.len());
+    assert_eq!(report.quant_impact.len(), QuantChoice::ALL.len());
+    assert_eq!(report.kv_impact.len(), KvPrecision::ALL.len());
 
-    // Live model is pinned as row 0.
-    assert!(report.fit_rows[0].is_live);
-    assert!(report.fit_rows[0].name.contains("Qwen4-35B-A3B-GGUF"));
-
-    let row_8b = report
-        .fit_rows
+    // 8 concurrent slots exceed 32 GiB because each Splash lane reserves 720 MiB + KV.
+    let row_32k = report
+        .context_matrix
         .iter()
-        .find(|r| r.name == "8B dense")
+        .find(|r| r.context_tokens == 32_768)
         .unwrap();
-    assert_eq!(row_8b.fits[0].grade, FitGrade::Comfortable);
-    assert!(row_8b.fits[0].est_tps.is_some_and(|tps| tps > 30.0));
+    assert_eq!(row_32k.cells[0].grade, FitGrade::Comfortable); // 1 slot
+    assert_eq!(row_32k.cells[3].grade, FitGrade::Overflow); // 8 slots
 
-    let row_70b = report
-        .fit_rows
+    // What-if Q4_K_M uses less RAM than UD-Q4_K_XL, while Q8_0 overflows 32 GiB.
+    let q4 = report
+        .quant_impact
         .iter()
-        .find(|r| r.name == "70B dense")
+        .find(|r| r.label == "Q4_K_M")
         .unwrap();
-    assert_eq!(row_70b.fits[0].grade, FitGrade::Overflow);
-    assert!(row_70b.best_fit.is_none());
+    let q8 = report
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q8_0")
+        .unwrap();
+    assert!(q4.eval.weights_bytes < selected.weights_bytes);
+    assert_eq!(q8.eval.grade, FitGrade::Overflow);
+}
+
+#[test]
+fn no_loaded_model_never_invents_synthetic_models() {
+    let mut idle = Sample {
+        total_memory: 36 * GIB,
+        ..Sample::default()
+    };
+    idle.metal.device_name = Some("Apple M4 Max".into());
+    idle.metal.gpu_cores = Some(32);
+    let report = AdvisorReport::build(&idle, &[], &AdvisorState::default());
+    assert!(report.active_model.is_none());
+    assert!(report.context_matrix.is_empty());
+    assert!(report.quant_impact.is_empty());
+    assert!(report.headline.contains("No live model loaded"));
 }
 
 #[test]
 fn hardware_budget_handles_discrete_single_multi_gpu_unified_apu_and_cpu() {
-    // Single RTX 4090
     let s1 = nvidia_4090_sample(1);
     let b1 = HardwareBudget::from_sample(&s1);
     assert_eq!(b1.budget_bytes, 24 * GIB);
     assert!(b1.has_nvidia);
 
-    // Dual RTX 4090 (48 GiB unlocks 120B MoE tier)
     let s2 = nvidia_4090_sample(2);
     let r2 = AdvisorReport::build(&s2, &[], &AdvisorState::default());
     assert_eq!(r2.budget.budget_bytes, 48 * GIB);
     assert!(r2.budget.chip_label.starts_with("2× "));
-    assert!(r2.fit_rows.iter().any(|r| r.name == "120B MoE"));
+    assert!(r2.active_model.is_some());
 
-    // Apple Silicon without explicit metal limit falls back to 67% / 75% unified RAM
     let mut mac_16 = Sample {
         total_memory: 16 * GIB,
         ..Sample::default()
@@ -184,14 +216,12 @@ fn hardware_budget_handles_discrete_single_multi_gpu_unified_apu_and_cpu() {
     mac_16.metal.device_name = Some("Apple M4".into());
     let bm = HardwareBudget::from_sample(&mac_16);
     assert_eq!(bm.budget_bytes, 16 * GIB * 67 / 100);
-    // Raising iogpu.wired_limit_mb is recommended when limit is missing.
     let rm = AdvisorReport::build(&mac_16, &[], &AdvisorState::default());
     assert!(rm
         .advice
         .iter()
         .any(|a| a.parameter == "iogpu.wired_limit_mb" && a.value.contains("sysctl")));
 
-    // Unified AMD APU
     let apu = Sample {
         total_memory: 128 * GIB,
         gpus: vec![Device {
@@ -214,9 +244,7 @@ fn hardware_budget_handles_discrete_single_multi_gpu_unified_apu_and_cpu() {
     };
     let r_apu = AdvisorReport::build(&apu, &[], &AdvisorState::default());
     assert_eq!(r_apu.budget.budget_bytes, 96 * GIB);
-    assert!(r_apu.fit_rows.iter().any(|r| r.name == "235B MoE"));
 
-    // CPU-only host
     let cpu = Sample {
         total_memory: 32 * GIB,
         ..Sample::default()
@@ -229,7 +257,7 @@ fn hardware_budget_handles_discrete_single_multi_gpu_unified_apu_and_cpu() {
 
 #[test]
 fn live_bottlenecks_pin_live_action_recommendations_at_top() {
-    let mut sample = apple_m4_max_sample();
+    let mut sample = splash_m4_max_sample();
     sample.disk.weights = 50_000_000;
     sample.llm_model_offloaded = Some(4 * GIB);
     sample.pressure = "RED".into();
@@ -261,33 +289,39 @@ fn live_bottlenecks_pin_live_action_recommendations_at_top() {
 }
 
 #[test]
-fn advisor_state_knobs_cycle_cleanly_and_scale_kv_memory() {
-    let sample = apple_m4_max_sample();
+fn advisor_state_knobs_cycle_quant_ctx_kv_slots_and_reset() {
+    let sample = splash_m4_max_sample();
     let mut state = AdvisorState::default();
     let r_int8 = AdvisorReport::build(&sample, &[], &state);
+    let kv_int8 = r_int8.selected_eval.as_ref().unwrap().kv_bytes;
 
     state.cycle_kv(); // Int4
     assert_eq!(state.kv_precision, KvPrecision::Int4);
-    let r_int4 = AdvisorReport::build(&sample, &[], &state);
-    assert!(r_int4.sample_kv_bytes < r_int8.sample_kv_bytes);
+    let kv_int4 = AdvisorReport::build(&sample, &[], &state)
+        .selected_eval
+        .unwrap()
+        .kv_bytes;
+    assert!(kv_int4 < kv_int8);
 
     state.cycle_kv(); // Fp16
     assert_eq!(state.kv_precision, KvPrecision::Fp16);
     let r_fp16 = AdvisorReport::build(&sample, &[], &state);
     assert_eq!(r_fp16.kv_savings_vs_fp16, 0);
-    assert!(r_fp16.sample_kv_bytes > r_int8.sample_kv_bytes);
+    assert!(r_fp16.selected_eval.unwrap().kv_bytes > kv_int8);
 
-    state.cycle_context(true); // 65k
+    state.cycle_quant();
+    assert_eq!(state.quant_choice, QuantChoice::Q4);
+    state.cycle_context(true);
     assert_eq!(state.context_tokens(), 65_536);
-    state.cycle_context(false); // back to 32k
+    state.cycle_context(false);
     assert_eq!(state.context_tokens(), 32_768);
-
-    state.cycle_concurrency(); // 2
+    state.cycle_concurrency();
     assert_eq!(state.concurrency(), 2);
 
     state.step_engine(&sample, true);
     assert_eq!(state.engine_override, Some(EngineKind::LlamaCpp));
-    state.reset_auto_engine();
+    state.reset_defaults();
     assert_eq!(state.engine_override, None);
+    assert_eq!(state.quant_choice, QuantChoice::Current);
     assert_eq!(state.resolved_engine(&sample), (EngineKind::Splash, true));
 }

@@ -1888,19 +1888,19 @@ back to all.
 
 ### Advisor
 
-**Advisor** (`4`) turns this server's measured memory budget, peak memory
-bandwidth and live runtime state into a clear visual guide to what models,
-quantizations and engine parameters fit best.
+**Advisor** (`4`) focuses on the active model loaded on this server, combining
+its measured weight bytes, per-slot state, KV bytes per token, and this
+machine's memory budget and peak bandwidth across all 17 supported engines.
 
-- **Server capacity strip:** shows the detected chip/GPU, peak bandwidth,
-  usable memory budget (Metal wired limit, GPU VRAM, or usable host RAM), a
-  live weights/KV/reserve share bar, and the server's sweet-spot recommendation.
-- **Model & quant fit matrix:** compares the live running model (when detected)
-  and standard dense/MoE tiers across 4-bit, 6-bit, 8-bit and 16-bit using each
-  engine's native quantization names (`4-bit`/`6-bit`/`8-bit`/`BF16` for MLX,
-  `Q4_K_M`/`Q6_K`/`Q8_0`/`F16` for GGUF, `AWQ4`/`FP8`/`BF16` for GPU serving),
-  showing `●` comfortable fit, `◐` tight fit, `✕` overflow, bandwidth-estimated
-  decode tok/s, and a best-fit memory bar.
+- **Server & model banner:** shows the active model and quant, interactive
+  parameter knobs (`w` quant, `c` context, `k` KV precision, `n` slots), a live
+  stacked memory bar (`weights`, `state`, `KV`, and headroom left), and max
+  context / slot ceilings.
+- **Parameter combinations:** renders a `CTX × SLOTS` fit matrix (`8k`–`256k` ×
+  `1`/`2`/`4`/`8` slots) for the active model, a `weight quant impact` table
+  comparing the loaded quant against 4-bit, 6-bit, 8-bit and 16-bit, and a
+  `kv cache precision impact` breakdown (`FP16`, `Q8`/`int8`/`FP8`, `Q4`)
+  showing exact memory saved and max context unlocked.
 - **Engine parameters:** lists concrete flags, environment variables and values
   computed for this server across all 17 supported engines, promoting live
   bottlenecks (disk weight reads, CPU offload, memory pressure, lost prefix
@@ -1909,10 +1909,11 @@ quantizations and engine parameters fit best.
 | Key | Action |
 | --- | --- |
 | `←` / `→` or `[` / `]` | Switch inference engine (17 supported) |
-| `c` / `C` | Cycle target context window (`4k`–`256k`) |
-| `k` | Cycle KV cache precision (`FP16`, `Q8`/`INT8`/`FP8`, `Q4`) |
+| `w` | Cycle simulated weight quantization for the active model |
+| `c` / `C` | Cycle target context window (`8k`–`256k`) |
+| `k` | Cycle KV cache precision (`FP16`, `Q8`/`int8`/`FP8`, `Q4`) |
 | `n` | Cycle concurrent request slots (`1`, `2`, `4`, `8`) |
-| `0` / `a` | Snap back to the auto-detected live engine |
+| `0` / `a` | Reset to the auto-detected live engine and loaded quant |
 | `↑` / `↓` / `PgUp` / `PgDn` / wheel | Scroll engine parameter recommendations |
 
 ### Settings

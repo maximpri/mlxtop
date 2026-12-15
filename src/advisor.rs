@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Parameter, model and quantization optimization advisory for every inference
-//! engine mlxtop supports, computed from the live server's memory budget, peak
-//! memory bandwidth and observed runtime state.
+//! Parameter optimization advisory for the active model on this server across
+//! all 17 inference engines mlxtop supports. Focuses on real measured model
+//! weights, KV cache per token, per-slot state, context depth, concurrency and
+//! quantization combinations — never synthetic model catalogues.
 use crate::chip_facts;
 use crate::domain::Sample;
 use crate::efficiency;
@@ -10,18 +11,20 @@ use crate::gpu::Vendor;
 use crate::limits::Limit;
 use crate::memory_headroom;
 
-/// Context window presets the Advisor cycles through (`c` / `C`).
-pub(crate) const CONTEXT_PRESETS: [u64; 7] =
-    [4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144];
-/// Concurrent request / slot presets the Advisor cycles through (`n`).
+/// Context window presets (`c` / `C`) and rows of the Context × Slots matrix.
+pub(crate) const CONTEXT_PRESETS: [u64; 6] = [8_192, 16_384, 32_768, 65_536, 131_072, 262_144];
+/// Concurrent request / slot presets (`n`) and columns of the Context × Slots matrix.
 pub(crate) const CONCURRENCY_PRESETS: [u8; 4] = [1, 2, 4, 8];
 
-/// Fraction of published memory bandwidth typical local decode sustains.
-const SUSTAINED_BANDWIDTH_SHARE: f64 = 0.72;
-/// Practical runtime / activation overhead reserved alongside weights and KV.
-const RUNTIME_OVERHEAD_BYTES: u64 = 1_536 * 1024 * 1024;
-/// Fit threshold below which a model has comfortable headroom.
-const COMFORTABLE_SHARE: f64 = 0.85;
+/// Fraction of published memory bandwidth typical local decode sustains when no
+/// live decode efficiency measurement is available.
+const DEFAULT_BANDWIDTH_SHARE: f64 = 0.72;
+/// Fit threshold below which a parameter combination leaves comfortable headroom.
+const COMFORTABLE_SHARE: f64 = 0.88;
+/// Modest runtime/activation buffer added when weight bytes are measured apart
+/// from the runtime's process footprint.
+const RUNTIME_BUFFER_BYTES: u64 = 512 * 1024 * 1024;
+const CUDA_BUFFER_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Every inference engine mlxtop supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,22 +51,16 @@ pub(crate) enum EngineKind {
 /// How an engine names its weight quantizations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QuantFamily {
-    /// Apple MLX safetensors (`4-bit`, `6-bit`, `8-bit`, `BF16`).
     Mlx,
-    /// llama.cpp / GGUF (`Q4_K_M`, `Q6_K`, `Q8_0`, `F16`).
     Gguf,
-    /// CUDA / ROCm serving engines (`AWQ4`, `FP8`, `BF16`).
     GpuServe,
 }
 
 /// How an engine allocates KV cache memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KvAllocation {
-    /// Allocated upfront for `context × slots` when the model loads.
     SizedAtLoad,
-    /// Grows dynamically in memory as context grows.
     DynamicGrow,
-    /// Paged pool bounded by a configured memory fraction / plan.
     PagedPool,
 }
 
@@ -207,59 +204,77 @@ impl EngineKind {
     }
 }
 
-/// Weight quantization tier compared in the fit matrix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QuantTier {
+/// Weight quantization choice applied to the active model (`w`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum QuantChoice {
+    /// The model's actual measured loaded weights (no scaling).
+    #[default]
+    Current,
     Q4,
     Q6,
     Q8,
     Fp16,
 }
 
-impl QuantTier {
-    pub(crate) const ALL: [Self; 4] = [Self::Q4, Self::Q6, Self::Q8, Self::Fp16];
+impl QuantChoice {
+    pub(crate) const ALL: [Self; 5] = [Self::Current, Self::Q4, Self::Q6, Self::Q8, Self::Fp16];
 
-    /// Effective bytes per parameter including quantization scales/embeddings.
-    pub(crate) fn bytes_per_param(self) -> f64 {
+    pub(crate) fn next(self) -> Self {
         match self {
-            Self::Q4 => 0.58,
-            Self::Q6 => 0.82,
-            Self::Q8 => 1.06,
-            Self::Fp16 => 2.00,
+            Self::Current => Self::Q4,
+            Self::Q4 => Self::Q6,
+            Self::Q6 => Self::Q8,
+            Self::Q8 => Self::Fp16,
+            Self::Fp16 => Self::Current,
         }
     }
 
-    pub(crate) fn label(self, family: QuantFamily) -> &'static str {
-        match (family, self) {
-            (QuantFamily::Mlx, Self::Q4) => "4-bit",
-            (QuantFamily::Mlx, Self::Q6) => "6-bit",
-            (QuantFamily::Mlx, Self::Q8) => "8-bit",
-            (QuantFamily::Mlx, Self::Fp16) => "BF16",
-            (QuantFamily::Gguf, Self::Q4) => "Q4_K_M",
-            (QuantFamily::Gguf, Self::Q6) => "Q6_K",
-            (QuantFamily::Gguf, Self::Q8) => "Q8_0",
-            (QuantFamily::Gguf, Self::Fp16) => "F16",
-            (QuantFamily::GpuServe, Self::Q4) => "AWQ4",
-            (QuantFamily::GpuServe, Self::Q6) => "Q6",
-            (QuantFamily::GpuServe, Self::Q8) => "FP8",
-            (QuantFamily::GpuServe, Self::Fp16) => "BF16",
+    /// Typical effective bits-per-weight (including quantization scales and
+    /// unquantized norms/embeddings) for what-if weight scaling.
+    pub(crate) fn target_bpw(self) -> Option<f64> {
+        match self {
+            Self::Current => None,
+            Self::Q4 => Some(4.65),
+            Self::Q6 => Some(6.55),
+            Self::Q8 => Some(8.50),
+            Self::Fp16 => Some(16.0),
         }
     }
 
-    pub(crate) fn short_header(self, family: QuantFamily) -> &'static str {
-        match (family, self) {
-            (QuantFamily::Mlx, Self::Q4) => "4-bit",
-            (QuantFamily::Mlx, Self::Q6) => "6-bit",
-            (QuantFamily::Mlx, Self::Q8) => "8-bit",
-            (QuantFamily::Mlx, Self::Fp16) => "BF16",
-            (QuantFamily::Gguf, Self::Q4) => "Q4_K_M",
-            (QuantFamily::Gguf, Self::Q6) => "Q6_K",
-            (QuantFamily::Gguf, Self::Q8) => "Q8_0",
-            (QuantFamily::Gguf, Self::Fp16) => "F16",
-            (QuantFamily::GpuServe, Self::Q4) => "AWQ4",
-            (QuantFamily::GpuServe, Self::Q6) => "6-bit",
-            (QuantFamily::GpuServe, Self::Q8) => "FP8",
-            (QuantFamily::GpuServe, Self::Fp16) => "BF16",
+    pub(crate) fn label(self, family: QuantFamily, live_quant: Option<&str>) -> String {
+        match self {
+            Self::Current => match live_quant {
+                Some(q) if !q.is_empty() => format!("current ({q})"),
+                _ => "current".into(),
+            },
+            Self::Q4 => match family {
+                QuantFamily::Mlx => "4-bit".into(),
+                QuantFamily::Gguf => "Q4_K_M".into(),
+                QuantFamily::GpuServe => "AWQ4".into(),
+            },
+            Self::Q6 => match family {
+                QuantFamily::Mlx => "6-bit".into(),
+                QuantFamily::Gguf => "Q6_K".into(),
+                QuantFamily::GpuServe => "6-bit".into(),
+            },
+            Self::Q8 => match family {
+                QuantFamily::Mlx => "8-bit".into(),
+                QuantFamily::Gguf => "Q8_0".into(),
+                QuantFamily::GpuServe => "FP8".into(),
+            },
+            Self::Fp16 => match family {
+                QuantFamily::Mlx | QuantFamily::GpuServe => "BF16".into(),
+                QuantFamily::Gguf => "F16".into(),
+            },
+        }
+    }
+
+    pub(crate) fn short_label(self, family: QuantFamily, live_quant: Option<&str>) -> String {
+        match self {
+            Self::Current => live_quant
+                .filter(|q| !q.is_empty())
+                .map_or_else(|| "current".into(), ToOwned::to_owned),
+            _ => self.label(family, live_quant),
         }
     }
 }
@@ -273,6 +288,8 @@ pub(crate) enum KvPrecision {
 }
 
 impl KvPrecision {
+    pub(crate) const ALL: [Self; 3] = [Self::Fp16, Self::Int8, Self::Int4];
+
     pub(crate) fn next(self) -> Self {
         match self {
             Self::Fp16 => Self::Int8,
@@ -308,6 +325,7 @@ impl KvPrecision {
 pub(crate) struct AdvisorState {
     /// `None` follows the live detected engine automatically.
     pub(crate) engine_override: Option<EngineKind>,
+    pub(crate) quant_choice: QuantChoice,
     pub(crate) context_index: usize,
     pub(crate) kv_precision: KvPrecision,
     pub(crate) concurrency_index: usize,
@@ -319,7 +337,8 @@ impl Default for AdvisorState {
     fn default() -> Self {
         Self {
             engine_override: None,
-            context_index: 3, // 32,768 tokens
+            quant_choice: QuantChoice::Current,
+            context_index: 2, // 32,768 tokens
             kv_precision: KvPrecision::Int8,
             concurrency_index: 0, // 1 slot
             scroll: 0,
@@ -349,7 +368,6 @@ impl AdvisorState {
         {
             return (live, true);
         }
-        // Default to the best-matching engine for this machine's hardware.
         let fallback = if is_apple_silicon(sample) {
             EngineKind::Omlx
         } else if sample.gpus.iter().any(|gpu| gpu.vendor == Vendor::Nvidia) {
@@ -366,9 +384,14 @@ impl AdvisorState {
         self.scroll = 0;
     }
 
-    pub(crate) fn reset_auto_engine(&mut self) {
+    pub(crate) fn reset_defaults(&mut self) {
         self.engine_override = None;
+        self.quant_choice = QuantChoice::Current;
         self.scroll = 0;
+    }
+
+    pub(crate) fn cycle_quant(&mut self) {
+        self.quant_choice = self.quant_choice.next();
     }
 
     pub(crate) fn cycle_context(&mut self, forward: bool) {
@@ -469,7 +492,6 @@ impl HardwareBudget {
                         (capped, "Metal wired limit".into())
                     }
                     _ => {
-                        // Default macOS Metal cap is ~75% of unified RAM (~67% <= 24 GiB).
                         let share = if total_ram_bytes <= 24 * (1 << 30) {
                             67
                         } else {
@@ -518,277 +540,267 @@ impl HardwareBudget {
         }
     }
 
-    /// Safe target ceiling for weights + KV + overhead (leaves OS/driver room).
+    pub(crate) fn overhead_bytes(&self) -> u64 {
+        if self.discrete_vram_bytes.is_some() {
+            CUDA_BUFFER_BYTES
+        } else {
+            RUNTIME_BUFFER_BYTES
+        }
+    }
+
     pub(crate) fn usable_bytes(&self) -> u64 {
-        self.budget_bytes.saturating_sub(RUNTIME_OVERHEAD_BYTES)
+        self.budget_bytes.saturating_sub(self.overhead_bytes())
     }
 }
 
-/// Whether a model+quant fits on this server at the chosen context & slots.
+/// Measured characteristics of the model currently loaded on the server.
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveModelProfile {
+    pub(crate) name: String,
+    pub(crate) quantization: Option<String>,
+    /// Measured resident weight bytes at the currently loaded quant.
+    pub(crate) weight_bytes: u64,
+    /// Whether `weight_bytes` already includes runtime buffers (e.g. process footprint).
+    pub(crate) weights_include_overhead: bool,
+    /// Measured effective bits per weight for proportional what-if quant scaling.
+    pub(crate) current_bpw: f64,
+    /// Weight bytes read per decode pass at the currently loaded quant.
+    pub(crate) bytes_per_pass: Option<u64>,
+    /// FP16-equivalent KV bytes per token (scaled by `KvPrecision::factor`).
+    pub(crate) kv_fp16_bytes_per_tok: f64,
+    /// Whether KV bytes/tok came from real model facts (true) vs fallback estimate.
+    pub(crate) kv_measured: bool,
+    /// Fixed per-slot state (e.g. Splash's lane state cells, recurrent state).
+    pub(crate) per_slot_state_bytes: u64,
+    /// One-time fixed state + draft model weights.
+    pub(crate) fixed_overhead_bytes: u64,
+    /// Trained context ceiling when known.
+    pub(crate) context_trained: Option<u64>,
+    /// Live tokens/pass and bandwidth share for realistic speed estimates.
+    pub(crate) tokens_per_pass: Option<f64>,
+    pub(crate) observed_bw_share: Option<f64>,
+}
+
+fn infer_bpw_from_quant_name(label: &str) -> Option<f64> {
+    let upper = label.to_ascii_uppercase();
+    if upper.contains("BF16") || upper.contains("FP16") || upper.contains("F16") {
+        Some(16.0)
+    } else if upper.contains("Q8") || upper.contains("FP8") || upper.contains("8-BIT") {
+        Some(8.5)
+    } else if upper.contains("Q6") || upper.contains("6-BIT") {
+        Some(6.6)
+    } else if upper.contains("Q5") || upper.contains("5-BIT") {
+        Some(5.7)
+    } else if upper.contains("Q4_K_XL") || upper.contains("UD-Q4") {
+        Some(5.5)
+    } else if upper.contains("Q4")
+        || upper.contains("IQ4")
+        || upper.contains("AWQ")
+        || upper.contains("4-BIT")
+        || upper.contains("MXFP4")
+    {
+        Some(4.65)
+    } else if upper.contains("Q3") || upper.contains("3-BIT") {
+        Some(3.7)
+    } else if upper.contains("Q2") || upper.contains("2-BIT") {
+        Some(2.8)
+    } else {
+        None
+    }
+}
+
+impl ActiveModelProfile {
+    pub(crate) fn from_sample(sample: &Sample) -> Option<Self> {
+        if sample.llm_provider == "none"
+            || sample.llm_model.is_empty()
+            || sample.llm_model == "—"
+            || sample.llm_model == "none"
+        {
+            return None;
+        }
+        let facts = &sample.model;
+        let short_name = sample
+            .llm_model
+            .rsplit('/')
+            .next()
+            .unwrap_or(&sample.llm_model)
+            .to_owned();
+
+        // Measure resident weights from the most authoritative source available.
+        let (weight_bytes, weights_include_overhead) = if let Some(bytes) = facts
+            .resident_weights_bytes
+            .or(facts.loaded_bytes)
+            .or(facts.estimated_bytes)
+            .or(sample.llm_model_size)
+            .or(sample.llm_model_memory)
+            .filter(|b| *b > 0)
+        {
+            (bytes, false)
+        } else if let Some(footprint) = sample
+            .process_memory
+            .as_ref()
+            .map(|reading| reading.footprint)
+            .filter(|b| *b > 0)
+        {
+            (footprint, true)
+        } else {
+            let params = facts.parameters.filter(|p| *p > 0)?;
+            let bpw = facts
+                .bits_per_weight
+                .or_else(|| {
+                    facts
+                        .quantization
+                        .as_deref()
+                        .and_then(infer_bpw_from_quant_name)
+                })
+                .unwrap_or(4.8);
+            (((params as f64) * bpw / 8.0).round() as u64, false)
+        };
+
+        // Determine current effective bits-per-weight for accurate what-if quant scaling.
+        let measured_bpw = facts
+            .parameters
+            .filter(|p| *p > 0)
+            .map(|p| (weight_bytes as f64 * 8.0) / p as f64)
+            .filter(|bpw| (2.0..=32.0).contains(bpw));
+        let current_bpw = measured_bpw
+            .or_else(|| {
+                facts
+                    .bits_per_weight
+                    .filter(|bpw| (2.0..=32.0).contains(bpw))
+            })
+            .or_else(|| {
+                facts
+                    .quantization
+                    .as_deref()
+                    .and_then(infer_bpw_from_quant_name)
+            })
+            .or_else(|| infer_bpw_from_quant_name(&sample.llm_model))
+            .unwrap_or(4.8);
+
+        // Normalize KV bytes per token back to FP16 so the KV selector scales accurately.
+        let (kv_fp16_bytes_per_tok, kv_measured) = match facts.kv_bytes_per_token() {
+            Some(kv) => {
+                let current_scale = match facts.kv_bytes_per_element {
+                    Some(bpe) if bpe > 0.0 => (bpe / 2.0).clamp(0.25, 1.0),
+                    None if sample.llm_provider == "Splash"
+                        || sample.llm_engine.as_deref() == Some("Splash") =>
+                    {
+                        0.52
+                    }
+                    _ => 1.0,
+                };
+                (kv as f64 / current_scale, true)
+            }
+            None => {
+                // Conservative GQA fallback proportional to model weight size.
+                let gib = weight_bytes as f64 / (1u64 << 30) as f64;
+                let kib = (gib * 6.0).clamp(64.0, 320.0);
+                (kib * 1024.0, false)
+            }
+        };
+
+        let per_slot_state_bytes = facts.sequence_state_bytes.unwrap_or(0);
+        let fixed_overhead_bytes = facts
+            .fixed_state_bytes
+            .unwrap_or(0)
+            .saturating_add(facts.draft_bytes.unwrap_or(0));
+
+        let bytes_per_pass = facts.bytes_per_pass.filter(|b| *b > 0).or_else(|| {
+            facts
+                .active_parameters
+                .filter(|p| *p > 0)
+                .map(|p| ((p as f64) * current_bpw / 8.0).round() as u64)
+        });
+
+        let observed_bw_share = efficiency::of_sample(sample).map(|est| est.share);
+
+        Some(Self {
+            name: short_name,
+            quantization: facts.quantization.clone(),
+            weight_bytes,
+            weights_include_overhead,
+            current_bpw,
+            bytes_per_pass,
+            kv_fp16_bytes_per_tok,
+            kv_measured,
+            per_slot_state_bytes,
+            fixed_overhead_bytes,
+            context_trained: facts.context_trained,
+            tokens_per_pass: sample.llm_tokens_per_pass.filter(|t| *t >= 1.0),
+            observed_bw_share,
+        })
+    }
+
+    pub(crate) fn quant_scale(&self, choice: QuantChoice) -> f64 {
+        match choice.target_bpw() {
+            Some(target) if self.current_bpw > 0.0 => target / self.current_bpw,
+            _ => 1.0,
+        }
+    }
+
+    pub(crate) fn weights_for(&self, choice: QuantChoice) -> u64 {
+        ((self.weight_bytes as f64) * self.quant_scale(choice)).round() as u64
+    }
+
+    pub(crate) fn kv_bytes_per_tok(&self, kv: KvPrecision) -> f64 {
+        self.kv_fp16_bytes_per_tok * kv.factor()
+    }
+}
+
+/// Whether a parameter combination fits cleanly inside the server budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FitGrade {
-    /// <= 85% of server budget: comfortable room for context growth & OS.
     Comfortable,
-    /// 85%–100% of server budget: fits, but little slack before swap/OOM.
     Tight,
-    /// > 100% of server budget: spills to CPU/disk or fails to load.
     Overflow,
 }
 
-/// Fit estimate for one (model tier, quantization) cell.
+/// Evaluated memory & speed for one exact `(quant, ctx, kv, slots)` combination.
 #[derive(Clone, Debug)]
-pub(crate) struct QuantFit {
-    pub(crate) tier: QuantTier,
+pub(crate) struct ComboEval {
+    pub(crate) weights_bytes: u64,
+    pub(crate) state_bytes: u64,
+    pub(crate) kv_bytes: u64,
     pub(crate) total_bytes: u64,
     pub(crate) budget_pct: f64,
+    pub(crate) headroom_bytes: i64,
     pub(crate) est_tps: Option<f64>,
     pub(crate) grade: FitGrade,
 }
 
-/// One row of the Model & Quant Fit table.
+/// One row of the `CONTEXT × SLOTS` matrix for the active model.
 #[derive(Clone, Debug)]
-pub(crate) struct ModelFitRow {
-    pub(crate) name: String,
-    pub(crate) detail: String,
-    pub(crate) is_live: bool,
-    pub(crate) fits: [QuantFit; 4],
-    /// Index into `fits` of the highest-quality quant that fits (`Comfortable` or `Tight`).
-    pub(crate) best_fit: Option<usize>,
+pub(crate) struct ContextMatrixRow {
+    pub(crate) context_tokens: u64,
+    pub(crate) selected: bool,
+    pub(crate) cells: [ComboEval; 4],
 }
 
-struct ReferenceModel {
-    name: &'static str,
-    detail: &'static str,
-    total_params_b: f64,
-    active_params_b: f64,
-    kv_fp16_kib_per_tok: f64,
-    min_budget_gib: u64,
+/// One row of the `quant impact on this model` table.
+#[derive(Clone, Debug)]
+pub(crate) struct QuantImpactRow {
+    pub(crate) label: String,
+    pub(crate) selected: bool,
+    pub(crate) eval: ComboEval,
+    pub(crate) max_context: u64,
 }
 
-const REFERENCE_MODELS: [ReferenceModel; 7] = [
-    ReferenceModel {
-        name: "8B dense",
-        detail: "Qwen3 / Llama-3",
-        total_params_b: 8.0,
-        active_params_b: 8.0,
-        kv_fp16_kib_per_tok: 128.0,
-        min_budget_gib: 0,
-    },
-    ReferenceModel {
-        name: "14B dense",
-        detail: "Qwen3 / Gemma-3",
-        total_params_b: 14.0,
-        active_params_b: 14.0,
-        kv_fp16_kib_per_tok: 160.0,
-        min_budget_gib: 0,
-    },
-    ReferenceModel {
-        name: "32B dense",
-        detail: "Qwen3-32B / 27B",
-        total_params_b: 32.0,
-        active_params_b: 32.0,
-        kv_fp16_kib_per_tok: 256.0,
-        min_budget_gib: 0,
-    },
-    ReferenceModel {
-        name: "35B MoE",
-        detail: "3B active",
-        total_params_b: 35.0,
-        active_params_b: 3.0,
-        kv_fp16_kib_per_tok: 96.0,
-        min_budget_gib: 0,
-    },
-    ReferenceModel {
-        name: "70B dense",
-        detail: "Llama-3.3 / Qwen",
-        total_params_b: 70.0,
-        active_params_b: 70.0,
-        kv_fp16_kib_per_tok: 320.0,
-        min_budget_gib: 0,
-    },
-    ReferenceModel {
-        name: "120B MoE",
-        detail: "12B active",
-        total_params_b: 120.0,
-        active_params_b: 12.0,
-        kv_fp16_kib_per_tok: 192.0,
-        min_budget_gib: 48,
-    },
-    ReferenceModel {
-        name: "235B MoE",
-        detail: "22B active",
-        total_params_b: 235.0,
-        active_params_b: 22.0,
-        kv_fp16_kib_per_tok: 256.0,
-        min_budget_gib: 96,
-    },
-];
-
-#[derive(Clone, Copy)]
-struct FitContext<'a> {
-    budget: &'a HardwareBudget,
-    context_tokens: u64,
-    kv_precision: KvPrecision,
-    concurrency: u8,
-}
-
-#[derive(Clone, Copy)]
-struct ModelGeometry {
-    total_params_b: f64,
-    active_params_b: f64,
-    kv_fp16_bytes_per_tok: f64,
-}
-
-fn evaluate_quant(geom: ModelGeometry, tier: QuantTier, ctx: FitContext<'_>) -> QuantFit {
-    let weights_bytes = (geom.total_params_b * 1e9 * tier.bytes_per_param()).round() as u64;
-    let kv_per_tok = geom.kv_fp16_bytes_per_tok * ctx.kv_precision.factor();
-    let kv_bytes =
-        (kv_per_tok * ctx.context_tokens as f64 * f64::from(ctx.concurrency)).round() as u64;
-    let total_bytes = weights_bytes
-        .saturating_add(kv_bytes)
-        .saturating_add(RUNTIME_OVERHEAD_BYTES);
-    let budget_pct = if ctx.budget.budget_bytes > 0 {
-        total_bytes as f64 / ctx.budget.budget_bytes as f64 * 100.0
-    } else {
-        0.0
-    };
-    let grade = if ctx.budget.budget_bytes == 0 || total_bytes > ctx.budget.budget_bytes {
-        FitGrade::Overflow
-    } else if (total_bytes as f64) <= ctx.budget.budget_bytes as f64 * COMFORTABLE_SHARE {
-        FitGrade::Comfortable
-    } else {
-        FitGrade::Tight
-    };
-    let est_tps = ctx.budget.peak_gb_s.and_then(|peak| {
-        // Active weights + half-context KV read per decode token.
-        let active_weights = geom.active_params_b * 1e9 * tier.bytes_per_param();
-        let active_kv = kv_per_tok * (ctx.context_tokens as f64 * 0.5);
-        let bytes_per_tok = active_weights + active_kv;
-        if bytes_per_tok <= 0.0 {
-            return None;
-        }
-        // Per-request decode slows gently with concurrent streams sharing bandwidth.
-        let conc_divisor = 1.0 + (f64::from(ctx.concurrency.saturating_sub(1))) * 0.65;
-        let sustained_bps = peak * 1e9 * SUSTAINED_BANDWIDTH_SHARE;
-        let tps = (sustained_bps / bytes_per_tok) / conc_divisor;
-        (tps.is_finite() && tps > 0.0).then_some(tps)
-    });
-    QuantFit {
-        tier,
-        total_bytes,
-        budget_pct,
-        est_tps,
-        grade,
-    }
-}
-
-fn build_fit_row(
-    name: String,
-    detail: String,
-    is_live: bool,
-    geom: ModelGeometry,
-    ctx: FitContext<'_>,
-) -> ModelFitRow {
-    let fits = QuantTier::ALL.map(|tier| evaluate_quant(geom, tier, ctx));
-    // Prefer the highest quality quant that fits comfortably; else tightest fit.
-    let best_fit = fits
-        .iter()
-        .rposition(|fit| fit.grade == FitGrade::Comfortable)
-        .or_else(|| fits.iter().rposition(|fit| fit.grade == FitGrade::Tight));
-    ModelFitRow {
-        name,
-        detail,
-        is_live,
-        fits,
-        best_fit,
-    }
-}
-
-fn live_model_row(sample: &Sample, ctx: FitContext<'_>) -> Option<ModelFitRow> {
-    if sample.llm_model.is_empty() || sample.llm_model == "—" || sample.llm_model == "none" {
-        return None;
-    }
-    let facts = &sample.model;
-    let total_params_b = facts
-        .parameters
-        .filter(|params| *params > 0)
-        .map(|params| params as f64 / 1e9)
-        .or_else(|| {
-            // Infer approximate parameter count from observed resident weights + bpw.
-            let size = facts
-                .resident_weights_bytes
-                .or(facts.loaded_bytes)
-                .or(sample.llm_model_size)
-                .filter(|size| *size > 0)?;
-            let bpp = facts
-                .bits_per_weight
-                .filter(|bpw| *bpw > 1.0)
-                .map(|bpw| bpw / 8.0)
-                .unwrap_or(0.58);
-            Some((size as f64 / bpp) / 1e9)
-        })?;
-    let active_params_b = facts
-        .active_parameters
-        .filter(|params| *params > 0)
-        .map(|params| params as f64 / 1e9)
-        .unwrap_or(total_params_b);
-    let kv_fp16_bytes = facts
-        .kv_bytes_per_token()
-        .map(|kv| {
-            // Normalize reported KV bytes back to FP16 so the KvPrecision selector scales cleanly.
-            let current_scale = match facts.kv_bytes_per_element {
-                Some(bpe) if bpe > 0.0 => (bpe / 2.0).clamp(0.25, 1.0),
-                _ => 1.0,
-            };
-            kv as f64 / current_scale
-        })
-        .unwrap_or_else(|| {
-            // Reasonable GQA estimate scaled by model size.
-            if active_params_b < total_params_b * 0.4 {
-                96.0 * 1024.0
-            } else if total_params_b <= 10.0 {
-                128.0 * 1024.0
-            } else if total_params_b <= 20.0 {
-                160.0 * 1024.0
-            } else {
-                256.0 * 1024.0
-            }
-        });
-    let short_name = sample
-        .llm_model
-        .rsplit('/')
-        .next()
-        .unwrap_or(&sample.llm_model);
-    let detail = match (&facts.quantization, facts.experts) {
-        (Some(quant), Some(_)) => format!(
-            "{quant} · {:.0}B/{:.0}B act",
-            total_params_b, active_params_b
-        ),
-        (Some(quant), None) => format!("{quant} · {:.0}B", total_params_b),
-        (None, Some(_)) => format!("live · {:.0}B/{:.0}B act", total_params_b, active_params_b),
-        (None, None) => format!("live · {:.0}B", total_params_b),
-    };
-    Some(build_fit_row(
-        format!("★ {short_name}"),
-        detail,
-        true,
-        ModelGeometry {
-            total_params_b,
-            active_params_b,
-            kv_fp16_bytes_per_tok: kv_fp16_bytes,
-        },
-        ctx,
-    ))
+/// One row of the `KV precision impact` table.
+#[derive(Clone, Debug)]
+pub(crate) struct KvImpactRow {
+    pub(crate) label: String,
+    pub(crate) selected: bool,
+    pub(crate) kv_bytes: u64,
+    pub(crate) saved_vs_fp16: u64,
+    pub(crate) max_context: u64,
 }
 
 /// Priority tier of one parameter recommendation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AdviceImpact {
-    /// Directly triggered by a live measured bottleneck on this server.
     LiveAction,
-    /// High performance or memory impact for this engine and hardware.
     High,
-    /// Moderate tuning improvement or workload trade-off.
     Medium,
 }
 
@@ -809,97 +821,274 @@ pub(crate) struct AdvisorReport {
     pub(crate) engine_is_live: bool,
     pub(crate) live_summary: Option<String>,
     pub(crate) budget: HardwareBudget,
+    pub(crate) active_model: Option<ActiveModelProfile>,
+    pub(crate) quant_choice: QuantChoice,
     pub(crate) context_tokens: u64,
     pub(crate) kv_precision: KvPrecision,
     pub(crate) concurrency: u8,
-    pub(crate) sample_kv_bytes: u64,
+    pub(crate) selected_eval: Option<ComboEval>,
     pub(crate) kv_savings_vs_fp16: u64,
-    pub(crate) fit_rows: Vec<ModelFitRow>,
+    pub(crate) context_matrix: Vec<ContextMatrixRow>,
+    pub(crate) quant_impact: Vec<QuantImpactRow>,
+    pub(crate) kv_impact: Vec<KvImpactRow>,
     pub(crate) advice: Vec<AdviceItem>,
-    pub(crate) headline_recommendation: String,
+    pub(crate) headline: String,
+}
+
+fn evaluate_combo(
+    model: &ActiveModelProfile,
+    budget: &HardwareBudget,
+    quant: QuantChoice,
+    context_tokens: u64,
+    kv_precision: KvPrecision,
+    concurrency: u8,
+) -> ComboEval {
+    let weights_bytes = model.weights_for(quant);
+    let state_bytes = model.fixed_overhead_bytes.saturating_add(
+        model
+            .per_slot_state_bytes
+            .saturating_mul(u64::from(concurrency)),
+    );
+    let kv_per_tok = model.kv_bytes_per_tok(kv_precision);
+    let kv_bytes = (kv_per_tok * context_tokens as f64 * f64::from(concurrency)).round() as u64;
+    let overhead_bytes = if model.weights_include_overhead && quant == QuantChoice::Current {
+        0
+    } else {
+        budget.overhead_bytes()
+    };
+    let total_bytes = weights_bytes
+        .saturating_add(state_bytes)
+        .saturating_add(kv_bytes)
+        .saturating_add(overhead_bytes);
+    let budget_pct = if budget.budget_bytes > 0 {
+        total_bytes as f64 / budget.budget_bytes as f64 * 100.0
+    } else {
+        0.0
+    };
+    let headroom_bytes = budget.budget_bytes as i64 - total_bytes as i64;
+    let grade = if budget.budget_bytes == 0 || total_bytes > budget.budget_bytes {
+        FitGrade::Overflow
+    } else if (total_bytes as f64) <= budget.budget_bytes as f64 * COMFORTABLE_SHARE {
+        FitGrade::Comfortable
+    } else {
+        FitGrade::Tight
+    };
+    let est_tps = budget.peak_gb_s.and_then(|peak| {
+        let scale = model.quant_scale(quant);
+        let active_weights = model
+            .bytes_per_pass
+            .map(|b| b as f64 * scale)
+            .unwrap_or(weights_bytes as f64);
+        let active_kv = kv_per_tok * (context_tokens as f64 * 0.5);
+        let bytes_per_pass = active_weights + active_kv + model.fixed_overhead_bytes as f64;
+        if bytes_per_pass <= 0.0 {
+            return None;
+        }
+        let bw_share = model
+            .observed_bw_share
+            .filter(|share| *share >= 0.25 && *share <= 0.95)
+            .unwrap_or(DEFAULT_BANDWIDTH_SHARE);
+        let tokens_per_pass = model.tokens_per_pass.unwrap_or(1.0);
+        let conc_divisor = 1.0 + f64::from(concurrency.saturating_sub(1)) * 0.65;
+        let passes_per_s = (peak * 1e9 * bw_share) / bytes_per_pass;
+        let tps = (passes_per_s * tokens_per_pass) / conc_divisor;
+        (tps.is_finite() && tps > 0.0).then_some(tps)
+    });
+    ComboEval {
+        weights_bytes,
+        state_bytes,
+        kv_bytes,
+        total_bytes,
+        budget_pct,
+        headroom_bytes,
+        est_tps,
+        grade,
+    }
+}
+
+fn max_context_for(
+    model: &ActiveModelProfile,
+    budget: &HardwareBudget,
+    quant: QuantChoice,
+    kv_precision: KvPrecision,
+    concurrency: u8,
+) -> u64 {
+    let weights_bytes = model.weights_for(quant);
+    let state_bytes = model.fixed_overhead_bytes.saturating_add(
+        model
+            .per_slot_state_bytes
+            .saturating_mul(u64::from(concurrency)),
+    );
+    let overhead = if model.weights_include_overhead && quant == QuantChoice::Current {
+        0
+    } else {
+        budget.overhead_bytes()
+    };
+    let fixed = weights_bytes
+        .saturating_add(state_bytes)
+        .saturating_add(overhead);
+    let room = budget.budget_bytes.saturating_sub(fixed);
+    let kv_per_tok = model.kv_bytes_per_tok(kv_precision) * f64::from(concurrency.max(1));
+    if room == 0 || kv_per_tok <= 0.0 {
+        return 0;
+    }
+    let raw = (room as f64 / kv_per_tok).floor() as u64;
+    let cap = model.context_trained.unwrap_or(262_144).max(262_144);
+    raw.min(cap)
+}
+
+fn max_slots_for(
+    model: &ActiveModelProfile,
+    budget: &HardwareBudget,
+    quant: QuantChoice,
+    context_tokens: u64,
+    kv_precision: KvPrecision,
+) -> u8 {
+    let mut max_ok = 0u8;
+    for slots in 1..=16u8 {
+        let eval = evaluate_combo(model, budget, quant, context_tokens, kv_precision, slots);
+        if eval.grade != FitGrade::Overflow {
+            max_ok = slots;
+        } else {
+            break;
+        }
+    }
+    max_ok
 }
 
 impl AdvisorReport {
     pub(crate) fn build(sample: &Sample, limits: &[Limit], state: &AdvisorState) -> Self {
         let (engine, engine_is_live) = state.resolved_engine(sample);
         let budget = HardwareBudget::from_sample(sample);
+        let active_model = ActiveModelProfile::from_sample(sample);
+        let quant_choice = state.quant_choice;
         let context_tokens = state.context_tokens();
         let kv_precision = state.kv_precision;
         let concurrency = state.concurrency();
 
-        let fit_ctx = FitContext {
-            budget: &budget,
-            context_tokens,
-            kv_precision,
-            concurrency,
-        };
-        let mut fit_rows = Vec::new();
-        if let Some(live) = live_model_row(sample, fit_ctx) {
-            fit_rows.push(live);
-        }
-        let budget_gib = budget.budget_bytes / (1 << 30);
-        for reference in &REFERENCE_MODELS {
-            if budget_gib < reference.min_budget_gib {
-                continue;
-            }
-            fit_rows.push(build_fit_row(
-                reference.name.into(),
-                reference.detail.into(),
-                false,
-                ModelGeometry {
-                    total_params_b: reference.total_params_b,
-                    active_params_b: reference.active_params_b,
-                    kv_fp16_bytes_per_tok: reference.kv_fp16_kib_per_tok * 1024.0,
-                },
-                fit_ctx,
-            ));
-        }
+        let (
+            selected_eval,
+            kv_savings_vs_fp16,
+            max_context_at_slots,
+            max_slots_at_context,
+            context_matrix,
+            quant_impact,
+            kv_impact,
+        ) = if let Some(model) = &active_model {
+            let selected = evaluate_combo(
+                model,
+                &budget,
+                quant_choice,
+                context_tokens,
+                kv_precision,
+                concurrency,
+            );
+            let fp16_eval = evaluate_combo(
+                model,
+                &budget,
+                quant_choice,
+                context_tokens,
+                KvPrecision::Fp16,
+                concurrency,
+            );
+            let kv_saved = fp16_eval.kv_bytes.saturating_sub(selected.kv_bytes);
+            let max_ctx = max_context_for(model, &budget, quant_choice, kv_precision, concurrency);
+            let max_slots =
+                max_slots_for(model, &budget, quant_choice, context_tokens, kv_precision);
 
-        // Representative KV footprint for the top budget bar (live model or 32B/14B tier).
-        let ref_kv_fp16 = sample
-            .model
-            .kv_bytes_per_token()
-            .map(|kv| {
-                let scale = sample
-                    .model
-                    .kv_bytes_per_element
-                    .filter(|bpe| *bpe > 0.0)
-                    .map(|bpe| (bpe / 2.0).clamp(0.25, 1.0))
-                    .unwrap_or(1.0);
-                kv as f64 / scale
-            })
-            .unwrap_or(if budget_gib >= 32 {
-                192.0 * 1024.0
-            } else {
-                128.0 * 1024.0
-            });
-        let fp16_kv_bytes =
-            (ref_kv_fp16 * context_tokens as f64 * f64::from(concurrency)).round() as u64;
-        let sample_kv_bytes =
-            (ref_kv_fp16 * kv_precision.factor() * context_tokens as f64 * f64::from(concurrency))
-                .round() as u64;
-        let kv_savings_vs_fp16 = fp16_kv_bytes.saturating_sub(sample_kv_bytes);
+            let matrix = CONTEXT_PRESETS
+                .iter()
+                .map(|&ctx| ContextMatrixRow {
+                    context_tokens: ctx,
+                    selected: ctx == context_tokens,
+                    cells: CONCURRENCY_PRESETS.map(|slots| {
+                        evaluate_combo(model, &budget, quant_choice, ctx, kv_precision, slots)
+                    }),
+                })
+                .collect();
+
+            let family = engine.quant_family();
+            let q_rows = QuantChoice::ALL
+                .iter()
+                .map(|&choice| QuantImpactRow {
+                    label: choice.short_label(family, model.quantization.as_deref()),
+                    selected: choice == quant_choice,
+                    eval: evaluate_combo(
+                        model,
+                        &budget,
+                        choice,
+                        context_tokens,
+                        kv_precision,
+                        concurrency,
+                    ),
+                    max_context: max_context_for(model, &budget, choice, kv_precision, concurrency),
+                })
+                .collect();
+
+            let kv_rows = KvPrecision::ALL
+                .iter()
+                .map(|&prec| {
+                    let ev = evaluate_combo(
+                        model,
+                        &budget,
+                        quant_choice,
+                        context_tokens,
+                        prec,
+                        concurrency,
+                    );
+                    KvImpactRow {
+                        label: prec.label(engine).to_owned(),
+                        selected: prec == kv_precision,
+                        kv_bytes: ev.kv_bytes,
+                        saved_vs_fp16: fp16_eval.kv_bytes.saturating_sub(ev.kv_bytes),
+                        max_context: max_context_for(
+                            model,
+                            &budget,
+                            quant_choice,
+                            prec,
+                            concurrency,
+                        ),
+                    }
+                })
+                .collect();
+
+            (
+                Some(selected),
+                kv_saved,
+                Some(max_ctx),
+                Some(max_slots),
+                matrix,
+                q_rows,
+                kv_rows,
+            )
+        } else {
+            (None, 0, None, None, Vec::new(), Vec::new(), Vec::new())
+        };
 
         let live_summary = build_live_summary(sample);
+        let headline = build_headline(
+            engine,
+            &budget,
+            active_model.as_ref(),
+            selected_eval.as_ref(),
+            max_context_at_slots,
+            max_slots_at_context,
+            context_tokens,
+            concurrency,
+        );
         let advice = build_advice(
             engine,
             engine_is_live,
             sample,
             limits,
             &budget,
+            active_model.as_ref(),
+            selected_eval.as_ref(),
             context_tokens,
             kv_precision,
             concurrency,
-            sample_kv_bytes,
             kv_savings_vs_fp16,
-        );
-        let headline_recommendation = build_headline(
-            engine,
-            &budget,
-            &fit_rows,
-            context_tokens,
-            kv_precision,
-            concurrency,
+            max_slots_at_context,
         );
 
         Self {
@@ -907,14 +1096,18 @@ impl AdvisorReport {
             engine_is_live,
             live_summary,
             budget,
+            active_model,
+            quant_choice,
             context_tokens,
             kv_precision,
             concurrency,
-            sample_kv_bytes,
+            selected_eval,
             kv_savings_vs_fp16,
-            fit_rows,
+            context_matrix,
+            quant_impact,
+            kv_impact,
             advice,
-            headline_recommendation,
+            headline,
         }
     }
 }
@@ -923,17 +1116,9 @@ fn build_live_summary(sample: &Sample) -> Option<String> {
     if sample.llm_provider == "none" || sample.llm_model.is_empty() || sample.llm_model == "—" {
         return None;
     }
-    let short_model = sample
-        .llm_model
-        .rsplit('/')
-        .next()
-        .unwrap_or(&sample.llm_model);
-    let mut parts = vec![format!("{} · {short_model}", sample.llm_provider)];
-    if let Some(quant) = &sample.model.quantization {
-        parts.push(quant.clone());
-    }
+    let mut parts = Vec::new();
     if let Some(tps) = sample.llm_generation_tps.filter(|tps| *tps > 0.0) {
-        parts.push(format!("{tps:.1} tok/s"));
+        parts.push(format!("live {tps:.1} tok/s"));
     }
     if let Some(est) = efficiency::of_sample(sample) {
         parts.push(format!("{:.0}% of {}", est.share * 100.0, est.peak.label()));
@@ -941,59 +1126,79 @@ fn build_live_summary(sample: &Sample) -> Option<String> {
     if let Some(cache) = sample.llm_prefix_hit_rate.or(sample.llm_cache_efficiency) {
         parts.push(format!("cache {:.0}%", cache));
     }
-    Some(parts.join(" · "))
+    if let Some(acc) = sample.llm_draft_acceptance {
+        parts.push(format!("draft {:.0}%", acc * 100.0));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_headline(
     engine: EngineKind,
     budget: &HardwareBudget,
-    fit_rows: &[ModelFitRow],
+    active_model: Option<&ActiveModelProfile>,
+    selected: Option<&ComboEval>,
+    max_ctx: Option<u64>,
+    max_slots: Option<u8>,
     context_tokens: u64,
-    kv_precision: KvPrecision,
     concurrency: u8,
 ) -> String {
-    let family = engine.quant_family();
-    let best = fit_rows
-        .iter()
-        .filter(|row| !row.is_live)
-        .filter_map(|row| {
-            let idx = row.best_fit?;
-            let fit = &row.fits[idx];
-            (fit.grade == FitGrade::Comfortable).then_some((row, fit))
-        })
-        .next_back();
-    match best {
-        Some((row, fit)) => {
-            let speed = fit
-                .est_tps
-                .map(|tps| format!(" (~{tps:.0} tok/s)"))
+    match (active_model, selected) {
+        (Some(model), Some(eval)) => {
+            let status = match eval.grade {
+                FitGrade::Comfortable => format!(
+                    "Fits ({:.0}% of {})",
+                    eval.budget_pct,
+                    bytes(budget.budget_bytes)
+                ),
+                FitGrade::Tight => format!(
+                    "Tight fit ({:.0}% of {})",
+                    eval.budget_pct,
+                    bytes(budget.budget_bytes)
+                ),
+                FitGrade::Overflow => format!(
+                    "Over budget by {} ({:.0}%)",
+                    bytes(eval.headroom_bytes.unsigned_abs()),
+                    eval.budget_pct
+                ),
+            };
+            let ctx_cap = max_ctx
+                .filter(|c| *c > 0)
+                .map(|c| format!(" · max ctx @{concurrency}x: {}", compact_tokens(c)))
                 .unwrap_or_default();
-            format!(
-                "Sweet spot: {} at {}{} · {} ctx × {} ({})",
-                row.name,
-                fit.tier.label(family),
-                speed,
-                compact_tokens(context_tokens),
-                concurrency,
-                kv_precision.label(engine),
-            )
+            let slot_cap = max_slots
+                .map(|s| format!(" · max slots @{}: {s}", compact_tokens(context_tokens)))
+                .unwrap_or_default();
+            let speed = eval
+                .est_tps
+                .map(|tps| format!(" · ~{tps:.0} tok/s"))
+                .unwrap_or_default();
+            let _ = model;
+            format!("{status}{ctx_cap}{slot_cap}{speed}")
         }
-        None => format!(
-            "Tight budget ({}): prefer 4-bit ≤8B, {} KV and 1 slot",
-            bytes(budget.budget_bytes),
-            KvPrecision::Int4.label(engine),
+        _ => format!(
+            "No live model loaded · {} has {} usable budget for weights + KV",
+            engine.label(),
+            bytes(budget.usable_bytes())
         ),
     }
 }
 
-fn recommended_slots(budget: &HardwareBudget) -> u8 {
-    let gib = budget.budget_bytes / (1 << 30);
-    if gib >= 128 {
-        4
-    } else if gib >= 48 {
-        2
-    } else {
-        1
+fn recommended_slots(budget: &HardwareBudget, max_slots: Option<u8>) -> u8 {
+    let hw_default = {
+        let gib = budget.budget_bytes / (1 << 30);
+        if gib >= 128 {
+            4
+        } else if gib >= 48 {
+            2
+        } else {
+            1
+        }
+    };
+    match max_slots {
+        Some(0) => 1,
+        Some(cap) => cap.min(hw_default.max(2)),
+        None => hw_default,
     }
 }
 
@@ -1004,16 +1209,19 @@ fn build_advice(
     sample: &Sample,
     limits: &[Limit],
     budget: &HardwareBudget,
+    active_model: Option<&ActiveModelProfile>,
+    selected_eval: Option<&ComboEval>,
     context_tokens: u64,
     kv_precision: KvPrecision,
     concurrency: u8,
-    sample_kv_bytes: u64,
     kv_savings_vs_fp16: u64,
+    max_slots: Option<u8>,
 ) -> Vec<AdviceItem> {
     let mut items = Vec::new();
     let ctx_label = compact_tokens(context_tokens);
-    let rec_slots = recommended_slots(budget);
+    let rec_slots = recommended_slots(budget, max_slots);
     let total_ctx = context_tokens.saturating_mul(u64::from(concurrency));
+    let kv_bytes = selected_eval.map_or(0, |e| e.kv_bytes);
 
     // 1. Live-measured bottleneck callouts (pinned at the top when active).
     if engine_is_live {
@@ -1021,7 +1229,10 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::LiveAction,
                 parameter: "Weight size (active spill)".into(),
-                value: format!("Drop 1 quant step ({})", QuantTier::Q4.label(engine.quant_family())),
+                value: format!(
+                    "Drop 1 quant step ({})",
+                    QuantChoice::Q4.label(engine.quant_family(), None)
+                ),
                 effect: "Stops disk reads during decode".into(),
                 reason: "Weights are being read from disk while answering; a smaller quant keeps them resident.".into(),
             });
@@ -1085,7 +1296,7 @@ fn build_advice(
         }
     }
 
-    // 2. Host-level macOS Metal wired limit guidance (applies to Apple Silicon engines).
+    // 2. Host-level macOS Metal wired limit guidance.
     if budget.is_apple_silicon && budget.total_ram_bytes > 0 {
         let target_mb = (budget.total_ram_bytes * 82 / 100) / (1024 * 1024);
         let current_pct = budget
@@ -1110,7 +1321,7 @@ fn build_advice(
                     parameter: "iogpu.wired_limit_mb".into(),
                     value: format!("sudo sysctl iogpu.wired_limit_mb={target_mb}"),
                     effect: "Unlocks ~82% RAM for GPU".into(),
-                    reason: "macOS defaults to ~67–75% wired RAM; raising it lets larger quants stay in GPU.".into(),
+                    reason: "macOS defaults to ~67–75% wired RAM; raising it keeps weights and KV in GPU.".into(),
                 });
             }
         }
@@ -1122,12 +1333,16 @@ fn build_advice(
             "Saves {} KV at {ctx_label}×{concurrency}",
             bytes(kv_savings_vs_fp16)
         )
+    } else if kv_bytes > 0 {
+        format!("KV uses ~{} at {ctx_label}×{concurrency}", bytes(kv_bytes))
     } else {
-        format!(
-            "KV uses ~{} at {ctx_label}×{concurrency}",
-            bytes(sample_kv_bytes)
-        )
+        format!("Sizes KV for {ctx_label}×{concurrency}")
     };
+
+    let lane_note = active_model
+        .filter(|m| m.per_slot_state_bytes > 0)
+        .map(|m| format!(" (each lane ~{})", bytes(m.per_slot_state_bytes)))
+        .unwrap_or_default();
 
     match engine {
         EngineKind::Omlx => {
@@ -1150,7 +1365,7 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "max_concurrent_requests".into(),
-                value: format!("{rec_slots} (now {concurrency})"),
+                value: format!("{rec_slots}{lane_note}"),
                 effect: "Balances TTFT vs decode tok/s".into(),
                 reason:
                     "Each extra concurrent request multiplies live KV and splits memory bandwidth."
@@ -1174,15 +1389,6 @@ fn build_advice(
                     "Reuses long agent system prompts across turns instead of recomputing prefill."
                         .into(),
             });
-            items.push(AdviceItem {
-                impact: AdviceImpact::Medium,
-                parameter: "engine backend".into(),
-                value: "Splash for GGUF · MLX for 4/6-bit".into(),
-                effect: "Matches model format to fastest kernel".into(),
-                reason:
-                    "Use Splash when serving GGUF with DFlash drafting; native MLX for safetensors."
-                        .into(),
-            });
         }
         EngineKind::Splash => {
             items.push(AdviceItem {
@@ -1195,10 +1401,14 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "KV cache pages (int8)".into(),
-                value: format!(
-                    "int8 active · ~{} @ {ctx_label}×{concurrency}",
-                    bytes(sample_kv_bytes)
-                ),
+                value: if kv_bytes > 0 {
+                    format!(
+                        "int8 active · {} @ {ctx_label}×{concurrency}",
+                        bytes(kv_bytes)
+                    )
+                } else {
+                    format!("int8 active @ {ctx_label}×{concurrency}")
+                },
                 effect: "Half the RAM of BF16 KV".into(),
                 reason:
                     "Splash stores paged int8 KV with 1/64 scale overhead; size max_context to fit."
@@ -1207,16 +1417,16 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "max_concurrency (lanes)".into(),
-                value: format!("{rec_slots}–{} lanes", rec_slots + 1),
+                value: format!("{rec_slots} lane(s){lane_note}"),
                 effect: "Bounds fixed per-lane state".into(),
                 reason: "Every active lane reserves recurrent/draft state cells; excess lanes tighten KV room.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,
                 parameter: "Weight quant (GGUF)".into(),
-                value: "Q4_K_M or IQ4_NL / Q6_K".into(),
+                value: "Compare Q4_K_M / UD-Q4_K_XL / Q6_K [w]".into(),
                 effect: "Keeps all layers in Metal".into(),
-                reason: "Avoid spilling experts to disk; MoE 4-bit hits near-peak bandwidth with low RAM.".into(),
+                reason: "Press w to simulate dropping or raising one quant step against this server's budget.".into(),
             });
         }
         EngineKind::LlamaCpp => {
@@ -1229,7 +1439,7 @@ fn build_advice(
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
-                parameter: "-fa on -ctk q8_0 -ctv q8_0".into(),
+                parameter: "-fa on -ctk -ctv".into(),
                 value: if kv_precision == KvPrecision::Int4 {
                     "-fa on -ctk q4_0 -ctv q4_0".into()
                 } else {
@@ -1242,7 +1452,7 @@ fn build_advice(
                 impact: AdviceImpact::High,
                 parameter: "-c / -np (slots)".into(),
                 value: format!("-c {total_ctx} -np {concurrency}"),
-                effect: format!("{} per slot reserved at load", ctx_label),
+                effect: format!("{ctx_label} per slot reserved at load"),
                 reason: "llama-server divides -c across -np slots upfront; oversized -c wastes GPU memory.".into(),
             });
             items.push(AdviceItem {
@@ -1303,7 +1513,7 @@ fn build_advice(
                 parameter: "GPU Offload + Offload KV".into(),
                 value: "Max layers · KV offload ON".into(),
                 effect: "Keeps full model in GPU/Metal".into(),
-                reason: "Partial CPU offload drops speed sharply; pick Q4_K_M/MLX 4-bit instead of splitting.".into(),
+                reason: "Partial CPU offload drops speed sharply; pick a smaller quant instead of splitting.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
@@ -1317,16 +1527,15 @@ fn build_advice(
                     }
                 ),
                 effect: kv_save_note,
-                reason:
-                    "Halves context memory so 32k–64k windows fit cleanly alongside larger models."
-                        .into(),
+                reason: "Halves context memory so deeper windows and extra slots fit cleanly."
+                    .into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "Context Length & Concurrency".into(),
                 value: format!("ctx {ctx_label} · max concurrent {rec_slots}"),
                 effect: "Avoids upfront OOM / swap".into(),
-                reason: "LM Studio allocates context upfront for GGUF; keep concurrency at 1–2 on unified RAM.".into(),
+                reason: "LM Studio allocates context upfront for GGUF; keep concurrency aligned with the matrix.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,
@@ -1355,7 +1564,11 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "--kv-cache-dtype".into(),
-                value: if budget.has_nvidia { "fp8".into() } else { "auto".into() },
+                value: if budget.has_nvidia {
+                    "fp8".into()
+                } else {
+                    "auto".into()
+                },
                 effect: kv_save_note,
                 reason: "FP8 KV doubles context & batch capacity on Ada/Hopper/Blackwell with negligible perplexity cost.".into(),
             });
@@ -1382,7 +1595,9 @@ fn build_advice(
                 parameter: "--quantization".into(),
                 value: "fp8 (Hopper/Ada) or awq_marlin".into(),
                 effect: "1.6–2.0× decode tok/s vs BF16".into(),
-                reason: "Marlin 4-bit and native FP8 kernels read half to a quarter of the weight bytes per token.".into(),
+                reason:
+                    "Marlin 4-bit and native FP8 kernels read far fewer weight bytes per token."
+                        .into(),
             });
         }
         EngineKind::Sglang => {
@@ -1413,7 +1628,7 @@ fn build_advice(
                 parameter: "--speculative-algorithm".into(),
                 value: "EAGLE / NEXTN (MTP)".into(),
                 effect: "+1.5–2.2× single-stream tok/s".into(),
-                reason: "Accelerates memory-bound decode without extra VRAM when model ships MTP/EAGLE heads.".into(),
+                reason: "Accelerates memory-bound decode without extra VRAM when the model ships MTP/EAGLE heads.".into(),
             });
         }
         EngineKind::MlxLm => {
@@ -1471,7 +1686,7 @@ fn build_advice(
                 parameter: "Concurrency & batching".into(),
                 value: format!("max {rec_slots} active sequences"),
                 effect: "Keeps latency steady under load".into(),
-                reason: "Continuous batching scales aggregate throughput, but >2–4 sequences starve unified RAM.".into(),
+                reason: "Continuous batching scales aggregate throughput while bounding unified RAM pressure.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,
@@ -1530,7 +1745,7 @@ fn build_advice(
                 value: "1 (single model resident)".into(),
                 effect: "Avoids multi-backend VRAM OOM".into(),
                 reason:
-                    "Auto-unloads idle backends so the primary LLM keeps the whole memory budget."
+                    "Auto-evicts idle backends so the primary LLM keeps the whole memory budget."
                         .into(),
             });
         }
@@ -1572,16 +1787,14 @@ fn build_advice(
                 parameter: "Device & Quantization".into(),
                 value: "GPU/Metal · Q4_K_M GGUF".into(),
                 effect: "3–8× faster than CPU fallback".into(),
-                reason:
-                    "Choose a 4-bit GGUF whose size + context stays comfortably inside GPU budget."
-                        .into(),
+                reason: "Keep total weights + upfront context comfortably inside the server's GPU budget.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "Context Length".into(),
                 value: format!("{context_tokens} tokens"),
-                effect: format!("KV uses ~{}", bytes(sample_kv_bytes)),
-                reason: "GPT4All reserves context upfront; oversized windows trigger swap on 16–32 GiB hosts.".into(),
+                effect: kv_save_note,
+                reason: "GPT4All reserves context upfront; oversized windows trigger swap on tight hosts.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,
@@ -1620,14 +1833,22 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "KV cache pool & occupancy".into(),
-                value: format!("Keep KV ≤ ~{} ({ctx_label}×{concurrency})", bytes(sample_kv_bytes)),
+                value: if kv_bytes > 0 {
+                    format!("Keep KV ≤ ~{} ({ctx_label}×{concurrency})", bytes(kv_bytes))
+                } else {
+                    format!("Size pool for {ctx_label}×{concurrency}")
+                },
                 effect: "Avoids prefix cache churn".into(),
                 reason: "Watch Strata's KV occupancy gauge; once >85% it evicts cached prompts and raises TTFT.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
-                parameter: "Model quant (Apple Silicon)".into(),
-                value: format!("{} / {}", QuantTier::Q4.label(QuantFamily::Mlx), QuantTier::Q6.label(QuantFamily::Mlx)),
+                parameter: "Weight quant (Apple Silicon)".into(),
+                value: format!(
+                    "{} / {}",
+                    QuantChoice::Q4.label(QuantFamily::Mlx, None),
+                    QuantChoice::Q6.label(QuantFamily::Mlx, None)
+                ),
                 effect: "Maximizes tok/s & KV room".into(),
                 reason: "4-bit leaves extra unified RAM for Strata's prefix cache across concurrent agent sessions.".into(),
             });
@@ -1650,17 +1871,9 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "Quant & context sizing".into(),
-                value: format!("4-bit/6-bit · ctx {ctx_label}"),
+                value: format!("ctx {ctx_label} · {rec_slots} slot(s)"),
                 effect: "Fits resident + KV comfortably".into(),
-                reason: "Keep active model + KV below 85% of budget to maintain fast TTFT.".into(),
-            });
-            items.push(AdviceItem {
-                impact: AdviceImpact::Medium,
-                parameter: "Concurrency limit".into(),
-                value: format!("{rec_slots} active requests"),
-                effect: "Prevents bandwidth saturation".into(),
-                reason: "Avoids queueing spikes and memory pressure during multi-request bursts."
-                    .into(),
+                reason: "Keep active model + KV below 88% of budget to maintain fast TTFT.".into(),
             });
         }
         EngineKind::Magnitude => {
@@ -1670,14 +1883,14 @@ fn build_advice(
                 value: "4-bit (Q4_K_M / MLX 4-bit)".into(),
                 effect: "Fastest local decode & lowest RAM".into(),
                 reason:
-                    "Keep total weights + KV below 85% of server budget to prevent disk paging."
+                    "Keep total weights + KV below 88% of server budget to prevent disk paging."
                         .into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "Context & concurrency".into(),
                 value: format!("ctx {ctx_label} · {rec_slots} slot(s)"),
-                effect: format!("Keeps KV around {}", bytes(sample_kv_bytes)),
+                effect: kv_save_note,
                 reason: "Right-sizing context avoids upfront memory exhaustion on unified RAM."
                     .into(),
             });

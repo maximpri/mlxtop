@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::advisor::{EngineKind, KvPrecision};
+use crate::advisor::{EngineKind, KvPrecision, QuantChoice};
 use crate::app::App;
 use crate::config::Config;
 use crate::sampler::Sampler;
@@ -11,6 +11,7 @@ use ratatui::Terminal;
 use std::sync::mpsc;
 
 const GIB: u64 = 1 << 30;
+const MIB: u64 = 1 << 20;
 
 fn advisor_app() -> App {
     let (commands, _rx) = mpsc::channel();
@@ -33,11 +34,14 @@ fn advisor_app() -> App {
     app.collector.current.llm_generation_tps = Some(35.5);
     app.collector.current.llm_generation_tps_live = true;
     app.collector.current.llm_prefix_hit_rate = Some(96.5);
+    app.collector.current.model.resident_weights_bytes = Some(26_800 * MIB);
     app.collector.current.model.parameters = Some(35_000_000_000);
     app.collector.current.model.active_parameters = Some(3_000_000_000);
-    app.collector.current.model.quantization = Some("Q6_K".into());
-    app.collector.current.model.kv_bytes_per_token_reported = Some(48 * 1024);
+    app.collector.current.model.bytes_per_pass = Some(2_400 * MIB);
+    app.collector.current.model.quantization = Some("UD-Q4_K_XL".into());
+    app.collector.current.model.kv_bytes_per_token_reported = Some(5_740);
     app.collector.current.model.kv_bytes_per_element = Some(1.015625);
+    app.collector.current.model.sequence_state_bytes = Some(720 * MIB);
     app.tab = 3;
     app
 }
@@ -66,20 +70,24 @@ fn press(app: &mut App, code: KeyCode) {
 }
 
 #[test]
-fn advisor_renders_cleanly_at_wide_medium_and_compact_sizes_without_unusual_yellow() {
+fn advisor_renders_parameter_combinations_for_active_model_without_synthetic_models() {
     let app = advisor_app();
     for (w, h) in [(80, 24), (120, 36), (170, 42), (240, 60)] {
         let rendered = render_app(&app, w, h);
         assert!(rendered.contains("4 Advisor"), "{w}x{h}:\n{rendered}");
         assert!(
-            rendered.contains("model & quant fit"),
+            rendered.contains("parameter combinations"),
             "{w}x{h}:\n{rendered}"
         );
+        assert!(rendered.contains("CTX × SLOTS"), "{w}x{h}:\n{rendered}");
         assert!(
             rendered.contains("Splash parameters"),
             "{w}x{h}:\n{rendered}"
         );
         assert!(rendered.contains("q quit"), "{w}x{h}:\n{rendered}");
+        // Never fabricates unrelated models.
+        assert!(!rendered.contains("8B dense"), "{w}x{h}:\n{rendered}");
+        assert!(!rendered.contains("70B dense"), "{w}x{h}:\n{rendered}");
         // Healthy Advisor screen never uses UNUSUAL yellow (reserved for slowdowns).
         let buf = render_buffer(&app, w, h);
         let unusual = buf
@@ -92,7 +100,7 @@ fn advisor_renders_cleanly_at_wide_medium_and_compact_sizes_without_unusual_yell
 }
 
 #[test]
-fn advisor_renders_across_all_five_themes() {
+fn advisor_renders_clean_no_model_state_and_all_five_themes() {
     let mut app = advisor_app();
     for theme in [
         Theme::Dark,
@@ -102,26 +110,32 @@ fn advisor_renders_across_all_five_themes() {
         Theme::Terminal,
     ] {
         app.theme = theme;
-        let rendered = render_app(&app, 140, 38);
+        let rendered = render_app(&app, 150, 40);
         assert!(
-            rendered.contains("model & quant fit"),
+            rendered.contains("weight quant impact"),
             "{theme:?}:\n{rendered}"
         );
         assert!(
-            rendered.contains("quantization tradeoffs"),
+            rendered.contains("kv cache precision impact"),
             "{theme:?}:\n{rendered}"
         );
     }
+
+    // Idle state with no loaded model shows server capacity honestly.
+    app.collector.current.llm_provider = "none".into();
+    app.collector.current.llm_model = String::new();
+    let idle = render_app(&app, 140, 36);
+    assert!(idle.contains("No live model is currently loaded"), "{idle}");
+    assert!(idle.contains("Weight capacity ceiling:"), "{idle}");
 }
 
 #[test]
-fn advisor_keys_and_mouse_scroll_switch_engines_knobs_and_help() {
+fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     let mut app = advisor_app();
     app.tab = 0;
     press(&mut app, KeyCode::Char('4'));
     assert_eq!(app.tab, 3);
 
-    // Cycle engine forward and back across supported engines.
     press(&mut app, KeyCode::Right);
     assert_eq!(app.advisor.engine_override, Some(EngineKind::LlamaCpp));
     let llama_screen = render_app(&app, 150, 40);
@@ -134,7 +148,9 @@ fn advisor_keys_and_mouse_scroll_switch_engines_knobs_and_help() {
     press(&mut app, KeyCode::Char('['));
     assert_eq!(app.advisor.engine_override, Some(EngineKind::Splash));
 
-    // Context, KV quant, concurrency, and reset to auto.
+    // Weight quant, context, KV quant, concurrency, and reset.
+    press(&mut app, KeyCode::Char('w'));
+    assert_eq!(app.advisor.quant_choice, QuantChoice::Q4);
     press(&mut app, KeyCode::Char('c'));
     assert_eq!(app.advisor.context_tokens(), 65_536);
     press(&mut app, KeyCode::Char('C'));
@@ -145,6 +161,7 @@ fn advisor_keys_and_mouse_scroll_switch_engines_knobs_and_help() {
     assert_eq!(app.advisor.concurrency(), 2);
     press(&mut app, KeyCode::Char('0'));
     assert_eq!(app.advisor.engine_override, None);
+    assert_eq!(app.advisor.quant_choice, QuantChoice::Current);
 
     // Scroll parameter advice on a compact screen via keys and mouse wheel.
     render_app(&app, 80, 24);
@@ -163,16 +180,15 @@ fn advisor_keys_and_mouse_scroll_switch_engines_knobs_and_help() {
     press(&mut app, KeyCode::Home);
     assert_eq!(app.advisor.scroll, 0);
 
-    // Help modal documents Advisor keys.
+    // Help modal documents Advisor keys including `w`.
     press(&mut app, KeyCode::Char('?'));
     let help = render_app(&app, 120, 38);
     assert!(
-        help.contains("switch inference engine (17 supported)"),
+        help.contains("cycle simulated weight quantization for this model"),
         "{help}"
     );
     press(&mut app, KeyCode::Esc);
 
-    // `5` opens Settings.
     press(&mut app, KeyCode::Char('5'));
     assert_eq!(app.tab, 4);
 }

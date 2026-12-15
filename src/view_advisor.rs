@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Borderless flat-canvas TUI for the `4 Advisor` tab: live server memory
-//! budget, Model × Quant fit matrix with bandwidth-estimated decode speeds,
-//! and engine-specific parameter optimization advice for all 17 engines.
+//! Advisor view (`4 Advisor`): focuses strictly on the active model on this
+//! server and how combinations of weight quantization (`w`), context window
+//! (`c`), KV cache precision (`k`), and concurrent slots (`n`) fit and perform
+//! across all 17 supported inference engines.
 use crate::advisor::{
-    AdviceImpact, AdviceItem, AdvisorReport, EngineKind, FitGrade, ModelFitRow, QuantFit, QuantTier,
+    AdviceImpact, AdviceItem, AdvisorReport, ComboEval, ContextMatrixRow, EngineKind, FitGrade,
+    KvImpactRow, QuantImpactRow, CONCURRENCY_PRESETS,
 };
 use crate::app::App;
 use crate::formatting::{bytes, compact_tokens};
@@ -36,9 +38,9 @@ impl App {
         if rows[1].width >= 106 {
             let cols = Layout::default()
                 .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(53), Constraint::Percentage(47)])
+                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
                 .split(rows[1]);
-            draw_fit_column(frame, cols[0], &report);
+            draw_combinations_column(frame, cols[0], &report);
             draw_advice_column(
                 frame,
                 cols[1],
@@ -47,15 +49,16 @@ impl App {
                 &self.advisor.max_scroll,
             );
         } else {
-            let fit_rows_needed = (report.fit_rows.len() as u16 + 3).min(rows[1].height / 2 + 1);
+            let combo_rows = if report.active_model.is_some() {
+                (report.context_matrix.len() as u16 + 4).min(rows[1].height / 2 + 2)
+            } else {
+                6
+            };
             let stacked = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(fit_rows_needed.max(5)),
-                    Constraint::Min(4),
-                ])
+                .constraints([Constraint::Length(combo_rows.max(5)), Constraint::Min(4)])
                 .split(rows[1]);
-            draw_fit_column(frame, stacked[0], &report);
+            draw_combinations_column(frame, stacked[0], &report);
             draw_advice_column(
                 frame,
                 stacked[1],
@@ -75,6 +78,14 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         "live"
     } else {
         "preview"
+    };
+
+    let subtitle = match &report.active_model {
+        Some(model) => match &model.quantization {
+            Some(quant) => format!("  {} ({quant})", model.name),
+            None => format!("  {}", model.name),
+        },
+        None => "  no model loaded".into(),
     };
 
     let hw_reading = match report.budget.peak_gb_s {
@@ -98,7 +109,7 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         area,
         Line::from(vec![
             heading_span("advisor"),
-            Span::styled("  server capacity & tuning", Style::default().fg(MUTED)),
+            Span::styled(subtitle, Style::default().fg(MUTED)),
         ]),
         Some(Line::from(Span::styled(
             hw_reading,
@@ -115,8 +126,15 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         .fg(Color::White)
         .add_modifier(Modifier::BOLD);
     let sep = || Span::styled(" · ", Style::default().fg(DIM));
+    let live_quant = report
+        .active_model
+        .as_ref()
+        .and_then(|m| m.quantization.as_deref());
+    let quant_label = report
+        .quant_choice
+        .short_label(engine.quant_family(), live_quant);
 
-    // Row 0: interactive engine selector + live tuning knobs.
+    // Row 0: interactive parameter controls (engine, quant, ctx, kv, slots).
     let mut controls = vec![
         Span::styled("◀ ", Style::default().fg(CYAN)),
         Span::styled(engine.label(), val_style),
@@ -126,6 +144,10 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         ),
         Span::styled(" ▶", Style::default().fg(CYAN)),
         Span::styled("  ", Style::default()),
+        Span::styled("quant ", Style::default().fg(MUTED)),
+        Span::styled(quant_label, val_style),
+        Span::styled("[w]", key_hint),
+        sep(),
         Span::styled("ctx ", Style::default().fg(MUTED)),
         Span::styled(compact_tokens(report.context_tokens), val_style),
         Span::styled("[c]", key_hint),
@@ -138,76 +160,130 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         Span::styled(report.concurrency.to_string(), val_style),
         Span::styled("[n]", key_hint),
     ];
-    if usize::from(inner.width) >= 92 {
+    if usize::from(inner.width) >= 106 {
         controls.push(sep());
         controls.push(Span::styled(
             engine.kv_allocation_label(),
             Style::default().fg(MUTED),
         ));
     }
-
     let mut lines = vec![Line::from(controls)];
 
-    // Row 1: visual server budget allocation bar (weights room / KV / reserve).
+    // Row 1: exact stacked memory allocation bar for this model & parameter combo.
     if inner.height >= 2 {
-        let total = report.budget.budget_bytes.max(1);
-        let kv = report.sample_kv_bytes.min(total);
-        let reserve = (1_536 * 1024 * 1024_u64).min(total.saturating_sub(kv));
-        let weights_room = total.saturating_sub(kv).saturating_sub(reserve);
+        let total_budget = report.budget.budget_bytes.max(1);
         let bar_cells = usize::from(inner.width).clamp(16, 40) / 2;
-        let kv_cells = ((kv as f64 / total as f64) * bar_cells as f64).round() as usize;
-        let res_cells = ((reserve as f64 / total as f64) * bar_cells as f64)
-            .round()
-            .max(1.0) as usize;
-        let w_cells = bar_cells.saturating_sub(kv_cells + res_cells);
+        if let Some(eval) = &report.selected_eval {
+            let weights_color = match eval.grade {
+                FitGrade::Comfortable => CYAN,
+                FitGrade::Tight => YELLOW,
+                FitGrade::Overflow => RED,
+            };
+            let w_cells = ((eval.weights_bytes as f64 / total_budget as f64) * bar_cells as f64)
+                .round() as usize;
+            let s_cells = ((eval.state_bytes as f64 / total_budget as f64) * bar_cells as f64)
+                .round() as usize;
+            let kv_cells = ((eval.kv_bytes as f64 / total_budget as f64) * bar_cells as f64)
+                .round()
+                .max(if eval.kv_bytes > 0 { 1.0 } else { 0.0 }) as usize;
+            let w_clamped = w_cells.min(bar_cells);
+            let s_clamped = s_cells.min(bar_cells.saturating_sub(w_clamped));
+            let kv_clamped = kv_cells.min(bar_cells.saturating_sub(w_clamped + s_clamped));
+            let free_cells = bar_cells.saturating_sub(w_clamped + s_clamped + kv_clamped);
 
-        let mut bar_spans = vec![
-            Span::styled("█".repeat(w_cells), Style::default().fg(CYAN)),
-            Span::styled("█".repeat(kv_cells), Style::default().fg(BLUE)),
-            Span::styled("░".repeat(res_cells), Style::default().fg(DIM)),
-            Span::raw("  "),
-            Span::styled("▪ ", Style::default().fg(CYAN)),
-            Span::styled(
-                format!("weights ≤ {}", bytes(weights_room)),
+            let mut spans = vec![
+                Span::styled("█".repeat(w_clamped), Style::default().fg(weights_color)),
+                Span::styled("█".repeat(s_clamped), Style::default().fg(YELLOW)),
+                Span::styled("█".repeat(kv_clamped), Style::default().fg(BLUE)),
+                Span::styled("░".repeat(free_cells), Style::default().fg(DIM)),
+                Span::raw("  "),
+                Span::styled("▪ ", Style::default().fg(weights_color)),
+                Span::styled(
+                    format!("weights {}", bytes(eval.weights_bytes)),
+                    Style::default().fg(Color::White),
+                ),
+            ];
+            if eval.state_bytes > 0 {
+                spans.push(sep());
+                spans.push(Span::styled("▪ ", Style::default().fg(YELLOW)));
+                spans.push(Span::styled(
+                    format!("state {}", bytes(eval.state_bytes)),
+                    Style::default().fg(Color::White),
+                ));
+            }
+            let kv_tag = if report.active_model.as_ref().is_some_and(|m| m.kv_measured) {
+                "KV"
+            } else {
+                "KV est"
+            };
+            spans.push(sep());
+            spans.push(Span::styled("▪ ", Style::default().fg(BLUE)));
+            spans.push(Span::styled(
+                format!("{kv_tag} {}", bytes(eval.kv_bytes)),
                 Style::default().fg(Color::White),
-            ),
-            sep(),
-            Span::styled("▪ ", Style::default().fg(BLUE)),
-            Span::styled(
-                format!("KV ~{}", bytes(report.sample_kv_bytes)),
-                Style::default().fg(Color::White),
-            ),
-        ];
-        if report.kv_savings_vs_fp16 > 0 && usize::from(inner.width) >= 84 {
-            bar_spans.push(Span::styled(
-                format!(" (-{} vs FP16)", bytes(report.kv_savings_vs_fp16)),
-                Style::default().fg(GREEN),
             ));
-        }
-        if let Some(free_now) = report.budget.headroom_now_bytes {
-            if usize::from(inner.width) >= 104 {
-                bar_spans.push(sep());
-                bar_spans.push(Span::styled(
+            if report.kv_savings_vs_fp16 > 0 && usize::from(inner.width) >= 96 {
+                spans.push(Span::styled(
+                    format!(" (-{} vs FP16)", bytes(report.kv_savings_vs_fp16)),
+                    Style::default().fg(GREEN),
+                ));
+            }
+            if usize::from(inner.width) >= 88 {
+                spans.push(sep());
+                if eval.headroom_bytes >= 0 {
+                    spans.push(Span::styled(
+                        format!("{} free", bytes(eval.headroom_bytes as u64)),
+                        Style::default().fg(if eval.grade == FitGrade::Comfortable {
+                            GREEN
+                        } else {
+                            YELLOW
+                        }),
+                    ));
+                } else {
+                    spans.push(Span::styled(
+                        format!("+{} over", bytes(eval.headroom_bytes.unsigned_abs())),
+                        Style::default().fg(RED),
+                    ));
+                }
+            }
+            lines.push(Line::from(spans));
+        } else {
+            let mut spans = stipple_meter(0.0, bar_cells, DIM);
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(
+                format!(
+                    "usable budget {} of {} ({})",
+                    bytes(report.budget.usable_bytes()),
+                    bytes(report.budget.budget_bytes),
+                    report.budget.budget_source
+                ),
+                Style::default().fg(Color::White),
+            ));
+            if let Some(free_now) = report.budget.headroom_now_bytes {
+                spans.push(sep());
+                spans.push(Span::styled(
                     format!("free now {}", bytes(free_now)),
                     Style::default().fg(MUTED),
                 ));
             }
+            lines.push(Line::from(spans));
         }
-        lines.push(Line::from(bar_spans));
     }
 
-    // Row 2: sweet-spot headline + live runtime reading.
+    // Row 2: verdict headline + live telemetry summary.
     if inner.height >= 3 {
+        let (icon, color) = match report.selected_eval.as_ref().map(|e| e.grade) {
+            Some(FitGrade::Comfortable) | None => ("✓ ", GREEN),
+            Some(FitGrade::Tight) => ("◐ ", YELLOW),
+            Some(FitGrade::Overflow) => ("✕ ", RED),
+        };
         let mut summary = vec![
-            Span::styled("✓ ", Style::default().fg(GREEN)),
-            Span::styled(
-                report.headline_recommendation.clone(),
-                Style::default().fg(Color::White),
-            ),
+            Span::styled(icon, Style::default().fg(color)),
+            Span::styled(report.headline.clone(), Style::default().fg(Color::White)),
         ];
         if let Some(live) = &report.live_summary {
-            if usize::from(inner.width) >= 108 {
-                summary.push(Span::styled("   live: ", Style::default().fg(DIM)));
+            if usize::from(inner.width) >= 104 {
+                summary.push(Span::styled("   ", Style::default()));
                 summary.push(Span::styled(live.clone(), Style::default().fg(MUTED)));
             }
         }
@@ -220,22 +296,27 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     );
 }
 
-fn draw_fit_column(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
-    let family = report.engine.quant_family();
-    let subtitle = format!(
-        "  weights + {}×{} KV + reserve",
-        compact_tokens(report.context_tokens),
-        report.concurrency
-    );
+fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
+    let subtitle = match &report.active_model {
+        Some(model) => format!(
+            "  {} · {} · kv {}",
+            truncate_cell(&model.name, 24),
+            report
+                .quant_choice
+                .short_label(report.engine.quant_family(), model.quantization.as_deref()),
+            report.kv_precision.label(report.engine)
+        ),
+        None => "  start a model to explore combinations".into(),
+    };
     let inner = draw_canvas_panel(
         frame,
         area,
         Line::from(vec![
-            heading_span("model & quant fit"),
+            heading_span("parameter combinations"),
             Span::styled(subtitle, Style::default().fg(MUTED)),
         ]),
         Some(Line::from(Span::styled(
-            "● fits  ◐ tight  ✕ over",
+            "● fits ≤88%  ◐ tight  ✕ over",
             Style::default().fg(MUTED),
         ))),
         None,
@@ -244,94 +325,138 @@ fn draw_fit_column(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         return;
     }
 
-    let wide = usize::from(inner.width) >= 72;
-    let name_w: usize = if wide { 17 } else { 13 };
-    let cell_w: usize = if wide { 11 } else { 10 };
+    let Some(model) = &report.active_model else {
+        draw_no_model_state(frame, inner, report);
+        return;
+    };
 
-    // Table header row
-    let mut header_spans = vec![Span::styled(
-        format!("{:<name_w$}", "MODEL"),
+    let wide = usize::from(inner.width) >= 72;
+    let ctx_w: usize = if wide { 11 } else { 9 };
+    let cell_w: usize = if wide { 12 } else { 11 };
+
+    // Section 1: CONTEXT × SLOTS combination grid for this exact model.
+    let mut header = vec![Span::styled(
+        format!("{:<ctx_w$}", "CTX × SLOTS"),
         Style::default().fg(MUTED),
     )];
-    for tier in QuantTier::ALL {
-        header_spans.push(Span::styled(
-            format!("{:<cell_w$}", tier.short_header(family)),
-            Style::default().fg(MUTED),
+    for slots in CONCURRENCY_PRESETS {
+        let active = slots == report.concurrency;
+        let label = if slots == 1 {
+            "1 slot".to_owned()
+        } else {
+            format!("{slots} slots")
+        };
+        let label = if active {
+            format!("★ {label}")
+        } else {
+            label
+        };
+        header.push(Span::styled(
+            format!("{label:<cell_w$}"),
+            if active {
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(MUTED)
+            },
         ));
     }
     if wide {
-        header_spans.push(Span::styled("BEST FIT", Style::default().fg(MUTED)));
+        header.push(Span::styled(
+            format!("AT {}x", report.concurrency),
+            Style::default().fg(MUTED),
+        ));
     }
 
-    let mut lines = vec![Line::from(header_spans)];
+    let mut lines = vec![
+        Line::from(header),
+        Line::from(Span::styled(
+            "─".repeat(usize::from(inner.width).min(98)),
+            Style::default().fg(DIM),
+        )),
+    ];
 
-    // Hairline divider
-    lines.push(Line::from(Span::styled(
-        "─".repeat(usize::from(inner.width).min(96)),
-        Style::default().fg(DIM),
-    )));
+    let active_slot_idx = CONCURRENCY_PRESETS
+        .iter()
+        .position(|s| *s == report.concurrency)
+        .unwrap_or(0);
 
-    for row in &report.fit_rows {
-        lines.push(render_fit_row(
+    for row in &report.context_matrix {
+        lines.push(render_context_row(
             row,
-            name_w,
+            ctx_w,
             cell_w,
             wide,
+            active_slot_idx,
             report.budget.budget_bytes,
         ));
-        if row.is_live && inner.height >= 12 {
-            lines.push(Line::from(Span::styled(
-                format!("  {}", row.detail),
-                Style::default().fg(MUTED),
-            )));
-        }
     }
 
-    // Add concise quantization tradeoff guide below the table when vertical space permits.
-    let used_rows = lines.len();
-    let remaining = usize::from(inner.height).saturating_sub(used_rows);
-    if remaining >= 6 {
+    // Section 2: Quantization impact on THIS exact model at active (ctx, slots, kv).
+    let remaining = usize::from(inner.height).saturating_sub(lines.len());
+    if remaining >= 8 {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
-            heading_span("quantization tradeoffs"),
-            Span::styled("  speed vs memory on this chip", Style::default().fg(MUTED)),
+            heading_span("weight quant impact"),
+            Span::styled(
+                format!(
+                    "  [w] this model at {} × {} ({})",
+                    compact_tokens(report.context_tokens),
+                    report.concurrency,
+                    report.kv_precision.label(report.engine)
+                ),
+                Style::default().fg(MUTED),
+            ),
         ]));
-        let guides = [
-            (
-                QuantTier::Q4.label(family),
-                GREEN,
-                "~0.58 B/p · fastest decode (~2× Q8), ~97% quality",
-            ),
-            (
-                QuantTier::Q6.label(family),
-                CYAN,
-                "~0.82 B/p · near-lossless coding/reasoning, +41% RAM",
-            ),
-            (
-                QuantTier::Q8.label(family),
-                BLUE,
-                "~1.06 B/p · lossless reference, ~half speed of 4-bit",
-            ),
-            (
-                QuantTier::Fp16.label(family),
-                MUTED,
-                "~2.00 B/p · unquantized weights (rarely worth 2× RAM)",
-            ),
-        ];
-        for (label, color, desc) in guides {
+        let q_header = if wide {
+            format!(
+                "{:<14}{:<10}{:<10}{:<10}{:<10}{}",
+                "QUANT", "WEIGHTS", "TOTAL", "MAX CTX", "EST TOK/S", "BUDGET"
+            )
+        } else {
+            format!(
+                "{:<12}{:<10}{:<10}{}",
+                "QUANT", "WEIGHTS", "TOTAL", "MAX CTX"
+            )
+        };
+        lines.push(Line::from(Span::styled(
+            q_header,
+            Style::default().fg(MUTED),
+        )));
+        for q_row in &report.quant_impact {
             if lines.len() >= usize::from(inner.height) {
                 break;
             }
-            lines.push(Line::from(vec![
-                Span::styled("▪ ", Style::default().fg(color)),
-                Span::styled(
-                    format!("{label:<7} "),
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(desc, Style::default().fg(MUTED)),
-            ]));
+            lines.push(render_quant_row(q_row, wide));
+        }
+    }
+
+    // Section 3: KV cache precision impact on THIS model at active (quant, ctx, slots).
+    let remaining = usize::from(inner.height).saturating_sub(lines.len());
+    if remaining >= 5 {
+        lines.push(Line::from(""));
+        let kv_note = if model.kv_measured {
+            format!(
+                "  [k] measured {:.1} KiB/tok (FP16 eq) · {} × {}",
+                model.kv_fp16_bytes_per_tok / 1024.0,
+                compact_tokens(report.context_tokens),
+                report.concurrency
+            )
+        } else {
+            format!(
+                "  [k] estimated KV · {} × {}",
+                compact_tokens(report.context_tokens),
+                report.concurrency
+            )
+        };
+        lines.push(Line::from(vec![
+            heading_span("kv cache precision impact"),
+            Span::styled(kv_note, Style::default().fg(MUTED)),
+        ]));
+        for kv_row in &report.kv_impact {
+            if lines.len() >= usize::from(inner.height) {
+                break;
+            }
+            lines.push(render_kv_row(kv_row, report.concurrency));
         }
     }
 
@@ -341,88 +466,268 @@ fn draw_fit_column(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     );
 }
 
-fn render_fit_row(
-    row: &ModelFitRow,
-    name_w: usize,
+fn draw_no_model_state(frame: &mut Frame, inner: Rect, report: &AdvisorReport) {
+    let usable = report.budget.usable_bytes();
+    let max_b_4 = usable as f64 / (0.58 * 1e9);
+    let max_b_6 = usable as f64 / (0.82 * 1e9);
+    let max_b_8 = usable as f64 / (1.06 * 1e9);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "No live model is currently loaded on this server.",
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Start a model in any supported engine to see exact Context × Slots, weight",
+            Style::default().fg(MUTED),
+        )),
+        Line::from(Span::styled(
+            "quantization, and KV cache precision combinations measured for that model.",
+            Style::default().fg(MUTED),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("▪ ", Style::default().fg(CYAN)),
+            Span::styled(
+                format!("Server budget: {} ", bytes(report.budget.budget_bytes)),
+                Style::default().fg(Color::White),
+            ),
+            Span::styled(
+                format!(
+                    "({} · {} usable after buffer)",
+                    report.budget.budget_source,
+                    bytes(usable)
+                ),
+                Style::default().fg(MUTED),
+            ),
+        ]),
+    ];
+    if usable > 0 {
+        lines.push(Line::from(vec![
+            Span::styled("▪ ", Style::default().fg(GREEN)),
+            Span::styled(
+                "Weight capacity ceiling: ",
+                Style::default().fg(Color::White),
+            ),
+            Span::styled(
+                format!("≤{max_b_4:.0}B @ 4-bit · ≤{max_b_6:.0}B @ 6-bit · ≤{max_b_8:.0}B @ 8-bit"),
+                Style::default().fg(MUTED),
+            ),
+        ]));
+    }
+    if let Some(peak) = report.budget.peak_gb_s {
+        lines.push(Line::from(vec![
+            Span::styled("▪ ", Style::default().fg(BLUE)),
+            Span::styled(
+                format!("Peak bandwidth: {peak:.0} GB/s "),
+                Style::default().fg(Color::White),
+            ),
+            Span::styled(
+                format!("(~{:.0} GB/s practical decode)", peak * 0.72),
+                Style::default().fg(MUTED),
+            ),
+        ]));
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(PANEL)),
+        inner,
+    );
+}
+
+fn render_context_row(
+    row: &ContextMatrixRow,
+    ctx_w: usize,
     cell_w: usize,
     wide: bool,
+    active_slot_idx: usize,
     budget_bytes: u64,
 ) -> Line<'static> {
-    let label = truncate_cell(&row.name, name_w.saturating_sub(1));
-    let name_style = if row.is_live {
+    let prefix = if row.selected { "★ " } else { "  " };
+    let ctx_label = format!("{prefix}{}", compact_tokens(row.context_tokens));
+    let label_style = if row.selected {
         Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
     };
-    let mut spans = vec![Span::styled(format!("{label:<name_w$}"), name_style)];
+    let mut spans = vec![Span::styled(format!("{ctx_label:<ctx_w$}"), label_style)];
 
-    for fit in &row.fits {
-        let (glyph, color, text) = format_quant_cell(fit, budget_bytes);
-        let cell = truncate_cell(&format!("{glyph} {text}"), cell_w.saturating_sub(1));
-        let padded = format!("{cell:<cell_w$}");
+    for (idx, cell) in row.cells.iter().enumerate() {
+        let is_active = row.selected && idx == active_slot_idx;
+        let (glyph, color, text) = format_combo_cell(cell, budget_bytes);
+        let combined = truncate_cell(&format!("{glyph} {text}"), cell_w.saturating_sub(1));
+        let padded = format!("{combined:<cell_w$}");
         let rest = padded.strip_prefix(glyph).unwrap_or(&padded).to_owned();
         spans.push(Span::styled(glyph.to_owned(), Style::default().fg(color)));
-        spans.push(Span::styled(
-            rest,
-            Style::default().fg(if fit.grade == FitGrade::Overflow {
-                DIM
-            } else {
-                Color::White
-            }),
-        ));
+        let text_style = if is_active {
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD)
+        } else if cell.grade == FitGrade::Overflow {
+            Style::default().fg(DIM)
+        } else {
+            Style::default().fg(Color::White)
+        };
+        spans.push(Span::styled(rest, text_style));
     }
 
     if wide {
-        if let Some(best_idx) = row.best_fit {
-            let best = &row.fits[best_idx];
-            let color = match best.grade {
-                FitGrade::Comfortable => GREEN,
-                FitGrade::Tight => YELLOW,
-                FitGrade::Overflow => RED,
-            };
-            spans.extend(stipple_meter(best.budget_pct, 8, color));
+        let active = &row.cells[active_slot_idx];
+        let color = match active.grade {
+            FitGrade::Comfortable => GREEN,
+            FitGrade::Tight => YELLOW,
+            FitGrade::Overflow => RED,
+        };
+        if active.grade == FitGrade::Overflow {
+            spans.extend(stipple_meter(100.0, 8, RED));
+            spans.push(Span::styled(" over", Style::default().fg(RED)));
+        } else {
+            spans.extend(stipple_meter(active.budget_pct, 8, color));
             spans.push(Span::styled(
-                format!(" {:>3.0}%", best.budget_pct.min(999.0)),
+                format!(" {:>3.0}%", active.budget_pct.min(999.0)),
                 Style::default().fg(MUTED),
             ));
-        } else {
-            spans.extend(stipple_meter(0.0, 8, DIM));
-            spans.push(Span::styled(" over", Style::default().fg(RED)));
         }
     }
 
     Line::from(spans)
 }
 
-fn format_quant_cell(fit: &QuantFit, budget_bytes: u64) -> (&'static str, Color, String) {
-    match fit.grade {
+fn format_combo_cell(eval: &ComboEval, budget_bytes: u64) -> (&'static str, Color, String) {
+    match eval.grade {
         FitGrade::Comfortable => (
             "●",
             GREEN,
-            match fit.est_tps {
-                Some(tps) => format!("{tps:.0} t/s"),
-                None => format!("{:.0}%", fit.budget_pct),
-            },
+            format!("{:.1}G", eval.total_bytes as f64 / (1u64 << 30) as f64),
         ),
         FitGrade::Tight => (
             "◐",
             YELLOW,
-            match fit.est_tps {
-                Some(tps) => format!("{tps:.0} t/s"),
-                None => format!("{:.0}%", fit.budget_pct),
-            },
+            format!("{:.1}G", eval.total_bytes as f64 / (1u64 << 30) as f64),
         ),
         FitGrade::Overflow => {
-            let over = fit.total_bytes.saturating_sub(budget_bytes);
+            let over = eval.total_bytes.saturating_sub(budget_bytes);
             let over_gib = over as f64 / (1u64 << 30) as f64;
-            let text = if over_gib >= 1.0 {
-                format!("+{over_gib:.0}G")
+            let text = if over_gib >= 0.5 {
+                format!("+{over_gib:.1}G")
             } else {
                 "over".into()
             };
             ("✕", RED, text)
         }
     }
+}
+
+fn render_quant_row(row: &QuantImpactRow, wide: bool) -> Line<'static> {
+    let prefix = if row.selected { "★ " } else { "  " };
+    let name_w: usize = if wide { 14 } else { 12 };
+    let label = truncate_cell(&format!("{prefix}{}", row.label), name_w.saturating_sub(1));
+    let name_style = if row.selected {
+        Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White)
+    };
+    let grade_color = match row.eval.grade {
+        FitGrade::Comfortable => GREEN,
+        FitGrade::Tight => YELLOW,
+        FitGrade::Overflow => RED,
+    };
+    let max_ctx_text = if row.max_context > 0 {
+        compact_tokens(row.max_context)
+    } else {
+        "over".into()
+    };
+    let mut spans = vec![
+        Span::styled(format!("{label:<name_w$}"), name_style),
+        Span::styled(
+            format!("{:<10}", bytes(row.eval.weights_bytes)),
+            Style::default().fg(MUTED),
+        ),
+        Span::styled(
+            format!("{:<10}", bytes(row.eval.total_bytes)),
+            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
+                RED
+            } else {
+                Color::White
+            }),
+        ),
+        Span::styled(
+            format!("{max_ctx_text:<10}"),
+            Style::default().fg(grade_color),
+        ),
+    ];
+    if wide {
+        let speed_text = if row.eval.grade == FitGrade::Overflow {
+            "spill".into()
+        } else {
+            row.eval
+                .est_tps
+                .map_or_else(|| "—".into(), |tps| format!("~{tps:.0} t/s"))
+        };
+        spans.push(Span::styled(
+            format!("{speed_text:<10}"),
+            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
+                DIM
+            } else {
+                Color::White
+            }),
+        ));
+        if row.eval.grade == FitGrade::Overflow {
+            spans.extend(stipple_meter(100.0, 8, RED));
+            spans.push(Span::styled(" over", Style::default().fg(RED)));
+        } else {
+            spans.extend(stipple_meter(row.eval.budget_pct, 8, grade_color));
+            spans.push(Span::styled(
+                format!(" {:>3.0}%", row.eval.budget_pct.min(999.0)),
+                Style::default().fg(MUTED),
+            ));
+        }
+    }
+    Line::from(spans)
+}
+
+fn render_kv_row(row: &KvImpactRow, concurrency: u8) -> Line<'static> {
+    let (mark, mark_color) = if row.selected {
+        ("★ ", CYAN)
+    } else {
+        ("▪ ", BLUE)
+    };
+    let delta = if row.saved_vs_fp16 > 0 {
+        format!("-{} vs FP16", bytes(row.saved_vs_fp16))
+    } else {
+        "baseline".into()
+    };
+    let cap = if row.max_context > 0 {
+        format!(
+            "max ctx {} @{concurrency}x",
+            compact_tokens(row.max_context)
+        )
+    } else {
+        "over budget".into()
+    };
+    Line::from(vec![
+        Span::styled(mark, Style::default().fg(mark_color)),
+        Span::styled(
+            format!("{:<9}", row.label),
+            if row.selected {
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            },
+        ),
+        Span::styled(
+            format!("{:<11}", bytes(row.kv_bytes)),
+            Style::default().fg(Color::White),
+        ),
+        Span::styled(
+            format!("{delta:<17}"),
+            Style::default().fg(if row.saved_vs_fp16 > 0 { GREEN } else { MUTED }),
+        ),
+        Span::styled(cap, Style::default().fg(MUTED)),
+    ])
 }
 
 fn draw_advice_column(
@@ -445,7 +750,7 @@ fn draw_advice_column(
         ))
     } else {
         Line::from(Span::styled(
-            format!("{} recommendations · ↑↓ scroll", report.advice.len()),
+            format!("{} tips · ↑↓ scroll", report.advice.len()),
             Style::default().fg(MUTED),
         ))
     };
@@ -492,7 +797,6 @@ fn render_advice_item(out: &mut Vec<Line<'static>>, item: &AdviceItem, width: us
         AdviceImpact::Medium => ("● MED  ", BLUE),
     };
 
-    // Line 1: badge + parameter name + concrete recommended value
     let mut head = vec![
         Span::styled(
             badge,
@@ -520,13 +824,11 @@ fn render_advice_item(out: &mut Vec<Line<'static>>, item: &AdviceItem, width: us
         ]));
     }
 
-    // Line 2: direct impact arrow
     out.push(Line::from(vec![
         Span::styled("       → ", Style::default().fg(badge_color)),
         Span::styled(item.effect.clone(), Style::default().fg(Color::White)),
     ]));
 
-    // Line 3+: concise wrapped reason (muted)
     for wrapped in crate::view_chrome::hanging("         ", &item.reason, width) {
         out.push(Line::from(Span::styled(
             wrapped,

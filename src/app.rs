@@ -806,6 +806,10 @@ impl App {
                     self.advisor.step_engine(&self.collector.current, true);
                     return;
                 }
+                KeyCode::Char('w') => {
+                    self.advisor.cycle_quant();
+                    return;
+                }
                 KeyCode::Char('c') => {
                     self.advisor.cycle_context(true);
                     return;
@@ -823,11 +827,11 @@ impl App {
                     return;
                 }
                 KeyCode::Char('0') => {
-                    self.advisor.reset_auto_engine();
+                    self.advisor.reset_defaults();
                     return;
                 }
                 KeyCode::Char('a') if self.alert.is_none() => {
-                    self.advisor.reset_auto_engine();
+                    self.advisor.reset_defaults();
                     return;
                 }
                 KeyCode::Up => {
