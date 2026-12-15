@@ -336,6 +336,7 @@ impl App {
             0 => self.draw_overview(frame, outer[1]),
             1 => self.draw_llm_top(frame, outer[1]),
             2 => self.draw_journal(frame, outer[1]),
+            3 => self.draw_advisor(frame, outer[1]),
             _ => self.draw_settings(frame, outer[1]),
         }
         // After the content: the header names the window the Overview chose.
@@ -568,41 +569,55 @@ impl App {
     }
 
     pub(crate) fn draw_header(&self, frame: &mut Frame, area: Rect) {
-        // Full view names fit from the 80-column minimum supported width.
+        // Full view names fit from the 80-column minimum supported width:
+        // below 104 cols we tighten the brand and tab dividers so all five
+        // full labels and the heartbeat stay visible together.
         let compact_tabs = area.width < 80;
+        let tight_header = area.width < 104;
         let tab_labels = if compact_tabs {
             vec![
                 Line::from("1 OVR"),
                 Line::from("2 TOP"),
                 Line::from("3 JRN"),
-                Line::from("4 SET"),
+                Line::from("4 ADV"),
+                Line::from("5 SET"),
             ]
         } else {
             vec![
                 Line::from("1 Overview"),
                 Line::from("2 Processes"),
                 Line::from("3 Journal"),
-                Line::from("4 Settings"),
+                Line::from("4 Advisor"),
+                Line::from("5 Settings"),
             ]
         };
-        // Tabs sit flush against their dividers so four names fit beside the
-        // title and the heartbeat at 80 columns.
-        let tabs_width = tab_labels.iter().map(Line::width).sum::<usize>() + 3 * 3;
-        let title = Line::from(vec![
-            Span::styled(
-                " mlxtop ",
+        let divider_str = if tight_header { " " } else { " · " };
+        let tabs_width = tab_labels.iter().map(Line::width).sum::<usize>()
+            + tab_labels.len().saturating_sub(1) * divider_str.chars().count();
+        let title = if tight_header {
+            Line::from(Span::styled(
+                " mlxtop",
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!("v{VERSION}"), Style::default().fg(MUTED)),
-        ]);
+            ))
+        } else {
+            Line::from(vec![
+                Span::styled(
+                    " mlxtop ",
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("v{VERSION}"), Style::default().fg(MUTED)),
+            ])
+        };
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
                 Constraint::Length(u16::try_from(title.width() + 2).unwrap_or(22)),
                 // One cell keeps the last tab off the status.
-                Constraint::Length(u16::try_from(tabs_width + 1).unwrap_or(50)),
+                Constraint::Length(u16::try_from(tabs_width + 1).unwrap_or(62)),
                 Constraint::Fill(1),
             ])
             .split(area);
@@ -617,7 +632,7 @@ impl App {
             )
             .style(Style::default().fg(MUTED))
             .padding("", "")
-            .divider(Span::styled(" · ", Style::default().fg(DIM)));
+            .divider(Span::styled(divider_str, Style::default().fg(DIM)));
         frame.render_widget(tabs, chunks[1]);
         // A heartbeat that turns with every sample, the refresh interval, and
         // the one time window every Overview chart shares.
@@ -1356,10 +1371,15 @@ impl App {
             .unwrap_or_else(|| verdict.short());
         let tone = verdict.tone;
         let header_left = Line::from(heading_span("paging"));
-        // Two spaces after the verdict, so the last one is free for the
-        // dashboard's close mark.
+        // Keep a trailing space for the close mark where width permits, without
+        // clipping the verdict on 80-column terminals.
+        let pad = if title_text.chars().count() + 12 <= usize::from(area.width) {
+            "  "
+        } else {
+            ""
+        };
         let header_right = Line::from(Span::styled(
-            format!("{title_text}  "),
+            format!("{title_text}{pad}"),
             Style::default().fg(tone.color()),
         ));
         let footer = verdict
@@ -2282,8 +2302,12 @@ impl App {
             return;
         }
         // On tall rate panels (and expanded charts), anchor the eye with a
-        // three-row hero number above the trend sparkline.
-        if rate_chart && inner.height >= 10 && inner.width >= 40 {
+        // three-row hero number above the trend bars.
+        if rate_chart
+            && (self.charts.expanded || inner.height >= 12)
+            && inner.height >= 10
+            && inner.width >= 40
+        {
             if let Some(value) = current.filter(|value| *value > 0) {
                 let figure = format!("{:.1}", value as f64 / 10.0);
                 let digits = crate::chart_render::big_digits(&figure);
@@ -2304,14 +2328,18 @@ impl App {
                         .filter(|_| insight.concerns(metric))
                         .map(|(usual, _)| format!("usual {usual:.1} ──▶ now"))
                         .unwrap_or_default();
-                    let color = current_tone.color();
+                    let accent = current_tone.color();
                     for (row, glyph_row) in digits.iter().enumerate() {
-                        let mut spans =
-                            vec![Span::styled(glyph_row.clone(), Style::default().fg(color))];
+                        let mut spans = vec![Span::styled(
+                            glyph_row.clone(),
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
+                        )];
                         match row {
                             0 => {
                                 spans.push(Span::raw("  "));
-                                spans.push(Span::styled(unit_line, Style::default().fg(MUTED)));
+                                spans.push(Span::styled(unit_line, Style::default().fg(accent)));
                             }
                             1 if !compare.is_empty() => {
                                 spans.push(Span::raw("  "));

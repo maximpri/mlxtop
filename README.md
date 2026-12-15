@@ -138,7 +138,8 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 
 | Key | Action |
 | --- | --- |
-| `1`–`4` / `Tab` | Switch view |
+| `1`–`5` / `Tab` | Switch view (Overview, Processes, Journal, Advisor, Settings) |
+| `←→` `c` `k` `n` (in Advisor) | Switch engine, context, KV quant and concurrency |
 | Arrows / click, `Enter` / double-click | Select a chart, enlarge or restore it |
 | `+` `-` / wheel | Zoom chart history |
 | Drag a border, `Ctrl`/`Alt`+arrows | Resize panels (saved); double-click a border resets it |

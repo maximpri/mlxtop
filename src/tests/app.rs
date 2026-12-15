@@ -760,6 +760,7 @@ fn capital_q_quits_except_where_text_is_typed() {
         vec![KeyCode::Char('2')],
         vec![KeyCode::Char('3')],
         vec![KeyCode::Char('4')],
+        vec![KeyCode::Char('5')],
         vec![KeyCode::Enter],
     ] {
         let mut app = test_app(0);

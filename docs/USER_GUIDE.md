@@ -679,7 +679,7 @@ on their own; they are what you asked the runtime to do.
 During a slowdown the same colour ties the panels together:
 
 - the usual-speed line turns yellow and the reason is named under the bars;
-- the panel that shows the reason gets a yellow `▲` marker and `▲ with gen drop ↓50%` on its bottom edge;
+- the panel that shows the reason turns its border yellow with `▲` and tags its bottom edge `▲ with gen drop ↓50%`;
 - the sessions panel (or the queue chart) is tagged when the reason is how
   many requests waited.
 
@@ -1470,18 +1470,18 @@ space. The complete Journal remains accessible with `3`.
 
 #### Arrange the Overview
 
-Every gap between two Overview panels can be dragged: between the host
+Every border between two Overview panels can be dragged: between the host
 row, prompt load, throughput and the recent Journal; between the grid's
-columns (the column gaps line up through every row that shares them, so
+columns (the column borders line up through every row that shares them, so
 memory, generation and the panels in between move together); and between
 two stacked charts, the KV cache over runtime disk and GPU load over GPU
-power. Grab a horizontal gap by the blank gutter below the upper panel (a
-panel's title row stays a click that selects it) and a vertical one by the
-gutter between columns. Where a row gap meets a column gap, dragging moves
-both. While the pointer is over a gap, a heavy white guide (`━`, `┃`)
-appears in that gutter, with arrows at the pointer for the way it moves:
-`◀▶` across a column gap, `↕` on a row gap. Only that guide is drawn: the
-selected chart's `▸` marker steps back until the pointer leaves, so the two
+power. Grab a horizontal border by the lower panel edge above it (a panel's
+title row stays a click that selects it) and a vertical one by either edge.
+Where a row border meets a column border, dragging moves both. While the
+pointer is over a border, the line to grab is drawn heavy and white (`━`,
+`┃`), with arrows at the pointer for the way it moves: `◀▶` across a column
+border, `↕` on a row border. Only that line is marked: the selected chart's
+cyan border and `▸` marker step back until the pointer leaves, so the two
 are not confused.
 The footer says what a drag does there (`drag ◀▶ to resize columns ·
 double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
@@ -1886,6 +1886,35 @@ back to all.
 | `f` / `]` | Next event filter |
 | `[` | Previous event filter |
 
+### Advisor
+
+**Advisor** (`4`) turns this server's measured memory budget, peak memory
+bandwidth and live runtime state into a clear visual guide to what models,
+quantizations and engine parameters fit best.
+
+- **Server capacity strip:** shows the detected chip/GPU, peak bandwidth,
+  usable memory budget (Metal wired limit, GPU VRAM, or usable host RAM), a
+  live weights/KV/reserve share bar, and the server's sweet-spot recommendation.
+- **Model & quant fit matrix:** compares the live running model (when detected)
+  and standard dense/MoE tiers across 4-bit, 6-bit, 8-bit and 16-bit using each
+  engine's native quantization names (`4-bit`/`6-bit`/`8-bit`/`BF16` for MLX,
+  `Q4_K_M`/`Q6_K`/`Q8_0`/`F16` for GGUF, `AWQ4`/`FP8`/`BF16` for GPU serving),
+  showing `●` comfortable fit, `◐` tight fit, `✕` overflow, bandwidth-estimated
+  decode tok/s, and a best-fit memory bar.
+- **Engine parameters:** lists concrete flags, environment variables and values
+  computed for this server across all 17 supported engines, promoting live
+  bottlenecks (disk weight reads, CPU offload, memory pressure, lost prefix
+  cache, thermal limits) to the top when active.
+
+| Key | Action |
+| --- | --- |
+| `←` / `→` or `[` / `]` | Switch inference engine (17 supported) |
+| `c` / `C` | Cycle target context window (`4k`–`256k`) |
+| `k` | Cycle KV cache precision (`FP16`, `Q8`/`INT8`/`FP8`, `Q4`) |
+| `n` | Cycle concurrent request slots (`1`, `2`, `4`, `8`) |
+| `0` / `a` | Snap back to the auto-detected live engine |
+| `↑` / `↓` / `PgUp` / `PgDn` / wheel | Scroll engine parameter recommendations |
+
 ### Settings
 
 Settings lists every [configuration](#configuration) option, grouped into
@@ -1912,7 +1941,8 @@ type or paste the key and press Enter. Esc carries on without it; host
 readings do not need a key.
 
 **Theme** sets the colours: `auto` (the default), `dark` (true-black
-borderless canvas with monochrome chrome and pastel-vivid data hues), `light`,
+flat canvas with thin rounded panel borders, monochrome chrome and pastel-vivid
+data hues), `light`,
 `contrast` (pure black, brighter text and fuller colours), `colorblind`
 (Okabe–Ito hues, so no grade relies on telling red from green) or `terminal`
 (your terminal's own sixteen colours and background). Enter or Space steps to

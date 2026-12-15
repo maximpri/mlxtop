@@ -98,14 +98,14 @@ fn reset_prompt(baselines: bool) -> App {
 }
 
 fn settings() -> App {
-    let mut app = test_app(3);
+    let mut app = test_app(4);
     populate_dashboard_fixture(&mut app);
-    app.tab = 3;
+    app.tab = 4;
     app.settings.select("baselines");
     app
 }
 
-const NOTICE: &str = "usual speeds now kept in ~/Library/Application Support/mlxtop/baselines.json · Settings (4) turns this off";
+const NOTICE: &str = "usual speeds now kept in ~/Library/Application Support/mlxtop/baselines.json · Settings (5) turns this off";
 
 /// The Journal with the notice the first save leaves, on `tab`.
 fn noticed(tab: usize) -> App {

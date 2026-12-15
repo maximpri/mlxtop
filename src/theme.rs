@@ -127,33 +127,53 @@ pub(crate) fn stipple_meter(percent: f64, width: usize, color: Color) -> Vec<Spa
 
 /// Whether a borderless panel at `area` keeps its bottom row (`area.bottom() - 1`)
 /// blank as a vertical gutter separating it from the panel below.
-pub(crate) fn has_bottom_gutter(area: Rect, frame_bottom: u16) -> bool {
-    area.height >= 5 && area.bottom() < frame_bottom
+/// Whether a panel has enough vertical and horizontal room to draw thin
+/// rounded borders (`╭─╮│╰─╯`). Panels shorter than 5 rows skip full borders
+/// to preserve scarce plot/indicator rows.
+pub(crate) fn has_panel_border(area: Rect) -> bool {
+    area.height >= 5 && area.width >= 8
 }
 
-/// The row where a borderless panel's footer caption sits, when it has room.
-pub(crate) fn panel_footer_row(area: Rect, frame_bottom: u16) -> Option<u16> {
-    if area.height < 3 {
-        return None;
+/// The row where a panel's footer caption sits, when it has room.
+pub(crate) fn panel_footer_row(area: Rect, _frame_bottom: u16) -> Option<u16> {
+    (area.height >= 3).then(|| area.bottom() - 1)
+}
+
+/// Recolors the border strokes (`╭─╮│╰─╯`) of a bordered panel in `color`,
+/// leaving any title, reading or footer text embedded in the top/bottom edge
+/// untouched.
+pub(crate) fn tint_panel_border(frame: &mut Frame, area: Rect, color: Color) {
+    if !has_panel_border(area) {
+        return;
     }
-    if has_bottom_gutter(area, frame_bottom) {
-        Some(area.bottom() - 2)
-    } else {
-        Some(area.bottom() - 1)
+    let buffer = frame.buffer_mut();
+    let is_edge = |sym: &str| matches!(sym, "╭" | "╮" | "╰" | "╯" | "─" | "│");
+    for x in area.x..area.right() {
+        for y in [area.y, area.bottom() - 1] {
+            let cell = &mut buffer[(x, y)];
+            if is_edge(cell.symbol()) {
+                cell.set_fg(color);
+            }
+        }
+    }
+    for y in (area.y + 1)..(area.bottom() - 1) {
+        for x in [area.x, area.right() - 1] {
+            let cell = &mut buffer[(x, y)];
+            if is_edge(cell.symbol()) {
+                cell.set_fg(color);
+            }
+        }
     }
 }
 
-/// Draws a borderless canvas panel into `area` and returns its inner body rect.
+/// Draws a panel into `area` and returns its inner body rect.
 ///
-/// - Left and right edges keep a 1-cell margin (`area.x` and `area.right() - 1`),
-///   giving side-by-side panels a 2-column black gutter and leaving `(area.x, area.y)`
-///   free for the focus marker (`▸`) and `(area.right() - 2, area.y)` clear for
-///   the hover close mark (`X`).
-/// - `area.y` renders the left-aligned `title` and optional right-aligned `reading`.
-/// - When `area.height >= 5` and the panel is above another row, `area.bottom() - 1`
-///   stays blank as a 1-row horizontal gutter (and mouse drag handle).
-/// - If `footer` is present and non-empty, it sits directly above that gutter
-///   (or on `area.bottom() - 1` in compact panels).
+/// - When `area` has room (`height >= 5 && width >= 8`), renders thin rounded
+///   borders (`╭─╮│╰─╯`) in subtle `EDGE` on the true-black canvas, placing
+///   `title` and optional `reading` cleanly in the top border and optional
+///   `footer` in the bottom border so zero extra body rows are lost to chrome.
+/// - When space is tight (`height <= 4`), skips box borders to save screen
+///   space and preserve plot/indicator height.
 pub(crate) fn draw_canvas_panel(
     frame: &mut Frame,
     area: Rect,
@@ -164,18 +184,98 @@ pub(crate) fn draw_canvas_panel(
     if area.is_empty() {
         return Rect::default();
     }
-    frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
     if area.width < 3 {
+        frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
         return Rect::default();
     }
-    let content_x = area.x + 1;
-    let content_w = area.width - 2;
-    let header_area = Rect::new(content_x, area.y, content_w, 1);
 
     let reading = reading.filter(|line| line.width() > 0);
+    let footer = footer.filter(|line| line.width() > 0);
+
+    if has_panel_border(area) {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(EDGE))
+            .style(Style::default().bg(PANEL));
+        frame.render_widget(block, area);
+
+        // Top border embeds padded title (left) and reading (right) without
+        // clipping the title on narrow panels or overwriting `╭` / `╮`.
+        let edge_x = area.x + 1;
+        let edge_w = area.width - 2;
+        fn pad_line(line: Line<'_>, max_w: u16) -> Line<'_> {
+            if line.width() + 2 > usize::from(max_w) {
+                return line;
+            }
+            let starts_space = line
+                .spans
+                .first()
+                .is_some_and(|s| s.content.starts_with(' '));
+            let ends_space = line.spans.last().is_some_and(|s| s.content.ends_with(' '));
+            let mut spans = Vec::with_capacity(line.spans.len() + 2);
+            if !starts_space {
+                spans.push(Span::styled(" ", Style::default().bg(PANEL)));
+            }
+            spans.extend(line.spans);
+            if !ends_space {
+                spans.push(Span::styled(" ", Style::default().bg(PANEL)));
+            }
+            Line::from(spans)
+        }
+        let left_line = pad_line(title, edge_w);
+        if let Some(reading) = reading {
+            let right_line = pad_line(reading, edge_w);
+            let left_w = (left_line.width() as u16).min(edge_w);
+            let right_w = (right_line.width() as u16).min(edge_w);
+            let (keep_left, right_x, right_room) = if left_w + 1 + right_w <= edge_w {
+                (left_w, edge_x + edge_w - right_w, right_w)
+            } else {
+                let keep = left_w.min(edge_w.saturating_sub(1));
+                let room = edge_w.saturating_sub(keep + 1);
+                (keep, edge_x + keep + 1, room)
+            };
+            if keep_left > 0 {
+                frame.render_widget(
+                    Paragraph::new(left_line).style(Style::default().bg(PANEL)),
+                    Rect::new(edge_x, area.y, keep_left, 1),
+                );
+            }
+            if right_room > 0 {
+                frame.render_widget(
+                    Paragraph::new(right_line).style(Style::default().bg(PANEL)),
+                    Rect::new(right_x, area.y, right_room, 1),
+                );
+            }
+        } else {
+            let left_w = (left_line.width() as u16).min(edge_w);
+            if left_w > 0 {
+                frame.render_widget(
+                    Paragraph::new(left_line).style(Style::default().bg(PANEL)),
+                    Rect::new(edge_x, area.y, left_w, 1),
+                );
+            }
+        }
+
+        if let Some(footer) = footer {
+            let foot_line = pad_line(footer, edge_w);
+            let foot_w = (foot_line.width() as u16).min(edge_w);
+            if foot_w > 0 {
+                frame.render_widget(
+                    Paragraph::new(foot_line).style(Style::default().bg(PANEL)),
+                    Rect::new(edge_x, area.bottom() - 1, foot_w, 1),
+                );
+            }
+        }
+
+        return Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2);
+    }
+
+    // Compact space-saving mode (`height <= 4`): skip box borders to preserve rows.
+    frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
+    let content_x = area.x + 1;
+    let content_w = area.width - 2;
     if let Some(reading) = reading {
-        // Keep the panel's title readable on narrow terminals before giving the
-        // remaining columns to the right-aligned reading.
         let title_w = (title.width() as u16).min(content_w);
         let right_w = (reading.width() as u16).min(content_w);
         let (left_w, right_x, right_room) = if title_w + 1 + right_w <= content_w {
@@ -198,31 +298,23 @@ pub(crate) fn draw_canvas_panel(
             );
         }
     } else {
-        frame.render_widget(Paragraph::new(title), header_area);
+        frame.render_widget(
+            Paragraph::new(title),
+            Rect::new(content_x, area.y, content_w, 1),
+        );
     }
 
     if area.height < 2 {
         return Rect::default();
     }
-
-    let frame_bottom = frame.area().bottom().saturating_sub(1);
-    let footer = footer.filter(|line| line.width() > 0);
-    let gutter = u16::from(
-        area.bottom() < frame_bottom
-            && (area.height >= 5 || (area.height >= 3 && footer.is_none())),
-    );
     let has_footer = footer.is_some() && area.height >= 3;
     if let (Some(footer), true) = (footer, has_footer) {
-        let footer_y = area.bottom() - 1 - gutter;
         frame.render_widget(
             Paragraph::new(footer),
-            Rect::new(content_x, footer_y, content_w, 1),
+            Rect::new(content_x, area.bottom() - 1, content_w, 1),
         );
     }
-
-    let body_height = area
-        .height
-        .saturating_sub(1 + gutter + u16::from(has_footer));
+    let body_height = area.height.saturating_sub(1 + u16::from(has_footer));
     if body_height == 0 {
         return Rect::default();
     }

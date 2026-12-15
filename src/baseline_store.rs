@@ -821,7 +821,7 @@ impl Baselines {
                 self.failing = false;
                 if created {
                     let notice = format!(
-                        "usual speeds now kept in {} · Settings (4) turns this off",
+                        "usual speeds now kept in {} · Settings (5) turns this off",
                         shown(&self.path)
                     );
                     diagnostics_log(

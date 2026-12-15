@@ -261,11 +261,16 @@ impl Navigation {
         if area.is_empty() {
             return;
         }
-        // A quiet leading glyph in the panel's left gutter marks focus without
-        // wrapping the canvas in a wireframe box, and remains recognizable
-        // without relying on colour.
+        // Highlight the rounded border in cyan when the panel is bordered, and
+        // place `▸` beside the title so focus stays recognizable without colour.
+        let marker_x = if crate::theme::has_panel_border(*area) {
+            crate::theme::tint_panel_border(frame, *area, CYAN);
+            area.x + 1
+        } else {
+            area.x
+        };
         let buffer = frame.buffer_mut();
-        let cell = &mut buffer[(area.x, area.y)];
+        let cell = &mut buffer[(marker_x, area.y)];
         cell.set_symbol("▸");
         cell.set_fg(CYAN);
         cell.modifier.insert(ratatui::style::Modifier::BOLD);

@@ -280,19 +280,21 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
             .map(|x| buffer[(x, 49)].symbol().to_owned())
             .collect()
     };
-    // At rest: clean blank gutters, and the selected chart marked with `▸` in cyan.
+    // At rest: rounded borders, and the selected chart marked with cyan border + `▸`.
     let selected = region(&app, app.charts.focused);
     let buffer = draw(&app);
-    assert_eq!(buffer[(selected.x, selected.y)].symbol(), "▸");
+    assert_eq!(buffer[(selected.x, selected.y)].symbol(), "╭");
     assert_eq!(buffer[(selected.x, selected.y)].fg, cyan);
+    assert_eq!(buffer[(selected.x + 1, selected.y)].symbol(), "▸");
+    assert_eq!(buffer[(selected.x + 1, selected.y)].fg, cyan);
     let edge = rows(&app)[0].bottom() - 1;
-    // A blank gutter cell along the horizontal split.
+    // A horizontal border stroke along the split.
     let line = (0..180u16)
-        .find(|x| *x != 40 && buffer[(*x, edge)].symbol() == " ")
+        .find(|x| *x != 40 && buffer[(*x, edge)].symbol() == "─")
         .unwrap();
     assert!(footer(&buffer).contains("Enter expand"));
 
-    // Over a row gutter: that line alone becomes heavy and white, an up-down arrow
+    // Over a row border: that line alone becomes heavy and white, an up-down arrow
     // at the pointer, and nothing else marked (not the selected chart).
     mouse(&mut app, MouseEventKind::Moved, 40, edge);
     let buffer = draw(&app);
@@ -301,7 +303,7 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
     assert_eq!(buffer[(40, edge)].symbol(), "↕");
     // The title row under it is a click, so it stays untouched.
     assert_ne!(buffer[(line, edge + 1)].symbol(), "━");
-    assert_ne!(buffer[(selected.x, selected.y)].symbol(), "▸");
+    assert_ne!(buffer[(selected.x + 1, selected.y)].symbol(), "▸");
     assert!(
         footer(&buffer).contains("drag ↕ to resize rows · double-click resets"),
         "{}",
@@ -351,14 +353,15 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
         footer(&buffer)
     );
 
-    // Away from every gutter: blank again, the selection back, the usual keys.
+    // Away from every border: plain again, the selection back, the usual keys.
     mouse(&mut app, MouseEventKind::Moved, 40, moved - 4);
     let buffer = draw(&app);
-    assert_eq!(buffer[(line, moved)].symbol(), " ");
+    assert_eq!(buffer[(line, moved)].symbol(), "─");
+    assert_ne!(buffer[(line, moved)].fg, white);
     // (The press on the border selected the chart under it.)
     let selected = region(&app, app.charts.focused);
-    assert_eq!(buffer[(selected.x, selected.y)].symbol(), "▸");
-    assert_eq!(buffer[(selected.x, selected.y)].fg, cyan);
+    assert_eq!(buffer[(selected.x + 1, selected.y)].symbol(), "▸");
+    assert_eq!(buffer[(selected.x + 1, selected.y)].fg, cyan);
     assert!(footer(&buffer).contains("Enter expand"));
 }
 

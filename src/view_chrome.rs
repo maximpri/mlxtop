@@ -128,6 +128,8 @@ impl App {
                 " processes".into()
             } else if self.tab == 2 {
                 " journal".into()
+            } else if self.tab == 3 {
+                " advisor".into()
             } else {
                 " settings".into()
             },
@@ -196,6 +198,15 @@ impl App {
                     ("Tab", "view"),
                     ("r", "reset"),
                     ("Space", if self.paused { "resume" } else { "pause" }),
+                ],
+                3 => vec![
+                    ("←→", "engine"),
+                    ("c", "context"),
+                    ("k", "kv quant"),
+                    ("n", "slots"),
+                    ("↑↓", "scroll"),
+                    ("0", "auto"),
+                    ("Tab", "view"),
                 ],
                 _ if self.settings.editing.is_some() => {
                     vec![("Enter", "save"), ("Esc", "cancel")]
@@ -447,7 +458,7 @@ impl App {
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
             )),
-            Line::from("1 / 2 / 3 / 4   Overview / Processes / Journal / Settings"),
+            Line::from("1–5             Overview / Processes / Journal / Advisor / Settings"),
             Line::from("d               diagnostics and runtime setup"),
             Line::from("u               session summary · b  what limits this server"),
             Line::from("Tab / Shift-Tab next / previous view"),
@@ -484,6 +495,14 @@ impl App {
                 Line::from("f or /          filter processes; c clears filter"),
             ],
             3 => vec![
+                Line::from("←→ or [ / ]     switch inference engine (17 supported)"),
+                Line::from("c / C           cycle target context window (4k–256k)"),
+                Line::from("k               cycle KV cache precision (FP16 / Q8 / Q4)"),
+                Line::from("n               cycle concurrent request slots (1 / 2 / 4 / 8)"),
+                Line::from("0 / a           snap back to auto-detected live engine"),
+                Line::from("↑↓ / PgUp/PgDn  scroll engine parameter advice"),
+            ],
+            4 => vec![
                 Line::from("↑↓ / Home / End select a setting"),
                 Line::from("Enter           edit, or toggle on / off"),
                 Line::from("x / Delete      reset to the default"),

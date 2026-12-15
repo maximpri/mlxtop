@@ -646,7 +646,7 @@ fn speeds_are_saved_at_once_the_first_time_then_every_five_minutes() {
     let notice = baselines.notice.take().expect("the first save says so");
     assert!(notice.starts_with("usual speeds now kept in "), "{notice}");
     assert!(
-        notice.ends_with("baselines.json · Settings (4) turns this off"),
+        notice.ends_with("baselines.json · Settings (5) turns this off"),
         "{notice}"
     );
     // Then every five minutes of sample time.

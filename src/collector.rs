@@ -2102,7 +2102,7 @@ impl Collector {
                 add(
                     "SYSTEM",
                     format!(
-                        "config.json ignored: {} · open Settings (4)",
+                        "config.json ignored: {} · open Settings (5)",
                         compact_label(&reason, 60)
                     ),
                     Tone::Yellow,

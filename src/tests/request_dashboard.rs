@@ -207,7 +207,7 @@ fn the_rows_under_the_bars_are_named_at_the_plots_left_edge() {
     // line above the bars starts with `out` too.
     let named = |name: &str| {
         rows.iter()
-            .rposition(|row| row.starts_with(&format!(" {name} ")))
+            .rposition(|row| row.starts_with(&format!("│{name} ")))
             .unwrap_or_else(|| panic!("no row named {name}\n{screen}"))
     };
     let (sizes, speeds, out) = (named("prompt"), named("tok/s"), named("out"));
@@ -232,7 +232,7 @@ fn the_rows_under_the_bars_are_named_at_the_plots_left_edge() {
         narrow
             .lines()
             .skip(1)
-            .all(|row| !row.starts_with(" prompt ") && !row.starts_with(" tok/s "))
+            .all(|row| !row.starts_with("│prompt ") && !row.starts_with("│tok/s "))
             && narrow.contains("54.5k▲"),
         "{narrow}"
     );
@@ -827,15 +827,9 @@ fn sparse_requests_stay_at_the_right_edge_with_fixed_spacing() {
                     .draw(|frame| draw(frame, frame.area(), &history, &Sample::default(), 0, zoom))
                     .unwrap();
                 let buffer = terminal.backend().buffer();
-                // With one request there is no median footer, so the borderless
-                // panel gives that row to the plot (row 10 vs row 9 once the
-                // median footer appears from two requests).
-                let label_row = if index == 0 { 10 } else { 9 };
-                let labels: String = (1..width - 1)
-                    .map(|x| buffer[(x, label_row)].symbol())
-                    .collect();
+                let labels: String = (1..width - 1).map(|x| buffer[(x, 9)].symbol()).collect();
                 assert!(labels.trim_end().ends_with("2.9k▲"));
-                assert!((1..width - 1).all(|x| buffer[(x, label_row + 1)].symbol() == " "));
+                assert!((1..width - 1).all(|x| buffer[(x, 10)].symbol() == " "));
                 // The newest body and label stay in the last slot even
                 // with a single request, at every supported zoom/width.
                 let last_bar = (1..width - 1)
@@ -1378,7 +1372,7 @@ fn a_speed_row_of_mostly_blanks_gives_its_row_to_the_bars() {
         sparse_labels,
         "the bars give the row back\n{screen}"
     );
-    assert!(rows[labels + 1].starts_with(" tok/s"), "{screen}");
+    assert!(rows[labels + 1].starts_with("│tok/s"), "{screen}");
     for speed in ["120.0", "126.5", "134.0"] {
         assert!(rows[labels + 1].contains(speed), "{screen}");
     }

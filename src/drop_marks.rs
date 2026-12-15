@@ -85,8 +85,9 @@ pub(crate) fn tag_room(width: u16) -> usize {
     usize::from(width).saturating_sub(2)
 }
 
-/// Marks the panel at `area` as the one behind the slowdown: an anomaly marker
-/// beside its title and the tag right-aligned on its footer row.
+/// Marks the panel at `area` as the one behind the slowdown: tints its rounded
+/// border yellow (when bordered), accents the title marker with `▲`, and
+/// places the slowdown tag right-aligned on its bottom edge.
 pub(crate) fn mark(frame: &mut Frame, area: Rect, insight: &CorrelationInsight) {
     let tag = tag(insight, tag_room(area.width) / 2);
     let trimmed = tag.trim();
@@ -95,20 +96,32 @@ pub(crate) fn mark(frame: &mut Frame, area: Rect, insight: &CorrelationInsight) 
         return;
     }
     let color = crate::domain::Tone::Unusual.color();
+    let bordered = crate::theme::has_panel_border(area);
+    if bordered {
+        crate::theme::tint_panel_border(frame, area, color);
+    }
     let frame_bottom = frame.area().bottom().saturating_sub(1);
     let tag_y = crate::theme::panel_footer_row(area, frame_bottom).unwrap_or(area.bottom() - 1);
     let buffer = frame.buffer_mut();
-    // Accent the leading gutter cell on the title row in the anomaly colour.
-    let marker = &mut buffer[(area.x, area.y)];
+    let marker_x = if bordered { area.x + 1 } else { area.x };
+    let marker = &mut buffer[(marker_x, area.y)];
     marker.set_symbol("▲");
     marker.set_fg(color);
     marker.modifier.insert(Modifier::BOLD);
-    // Place the slowdown attribution cleanly at the right edge of the footer row.
-    let tag_x = area.right().saturating_sub(1 + width);
+    let pad = if bordered {
+        format!(" {trimmed} ")
+    } else {
+        trimmed.to_owned()
+    };
+    let pad_w = Line::from(pad.as_str()).width() as u16;
+    let tag_x = area.right().saturating_sub(1 + pad_w);
     buffer.set_string(
         tag_x,
         tag_y,
-        trimmed,
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
+        pad,
+        Style::default()
+            .fg(color)
+            .bg(crate::theme::PANEL)
+            .add_modifier(Modifier::BOLD),
     );
 }

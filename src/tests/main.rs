@@ -138,6 +138,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         settings: crate::settings::Settings::new(std::path::PathBuf::from(
             "/nonexistent/mlxtop-test/config.json",
         )),
+        advisor: crate::advisor::AdvisorState::default(),
         last_click: None,
     };
     (app, view_sender)

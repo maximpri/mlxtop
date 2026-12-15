@@ -47,10 +47,10 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
   which drives KV-cache memory. Throughput is the outcome and stays compact.
 - Charts show trends and comparisons. Keep their primary reading, units and
   freshness adjacent. Keep supporting explanations shorter than the chart.
-- Use borderless sibling panels separated by clean whitespace gutters on a flat
-  canvas, reserving thin rounded borders (`╭─╮│╰─╯`) for floating modals and
-  confirmation prompts. Place a dense full-width runtime strip above the
-  histories; do not wrap charts in boxes.
+- Use thin rounded borders (`╭─╮│╰─╯`) per sibling panel on a flat canvas,
+  skipping borders only on compact panels (`height <= 4`) when doing so saves
+  screen space. Place a dense full-width runtime strip above the histories;
+  do not wrap charts in nested boxes.
   The runtime card owns the provider, engine, model and status badge, and on
   its bottom edge the hardware identity, cores, the chip's published peak
   memory bandwidth (a muted fact, the first field to drop), GPU memory meter
@@ -358,9 +358,9 @@ colors in time-series history instead of recoloring old samples on refresh.
   usual-speed line turns yellow (the gap under it is the drop) and the
   chart names the reason
   under its bars (`▼ paging 96.0 MiB/s (usual 2.0 MiB/s)`, or
-  `▼ nothing else unusual`). The panel that shows the reason gets a yellow `▲`
-  marker in its top-left gutter and says what it did at the right of its bottom
-  edge:
+  `▼ nothing else unusual`). The panel that shows the reason tints its border
+  yellow with a `▲` title marker and says what it did at the right of its
+  bottom edge:
   `▲ slowed GEN ↓50%` (`▲ stalled GEN`), shortened to `▼ GEN` on a narrow
   panel. A bottom summary that would run into the tag gives way to it.
   The assessment says how long a slowdown has lasted from 5 s.
@@ -390,7 +390,7 @@ colors in time-series history instead of recoloring old samples on refresh.
 
 ## Interaction and review
 
-- Preserve the four views: Overview, Processes, Journal and Settings. Place request load
+- Preserve the five views: Overview, Processes, Journal, Advisor and Settings. Place request load
   in Overview, with contextual history controls and a clear selected marker.
 - Tab/Shift-Tab switch views globally, including from an expanded chart or
   an active process filter. In Overview, arrow keys select charts. Mouse clicks select,
@@ -398,7 +398,7 @@ colors in time-series history instead of recoloring old samples on refresh.
   Time-series charts share their window and zoom in Overview, widening the
   same observations to fit different panel widths. Prompt and latency bars
   retain independent ordinal zoom. Sampling cadence remains unchanged.
-  Show selection with a gutter glyph (`▸`) as well as color.
+  Show selection with a cyan border and `▸` title marker as well as color.
 - Processes prioritizes the process table and selected-process details. Show
   filtered aggregate CPU/RSS and full commands. OS readings must belong to
   the selected PID; label provider-wide telemetry as runtime data rather than

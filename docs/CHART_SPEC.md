@@ -6,13 +6,14 @@ macOS and Linux layouts. New charts and redesigns must follow it. See
 
 ## Panels and consolidation
 
-Overview uses flat, borderless sibling panels separated by clean whitespace
-gutters on a flat canvas — never nested boxes. Floating modals (Diagnostics,
-Limits, Session summary, Help, and confirmation prompts) use thin rounded
-borders (`╭─╮│╰─╯`) over a subtly raised surface. Size panels by their
-importance to monitoring local inference and memory pressure, rather than
-giving every metric an equal rectangle. The runtime strip is a dense
-full-width row, not a tall card.
+Overview uses sibling panels with **thin rounded borders (`╭─╮│╰─╯`)** on a
+flat canvas — never nested boxes — and skips borders only on compact panels
+(`height <= 4`) where dropping them saves scarce vertical rows. Floating modals
+(Diagnostics, Limits, Session summary, Help, and confirmation prompts) use thin
+rounded borders over a subtly raised surface. Size panels by their importance
+to monitoring local inference and memory pressure, rather than giving every
+metric an equal rectangle. The runtime strip is a dense full-width row, not a
+tall card.
 
 | Row | Space allocation |
 | --- | --- |
@@ -330,10 +331,10 @@ meaning and thresholds here, with boundary tests.
 
 Keep numeric readings, units, state labels and legends readable without color.
 Panel titles stay monochrome (bold white with muted subtitles) so color belongs
-strictly to live data series, states and callouts; the focused chart is marked
-with `▸` in its top-left gutter, and empty meter tracks use stippled `░`.
-Tall and expanded generation and prefill charts render their headline rate in
-three-row geometric block digits above the plot.
+strictly to live data series, indicators, states and callouts; the focused
+chart tints its rounded border cyan with a `▸` title marker, and empty meter
+tracks use stippled `░`. Tall and expanded generation and prefill charts render
+their headline rate in three-row geometric block digits above the plot.
 Text uses text colors: a legend's swatch carries the series color, its words
 stay in the text color. System memory labels its physical occupancy as
 resident, with bytes/total. macOS uses total RAM minus free and speculative pages;

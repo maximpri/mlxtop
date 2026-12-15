@@ -16,8 +16,8 @@ use ratatui::Frame;
 use std::ops::Range;
 
 pub(crate) fn height(count: usize, available: u16) -> u16 {
-    // Header + column labels + at most eight devices + footer + 1-row gutter.
-    (count.min(8) as u16 + 4).min(available)
+    // Top border + column labels + at most eight devices + bottom border.
+    (count.min(8) as u16 + 3).min(available)
 }
 
 fn visible(count: usize, rows: usize, selected: usize) -> Range<usize> {
@@ -239,9 +239,7 @@ pub(crate) fn draw(
     if area.width < 4 || area.height < 4 || devices.is_empty() {
         return;
     }
-    let frame_bottom = frame.area().bottom().saturating_sub(1);
-    let gutter = u16::from(area.bottom() < frame_bottom && area.height >= 5);
-    let visible_rows = area.height.saturating_sub(3 + gutter) as usize;
+    let visible_rows = area.height.saturating_sub(3) as usize;
     let range = visible(devices.len(), visible_rows.max(1), selected);
     let footer = if range.len() < devices.len() {
         format!(

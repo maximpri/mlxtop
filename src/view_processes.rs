@@ -159,9 +159,8 @@ impl App {
         });
         let strip = match &details {
             Some(text) => {
-                // Header + detail/range rows + optional footer ("log scale") + 1-row gutter.
-                let footer = u16::from(!ranges.is_empty());
-                1 + u16::from(!text.is_empty()) + ranges.len() as u16 + footer + 1
+                // Top border/header + detail/range rows + bottom border/footer.
+                2 + u16::from(!text.is_empty()) + ranges.len() as u16
             }
             None => 0,
         };
@@ -209,10 +208,10 @@ impl App {
                 let frame_bottom = frame.area().bottom().saturating_sub(1);
                 if let Some(footer_y) = panel_footer_row(rows[2], frame_bottom) {
                     frame.buffer_mut().set_string(
-                        rows[2].x + 1,
+                        rows[2].x + 2,
                         footer_y,
-                        format!("┄ peak {}", bytes(reading.peak)),
-                        Style::default().fg(MUTED),
+                        format!(" ┄ peak {} ", bytes(reading.peak)),
+                        Style::default().fg(MUTED).bg(crate::theme::PANEL),
                     );
                 }
             }

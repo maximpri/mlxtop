@@ -477,7 +477,7 @@ fn a_key_in_the_digest_never_acts_on_the_view_hidden_under_it() {
     // Settings was open when the terminal shrank: Space pauses, as the
     // digest's last row says, and toggles no setting; Enter edits nothing.
     let mut app = five_sessions();
-    app.tab = 3;
+    app.tab = 4;
     render_app(&app, 60, 16);
     let alarms = app.alarms;
     press(&mut app, KeyCode::Char(' '));

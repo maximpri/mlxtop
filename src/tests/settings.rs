@@ -32,8 +32,8 @@ fn settings_app(dir: &TempDir) -> (App, Receiver<SamplerCommand>) {
         progress: Default::default(),
     };
     app.settings = Settings::new(dir.0.join("mlxtop/config.json"));
-    press(&mut app, &[KeyCode::Char('4')]);
-    assert_eq!(app.tab, 3);
+    press(&mut app, &[KeyCode::Char('5')]);
+    assert_eq!(app.tab, 4);
     (app, command_receiver)
 }
 
@@ -120,7 +120,7 @@ fn editing_saves_the_file_applies_now_and_keeps_unknown_keys() {
         r#"{"history": 400, "custom": "kept"}"#,
     );
     let (mut app, commands) = settings_app(&dir);
-    press(&mut app, &[KeyCode::Char('4')]);
+    press(&mut app, &[KeyCode::Char('5')]);
     assert_eq!(
         app.settings.value(app.settings.field()),
         None,
@@ -203,7 +203,7 @@ fn bad_input_is_refused_and_esc_cancels_without_quitting() {
     // Digits and q are text while editing, not view switches or quit.
     type_text(&mut app, "q2");
     assert_eq!(app.settings.editing.as_deref(), Some("150q2"));
-    assert_eq!(app.tab, 3);
+    assert_eq!(app.tab, 4);
     press(&mut app, &[KeyCode::Esc]);
     assert!(app.settings.editing.is_none() && !app.quit_prompt && !app.quit);
     press(&mut app, &[KeyCode::Esc]);
@@ -254,7 +254,7 @@ fn the_view_lists_every_setting_and_shows_the_file() {
     dir.write("mlxtop/config.json", r#"{"gpu_warn_load": 60}"#);
     let (app, _commands) = settings_app(&dir);
     let screen = render_app(&app, 120, 40);
-    assert!(screen.contains("4 Settings"));
+    assert!(screen.contains("5 Settings"));
     for heading in ["General", "oMLX server", "Thresholds"] {
         assert!(screen.contains(heading), "{heading}");
     }
@@ -391,7 +391,7 @@ fn a_runtime_that_wants_a_key_opens_settings_once_to_ask_for_it() {
     assert_eq!(app.tab, 0);
     app.help = false;
     app.prompt_for_key();
-    assert_eq!(app.tab, 3, "Settings opens");
+    assert_eq!(app.tab, 4, "Settings opens");
     assert_eq!(app.settings.field().key, "api_key");
     assert_eq!(app.settings.editing.as_deref(), Some(""), "ready to type");
     let screen = render_app(&app, 120, 40);
@@ -426,7 +426,7 @@ fn a_runtime_that_wants_a_key_opens_settings_once_to_ask_for_it() {
         runtime.credentials_present = true;
     }
     app.prompt_for_key();
-    assert_eq!(app.tab, 3);
+    assert_eq!(app.tab, 4);
     let screen = render_app(&app, 120, 40);
     assert!(screen.contains("refused the API key"), "{screen}");
     press(&mut app, &[KeyCode::Esc]);

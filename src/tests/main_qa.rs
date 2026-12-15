@@ -121,9 +121,14 @@ fn cases() -> Vec<Case> {
             app: on_tab(2),
         },
         Case {
-            name: "settings",
+            name: "advisor",
             impact: false,
             app: on_tab(3),
+        },
+        Case {
+            name: "settings",
+            impact: false,
+            app: on_tab(4),
         },
         Case {
             name: "processes-empty",
@@ -319,25 +324,32 @@ fn judge_screen(case: &Case, buffer: &Buffer, width: u16, height: u16) -> Vec<St
             if region.width < 4 || region.height < 2 {
                 continue;
             }
-            // Borderless canvas invariant: the left gutter cell holds only
-            // whitespace or a focus/anomaly marker, and the right gutter cell
-            // stays clean whitespace so neighbouring panels never collide.
-            let left = (region.x, region.y);
-            if left.0 < width
-                && left.1 < height
-                && !matches!(buffer[left].symbol(), " " | "▸" | "▲")
-            {
-                problems.push(format!(
-                    "{chart:?} left gutter broken at {left:?}: {:?}",
-                    buffer[left].symbol()
-                ));
-            }
-            let right = (region.right() - 1, region.y);
-            if right.0 < width && right.1 < height && buffer[right].symbol() != " " {
-                problems.push(format!(
-                    "{chart:?} right gutter broken at {right:?}: {:?}",
-                    buffer[right].symbol()
-                ));
+            if crate::theme::has_panel_border(*region) {
+                for (corner, expected) in [
+                    ((region.x, region.y), "╭"),
+                    ((region.right() - 1, region.y), "╮"),
+                    ((region.x, region.bottom() - 1), "╰"),
+                    ((region.right() - 1, region.bottom() - 1), "╯"),
+                ] {
+                    if corner.0 < width && corner.1 < height && buffer[corner].symbol() != expected
+                    {
+                        problems.push(format!(
+                            "{chart:?} border broken at {corner:?}: {:?}",
+                            buffer[corner].symbol()
+                        ));
+                    }
+                }
+            } else {
+                let left = (region.x, region.y);
+                if left.0 < width
+                    && left.1 < height
+                    && !matches!(buffer[left].symbol(), " " | "▸" | "▲")
+                {
+                    problems.push(format!(
+                        "{chart:?} compact gutter broken at {left:?}: {:?}",
+                        buffer[left].symbol()
+                    ));
+                }
             }
         }
     }

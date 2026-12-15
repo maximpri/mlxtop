@@ -770,7 +770,7 @@ fn overview_renders_the_first_glance_cards_at_reference_size() {
         "queue",
         "memory",
         " paging",
-        " swap",
+        "│swap",
         "GPU",
         "cache",
         "generation",
@@ -849,12 +849,12 @@ fn tab_switches_views_and_arrows_stay_contextual() {
     assert_eq!(app.tab, 0);
     assert_eq!(app.charts.focused, Chart::Generation);
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    for expected in [1, 2, 3, 0] {
+    for expected in [1, 2, 3, 4, 0] {
         app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(app.tab, expected);
         assert!(!app.charts.expanded);
     }
-    for expected in [3, 2, 1, 0] {
+    for expected in [4, 3, 2, 1, 0] {
         app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
         assert_eq!(app.tab, expected);
     }
@@ -1052,7 +1052,7 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
     assert_eq!(app.charts.focused, Chart::Prompt);
     app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
     assert_eq!(app.tab, 1);
-    app.handle_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
     assert_eq!(app.tab, 1);
     assert!(!render_app(&app, 100, 40).contains("4 REQ"));
 }
@@ -1307,7 +1307,7 @@ fn percent_midpoint_trace_lines_up_with_its_tick_at_even_and_odd_heights() {
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let middle = 1 + (height - 2) / 2;
+        let middle = 1 + (height - 3) / 2;
         let tick: String = (1..5).map(|x| buffer[(x, middle)].symbol()).collect();
         assert_eq!(tick.trim(), "50%");
         assert_eq!(buffer[(38, middle)].symbol(), "━");
@@ -2458,7 +2458,7 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     let (buffer, text) = render(&app);
     for label in [
         // One pool: all of RAM in one bar, and what is left of it.
-        " RAM ",
+        "│RAM ",
         "28.0 / 36.0 GiB",
         "8.0 GiB for models before swapping",
         // The legend is the breakdown directly under the RAM bar.
@@ -3563,7 +3563,7 @@ fn what_the_acceptance_run_found_stays_fixed() {
         app.render_indicator_chart(frame, frame.area(), name, &history, metric)
     });
     let title = narrow.lines().next().unwrap_or_default();
-    assert!(title.starts_with(" KV cache "), "{title}");
+    assert!(title.starts_with("╭ KV cache "), "{title}");
 
     // The file I/O footer is a whole wording that fits, never a cut word.
     {
@@ -3584,7 +3584,12 @@ fn what_the_acceptance_run_found_stays_fixed() {
         .unwrap_or_default()
         .to_owned()
     };
-    assert!(footer(26).trim() == "memory not tight", "{}", footer(26));
+    assert_eq!(
+        footer(26).trim_matches(|c| matches!(c, '╰' | '╯' | '─' | ' ')),
+        "memory not tight",
+        "{}",
+        footer(26)
+    );
     assert!(
         footer(60).contains("reading files · memory not tight"),
         "{}",
@@ -3995,7 +4000,11 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
                     .skip(usize::from(paging.x))
                     .take(usize::from(paging.width))
                     .collect();
-                slice.trim_start().starts_with(name).then_some(y)
+                slice
+                    .trim_start_matches('│')
+                    .trim_start()
+                    .starts_with(name)
+                    .then_some(y)
             })
             .unwrap_or_else(|| panic!("no {name} lane\n{screen}"))
     };
@@ -4033,7 +4042,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     // in a middle row, every column of the window on it.
     let percent = (used * 100 + total / 2) / total;
     assert!(
-        rows[swap + 2].contains(&format!(" held {percent}%")),
+        rows[swap + 2].contains(&format!("│held {percent}%")),
         "{screen}"
     );
     assert!(rows[swap].contains("100%"), "{screen}");
@@ -4051,8 +4060,8 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     let screen = render_app(&app, 180, 50);
     let rows: Vec<&str> = screen.lines().collect();
     let swap = lane(&screen, paging, "swap");
-    assert!(rows[swap + 2].contains(" held "), "{screen}");
-    assert!(rows[swap + 3].contains(" 1.1 GiB "), "{screen}");
+    assert!(rows[swap + 2].contains("│held "), "{screen}");
+    assert!(rows[swap + 3].contains("│1.1 GiB "), "{screen}");
     fill(&mut app.collector.swap_history, 0, Tone::Green);
     app.collector.swap_held_history.clear();
     // File paging that counts, with no swapping: the title says so, with
@@ -4649,9 +4658,9 @@ fn the_overview_queue_draws_a_lane_for_each_client_session() {
     // one-off calls.
     let lane = |label: &str| screen.lines().position(|line| line.contains(label));
     let (a, b, other) = (
-        lane(" A  63.9k  answering"),
-        lane(" B  9.1k   idle 6s"),
-        lane(" one-off calls"),
+        lane("│A  63.9k  answering"),
+        lane("│B  9.1k   idle 6s"),
+        lane("│one-off calls"),
     );
     assert!(a.is_some() && b.is_some() && other.is_some(), "{screen}");
     assert_eq!((b, other), (a.map(|a| a + 1), a.map(|a| a + 2)), "{screen}");
@@ -4758,14 +4767,14 @@ fn a_one_off_prompt_at_full_context_does_not_take_over_a_session() {
     // A is still the agent session, at its own context, answering; the test
     // prompt is a session of its own, D.
     let row = |label: &str| screen.lines().position(|line| line.contains(label));
-    let a = row(" A  55.1k   answering 110 tok/s").expect(&screen);
-    let d = row(" D  261.9k  idle").expect(&screen);
+    let a = row("│A  55.1k   answering 110 tok/s").expect(&screen);
+    let d = row("│D  261.9k  idle").expect(&screen);
     assert_eq!(d, a + 1, "{screen}");
-    assert!(row(" B  11.3k   idle").is_some(), "{screen}");
-    assert!(row(" C  11.1k   idle").is_some(), "{screen}");
+    assert!(row("│B  11.3k   idle").is_some(), "{screen}");
+    assert!(row("│C  11.1k   idle").is_some(), "{screen}");
     // The queue strip under the sessions leaves four conversation rows at
     // 42 rows: the one-off calls give way first, as they always do.
-    assert!(row(" one-off calls").is_none(), "{screen}");
+    assert!(row("│one-off calls").is_none(), "{screen}");
     assert!(screen.contains(" queue "), "{screen}");
     assert!(screen.contains("4 sessions · 1 answering"), "{screen}");
     assert!(!screen.contains("client's turn"), "{screen}");
@@ -5122,7 +5131,7 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
 fn canvas_primitives_render_borderless_panels_stippled_meters_and_hero_digits() {
     use crate::chart_render::big_digits;
     use crate::theme::{
-        centered_box, draw_canvas_panel, has_bottom_gutter, heading_span, panel_footer_row,
+        centered_box, draw_canvas_panel, has_panel_border, heading_span, panel_footer_row,
         stipple_meter, DIM, GREEN,
     };
 
@@ -5158,11 +5167,12 @@ fn canvas_primitives_render_borderless_panels_stippled_meters_and_hero_digits() 
         Rect::new(2, 3, 40, 12)
     );
 
-    // Borderless panel geometry across empty, narrow, single-row and tall rects.
-    assert!(!has_bottom_gutter(Rect::new(0, 0, 20, 4), 20));
-    assert!(has_bottom_gutter(Rect::new(0, 0, 20, 5), 20));
+    // Panel geometry: rounded borders when height >= 5, space-saving borderless when <= 4.
+    assert!(!has_panel_border(Rect::new(0, 0, 20, 4)));
+    assert!(has_panel_border(Rect::new(0, 0, 20, 5)));
+    assert!(!has_panel_border(Rect::new(0, 0, 7, 5)));
     assert_eq!(panel_footer_row(Rect::new(0, 0, 20, 2), 20), None);
-    assert_eq!(panel_footer_row(Rect::new(0, 0, 20, 5), 20), Some(3));
+    assert_eq!(panel_footer_row(Rect::new(0, 0, 20, 5), 20), Some(4));
     assert_eq!(panel_footer_row(Rect::new(0, 15, 20, 5), 20), Some(19));
 
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(30, 10)).unwrap();
@@ -5194,7 +5204,7 @@ fn canvas_primitives_render_borderless_panels_stippled_meters_and_hero_digits() 
                 Some(Line::from("pressure normal  ")),
                 Some(Line::from("footer")),
             );
-            assert_eq!(body, Rect::new(1, 3, 22, 3));
+            assert_eq!(body, Rect::new(1, 3, 22, 4));
         })
         .unwrap();
 }
