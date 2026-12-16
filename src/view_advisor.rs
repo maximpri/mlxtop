@@ -43,7 +43,7 @@ impl App {
                 .split(rows[1]);
             draw_combinations_column(frame, cols[0], &report);
             if !report.scenarios.is_empty() && cols[1].height >= 22 {
-                let scenario_h = if cols[1].height >= 30 { 14 } else { 10 };
+                let scenario_h = if cols[1].height >= 30 { 13 } else { 10 };
                 let right = Layout::default()
                     .direction(Direction::Vertical)
                     .constraints([Constraint::Length(scenario_h), Constraint::Min(10)])
@@ -168,10 +168,17 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let quant_label = report
         .quant_choice
         .short_label(engine.quant_family(), live_quant);
-    let scenario_label = report
-        .active_scenario
-        .and_then(|i| report.scenarios.get(i))
-        .map_or_else(|| "custom".into(), |sc| sc.if_label.clone());
+    let checked_count = report.selected_scenarios.iter().filter(|on| **on).count();
+    let scenario_label = match checked_count {
+        0 => "custom".into(),
+        1 => report
+            .selected_scenarios
+            .iter()
+            .position(|on| *on)
+            .and_then(|i| report.scenarios.get(i))
+            .map_or_else(|| "1 goal".into(), |sc| sc.if_label.clone()),
+        n => format!("{n} goals"),
+    };
 
     // Row 0: interactive what-if control bar (`←→` moves focus, `↑↓` changes value).
     let mut controls = Vec::new();
@@ -232,8 +239,8 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         report.focus == AdvisorFocus::Scenario,
         "what-if",
         scenario_label,
-        if report.active_scenario.is_some() {
-            CYAN
+        if checked_count > 0 {
+            GREEN
         } else {
             Color::White
         },
@@ -991,18 +998,18 @@ fn render_concurrency_row(row: &ConcurrencyRow, wide: bool) -> Line<'static> {
 
 fn draw_scenarios_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let focused = report.focus == AdvisorFocus::Scenario;
+    let checked_count = report.selected_scenarios.iter().filter(|on| **on).count();
     let subtitle = format!("  this model on {}", bytes(report.budget.budget_bytes));
-    let right_hint = match (focused, report.active_scenario) {
-        (true, Some(idx)) => report.scenarios.get(idx).map_or_else(
-            || "↑↓ select".into(),
-            |sc| format!("★ {} · ↑↓", sc.if_label),
-        ),
-        (true, None) => "↑↓ select · Enter apply".into(),
-        (false, Some(idx)) => report.scenarios.get(idx).map_or_else(
-            || "s select".into(),
-            |sc| format!("★ {} · [s]", sc.if_label),
-        ),
-        (false, None) => format!("{} rules · [s] or ←→", report.scenarios.len()),
+    let right_hint = if focused {
+        if checked_count > 0 {
+            format!("★ {checked_count} on · ↑↓ · Space/Enter")
+        } else {
+            "↑↓ move · Space/Enter toggle".into()
+        }
+    } else if checked_count > 0 {
+        format!("★ {checked_count} active · [s] or ←→")
+    } else {
+        "multi-select · [s] or ←→".into()
     };
     let inner = draw_canvas_panel(
         frame,
@@ -1020,7 +1027,7 @@ fn draw_scenarios_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         ]),
         Some(Line::from(Span::styled(
             right_hint,
-            Style::default().fg(if focused || report.active_scenario.is_some() {
+            Style::default().fg(if focused || checked_count > 0 {
                 CYAN
             } else {
                 MUTED
@@ -1032,24 +1039,72 @@ fn draw_scenarios_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         return;
     }
 
-    let spaced = usize::from(inner.height) >= report.scenarios.len() * 3 - 1;
     let width = usize::from(inner.width);
-    let label_w: usize = 12;
-    let recipe_w = width.saturating_sub(7 + label_w + 2);
+    let label_w: usize = 13;
+    let recipe_w = width.saturating_sub(6 + label_w + 2);
+    let has_footer = usize::from(inner.height) >= report.scenarios.len() * 2 + 2;
+    let list_budget = if has_footer {
+        usize::from(inner.height).saturating_sub(2)
+    } else {
+        usize::from(inner.height)
+    };
     let mut lines: Vec<Line> = Vec::new();
     for (idx, sc) in report.scenarios.iter().enumerate() {
-        let selected = report.active_scenario == Some(idx);
-        if idx > 0 && spaced && lines.len() < usize::from(inner.height) {
-            lines.push(Line::from(""));
-        }
-        if lines.len() >= usize::from(inner.height) {
+        let checked = report.selected_scenarios.get(idx).copied().unwrap_or(false);
+        let is_cursor = focused && report.scenario_cursor == idx;
+        if lines.len() >= list_budget {
             break;
         }
-        lines.push(render_scenario_if(sc, label_w, recipe_w, selected));
-        if lines.len() >= usize::from(inner.height) {
+        lines.push(render_scenario_if(
+            sc, label_w, recipe_w, checked, is_cursor,
+        ));
+        if lines.len() >= list_budget {
             break;
         }
-        lines.push(render_scenario_else(sc, label_w, recipe_w, selected));
+        lines.push(render_scenario_else(sc, label_w, recipe_w, is_cursor));
+    }
+
+    if has_footer {
+        lines.push(Line::from(Span::styled(
+            "─".repeat(width.min(98)),
+            Style::default().fg(DIM),
+        )));
+        if let Some(combined) = &report.combined_scenario {
+            let grade_color = match combined.grade {
+                FitGrade::Comfortable => GREEN,
+                FitGrade::Tight => YELLOW,
+                FitGrade::Overflow => RED,
+            };
+            let prefix = if combined.count == 1 {
+                "★ ACTIVE: ".to_owned()
+            } else {
+                format!("★ COMBINED ({}): ", combined.count)
+            };
+            let summary = truncate_cell(
+                &combined.summary,
+                width.saturating_sub(prefix.chars().count()),
+            );
+            lines.push(Line::from(vec![
+                Span::styled(
+                    prefix,
+                    Style::default()
+                        .fg(grade_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    summary,
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+        } else {
+            let hint = truncate_cell(
+                "  Toggle 1+ goals with Space / Enter to combine parameters",
+                width,
+            );
+            lines.push(Line::from(Span::styled(hint, Style::default().fg(MUTED))));
+        }
     }
 
     frame.render_widget(
@@ -1062,37 +1117,55 @@ fn render_scenario_if(
     sc: &TuningScenario,
     label_w: usize,
     recipe_w: usize,
-    selected: bool,
+    checked: bool,
+    is_cursor: bool,
 ) -> Line<'static> {
     let arrow_color = match sc.grade {
         FitGrade::Comfortable => GREEN,
         FitGrade::Tight => YELLOW,
         FitGrade::Overflow => RED,
     };
-    let label = truncate_cell(&sc.if_label, label_w);
+    let label = truncate_cell(&sc.if_label, label_w.saturating_sub(1));
     let recipe = truncate_cell(&sc.then_recipe, recipe_w);
-    let bg = if selected { SELECTED_ROW } else { PANEL };
+    let bg = if is_cursor { SELECTED_ROW } else { PANEL };
+    let (box_glyph, box_color) = if checked {
+        ("[✓] ", GREEN)
+    } else {
+        ("[ ] ", DIM)
+    };
     Line::from(vec![
         Span::styled(
-            if selected { "★ " } else { "  " },
+            if is_cursor { "▸ " } else { "  " },
             Style::default()
                 .fg(CYAN)
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            "IF   ",
+            box_glyph,
             Style::default()
-                .fg(CYAN)
+                .fg(box_color)
                 .bg(bg)
-                .add_modifier(Modifier::BOLD),
+                .add_modifier(if checked {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
         ),
         Span::styled(
             format!("{label:<label_w$}"),
             Style::default()
-                .fg(Color::White)
+                .fg(if checked || is_cursor {
+                    Color::White
+                } else {
+                    MUTED
+                })
                 .bg(bg)
-                .add_modifier(Modifier::BOLD),
+                .add_modifier(if checked || is_cursor {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
         ),
         Span::styled("→ ", Style::default().fg(arrow_color).bg(bg)),
         Span::styled(recipe, Style::default().fg(Color::White).bg(bg)),
@@ -1103,21 +1176,22 @@ fn render_scenario_else(
     sc: &TuningScenario,
     label_w: usize,
     recipe_w: usize,
-    selected: bool,
+    is_cursor: bool,
 ) -> Line<'static> {
-    let label = truncate_cell(&sc.else_label, label_w);
+    let else_w = label_w.saturating_sub(1);
+    let label = truncate_cell(&sc.else_label, else_w.saturating_sub(1));
     let recipe = truncate_cell(&sc.else_recipe, recipe_w);
     let (arrow_color, recipe_color) = if sc.else_overflow {
         (RED, RED)
     } else {
         (DIM, MUTED)
     };
-    let bg = if selected { SELECTED_ROW } else { PANEL };
+    let bg = if is_cursor { SELECTED_ROW } else { PANEL };
     Line::from(vec![
         Span::styled("  ", Style::default().bg(bg)),
         Span::styled("ELSE ", Style::default().fg(BLUE).bg(bg)),
         Span::styled(
-            format!("{label:<label_w$}"),
+            format!("{label:<else_w$}"),
             Style::default().fg(MUTED).bg(bg),
         ),
         Span::styled("→ ", Style::default().fg(arrow_color).bg(bg)),

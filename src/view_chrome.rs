@@ -201,8 +201,8 @@ impl App {
                 ],
                 3 => vec![
                     ("←→", "option"),
-                    ("↑↓", "select"),
-                    ("Enter", "apply"),
+                    ("↑↓", "move"),
+                    ("Space/Enter", "toggle"),
                     ("w/c/k/n/s", "jump"),
                     ("PgUp/Dn", "tips"),
                     ("0", "reset"),
@@ -496,11 +496,12 @@ impl App {
             ],
             3 => vec![
                 Line::from("←→              move between engine, quant, ctx, kv, slots, what-if"),
-                Line::from("↑↓ / Enter      select option or apply what-if scenario live"),
+                Line::from("↑↓              step focused option or move across what-if goals"),
+                Line::from("Space / Enter   toggle multiple what-if goals to combine them live"),
                 Line::from("w / c / k / n   jump to quant, context, KV precision, or slots"),
-                Line::from("s               jump to what-if scenarios and apply next preset"),
+                Line::from("s               jump to what-if scenarios and toggle goal"),
                 Line::from("[ / ] or e      switch inference engine (17 supported)"),
-                Line::from("0 / a           reset to live engine and default tuning"),
+                Line::from("0 / a           reset to live engine and clear goals"),
                 Line::from("PgUp / PgDn     scroll engine parameter advice"),
             ],
             4 => vec![

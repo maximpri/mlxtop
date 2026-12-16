@@ -807,20 +807,22 @@ impl App {
                     return;
                 }
                 KeyCode::Up => {
-                    let sc = crate::advisor::scenarios_for(&self.collector.current, &self.advisor);
-                    self.advisor
-                        .step_focused(&self.collector.current, false, &sc);
+                    self.advisor.step_focused(&self.collector.current, false);
                     return;
                 }
                 KeyCode::Down => {
-                    let sc = crate::advisor::scenarios_for(&self.collector.current, &self.advisor);
-                    self.advisor
-                        .step_focused(&self.collector.current, true, &sc);
+                    self.advisor.step_focused(&self.collector.current, true);
                     return;
                 }
                 KeyCode::Enter => {
-                    let sc = crate::advisor::scenarios_for(&self.collector.current, &self.advisor);
-                    self.advisor.activate_focused(&self.collector.current, &sc);
+                    self.advisor.activate_focused(&self.collector.current);
+                    return;
+                }
+                KeyCode::Char(' ')
+                    if self.advisor.focus == crate::advisor::AdvisorFocus::Scenario =>
+                {
+                    self.advisor
+                        .toggle_scenario_at_cursor(&self.collector.current);
                     return;
                 }
                 KeyCode::Char('[') => {
@@ -859,9 +861,12 @@ impl App {
                     return;
                 }
                 KeyCode::Char('s') => {
+                    let already = self.advisor.focus == crate::advisor::AdvisorFocus::Scenario;
                     self.advisor.focus = crate::advisor::AdvisorFocus::Scenario;
-                    let sc = crate::advisor::scenarios_for(&self.collector.current, &self.advisor);
-                    self.advisor.step_scenario(true, &sc);
+                    if already || self.advisor.selected_scenario_count() == 0 {
+                        self.advisor
+                            .toggle_scenario_at_cursor(&self.collector.current);
+                    }
                     return;
                 }
                 KeyCode::Char('0') => {

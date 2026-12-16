@@ -89,8 +89,9 @@ fn advisor_renders_parameter_combinations_for_active_model_without_synthetic_mod
                 rendered.contains("what-if scenarios"),
                 "{w}x{h}:\n{rendered}"
             );
-            assert!(rendered.contains("IF   "), "{w}x{h}:\n{rendered}");
+            assert!(rendered.contains("[ ] max quality"), "{w}x{h}:\n{rendered}");
             assert!(rendered.contains("ELSE "), "{w}x{h}:\n{rendered}");
+            assert!(!rendered.contains("context→"), "{w}x{h}:\n{rendered}");
         }
         assert!(rendered.contains("q quit"), "{w}x{h}:\n{rendered}");
         assert!(!rendered.contains("FP16max"), "{w}x{h}:\n{rendered}");
@@ -174,23 +175,45 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     press(&mut app, KeyCode::Up);
     assert_eq!(app.advisor.concurrency(), 1);
 
-    // Focus Scenario: Down / Enter applies each what-if scenario live.
+    // Focus Scenario: Up/Down moves cursor; Enter and Space toggle multi-select checkboxes!
     press(&mut app, KeyCode::Right);
     assert_eq!(app.advisor.focus, AdvisorFocus::Scenario);
-    press(&mut app, KeyCode::Down);
-    assert_eq!(app.advisor.active_scenario, Some(0));
+    assert_eq!(app.advisor.scenario_cursor, 0);
+    assert_eq!(app.advisor.selected_scenarios, [false, false, false, false]);
+    press(&mut app, KeyCode::Enter); // check [0] max quality
+    assert_eq!(app.advisor.selected_scenarios, [true, false, false, false]);
+    press(&mut app, KeyCode::Down); // cursor -> 1
+    press(&mut app, KeyCode::Down); // cursor -> 2
+    press(&mut app, KeyCode::Down); // cursor -> 3 (multi-user)
+    assert_eq!(app.advisor.scenario_cursor, 3);
+    press(&mut app, KeyCode::Char(' ')); // check [3] multi-user too!
+    assert_eq!(app.advisor.selected_scenarios, [true, false, false, true]);
+    assert!(app.advisor.concurrency() >= 2);
     let scenario_screen = render_app(&app, 150, 40);
     assert!(
         scenario_screen.contains("▸ what-if scenarios"),
         "{scenario_screen}"
     );
-    assert!(scenario_screen.contains("★ IF   "), "{scenario_screen}");
+    assert!(
+        scenario_screen.contains("[✓] max quality"),
+        "{scenario_screen}"
+    );
+    assert!(
+        scenario_screen.contains("[✓] multi-user"),
+        "{scenario_screen}"
+    );
+    assert!(
+        scenario_screen.contains("★ COMBINED (2):"),
+        "{scenario_screen}"
+    );
+    assert!(scenario_screen.contains("2 goals"), "{scenario_screen}");
+    // Uncheck both returns cleanly to live defaults.
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.advisor.active_scenario, Some(1));
-    press(&mut app, KeyCode::Up);
-    assert_eq!(app.advisor.active_scenario, Some(0));
-    press(&mut app, KeyCode::Up);
-    assert_eq!(app.advisor.active_scenario, None);
+    assert_eq!(app.advisor.selected_scenarios, [false, false, false, false]);
 
     // Right wraps across Engine and Quant as well.
     press(&mut app, KeyCode::Right);
@@ -219,10 +242,10 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     assert_eq!(app.advisor.engine_override, Some(EngineKind::LlamaCpp));
     press(&mut app, KeyCode::Char('s'));
     assert_eq!(app.advisor.focus, AdvisorFocus::Scenario);
-    assert_eq!(app.advisor.active_scenario, Some(0));
+    assert_eq!(app.advisor.selected_scenario_count(), 1);
     press(&mut app, KeyCode::Char('w'));
     assert_eq!(app.advisor.quant_choice, QuantChoice::Q4);
-    assert_eq!(app.advisor.active_scenario, None);
+    assert_eq!(app.advisor.selected_scenario_count(), 0);
     press(&mut app, KeyCode::Char('c'));
     press(&mut app, KeyCode::Char('C'));
     press(&mut app, KeyCode::Char('k'));
@@ -232,7 +255,7 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     assert_eq!(app.advisor.quant_choice, QuantChoice::Current);
     assert_eq!(app.advisor.context_tokens(), 32_768);
     assert_eq!(app.advisor.concurrency(), 1);
-    assert_eq!(app.advisor.active_scenario, None);
+    assert_eq!(app.advisor.selected_scenario_count(), 0);
 
     // Scroll parameter advice on a compact screen via PgUp/PgDn/Home/End and mouse wheel.
     render_app(&app, 80, 24);
@@ -250,7 +273,7 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     press(&mut app, KeyCode::Home);
     assert_eq!(app.advisor.scroll, 0);
 
-    // Help modal documents arrow navigation across options and what-if scenarios.
+    // Help modal documents multi-select what-if goals.
     press(&mut app, KeyCode::Char('?'));
     let help = render_app(&app, 120, 38);
     assert!(
@@ -258,7 +281,7 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
         "{help}"
     );
     assert!(
-        help.contains("select option or apply what-if scenario live"),
+        help.contains("toggle multiple what-if goals to combine them live"),
         "{help}"
     );
     press(&mut app, KeyCode::Esc);

@@ -474,10 +474,43 @@ fn tuning_scenarios_cover_quality_speed_context_and_concurrency_branches() {
     assert_eq!(r_over.scenarios[0].grade, FitGrade::Overflow);
 
     // Case 5: Full-attention model where int8 KV extends max ctx beyond FP16 KV.
-    let mut s_dense = s_m4;
+    let mut s_dense = s_m4.clone();
     s_dense.model.resident_weights_bytes = Some(24 * GIB);
     s_dense.model.kv_bytes_per_token_reported = Some(64 * 1024);
     s_dense.model.kv_bytes_per_element = Some(1.0);
     let r_dense = AdvisorReport::build(&s_dense, &[], &AdvisorState::default());
     assert!(r_dense.scenarios[2].else_recipe.contains("caps ctx"));
+
+    // Case 6: Multi-select solver combines arbitrary subsets of goals cleanly.
+    // quality + multi-user -> Q6_K @ 4x with capped ctx
+    let mut state = AdvisorState {
+        selected_scenarios: [true, false, false, true],
+        ..AdvisorState::default()
+    };
+    state.apply_selected_scenarios(&s_m4);
+    assert_eq!(state.quant_choice, QuantChoice::Q6);
+    assert_eq!(state.concurrency(), 4);
+    assert!(state.context_tokens() <= 131_072);
+    let r_combo = AdvisorReport::build(&s_m4, &[], &state);
+    let comb = r_combo.combined_scenario.as_ref().unwrap();
+    assert_eq!(comb.count, 2);
+    assert!(comb.summary.contains("Q6_K"));
+    assert!(comb.summary.contains("4x"));
+
+    // quality + speed -> balanced current quant
+    state.selected_scenarios = [true, true, false, false];
+    state.apply_selected_scenarios(&s_m4);
+    assert_eq!(state.quant_choice, QuantChoice::Current);
+
+    // speed + long context + multi-user -> Q4_K_M @ 4x max fitting ctx
+    state.selected_scenarios = [false, true, true, true];
+    state.apply_selected_scenarios(&s_m4);
+    assert_eq!(state.quant_choice, QuantChoice::Q4);
+    assert_eq!(state.concurrency(), 4);
+    assert!(state.context_tokens() >= 131_072);
+
+    // dense long context triggers Int4 KV when Int4 unlocks a higher preset tier
+    state.selected_scenarios = [false, false, true, false];
+    state.apply_selected_scenarios(&s_dense);
+    assert_eq!(state.kv_precision, KvPrecision::Int4);
 }
