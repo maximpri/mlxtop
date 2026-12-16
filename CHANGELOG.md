@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.9.0-rc.9 — 2026-12-16
+
+This candidate simplifies Advisor around one direct answer table showing which
+quantization, context window and KV cache fit on your server, paired with a
+five-row arrow-key parameter tuner.
+
+### Highlights
+
+- **Direct `what fits` answer table.** Every quantization tier now sits in one
+  table sorted from smallest to largest. Each row shows weight size, max context
+  under `FP16`, `int8` and `Q4` KV cache, speed and a plain verdict.
+- **Simple five-knob tuning console.** Press `↑` and `↓` to pick `Quant`,
+  `Context Window`, `KV Cache`, `Parallel Users` or `Engine`, and press `←` and
+  `→` to adjust it live. Removed internal `slots` jargon, overlapping tables and
+  the separate what-if checkbox panel.
+
 ## 3.9.0-rc.8 — 2026-12-16
 
 This candidate upgrades Advisor's `what-if scenarios` panel to multi-selection so
