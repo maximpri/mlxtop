@@ -52,6 +52,7 @@ fn every_config_key_has_a_field_and_every_field_round_trips() {
         let value = match field.kind {
             Kind::Number { default, .. } | Kind::Rate { default } => Value::from(default),
             Kind::Toggle { default } => Value::from(!default),
+            Kind::Url => Value::from("https://10.0.0.2:9000"),
             Kind::Host => Value::from("10.0.0.2"),
             Kind::Port => Value::from(9000),
             Kind::Secret => Value::from("test-key"),
@@ -99,8 +100,21 @@ fn values_are_checked_before_saving() {
     assert_eq!(field("interval").parse(" 5 "), Ok(Value::from(5)));
     assert!(field("history").parse("10").is_err());
     assert!(field("gpu_warn_load").parse("101").is_err());
-    assert!(field("omx.port").parse("0").is_err());
-    assert!(field("omx.host").parse("my host").is_err());
+    assert!(field("provider.port").parse("0").is_err());
+    assert!(field("provider.host").parse("my host").is_err());
+    assert!(field("provider.url").parse("not a url").is_err());
+    assert!(field("provider.url").parse("ftp://10.0.0.1:8000").is_err());
+    assert_eq!(
+        field("provider.url").parse("https://192.168.50.132:8000/"),
+        Ok(Value::from("https://192.168.50.132:8000"))
+    );
+    // Every supported engine in PROVIDER_CHOICES parses cleanly.
+    for engine in crate::providers::PROVIDER_CHOICES {
+        assert_eq!(
+            field("provider.engine").parse(engine),
+            Ok(Value::from(engine))
+        );
+    }
     assert!(field("swap_warn_rate").parse("-1").is_err());
     assert_eq!(
         field("swap_warn_rate").parse("0.5"),
@@ -168,13 +182,24 @@ fn editing_saves_the_file_applies_now_and_keeps_unknown_keys() {
     assert_eq!(app.thresholds.swap_warn_rate, 2 * MIB);
 
     // A nested key goes into its object, and resetting the last one removes the object.
-    select(&mut app, "omx.port");
+    select(&mut app, "provider.port");
     press(&mut app, &[KeyCode::Enter]);
     type_text(&mut app, "9000");
     press(&mut app, &[KeyCode::Enter]);
-    assert_eq!(file(&dir)["omx"]["port"], 9000);
+    assert_eq!(file(&dir)["provider"]["port"], 9000);
     press(&mut app, &[KeyCode::Char('x')]);
-    assert!(file(&dir).get("omx").is_none());
+    assert!(file(&dir).get("provider").is_none());
+
+    // Left/Right steps provider.engine across all 17 supported engines + auto.
+    select(&mut app, "provider.engine");
+    press(&mut app, &[KeyCode::Right]);
+    assert_eq!(file(&dir)["provider"]["engine"], "omlx");
+    press(&mut app, &[KeyCode::Right]);
+    assert_eq!(file(&dir)["provider"]["engine"], "splash");
+    press(&mut app, &[KeyCode::Left]);
+    assert_eq!(file(&dir)["provider"]["engine"], "omlx");
+    press(&mut app, &[KeyCode::Char('x')]);
+    assert!(file(&dir).get("provider").is_none());
 
     // x resets to the default by removing the key.
     select(&mut app, "interval");
@@ -252,12 +277,14 @@ fn a_file_that_does_not_parse_is_never_overwritten() {
 fn the_view_lists_every_setting_and_shows_the_file() {
     let dir = TempDir::new("settings-render");
     dir.write("mlxtop/config.json", r#"{"gpu_warn_load": 60}"#);
-    let (app, _commands) = settings_app(&dir);
-    let screen = render_app(&app, 120, 40);
+    let (mut app, _commands) = settings_app(&dir);
+    let screen = render_app(&app, 120, 44);
     assert!(screen.contains("5 Settings"));
-    for heading in ["General", "oMLX server", "Thresholds"] {
+    for heading in ["General", "Inference server", "Thresholds"] {
         assert!(screen.contains(heading), "{heading}");
     }
+    select(&mut app, "gpu_warn_load");
+    let screen = render_app(&app, 120, 44);
     assert!(screen.contains("60%"), "a set value");
     assert!(
         screen.contains("default 75%"),
@@ -265,10 +292,9 @@ fn the_view_lists_every_setting_and_shows_the_file() {
     );
     assert!(screen.contains("config.json"));
     // A short terminal scrolls the list to keep the selection visible.
-    let mut app = app;
     app.settings.selected = FIELDS.len() - 1;
     let screen = render_app(&app, 80, 24);
-    assert!(screen.contains("Compression clears below"));
+    assert!(screen.contains("Overview"));
 }
 
 #[cfg(unix)]
@@ -302,7 +328,7 @@ fn the_api_key_is_typed_as_dots_saved_privately_and_applied() {
     select(&mut app, "api_key");
     let unset = render_app(&app, 120, 40);
     assert!(
-        unset.contains("Inference engine") && unset.contains("API key"),
+        unset.contains("Inference server") && unset.contains("API key"),
         "{unset}"
     );
     press(&mut app, &[KeyCode::Enter]);
