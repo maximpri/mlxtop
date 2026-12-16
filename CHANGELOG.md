@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.9.0-rc.6 — 2026-12-15
+
+This candidate lets you step through context sizes and concurrent slots directly
+with arrow keys in Advisor while watching live memory and decode speed impact on
+every row.
+
+### Highlights
+
+- **Arrow-key navigation across `CTX \ SLOTS`.** Press `↑` and `↓` to move
+  between context sizes (`8.2k` to `262.1k`) and `←` and `→` to move between
+  slot counts (`1` to `8`). The active `(ctx, slots)` cell highlights as you
+  move, and every panel updates live.
+- **Per-row memory and decode speed impact.** The right column of `CTX \ SLOTS`
+  now shows both the budget bar percentage and estimated decode `~t/s` at the
+  active slot count (`RAM/SPEED`).
+- **Engine switching and tip scrolling keys.** Use `[` and `]` (or `e`) to
+  switch inference engines and `PgUp`/`PgDn` (or mouse wheel) to scroll engine
+  parameter tips.
+
 ## 3.9.0-rc.5 — 2026-12-15
 
 This candidate fixes whole-model quantization sizing for dynamic MoE models and
