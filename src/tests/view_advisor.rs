@@ -84,6 +84,14 @@ fn advisor_renders_parameter_combinations_for_active_model_without_synthetic_mod
             rendered.contains("Splash parameters"),
             "{w}x{h}:\n{rendered}"
         );
+        if w >= 120 && h >= 30 {
+            assert!(
+                rendered.contains("if / else scenarios"),
+                "{w}x{h}:\n{rendered}"
+            );
+            assert!(rendered.contains("IF   "), "{w}x{h}:\n{rendered}");
+            assert!(rendered.contains("ELSE "), "{w}x{h}:\n{rendered}");
+        }
         assert!(rendered.contains("q quit"), "{w}x{h}:\n{rendered}");
         assert!(!rendered.contains("FP16max"), "{w}x{h}:\n{rendered}");
         assert!(!rendered.contains("SLOTS★"), "{w}x{h}:\n{rendered}");

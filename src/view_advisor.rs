@@ -5,7 +5,7 @@
 //! across all 17 supported inference engines.
 use crate::advisor::{
     AdviceImpact, AdviceItem, AdvisorReport, ComboEval, ConcurrencyRow, ContextMatrixRow,
-    EngineKind, FitGrade, KvImpactRow, QuantImpactRow, CONCURRENCY_PRESETS,
+    EngineKind, FitGrade, KvImpactRow, QuantImpactRow, TuningScenario, CONCURRENCY_PRESETS,
 };
 use crate::app::App;
 use crate::formatting::{bytes, compact_tokens};
@@ -41,13 +41,29 @@ impl App {
                 .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
                 .split(rows[1]);
             draw_combinations_column(frame, cols[0], &report);
-            draw_advice_column(
-                frame,
-                cols[1],
-                &report,
-                self.advisor.scroll,
-                &self.advisor.max_scroll,
-            );
+            if !report.scenarios.is_empty() && cols[1].height >= 22 {
+                let scenario_h = if cols[1].height >= 30 { 14 } else { 10 };
+                let right = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(scenario_h), Constraint::Min(10)])
+                    .split(cols[1]);
+                draw_scenarios_panel(frame, right[0], &report);
+                draw_advice_column(
+                    frame,
+                    right[1],
+                    &report,
+                    self.advisor.scroll,
+                    &self.advisor.max_scroll,
+                );
+            } else {
+                draw_advice_column(
+                    frame,
+                    cols[1],
+                    &report,
+                    self.advisor.scroll,
+                    &self.advisor.max_scroll,
+                );
+            }
         } else {
             let combo_rows = if report.active_model.is_some() {
                 (report.context_matrix.len() as u16 + 4).min(rows[1].height / 2 + 2)
@@ -416,15 +432,16 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
                 Style::default().fg(MUTED),
             ),
         ]));
+        let max_ctx_hdr = format!("MAX CTX@{}x", report.concurrency);
         let q_header = if wide {
             format!(
-                "{:<14}{:<10}{:<10}{:<10}{:<10}{}",
-                "QUANT", "WEIGHTS", "TOTAL", "MAX CTX", "EST TOK/S", "BUDGET"
+                "{:<14}{:<10}{:<10}{:<11}{:<10}{}",
+                "QUANT", "WEIGHTS", "TOTAL", max_ctx_hdr, "EST TOK/S", "BUDGET"
             )
         } else {
             format!(
                 "{:<12}{:<10}{:<10}{}",
-                "QUANT", "WEIGHTS", "TOTAL", "MAX CTX"
+                "QUANT", "WEIGHTS", "TOTAL", max_ctx_hdr
             )
         };
         lines.push(Line::from(Span::styled(
@@ -684,6 +701,13 @@ fn render_quant_row(row: &QuantImpactRow, wide: bool) -> Line<'static> {
     } else {
         "over".into()
     };
+    let max_ctx_color = if row.max_context == 0 {
+        RED
+    } else if row.eval.grade == FitGrade::Overflow {
+        YELLOW
+    } else {
+        grade_color
+    };
     let mut spans = vec![
         Span::styled(format!("{label:<name_w$}"), name_style),
         Span::styled(
@@ -699,8 +723,8 @@ fn render_quant_row(row: &QuantImpactRow, wide: bool) -> Line<'static> {
             }),
         ),
         Span::styled(
-            format!("{max_ctx_text:<10}"),
-            Style::default().fg(grade_color),
+            format!("{max_ctx_text:<11}"),
+            Style::default().fg(max_ctx_color),
         ),
     ];
     if wide {
@@ -845,6 +869,90 @@ fn render_concurrency_row(row: &ConcurrencyRow, wide: bool) -> Line<'static> {
         }
     }
     Line::from(spans)
+}
+
+fn draw_scenarios_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
+    let subtitle = format!("  this model on {}", bytes(report.budget.budget_bytes));
+    let inner = draw_canvas_panel(
+        frame,
+        area,
+        Line::from(vec![
+            heading_span("if / else scenarios"),
+            Span::styled(subtitle, Style::default().fg(MUTED)),
+        ]),
+        Some(Line::from(Span::styled(
+            format!("{} rules", report.scenarios.len()),
+            Style::default().fg(MUTED),
+        ))),
+        None,
+    );
+    if inner.height == 0 || inner.width < 24 {
+        return;
+    }
+
+    let spaced = usize::from(inner.height) >= report.scenarios.len() * 3 - 1;
+    let width = usize::from(inner.width);
+    let label_w: usize = 12;
+    let recipe_w = width.saturating_sub(5 + label_w + 2);
+    let mut lines: Vec<Line> = Vec::new();
+    for (idx, sc) in report.scenarios.iter().enumerate() {
+        if idx > 0 && spaced && lines.len() < usize::from(inner.height) {
+            lines.push(Line::from(""));
+        }
+        if lines.len() >= usize::from(inner.height) {
+            break;
+        }
+        lines.push(render_scenario_if(sc, label_w, recipe_w));
+        if lines.len() >= usize::from(inner.height) {
+            break;
+        }
+        lines.push(render_scenario_else(sc, label_w, recipe_w));
+    }
+
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(PANEL)),
+        inner,
+    );
+}
+
+fn render_scenario_if(sc: &TuningScenario, label_w: usize, recipe_w: usize) -> Line<'static> {
+    let arrow_color = match sc.grade {
+        FitGrade::Comfortable => GREEN,
+        FitGrade::Tight => YELLOW,
+        FitGrade::Overflow => RED,
+    };
+    let label = truncate_cell(&sc.if_label, label_w);
+    let recipe = truncate_cell(&sc.then_recipe, recipe_w);
+    Line::from(vec![
+        Span::styled(
+            "IF   ",
+            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{label:<label_w$}"),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("→ ", Style::default().fg(arrow_color)),
+        Span::styled(recipe, Style::default().fg(Color::White)),
+    ])
+}
+
+fn render_scenario_else(sc: &TuningScenario, label_w: usize, recipe_w: usize) -> Line<'static> {
+    let label = truncate_cell(&sc.else_label, label_w);
+    let recipe = truncate_cell(&sc.else_recipe, recipe_w);
+    let (arrow_color, recipe_color) = if sc.else_overflow {
+        (RED, RED)
+    } else {
+        (DIM, MUTED)
+    };
+    Line::from(vec![
+        Span::styled("ELSE ", Style::default().fg(BLUE)),
+        Span::styled(format!("{label:<label_w$}"), Style::default().fg(MUTED)),
+        Span::styled("→ ", Style::default().fg(arrow_color)),
+        Span::styled(recipe, Style::default().fg(recipe_color)),
+    ])
 }
 
 fn draw_advice_column(

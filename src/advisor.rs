@@ -234,8 +234,8 @@ impl QuantChoice {
     pub(crate) fn target_bpw(self) -> Option<f64> {
         match self {
             Self::Current => None,
-            Self::Q4 => Some(4.65),
-            Self::Q6 => Some(6.55),
+            Self::Q4 => Some(4.85),
+            Self::Q6 => Some(6.60),
             Self::Q8 => Some(8.50),
             Self::Fp16 => Some(16.0),
         }
@@ -562,8 +562,8 @@ pub(crate) struct ActiveModelProfile {
     pub(crate) weight_bytes: u64,
     /// Whether `weight_bytes` already includes runtime buffers (e.g. process footprint).
     pub(crate) weights_include_overhead: bool,
-    /// Measured effective bits per weight for proportional what-if quant scaling.
-    pub(crate) current_bpw: f64,
+    /// Whole-model effective bits per weight for proportional quant scaling.
+    pub(crate) weights_bpw: f64,
     /// Weight bytes read per decode pass at the currently loaded quant.
     pub(crate) bytes_per_pass: Option<u64>,
     /// FP16-equivalent KV bytes per token (scaled by `KvPrecision::factor`).
@@ -588,22 +588,22 @@ fn infer_bpw_from_quant_name(label: &str) -> Option<f64> {
     } else if upper.contains("Q8") || upper.contains("FP8") || upper.contains("8-BIT") {
         Some(8.5)
     } else if upper.contains("Q6") || upper.contains("6-BIT") {
-        Some(6.55)
+        Some(6.60)
     } else if upper.contains("Q5") || upper.contains("5-BIT") {
-        Some(5.7)
+        Some(5.70)
     } else if upper.contains("Q4_K_XL") || upper.contains("UD-Q4") {
-        Some(5.35)
+        Some(5.50)
     } else if upper.contains("Q4_K_L") {
-        Some(5.05)
+        Some(5.15)
     } else if upper.contains("Q4_K_S") {
-        Some(4.40)
+        Some(4.55)
     } else if upper.contains("Q4")
         || upper.contains("IQ4")
         || upper.contains("AWQ")
         || upper.contains("4-BIT")
         || upper.contains("MXFP4")
     {
-        Some(4.65)
+        Some(4.85)
     } else if upper.contains("Q3_K_XL") {
         Some(4.20)
     } else if upper.contains("Q3") || upper.contains("3-BIT") {
@@ -665,13 +665,19 @@ impl ActiveModelProfile {
             (((params as f64) * bpw / 8.0).round() as u64, false)
         };
 
-        // Determine current effective bits-per-weight for proportional what-if
-        // quant scaling. Prefer `bits_per_weight` (computed from active pass
-        // tensors) or the quant name before dividing resident bytes by total
-        // parameters, because streamed tables (Engram) or vision towers make
-        // resident_bytes / total_parameters artificially low.
+        // Separate whole-model storage bpw from active-pass bpw:
+        // `facts.bits_per_weight` is measured on active forward-pass tensors
+        // (dense attention + output head), which dynamic MoE quants like
+        // `UD-Q4_K_XL` keep at Q8/BF16 (~7.5 bpw) while bulk routed experts
+        // stay ~4-bit (~5.5 bpw overall). Using pass bpw to scale whole-model
+        // resident weights makes Q6_K/Q8_0/F16 artificially tiny.
+        let quant_name_bpw = facts
+            .quantization
+            .as_deref()
+            .and_then(infer_bpw_from_quant_name)
+            .or_else(|| infer_bpw_from_quant_name(&sample.llm_model));
         let unsplit = facts.engram.is_none() && sample.llm_model_offloaded.unwrap_or(0) == 0;
-        let measured_bpw = unsplit
+        let measured_whole_bpw = unsplit
             .then(|| {
                 facts
                     .parameters
@@ -680,18 +686,13 @@ impl ActiveModelProfile {
                     .filter(|bpw| (2.5..=20.0).contains(bpw))
             })
             .flatten();
-        let current_bpw = facts
+        let active_pass_bpw = facts
             .bits_per_weight
-            .filter(|bpw| (2.0..=32.0).contains(bpw))
-            .or_else(|| {
-                facts
-                    .quantization
-                    .as_deref()
-                    .and_then(infer_bpw_from_quant_name)
-            })
-            .or_else(|| infer_bpw_from_quant_name(&sample.llm_model))
-            .or(measured_bpw)
-            .unwrap_or(4.8);
+            .filter(|bpw| (2.0..=32.0).contains(bpw));
+        let weights_bpw = quant_name_bpw
+            .or(measured_whole_bpw)
+            .or_else(|| facts.experts.is_none().then_some(active_pass_bpw).flatten())
+            .unwrap_or(4.85);
 
         // Normalize KV bytes per token back to FP16 so the KV selector scales accurately.
         let (kv_fp16_bytes_per_tok, kv_measured) = match facts.kv_bytes_per_token() {
@@ -725,7 +726,7 @@ impl ActiveModelProfile {
             facts
                 .active_parameters
                 .filter(|p| *p > 0)
-                .map(|p| ((p as f64) * current_bpw / 8.0).round() as u64)
+                .map(|p| ((p as f64) * active_pass_bpw.unwrap_or(weights_bpw) / 8.0).round() as u64)
         });
 
         let observed_bw_share = efficiency::of_sample(sample).map(|est| est.share);
@@ -735,7 +736,7 @@ impl ActiveModelProfile {
             quantization: facts.quantization.clone(),
             weight_bytes,
             weights_include_overhead,
-            current_bpw,
+            weights_bpw,
             bytes_per_pass,
             kv_fp16_bytes_per_tok,
             kv_measured,
@@ -749,7 +750,7 @@ impl ActiveModelProfile {
 
     pub(crate) fn quant_scale(&self, choice: QuantChoice) -> f64 {
         match choice.target_bpw() {
-            Some(target) if self.current_bpw > 0.0 => target / self.current_bpw,
+            Some(target) if self.weights_bpw > 0.0 => target / self.weights_bpw,
             _ => 1.0,
         }
     }
@@ -831,6 +832,17 @@ pub(crate) enum AdviceImpact {
     Active,
 }
 
+/// Concrete IF / ELSE parameter tuning scenario computed for this model & server.
+#[derive(Clone, Debug)]
+pub(crate) struct TuningScenario {
+    pub(crate) if_label: String,
+    pub(crate) then_recipe: String,
+    pub(crate) else_label: String,
+    pub(crate) else_recipe: String,
+    pub(crate) grade: FitGrade,
+    pub(crate) else_overflow: bool,
+}
+
 /// One actionable parameter recommendation for the selected engine.
 #[derive(Clone, Debug)]
 pub(crate) struct AdviceItem {
@@ -859,6 +871,7 @@ pub(crate) struct AdvisorReport {
     pub(crate) quant_impact: Vec<QuantImpactRow>,
     pub(crate) kv_impact: Vec<KvImpactRow>,
     pub(crate) concurrency_tradeoff: Vec<ConcurrencyRow>,
+    pub(crate) scenarios: Vec<TuningScenario>,
     pub(crate) advice: Vec<AdviceItem>,
     pub(crate) headline: String,
 }
@@ -1141,6 +1154,19 @@ impl AdvisorReport {
             context_tokens,
             concurrency,
         );
+        let scenarios = active_model
+            .as_ref()
+            .map(|model| {
+                build_tuning_scenarios(
+                    engine,
+                    &budget,
+                    model,
+                    quant_choice,
+                    context_tokens,
+                    kv_precision,
+                )
+            })
+            .unwrap_or_default();
         let advice = build_advice(
             engine,
             engine_is_live,
@@ -1172,10 +1198,417 @@ impl AdvisorReport {
             quant_impact,
             kv_impact,
             concurrency_tradeoff,
+            scenarios,
             advice,
             headline,
         }
     }
+}
+
+fn compact_gib(bytes_val: u64) -> String {
+    format!("{:.1}G", bytes_val as f64 / (1u64 << 30) as f64)
+}
+
+fn format_tps_short(tps: Option<f64>) -> String {
+    tps.map(|v| format!(" (~{v:.0}t/s)")).unwrap_or_default()
+}
+
+fn build_tuning_scenarios(
+    engine: EngineKind,
+    budget: &HardwareBudget,
+    model: &ActiveModelProfile,
+    quant_choice: QuantChoice,
+    context_tokens: u64,
+    kv_precision: KvPrecision,
+) -> Vec<TuningScenario> {
+    let family = engine.quant_family();
+    let live_q = model.quantization.as_deref();
+    let q_label = |c: QuantChoice| c.short_label(family, live_q);
+    let kv8 = KvPrecision::Int8.label(engine);
+    let kv4 = KvPrecision::Int4.label(engine);
+    let fp16 = KvPrecision::Fp16.label(engine);
+    let active_kv = kv_precision.label(engine);
+
+    let mut out = Vec::with_capacity(4);
+
+    // 1. Quality ceiling vs quant / context / slots tradeoff.
+    let q8_ctx_1x = max_context_for(model, budget, QuantChoice::Q8, KvPrecision::Int8, 1);
+    let q6_ctx_1x = max_context_for(model, budget, QuantChoice::Q6, KvPrecision::Int8, 1);
+    let cur_ctx_1x = max_context_for(model, budget, QuantChoice::Current, KvPrecision::Int8, 1);
+    let q4_ctx_1x = max_context_for(model, budget, QuantChoice::Q4, KvPrecision::Int8, 1);
+    let q8_label = q_label(QuantChoice::Q8);
+    let q6_label = q_label(QuantChoice::Q6);
+    let cur_label = q_label(QuantChoice::Current);
+    let q4_label = q_label(QuantChoice::Q4);
+
+    if q8_ctx_1x >= 8_192 {
+        let ev_q8 = evaluate_combo(
+            model,
+            budget,
+            QuantChoice::Q8,
+            q8_ctx_1x.min(context_tokens),
+            KvPrecision::Int8,
+            1,
+        );
+        let q8_ctx_2x = max_context_for(model, budget, QuantChoice::Q8, KvPrecision::Int8, 2);
+        let q8_ctx_fp16 = max_context_for(model, budget, QuantChoice::Q8, KvPrecision::Fp16, 1);
+        let tighter = q8_ctx_2x.min(q8_ctx_fp16);
+        let (else_label, else_recipe) = if tighter < q8_ctx_1x {
+            (
+                format!("2x / {fp16}"),
+                format!("cap ctx ≤{} or drop to {q6_label}", compact_tokens(tighter)),
+            )
+        } else {
+            let ev_q4 = evaluate_combo(
+                model,
+                budget,
+                QuantChoice::Q4,
+                context_tokens,
+                KvPrecision::Int8,
+                1,
+            );
+            (
+                "want speed".into(),
+                format!(
+                    "{q4_label} ({}) cuts RAM & boosts{}",
+                    compact_gib(ev_q4.weights_bytes),
+                    format_tps_short(ev_q4.est_tps)
+                ),
+            )
+        };
+        out.push(TuningScenario {
+            if_label: "max quality".into(),
+            then_recipe: format!(
+                "{q8_label} ({}) · ≤{} @1x {kv8}{}",
+                compact_gib(ev_q8.weights_bytes),
+                compact_tokens(q8_ctx_1x),
+                format_tps_short(ev_q8.est_tps)
+            ),
+            else_label,
+            else_recipe,
+            grade: ev_q8.grade,
+            else_overflow: false,
+        });
+    } else if q6_ctx_1x >= 8_192 {
+        let ev_q6 = evaluate_combo(
+            model,
+            budget,
+            QuantChoice::Q6,
+            q6_ctx_1x.min(context_tokens),
+            KvPrecision::Int8,
+            1,
+        );
+        let q6_ctx_2x = max_context_for(model, budget, QuantChoice::Q6, KvPrecision::Int8, 2);
+        let q6_ctx_fp16 = max_context_for(model, budget, QuantChoice::Q6, KvPrecision::Fp16, 1);
+        let ev_q8 = evaluate_combo(model, budget, QuantChoice::Q8, 8_192, KvPrecision::Int8, 1);
+        let q8_over = ev_q8.headroom_bytes.unsigned_abs();
+        let tighter_note = if q6_ctx_2x < q6_ctx_1x {
+            format!("2x ≤{} · ", compact_tokens(q6_ctx_2x))
+        } else if q6_ctx_fp16 < q6_ctx_1x {
+            format!("{fp16} ≤{} · ", compact_tokens(q6_ctx_fp16))
+        } else {
+            String::new()
+        };
+        out.push(TuningScenario {
+            if_label: "max quality".into(),
+            then_recipe: format!(
+                "{q6_label} ({}) · ≤{} @1x {kv8}{}",
+                compact_gib(ev_q6.weights_bytes),
+                compact_tokens(q6_ctx_1x),
+                format_tps_short(ev_q6.est_tps)
+            ),
+            else_label: format!("2x / {q8_label}"),
+            else_recipe: format!(
+                "{tighter_note}{q8_label} ({}) +{} over",
+                compact_gib(ev_q8.weights_bytes),
+                compact_gib(q8_over)
+            ),
+            grade: ev_q6.grade,
+            else_overflow: true,
+        });
+    } else if cur_ctx_1x >= 8_192 || q4_ctx_1x >= 8_192 {
+        let best = if cur_ctx_1x >= 8_192 {
+            QuantChoice::Current
+        } else {
+            QuantChoice::Q4
+        };
+        let best_ctx = cur_ctx_1x.max(q4_ctx_1x);
+        let ev_best = evaluate_combo(
+            model,
+            budget,
+            best,
+            best_ctx.min(context_tokens),
+            KvPrecision::Int8,
+            1,
+        );
+        let ev_q6 = evaluate_combo(model, budget, QuantChoice::Q6, 8_192, KvPrecision::Int8, 1);
+        out.push(TuningScenario {
+            if_label: "max quality".into(),
+            then_recipe: format!(
+                "{} ({}) · ≤{} @1x {kv8}{}",
+                q_label(best),
+                compact_gib(ev_best.weights_bytes),
+                compact_tokens(best_ctx),
+                format_tps_short(ev_best.est_tps)
+            ),
+            else_label: q6_label.clone(),
+            else_recipe: format!(
+                "{q6_label} ({}) +{} over budget",
+                compact_gib(ev_q6.weights_bytes),
+                compact_gib(ev_q6.headroom_bytes.unsigned_abs())
+            ),
+            grade: ev_best.grade,
+            else_overflow: true,
+        });
+    } else {
+        let ev_q4 = evaluate_combo(model, budget, QuantChoice::Q4, 8_192, KvPrecision::Int8, 1);
+        out.push(TuningScenario {
+            if_label: "fit budget".into(),
+            then_recipe: format!(
+                "smaller model ≤{} weights",
+                compact_gib(budget.usable_bytes())
+            ),
+            else_label: q4_label.clone(),
+            else_recipe: format!(
+                "even {q4_label} ({}) spills +{} over",
+                compact_gib(ev_q4.weights_bytes),
+                compact_gib(ev_q4.headroom_bytes.unsigned_abs())
+            ),
+            grade: FitGrade::Overflow,
+            else_overflow: true,
+        });
+    }
+
+    // 2. Max single-user decode speed vs current quant precision.
+    let ev_cur = evaluate_combo(
+        model,
+        budget,
+        QuantChoice::Current,
+        context_tokens,
+        KvPrecision::Int8,
+        1,
+    );
+    let ev_q4 = evaluate_combo(
+        model,
+        budget,
+        QuantChoice::Q4,
+        context_tokens,
+        KvPrecision::Int8,
+        1,
+    );
+    if ev_q4.grade != FitGrade::Overflow
+        && (ev_q4.weights_bytes as f64) < (ev_cur.weights_bytes as f64) * 0.95
+    {
+        let pct_gain = match (ev_q4.est_tps, ev_cur.est_tps) {
+            (Some(fast), Some(base)) if base > 0.0 && fast > base => {
+                format!(", +{:.0}%", (fast / base - 1.0) * 100.0)
+            }
+            _ => String::new(),
+        };
+        let speed_part = ev_q4
+            .est_tps
+            .map(|v| format!(" (~{v:.0}t/s{pct_gain})"))
+            .unwrap_or_default();
+        out.push(TuningScenario {
+            if_label: "max speed".into(),
+            then_recipe: format!(
+                "{q4_label} ({}) · 1x {kv8}{speed_part}",
+                compact_gib(ev_q4.weights_bytes)
+            ),
+            else_label: "keep qual".into(),
+            else_recipe: format!(
+                "{cur_label} ({}){}",
+                compact_gib(ev_cur.weights_bytes),
+                format_tps_short(ev_cur.est_tps)
+            ),
+            grade: ev_q4.grade,
+            else_overflow: false,
+        });
+    } else {
+        let ev_2x = evaluate_combo(model, budget, quant_choice, context_tokens, kv_precision, 2);
+        let else_recipe = match (ev_2x.est_tps, ev_cur.est_tps) {
+            (Some(t2), Some(_)) => format!(
+                "2x cuts per-user to ~{t2:.0}t/s (total ~{:.0}t/s)",
+                t2 * 2.0
+            ),
+            _ => format!(
+                "2x adds {} KV + lane state",
+                compact_gib(ev_2x.total_bytes.saturating_sub(ev_cur.total_bytes))
+            ),
+        };
+        out.push(TuningScenario {
+            if_label: "max speed".into(),
+            then_recipe: format!(
+                "keep {cur_label} · 1x {active_kv}{}",
+                format_tps_short(ev_cur.est_tps)
+            ),
+            else_label: "2+ slots".into(),
+            else_recipe,
+            grade: ev_cur.grade,
+            else_overflow: ev_2x.grade == FitGrade::Overflow,
+        });
+    }
+
+    // 3. Long context: KV cache quantization tradeoff at active quant.
+    let ctx_int8_1x = max_context_for(model, budget, quant_choice, KvPrecision::Int8, 1);
+    let ctx_fp16_1x = max_context_for(model, budget, quant_choice, KvPrecision::Fp16, 1);
+    let ctx_int4_1x = max_context_for(model, budget, quant_choice, KvPrecision::Int4, 1);
+    if ctx_int8_1x > 0 {
+        let ev_int8_max = evaluate_combo(
+            model,
+            budget,
+            quant_choice,
+            ctx_int8_1x,
+            KvPrecision::Int8,
+            1,
+        );
+        let ev_fp16_same = evaluate_combo(
+            model,
+            budget,
+            quant_choice,
+            ctx_int8_1x,
+            KvPrecision::Fp16,
+            1,
+        );
+        let saved = ev_fp16_same.kv_bytes.saturating_sub(ev_int8_max.kv_bytes);
+        let saved_str = if saved >= 512 * 1024 * 1024 {
+            format!(", -{}", compact_gib(saved))
+        } else {
+            String::new()
+        };
+        let (else_label, else_recipe, else_overflow) = if ctx_int8_1x > ctx_fp16_1x {
+            let q4_extra = if ctx_int4_1x > ctx_int8_1x {
+                format!(" ({kv4} → ≤{})", compact_tokens(ctx_int4_1x))
+            } else {
+                String::new()
+            };
+            (
+                format!("{fp16} KV"),
+                format!("caps ctx ≤{}{q4_extra}", compact_tokens(ctx_fp16_1x)),
+                false,
+            )
+        } else {
+            let ctx_int8_2x = max_context_for(model, budget, quant_choice, KvPrecision::Int8, 2);
+            let ctx_fp16_2x = max_context_for(model, budget, quant_choice, KvPrecision::Fp16, 2);
+            if ctx_fp16_2x < ctx_int8_2x {
+                (
+                    format!("{fp16} @2x"),
+                    format!(
+                        "caps ≤{} vs {kv8} ≤{}",
+                        compact_tokens(ctx_fp16_2x),
+                        compact_tokens(ctx_int8_2x)
+                    ),
+                    false,
+                )
+            } else {
+                (
+                    format!("{fp16} KV"),
+                    format!(
+                        "uses {} @{} vs {}",
+                        compact_gib(ev_fp16_same.total_bytes),
+                        compact_tokens(ctx_int8_1x),
+                        compact_gib(ev_int8_max.total_bytes)
+                    ),
+                    ev_fp16_same.grade == FitGrade::Overflow,
+                )
+            }
+        };
+        out.push(TuningScenario {
+            if_label: "long context".into(),
+            then_recipe: format!(
+                "{kv8} KV · {} @1x ({}{saved_str})",
+                compact_tokens(ctx_int8_1x),
+                compact_gib(ev_int8_max.total_bytes)
+            ),
+            else_label,
+            else_recipe,
+            grade: ev_int8_max.grade,
+            else_overflow,
+        });
+    }
+
+    // 4. Multi-user concurrency vs context cap at active quant + KV.
+    let best_ctx_for = |slots: u8| -> Option<(u64, ComboEval)> {
+        CONTEXT_PRESETS.iter().rev().find_map(|&ctx| {
+            let ev = evaluate_combo(model, budget, quant_choice, ctx, kv_precision, slots);
+            (ev.grade != FitGrade::Overflow).then_some((ctx, ev))
+        })
+    };
+    let long_target = model
+        .context_trained
+        .filter(|c| *c > 0)
+        .unwrap_or(262_144)
+        .min(262_144);
+    if let Some((ctx_4x, ev_4x)) = best_ctx_for(4) {
+        let agg = ev_4x
+            .est_tps
+            .map(|t| format!(", ~{:.0}t/s", t * 4.0))
+            .unwrap_or_default();
+        let ev_4x_long = evaluate_combo(model, budget, quant_choice, long_target, kv_precision, 4);
+        let (else_label, else_recipe, else_overflow) = if ev_4x_long.grade == FitGrade::Overflow {
+            let ok_slots = max_slots_for(model, budget, quant_choice, long_target, kv_precision);
+            (
+                format!("{} ctx", compact_tokens(long_target)),
+                format!(
+                    "stay ≤{ok_slots}x (4x spills +{})",
+                    compact_gib(ev_4x_long.headroom_bytes.unsigned_abs())
+                ),
+                true,
+            )
+        } else if let Some((ctx_8x, ev_8x)) = best_ctx_for(8) {
+            (
+                "8 slots".into(),
+                format!(
+                    "fits ≤{} ({})",
+                    compact_tokens(ctx_8x),
+                    compact_gib(ev_8x.total_bytes)
+                ),
+                false,
+            )
+        } else {
+            (
+                "8 slots".into(),
+                format!("spills → drop to {q4_label} or keep ≤4x"),
+                true,
+            )
+        };
+        out.push(TuningScenario {
+            if_label: "multi-user".into(),
+            then_recipe: format!(
+                "4x · cap ≤{} ({}{agg})",
+                compact_tokens(ctx_4x),
+                compact_gib(ev_4x.total_bytes)
+            ),
+            else_label,
+            else_recipe,
+            grade: ev_4x.grade,
+            else_overflow,
+        });
+    } else if let Some((ctx_2x, ev_2x)) = best_ctx_for(2) {
+        out.push(TuningScenario {
+            if_label: "multi-user".into(),
+            then_recipe: format!(
+                "2x · cap ≤{} ({})",
+                compact_tokens(ctx_2x),
+                compact_gib(ev_2x.total_bytes)
+            ),
+            else_label: "4+ slots".into(),
+            else_recipe: format!("overflows → drop quant to {q4_label}"),
+            grade: ev_2x.grade,
+            else_overflow: true,
+        });
+    } else {
+        out.push(TuningScenario {
+            if_label: "multi-user".into(),
+            then_recipe: "1 slot only on this budget".into(),
+            else_label: "2+ slots".into(),
+            else_recipe: format!("drop quant to {q4_label} or smaller model"),
+            grade: FitGrade::Tight,
+            else_overflow: true,
+        });
+    }
+
+    out
 }
 
 fn build_live_summary(sample: &Sample) -> Option<String> {

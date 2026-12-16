@@ -205,36 +205,83 @@ fn live_loaded_model_uses_real_measured_bytes_and_builds_parameter_combinations(
         .iter()
         .any(|a| a.parameter == "iogpu.wired_limit_mb" && a.impact == AdviceImpact::Active));
 
-    // Regression: a model with extra non-resident parameters (e.g. 56B total with
-    // 22.5 GiB resident UD-Q4_K_XL) must scale from its quant name (~5.35 bpw),
-    // never from 22.5 GiB / 56B (~3.4 bpw) which inflated Q4_K_M above UD-Q4_K_XL.
-    let mut engram_like = splash_m4_max_sample();
-    engram_like.model.resident_weights_bytes = Some(22_500 * MIB);
-    engram_like.model.parameters = Some(56_000_000_000);
-    engram_like.model.bits_per_weight = None;
-    let r_engram = AdvisorReport::build(&engram_like, &[], &AdvisorState::default());
-    let cur = r_engram.selected_eval.as_ref().unwrap().weights_bytes;
-    let q4_e = r_engram
+    // Regression: on a dynamic MoE quant (`UD-Q4_K_XL` at 22.5 GiB resident),
+    // `facts.bits_per_weight` is ~7.5 bpw (active dense/head tensors), NOT whole-model
+    // storage bpw (~5.5 bpw). Whole-model scaling must keep Q4_K_M < UD-Q4_K_XL < Q6_K < Q8_0
+    // and show Q8_0 (~35 GiB) as Overflow on a 32 GiB Metal limit.
+    let mut moe_dynamic = splash_m4_max_sample();
+    moe_dynamic.model.resident_weights_bytes = Some(22_500 * MIB);
+    moe_dynamic.model.parameters = Some(56_000_000_000);
+    moe_dynamic.model.experts = Some(128);
+    moe_dynamic.model.bits_per_weight = Some(7.48);
+    moe_dynamic.model.kv_bytes_per_token_reported = Some(10_800);
+    moe_dynamic.model.kv_bytes_per_element = Some(1.015625);
+    let r_moe = AdvisorReport::build(&moe_dynamic, &[], &AdvisorState::default());
+    let cur = r_moe.selected_eval.as_ref().unwrap().weights_bytes;
+    let q4_e = r_moe
         .quant_impact
         .iter()
         .find(|r| r.label == "Q4_K_M")
-        .unwrap()
-        .eval
-        .weights_bytes;
-    let f16_e = r_engram
+        .unwrap();
+    let q6_e = r_moe
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q6_K")
+        .unwrap();
+    let q8_e = r_moe
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q8_0")
+        .unwrap();
+    let f16_e = r_moe
         .quant_impact
         .iter()
         .find(|r| r.label == "F16")
-        .unwrap()
-        .eval
-        .weights_bytes;
+        .unwrap();
     assert!(
-        q4_e < cur,
-        "Q4_K_M ({q4_e}) must be smaller than UD-Q4_K_XL ({cur})"
+        q4_e.eval.weights_bytes < cur,
+        "Q4_K_M ({}) must be smaller than UD-Q4_K_XL ({cur})",
+        q4_e.eval.weights_bytes
     );
     assert!(
-        f16_e < 75 * GIB,
-        "F16 ({f16_e}) should be ~67 GiB, not >100 GiB"
+        q6_e.eval.weights_bytes > cur,
+        "Q6_K ({}) must be larger than UD-Q4_K_XL ({cur})",
+        q6_e.eval.weights_bytes
+    );
+    assert_eq!(
+        q8_e.eval.grade,
+        FitGrade::Overflow,
+        "Q8_0 ({}) must overflow 32 GiB Metal limit",
+        q8_e.eval.weights_bytes
+    );
+    assert!(
+        f16_e.eval.weights_bytes > 60 * GIB && f16_e.eval.weights_bytes < 75 * GIB,
+        "F16 ({}) should be ~65 GiB for 35B model",
+        f16_e.eval.weights_bytes
+    );
+    // Decode speed must stay strictly monotonic with quant precision: Q4_K_M > UD-Q4_K_XL > Q6_K.
+    let cur_tps = r_moe.selected_eval.as_ref().unwrap().est_tps.unwrap();
+    let q4_tps = q4_e.eval.est_tps.unwrap();
+    let q6_tps = q6_e.eval.est_tps.unwrap();
+    assert!(
+        q4_tps > cur_tps && cur_tps > q6_tps,
+        "speed must decrease with higher precision: Q4 ({q4_tps:.1}) > UD-Q4 ({cur_tps:.1}) > Q6 ({q6_tps:.1})"
+    );
+    // Raising concurrency to 2 slots must visibly shrink Q6_K's max context below UD-Q4_K_XL.
+    let mut state_2x = AdvisorState::default();
+    state_2x.cycle_concurrency();
+    let r_2x = AdvisorReport::build(&moe_dynamic, &[], &state_2x);
+    let cur_2x = r_2x.quant_impact.iter().find(|r| r.selected).unwrap();
+    let q6_2x = r_2x
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q6_K")
+        .unwrap();
+    assert!(
+        q6_2x.max_context < cur_2x.max_context,
+        "Q6_K max ctx ({}) should tighten below UD-Q4_K_XL ({}) at 2 slots",
+        q6_2x.max_context,
+        cur_2x.max_context
     );
 }
 
@@ -381,4 +428,56 @@ fn advisor_state_knobs_cycle_quant_ctx_kv_slots_and_reset() {
     assert_eq!(state.engine_override, None);
     assert_eq!(state.quant_choice, QuantChoice::Current);
     assert_eq!(state.resolved_engine(&sample), (EngineKind::Splash, true));
+}
+
+#[test]
+fn tuning_scenarios_cover_quality_speed_context_and_concurrency_branches() {
+    // Case 1: Q6_K fits, Q8_0 overflows (M4 Max 32 GiB with 22.5 GiB UD-Q4_K_XL).
+    let mut s_m4 = splash_m4_max_sample();
+    s_m4.model.resident_weights_bytes = Some(22_500 * MIB);
+    s_m4.model.kv_bytes_per_token_reported = Some(10_800);
+    s_m4.model.kv_bytes_per_element = Some(1.015625);
+    let r_m4 = AdvisorReport::build(&s_m4, &[], &AdvisorState::default());
+    assert_eq!(r_m4.scenarios.len(), 4);
+    assert_eq!(r_m4.scenarios[0].if_label, "max quality");
+    assert!(r_m4.scenarios[0].then_recipe.contains("Q6_K"));
+    assert!(r_m4.scenarios[0].else_recipe.contains("Q8_0"));
+    assert!(r_m4.scenarios[0].else_overflow);
+    assert_eq!(r_m4.scenarios[1].if_label, "max speed");
+    assert!(r_m4.scenarios[1].then_recipe.contains("Q4_K_M"));
+    assert_eq!(r_m4.scenarios[2].if_label, "long context");
+    assert_eq!(r_m4.scenarios[3].if_label, "multi-user");
+
+    // Case 2: Q8_0 fits comfortably (96 GiB server).
+    let mut s_big = s_m4.clone();
+    s_big.total_memory = 128 * GIB;
+    s_big.metal.resource_limit = Some(96 * GIB);
+    let r_big = AdvisorReport::build(&s_big, &[], &AdvisorState::default());
+    assert!(r_big.scenarios[0].then_recipe.contains("Q8_0"));
+    assert!(!r_big.scenarios[0].else_overflow);
+
+    // Case 3: Only Q4/Current fits, Q6_K overflows (28 GiB weights on 32 GiB).
+    let mut s_tight = s_m4.clone();
+    s_tight.model.resident_weights_bytes = Some(28 * GIB);
+    s_tight.model.quantization = Some("Q4_K_M".into());
+    s_tight.model.sequence_state_bytes = Some(1024 * MIB);
+    let r_tight = AdvisorReport::build(&s_tight, &[], &AdvisorState::default());
+    assert!(r_tight.scenarios[0].else_recipe.contains("Q6_K"));
+    assert!(r_tight.scenarios[0].else_overflow);
+    assert!(r_tight.scenarios[1].then_recipe.contains("keep Q4_K_M"));
+
+    // Case 4: Even Q4 overflows (50 GiB weights on 32 GiB).
+    let mut s_over = s_m4.clone();
+    s_over.model.resident_weights_bytes = Some(50 * GIB);
+    let r_over = AdvisorReport::build(&s_over, &[], &AdvisorState::default());
+    assert_eq!(r_over.scenarios[0].if_label, "fit budget");
+    assert_eq!(r_over.scenarios[0].grade, FitGrade::Overflow);
+
+    // Case 5: Full-attention model where int8 KV extends max ctx beyond FP16 KV.
+    let mut s_dense = s_m4;
+    s_dense.model.resident_weights_bytes = Some(24 * GIB);
+    s_dense.model.kv_bytes_per_token_reported = Some(64 * 1024);
+    s_dense.model.kv_bytes_per_element = Some(1.0);
+    let r_dense = AdvisorReport::build(&s_dense, &[], &AdvisorState::default());
+    assert!(r_dense.scenarios[2].else_recipe.contains("caps ctx"));
 }
