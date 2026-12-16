@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.9.0-rc.11 — 2026-12-16
+
+This candidate replaces the oMLX-only host and port fields in Settings with a
+unified `Inference server` section that works for every local or remote engine
+mlxtop supports.
+
+### Highlights
+
+- **Universal `Inference server` settings.** Settings (`5`) now configure
+  `Engine` (`auto` plus all 17 supported engines), `Endpoint URL`, `Host`,
+  `Port`, `API key` and `Send key to remote host` under `provider.*` in
+  `config.json`. Changes apply immediately without restarting mlxtop.
+- **Arrow stepping for Settings choices.** Press `←` and `→` on any choice or
+  toggle row in Settings to step backward or forward through engines and themes.
+- **Backward compatibility preserved.** Existing `omx.host` and `omx.port` keys
+  in `config.json` and all `MLXTOP_PROVIDER*` environment variables continue to
+  work with environment variables taking precedence.
+
 ## 3.9.0-rc.10 — 2026-12-16
 
 This candidate aligns Advisor's right-side engine parameter recommendations with
