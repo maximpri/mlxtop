@@ -11,7 +11,7 @@ use crate::app::App;
 use crate::formatting::{bytes, compact_tokens};
 use crate::theme::{
     draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, GREEN, MUTED, PANEL, RED,
-    YELLOW,
+    SELECTED_ROW, YELLOW,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -159,6 +159,7 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
             Style::default().fg(if report.engine_is_live { GREEN } else { MUTED }),
         ),
         Span::styled(" ▶", Style::default().fg(CYAN)),
+        Span::styled("[/]", key_hint),
         Span::styled("  ", Style::default()),
         Span::styled("quant ", Style::default().fg(MUTED)),
         Span::styled(quant_label, val_style),
@@ -166,7 +167,7 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         sep(),
         Span::styled("ctx ", Style::default().fg(MUTED)),
         Span::styled(compact_tokens(report.context_tokens), val_style),
-        Span::styled("[c]", key_hint),
+        Span::styled("[↑↓]", key_hint),
         sep(),
         Span::styled("kv ", Style::default().fg(MUTED)),
         Span::styled(report.kv_precision.label(engine), val_style),
@@ -174,7 +175,7 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         sep(),
         Span::styled("slots ", Style::default().fg(MUTED)),
         Span::styled(report.concurrency.to_string(), val_style),
-        Span::styled("[n]", key_hint),
+        Span::styled("[←→]", key_hint),
     ];
     if usize::from(inner.width) >= 106 {
         controls.push(sep());
@@ -353,8 +354,9 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
     };
 
     let wide = usize::from(inner.width) >= 72;
-    let ctx_w: usize = if wide { 13 } else { 11 };
-    let cell_w: usize = if wide { 12 } else { 11 };
+    let show_speed = usize::from(inner.width) >= 73;
+    let ctx_w: usize = if wide { 12 } else { 11 };
+    let cell_w: usize = 11;
 
     // Section 1: CONTEXT × SLOTS combination grid for this exact model.
     let mut header = vec![Span::styled(
@@ -385,7 +387,12 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
             },
         ));
     }
-    if wide {
+    if show_speed {
+        header.push(Span::styled(
+            format!("AT {}x · RAM/SPEED", report.concurrency),
+            Style::default().fg(MUTED),
+        ));
+    } else if wide {
         header.push(Span::styled(
             format!("AT {}x", report.concurrency),
             Style::default().fg(MUTED),
@@ -411,6 +418,7 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
             ctx_w,
             cell_w,
             wide,
+            show_speed,
             active_slot_idx,
             report.budget.budget_bytes,
         ));
@@ -604,6 +612,7 @@ fn render_context_row(
     ctx_w: usize,
     cell_w: usize,
     wide: bool,
+    show_speed: bool,
     active_slot_idx: usize,
     budget_bytes: u64,
 ) -> Line<'static> {
@@ -622,16 +631,25 @@ fn render_context_row(
         let combined = truncate_cell(&format!("{glyph} {text}"), cell_w.saturating_sub(1));
         let padded = format!("{combined:<cell_w$}");
         let rest = padded.strip_prefix(glyph).unwrap_or(&padded).to_owned();
-        spans.push(Span::styled(glyph.to_owned(), Style::default().fg(color)));
+        let glyph_style = if is_active {
+            Style::default()
+                .fg(color)
+                .bg(SELECTED_ROW)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(color)
+        };
         let text_style = if is_active {
             Style::default()
                 .fg(Color::White)
+                .bg(SELECTED_ROW)
                 .add_modifier(Modifier::BOLD)
         } else if cell.grade == FitGrade::Overflow {
             Style::default().fg(DIM)
         } else {
             Style::default().fg(Color::White)
         };
+        spans.push(Span::styled(glyph.to_owned(), glyph_style));
         spans.push(Span::styled(rest, text_style));
     }
 
@@ -642,15 +660,27 @@ fn render_context_row(
             FitGrade::Tight => YELLOW,
             FitGrade::Overflow => RED,
         };
+        let bar_w = if show_speed { 6 } else { 8 };
         if active.grade == FitGrade::Overflow {
-            spans.extend(stipple_meter(100.0, 8, RED));
-            spans.push(Span::styled(" over", Style::default().fg(RED)));
+            spans.extend(stipple_meter(100.0, bar_w, RED));
+            spans.push(Span::styled(
+                if show_speed { " over spill" } else { " over" },
+                Style::default().fg(RED),
+            ));
         } else {
-            spans.extend(stipple_meter(active.budget_pct, 8, color));
+            spans.extend(stipple_meter(active.budget_pct, bar_w, color));
             spans.push(Span::styled(
                 format!(" {:>3.0}%", active.budget_pct.min(999.0)),
-                Style::default().fg(MUTED),
+                Style::default().fg(if row.selected { Color::White } else { MUTED }),
             ));
+            if show_speed {
+                if let Some(tps) = active.est_tps {
+                    spans.push(Span::styled(
+                        format!(" ~{tps:.0}t/s"),
+                        Style::default().fg(if row.selected { CYAN } else { MUTED }),
+                    ));
+                }
+            }
         }
     }
 
@@ -975,7 +1005,7 @@ fn draw_advice_column(
         ))
     } else {
         Line::from(Span::styled(
-            format!("{} tips · ↑↓ scroll", report.advice.len()),
+            format!("{} tips · PgUp/Dn", report.advice.len()),
             Style::default().fg(MUTED),
         ))
     };

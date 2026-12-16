@@ -798,11 +798,27 @@ impl App {
         }
         if self.tab == 3 {
             match key.code {
-                KeyCode::Left | KeyCode::Char('[') => {
+                KeyCode::Up => {
+                    self.advisor.step_context(false);
+                    return;
+                }
+                KeyCode::Down => {
+                    self.advisor.step_context(true);
+                    return;
+                }
+                KeyCode::Left => {
+                    self.advisor.step_concurrency(false);
+                    return;
+                }
+                KeyCode::Right => {
+                    self.advisor.step_concurrency(true);
+                    return;
+                }
+                KeyCode::Char('[') => {
                     self.advisor.step_engine(&self.collector.current, false);
                     return;
                 }
-                KeyCode::Right | KeyCode::Char(']') => {
+                KeyCode::Char(']') | KeyCode::Char('e') => {
                     self.advisor.step_engine(&self.collector.current, true);
                     return;
                 }
@@ -834,22 +850,13 @@ impl App {
                     self.advisor.reset_defaults();
                     return;
                 }
-                KeyCode::Up => {
-                    self.advisor.scroll = self.advisor.scroll.saturating_sub(1);
-                    return;
-                }
-                KeyCode::Down => {
-                    let max = self.advisor.max_scroll.get();
-                    self.advisor.scroll = self.advisor.scroll.saturating_add(1).min(max);
-                    return;
-                }
                 KeyCode::PageUp => {
-                    self.advisor.scroll = self.advisor.scroll.saturating_sub(10);
+                    self.advisor.scroll = self.advisor.scroll.saturating_sub(6);
                     return;
                 }
                 KeyCode::PageDown => {
                     let max = self.advisor.max_scroll.get();
-                    self.advisor.scroll = self.advisor.scroll.saturating_add(10).min(max);
+                    self.advisor.scroll = self.advisor.scroll.saturating_add(6).min(max);
                     return;
                 }
                 KeyCode::Home => {

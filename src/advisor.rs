@@ -387,11 +387,23 @@ impl AdvisorState {
     pub(crate) fn reset_defaults(&mut self) {
         self.engine_override = None;
         self.quant_choice = QuantChoice::Current;
+        self.context_index = 2;
+        self.kv_precision = KvPrecision::Int8;
+        self.concurrency_index = 0;
         self.scroll = 0;
     }
 
     pub(crate) fn cycle_quant(&mut self) {
         self.quant_choice = self.quant_choice.next();
+    }
+
+    pub(crate) fn step_context(&mut self, down: bool) {
+        let last = CONTEXT_PRESETS.len() - 1;
+        self.context_index = if down {
+            (self.context_index + 1).min(last)
+        } else {
+            self.context_index.saturating_sub(1)
+        };
     }
 
     pub(crate) fn cycle_context(&mut self, forward: bool) {
@@ -405,6 +417,15 @@ impl AdvisorState {
 
     pub(crate) fn cycle_kv(&mut self) {
         self.kv_precision = self.kv_precision.next();
+    }
+
+    pub(crate) fn step_concurrency(&mut self, right: bool) {
+        let last = CONCURRENCY_PRESETS.len() - 1;
+        self.concurrency_index = if right {
+            (self.concurrency_index + 1).min(last)
+        } else {
+            self.concurrency_index.saturating_sub(1)
+        };
     }
 
     pub(crate) fn cycle_concurrency(&mut self) {

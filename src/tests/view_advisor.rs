@@ -151,7 +151,26 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     press(&mut app, KeyCode::Char('4'));
     assert_eq!(app.tab, 3);
 
+    // Up / Down arrows select context window and immediately impact memory & speed.
+    assert_eq!(app.advisor.context_tokens(), 32_768);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.advisor.context_tokens(), 65_536);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.advisor.context_tokens(), 131_072);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.advisor.context_tokens(), 65_536);
+
+    // Left / Right arrows select concurrent request slots directly in the matrix.
+    assert_eq!(app.advisor.concurrency(), 1);
     press(&mut app, KeyCode::Right);
+    assert_eq!(app.advisor.concurrency(), 2);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.advisor.concurrency(), 4);
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.advisor.concurrency(), 2);
+
+    // `[` / `]` and `e` switch inference engines.
+    press(&mut app, KeyCode::Char(']'));
     assert_eq!(app.advisor.engine_override, Some(EngineKind::LlamaCpp));
     let llama_screen = render_app(&app, 150, 40);
     assert!(
@@ -159,32 +178,36 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
         "{llama_screen}"
     );
     assert!(llama_screen.contains("-fa on -ctk q8_0"), "{llama_screen}");
+    assert!(llama_screen.contains("RAM/SPEED"), "{llama_screen}");
 
     press(&mut app, KeyCode::Char('['));
     assert_eq!(app.advisor.engine_override, Some(EngineKind::Splash));
+    press(&mut app, KeyCode::Char('e'));
+    assert_eq!(app.advisor.engine_override, Some(EngineKind::LlamaCpp));
 
     // Weight quant, context, KV quant, concurrency, and reset.
     press(&mut app, KeyCode::Char('w'));
     assert_eq!(app.advisor.quant_choice, QuantChoice::Q4);
     press(&mut app, KeyCode::Char('c'));
-    assert_eq!(app.advisor.context_tokens(), 65_536);
+    assert_eq!(app.advisor.context_tokens(), 131_072);
     press(&mut app, KeyCode::Char('C'));
-    assert_eq!(app.advisor.context_tokens(), 32_768);
+    assert_eq!(app.advisor.context_tokens(), 65_536);
     press(&mut app, KeyCode::Char('k'));
     assert_eq!(app.advisor.kv_precision, KvPrecision::Int4);
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.advisor.concurrency(), 2);
+    assert_eq!(app.advisor.concurrency(), 4);
     press(&mut app, KeyCode::Char('0'));
     assert_eq!(app.advisor.engine_override, None);
     assert_eq!(app.advisor.quant_choice, QuantChoice::Current);
+    assert_eq!(app.advisor.context_tokens(), 32_768);
+    assert_eq!(app.advisor.concurrency(), 1);
 
-    // Scroll parameter advice on a compact screen via keys and mouse wheel.
+    // Scroll parameter advice on a compact screen via PgUp/PgDn/Home/End and mouse wheel.
     render_app(&app, 80, 24);
-    press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::PageDown);
     press(&mut app, KeyCode::End);
     let end_scroll = app.advisor.scroll;
-    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::PageUp);
     assert!(app.advisor.scroll <= end_scroll);
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::ScrollDown,
@@ -195,13 +218,14 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     press(&mut app, KeyCode::Home);
     assert_eq!(app.advisor.scroll, 0);
 
-    // Help modal documents Advisor keys including `w`.
+    // Help modal documents arrow navigation for context and slots.
     press(&mut app, KeyCode::Char('?'));
     let help = render_app(&app, 120, 38);
     assert!(
-        help.contains("cycle simulated weight quantization for this model"),
+        help.contains("select target context window (8k–256k)"),
         "{help}"
     );
+    assert!(help.contains("select concurrent request slots"), "{help}");
     press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('5'));
