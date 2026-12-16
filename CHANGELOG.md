@@ -1,5 +1,33 @@
 # Changelog
 
+## 3.9.0-rc.4 — 2026-12-15
+
+This candidate fixes dynamic quantization math in Advisor, adds a concurrency
+speed-versus-memory tradeoff table, and marks live engine features as active
+instead of repeating setup steps.
+
+### Highlights
+
+- **Accurate what-if scaling for dynamic quants.** Advisor now bases what-if
+  weight scaling on active bits per weight and quant names before dividing by
+  total parameters. Before, models with streamed tables inflated `Q4_K_M` above
+  `UD-Q4_K_XL` and overstated `F16` size.
+- **Concurrency throughput tradeoff table.** Below the KV precision comparison,
+  Advisor now shows `1x`, `2x`, `4x` and `8x` slots side by side with total
+  memory, per-user speed, aggregate speed and a budget meter.
+- **Live features show as active.** When DFlash drafting, int8 KV pages or a
+  raised Metal wired limit are already active, Advisor marks them `✓ OK` with
+  live readings instead of suggesting setup.
+
+### Fixed
+
+- **Max context no longer exceeds the model's trained ceiling.** `max ctx` now
+  caps at the model's trained window (up to `262k`) instead of showing `825k`
+  or `1.0M`.
+- **Table alignment and top-bar clipping.** Added spacing between `CTX \ SLOTS`
+  and `★ 1 slot`, separated `vs FP16` from `max ctx`, showed the runtime buffer
+  in the top bar when wide, and kept `✕ over` visible in the panel header.
+
 ## 3.9.0-rc.3 — 2026-12-15
 
 The Advisor tab (`4`) now focuses strictly on the model running on your server
