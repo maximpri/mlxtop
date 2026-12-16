@@ -4,8 +4,9 @@
 //! (`c`), KV cache precision (`k`), and concurrent slots (`n`) fit and perform
 //! across all 17 supported inference engines.
 use crate::advisor::{
-    AdviceImpact, AdviceItem, AdvisorReport, ComboEval, ConcurrencyRow, ContextMatrixRow,
-    EngineKind, FitGrade, KvImpactRow, QuantImpactRow, TuningScenario, CONCURRENCY_PRESETS,
+    AdviceImpact, AdviceItem, AdvisorFocus, AdvisorReport, ComboEval, ConcurrencyRow,
+    ContextMatrixRow, EngineKind, FitGrade, KvImpactRow, QuantImpactRow, TuningScenario,
+    CONCURRENCY_PRESETS,
 };
 use crate::app::App;
 use crate::formatting::{bytes, compact_tokens};
@@ -137,11 +138,29 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         return;
     }
 
-    let key_hint = Style::default().fg(DIM);
-    let val_style = Style::default()
-        .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
     let sep = || Span::styled(" · ", Style::default().fg(DIM));
+    let pill =
+        |focused: bool, label: &str, value: String, value_color: Color| -> Vec<Span<'static>> {
+            if focused {
+                vec![Span::styled(
+                    format!(" ↕ {label} {value} "),
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(CYAN)
+                        .add_modifier(Modifier::BOLD),
+                )]
+            } else {
+                vec![
+                    Span::styled(format!("{label} "), Style::default().fg(MUTED)),
+                    Span::styled(
+                        value,
+                        Style::default()
+                            .fg(value_color)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]
+            }
+        };
     let live_quant = report
         .active_model
         .as_ref()
@@ -149,35 +168,77 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let quant_label = report
         .quant_choice
         .short_label(engine.quant_family(), live_quant);
+    let scenario_label = report
+        .active_scenario
+        .and_then(|i| report.scenarios.get(i))
+        .map_or_else(|| "custom".into(), |sc| sc.if_label.clone());
 
-    // Row 0: interactive parameter controls (engine, quant, ctx, kv, slots).
-    let mut controls = vec![
-        Span::styled("◀ ", Style::default().fg(CYAN)),
-        Span::styled(engine.label(), val_style),
-        Span::styled(
+    // Row 0: interactive what-if control bar (`←→` moves focus, `↑↓` changes value).
+    let mut controls = Vec::new();
+    let engine_value = format!(
+        "{} ({live_tag} {engine_pos}/{total_engines})",
+        engine.label()
+    );
+    if report.focus == AdvisorFocus::Engine {
+        controls.push(Span::styled(
+            format!(" ↕ {engine_value} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(CYAN)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        controls.push(Span::styled(
+            engine.label(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+        controls.push(Span::styled(
             format!(" ({live_tag} {engine_pos}/{total_engines})"),
             Style::default().fg(if report.engine_is_live { GREEN } else { MUTED }),
-        ),
-        Span::styled(" ▶", Style::default().fg(CYAN)),
-        Span::styled("[/]", key_hint),
-        Span::styled("  ", Style::default()),
-        Span::styled("quant ", Style::default().fg(MUTED)),
-        Span::styled(quant_label, val_style),
-        Span::styled("[w]", key_hint),
-        sep(),
-        Span::styled("ctx ", Style::default().fg(MUTED)),
-        Span::styled(compact_tokens(report.context_tokens), val_style),
-        Span::styled("[↑↓]", key_hint),
-        sep(),
-        Span::styled("kv ", Style::default().fg(MUTED)),
-        Span::styled(report.kv_precision.label(engine), val_style),
-        Span::styled("[k]", key_hint),
-        sep(),
-        Span::styled("slots ", Style::default().fg(MUTED)),
-        Span::styled(report.concurrency.to_string(), val_style),
-        Span::styled("[←→]", key_hint),
-    ];
-    if usize::from(inner.width) >= 106 {
+        ));
+    }
+    controls.push(sep());
+    controls.extend(pill(
+        report.focus == AdvisorFocus::Quant,
+        "quant",
+        quant_label,
+        Color::White,
+    ));
+    controls.push(sep());
+    controls.extend(pill(
+        report.focus == AdvisorFocus::Context,
+        "ctx",
+        compact_tokens(report.context_tokens),
+        Color::White,
+    ));
+    controls.push(sep());
+    controls.extend(pill(
+        report.focus == AdvisorFocus::Kv,
+        "kv",
+        report.kv_precision.label(engine).to_owned(),
+        Color::White,
+    ));
+    controls.push(sep());
+    controls.extend(pill(
+        report.focus == AdvisorFocus::Slots,
+        "slots",
+        report.concurrency.to_string(),
+        Color::White,
+    ));
+    controls.push(sep());
+    controls.extend(pill(
+        report.focus == AdvisorFocus::Scenario,
+        "what-if",
+        scenario_label,
+        if report.active_scenario.is_some() {
+            CYAN
+        } else {
+            Color::White
+        },
+    ));
+    if usize::from(inner.width) >= 122 {
         controls.push(sep());
         controls.push(Span::styled(
             engine.kv_allocation_label(),
@@ -428,11 +489,20 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
     let remaining = usize::from(inner.height).saturating_sub(lines.len());
     if remaining >= 8 {
         lines.push(Line::from(""));
+        let q_focused = report.focus == AdvisorFocus::Quant;
         lines.push(Line::from(vec![
-            heading_span("weight quant impact"),
+            if q_focused {
+                Span::styled(
+                    "▸ weight quant impact",
+                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                )
+            } else {
+                heading_span("weight quant impact")
+            },
             Span::styled(
                 format!(
-                    "  [w] this model at {} × {} ({})",
+                    "  {} this model at {} × {} ({})",
+                    if q_focused { "[↑↓]" } else { "[w]" },
                     compact_tokens(report.context_tokens),
                     report.concurrency,
                     report.kv_precision.label(report.engine)
@@ -468,22 +538,31 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
     let remaining = usize::from(inner.height).saturating_sub(lines.len());
     if remaining >= 5 {
         lines.push(Line::from(""));
+        let kv_focused = report.focus == AdvisorFocus::Kv;
+        let kv_hint = if kv_focused { "[↑↓]" } else { "[k]" };
         let kv_note = if model.kv_measured {
             format!(
-                "  [k] measured {:.1} KiB/tok (FP16 eq) · {} × {}",
+                "  {kv_hint} measured {:.1} KiB/tok (FP16 eq) · {} × {}",
                 model.kv_fp16_bytes_per_tok / 1024.0,
                 compact_tokens(report.context_tokens),
                 report.concurrency
             )
         } else {
             format!(
-                "  [k] estimated KV · {} × {}",
+                "  {kv_hint} estimated KV · {} × {}",
                 compact_tokens(report.context_tokens),
                 report.concurrency
             )
         };
         lines.push(Line::from(vec![
-            heading_span("kv cache precision impact"),
+            if kv_focused {
+                Span::styled(
+                    "▸ kv cache precision impact",
+                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                )
+            } else {
+                heading_span("kv cache precision impact")
+            },
             Span::styled(kv_note, Style::default().fg(MUTED)),
         ]));
         for kv_row in &report.kv_impact {
@@ -498,11 +577,20 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
     let remaining = usize::from(inner.height).saturating_sub(lines.len());
     if remaining >= 7 && !report.concurrency_tradeoff.is_empty() {
         lines.push(Line::from(""));
+        let s_focused = report.focus == AdvisorFocus::Slots;
         lines.push(Line::from(vec![
-            heading_span("concurrency tradeoff"),
+            if s_focused {
+                Span::styled(
+                    "▸ concurrency tradeoff",
+                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                )
+            } else {
+                heading_span("concurrency tradeoff")
+            },
             Span::styled(
                 format!(
-                    "  [n] per-user vs aggregate speed at {} ctx",
+                    "  {} per-user vs aggregate speed at {} ctx",
+                    if s_focused { "[↑↓]" } else { "[n]" },
                     compact_tokens(report.context_tokens)
                 ),
                 Style::default().fg(MUTED),
@@ -902,17 +990,41 @@ fn render_concurrency_row(row: &ConcurrencyRow, wide: bool) -> Line<'static> {
 }
 
 fn draw_scenarios_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
+    let focused = report.focus == AdvisorFocus::Scenario;
     let subtitle = format!("  this model on {}", bytes(report.budget.budget_bytes));
+    let right_hint = match (focused, report.active_scenario) {
+        (true, Some(idx)) => report.scenarios.get(idx).map_or_else(
+            || "↑↓ select".into(),
+            |sc| format!("★ {} · ↑↓", sc.if_label),
+        ),
+        (true, None) => "↑↓ select · Enter apply".into(),
+        (false, Some(idx)) => report.scenarios.get(idx).map_or_else(
+            || "s select".into(),
+            |sc| format!("★ {} · [s]", sc.if_label),
+        ),
+        (false, None) => format!("{} rules · [s] or ←→", report.scenarios.len()),
+    };
     let inner = draw_canvas_panel(
         frame,
         area,
         Line::from(vec![
-            heading_span("if / else scenarios"),
+            if focused {
+                Span::styled(
+                    "▸ what-if scenarios",
+                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                )
+            } else {
+                heading_span("what-if scenarios")
+            },
             Span::styled(subtitle, Style::default().fg(MUTED)),
         ]),
         Some(Line::from(Span::styled(
-            format!("{} rules", report.scenarios.len()),
-            Style::default().fg(MUTED),
+            right_hint,
+            Style::default().fg(if focused || report.active_scenario.is_some() {
+                CYAN
+            } else {
+                MUTED
+            }),
         ))),
         None,
     );
@@ -923,20 +1035,21 @@ fn draw_scenarios_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let spaced = usize::from(inner.height) >= report.scenarios.len() * 3 - 1;
     let width = usize::from(inner.width);
     let label_w: usize = 12;
-    let recipe_w = width.saturating_sub(5 + label_w + 2);
+    let recipe_w = width.saturating_sub(7 + label_w + 2);
     let mut lines: Vec<Line> = Vec::new();
     for (idx, sc) in report.scenarios.iter().enumerate() {
+        let selected = report.active_scenario == Some(idx);
         if idx > 0 && spaced && lines.len() < usize::from(inner.height) {
             lines.push(Line::from(""));
         }
         if lines.len() >= usize::from(inner.height) {
             break;
         }
-        lines.push(render_scenario_if(sc, label_w, recipe_w));
+        lines.push(render_scenario_if(sc, label_w, recipe_w, selected));
         if lines.len() >= usize::from(inner.height) {
             break;
         }
-        lines.push(render_scenario_else(sc, label_w, recipe_w));
+        lines.push(render_scenario_else(sc, label_w, recipe_w, selected));
     }
 
     frame.render_widget(
@@ -945,7 +1058,12 @@ fn draw_scenarios_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     );
 }
 
-fn render_scenario_if(sc: &TuningScenario, label_w: usize, recipe_w: usize) -> Line<'static> {
+fn render_scenario_if(
+    sc: &TuningScenario,
+    label_w: usize,
+    recipe_w: usize,
+    selected: bool,
+) -> Line<'static> {
     let arrow_color = match sc.grade {
         FitGrade::Comfortable => GREEN,
         FitGrade::Tight => YELLOW,
@@ -953,23 +1071,40 @@ fn render_scenario_if(sc: &TuningScenario, label_w: usize, recipe_w: usize) -> L
     };
     let label = truncate_cell(&sc.if_label, label_w);
     let recipe = truncate_cell(&sc.then_recipe, recipe_w);
+    let bg = if selected { SELECTED_ROW } else { PANEL };
     Line::from(vec![
         Span::styled(
+            if selected { "★ " } else { "  " },
+            Style::default()
+                .fg(CYAN)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
             "IF   ",
-            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(CYAN)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!("{label:<label_w$}"),
             Style::default()
                 .fg(Color::White)
+                .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("→ ", Style::default().fg(arrow_color)),
-        Span::styled(recipe, Style::default().fg(Color::White)),
+        Span::styled("→ ", Style::default().fg(arrow_color).bg(bg)),
+        Span::styled(recipe, Style::default().fg(Color::White).bg(bg)),
     ])
 }
 
-fn render_scenario_else(sc: &TuningScenario, label_w: usize, recipe_w: usize) -> Line<'static> {
+fn render_scenario_else(
+    sc: &TuningScenario,
+    label_w: usize,
+    recipe_w: usize,
+    selected: bool,
+) -> Line<'static> {
     let label = truncate_cell(&sc.else_label, label_w);
     let recipe = truncate_cell(&sc.else_recipe, recipe_w);
     let (arrow_color, recipe_color) = if sc.else_overflow {
@@ -977,11 +1112,16 @@ fn render_scenario_else(sc: &TuningScenario, label_w: usize, recipe_w: usize) ->
     } else {
         (DIM, MUTED)
     };
+    let bg = if selected { SELECTED_ROW } else { PANEL };
     Line::from(vec![
-        Span::styled("ELSE ", Style::default().fg(BLUE)),
-        Span::styled(format!("{label:<label_w$}"), Style::default().fg(MUTED)),
-        Span::styled("→ ", Style::default().fg(arrow_color)),
-        Span::styled(recipe, Style::default().fg(recipe_color)),
+        Span::styled("  ", Style::default().bg(bg)),
+        Span::styled("ELSE ", Style::default().fg(BLUE).bg(bg)),
+        Span::styled(
+            format!("{label:<label_w$}"),
+            Style::default().fg(MUTED).bg(bg),
+        ),
+        Span::styled("→ ", Style::default().fg(arrow_color).bg(bg)),
+        Span::styled(recipe, Style::default().fg(recipe_color).bg(bg)),
     ])
 }
 

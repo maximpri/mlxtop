@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::advisor::{EngineKind, KvPrecision, QuantChoice};
+use crate::advisor::{AdvisorFocus, EngineKind, KvPrecision, QuantChoice};
 use crate::app::App;
 use crate::config::Config;
 use crate::sampler::Sampler;
@@ -86,7 +86,7 @@ fn advisor_renders_parameter_combinations_for_active_model_without_synthetic_mod
         );
         if w >= 120 && h >= 30 {
             assert!(
-                rendered.contains("if / else scenarios"),
+                rendered.contains("what-if scenarios"),
                 "{w}x{h}:\n{rendered}"
             );
             assert!(rendered.contains("IF   "), "{w}x{h}:\n{rendered}");
@@ -151,26 +151,51 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     press(&mut app, KeyCode::Char('4'));
     assert_eq!(app.tab, 3);
 
-    // Up / Down arrows select context window and immediately impact memory & speed.
+    // Default focus is Context: Up / Down arrows select ctx immediately.
+    assert_eq!(app.advisor.focus, AdvisorFocus::Context);
     assert_eq!(app.advisor.context_tokens(), 32_768);
     press(&mut app, KeyCode::Down);
     assert_eq!(app.advisor.context_tokens(), 65_536);
-    press(&mut app, KeyCode::Down);
-    assert_eq!(app.advisor.context_tokens(), 131_072);
     press(&mut app, KeyCode::Up);
-    assert_eq!(app.advisor.context_tokens(), 65_536);
+    assert_eq!(app.advisor.context_tokens(), 32_768);
 
-    // Left / Right arrows select concurrent request slots directly in the matrix.
+    // Right arrow steps focus: Context -> Kv -> Slots -> Scenario.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.advisor.focus, AdvisorFocus::Kv);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.advisor.kv_precision, KvPrecision::Int4);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.advisor.kv_precision, KvPrecision::Int8);
+
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.advisor.focus, AdvisorFocus::Slots);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.advisor.concurrency(), 2);
+    press(&mut app, KeyCode::Up);
     assert_eq!(app.advisor.concurrency(), 1);
-    press(&mut app, KeyCode::Right);
-    assert_eq!(app.advisor.concurrency(), 2);
-    press(&mut app, KeyCode::Right);
-    assert_eq!(app.advisor.concurrency(), 4);
-    press(&mut app, KeyCode::Left);
-    assert_eq!(app.advisor.concurrency(), 2);
 
-    // `[` / `]` and `e` switch inference engines.
-    press(&mut app, KeyCode::Char(']'));
+    // Focus Scenario: Down / Enter applies each what-if scenario live.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.advisor.focus, AdvisorFocus::Scenario);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.advisor.active_scenario, Some(0));
+    let scenario_screen = render_app(&app, 150, 40);
+    assert!(
+        scenario_screen.contains("▸ what-if scenarios"),
+        "{scenario_screen}"
+    );
+    assert!(scenario_screen.contains("★ IF   "), "{scenario_screen}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.advisor.active_scenario, Some(1));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.advisor.active_scenario, Some(0));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.advisor.active_scenario, None);
+
+    // Right wraps across Engine and Quant as well.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.advisor.focus, AdvisorFocus::Engine);
+    press(&mut app, KeyCode::Down);
     assert_eq!(app.advisor.engine_override, Some(EngineKind::LlamaCpp));
     let llama_screen = render_app(&app, 150, 40);
     assert!(
@@ -180,27 +205,34 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     assert!(llama_screen.contains("-fa on -ctk q8_0"), "{llama_screen}");
     assert!(llama_screen.contains("RAM/SPEED"), "{llama_screen}");
 
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.advisor.focus, AdvisorFocus::Quant);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.advisor.quant_choice, QuantChoice::Q4);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.advisor.quant_choice, QuantChoice::Current);
+
+    // Direct jump keys `[` / `]` / `e` / `s` / `w` / `c` / `C` / `k` / `n` / `0`.
     press(&mut app, KeyCode::Char('['));
     assert_eq!(app.advisor.engine_override, Some(EngineKind::Splash));
     press(&mut app, KeyCode::Char('e'));
     assert_eq!(app.advisor.engine_override, Some(EngineKind::LlamaCpp));
-
-    // Weight quant, context, KV quant, concurrency, and reset.
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(app.advisor.focus, AdvisorFocus::Scenario);
+    assert_eq!(app.advisor.active_scenario, Some(0));
     press(&mut app, KeyCode::Char('w'));
     assert_eq!(app.advisor.quant_choice, QuantChoice::Q4);
+    assert_eq!(app.advisor.active_scenario, None);
     press(&mut app, KeyCode::Char('c'));
-    assert_eq!(app.advisor.context_tokens(), 131_072);
     press(&mut app, KeyCode::Char('C'));
-    assert_eq!(app.advisor.context_tokens(), 65_536);
     press(&mut app, KeyCode::Char('k'));
-    assert_eq!(app.advisor.kv_precision, KvPrecision::Int4);
     press(&mut app, KeyCode::Char('n'));
-    assert_eq!(app.advisor.concurrency(), 4);
     press(&mut app, KeyCode::Char('0'));
     assert_eq!(app.advisor.engine_override, None);
     assert_eq!(app.advisor.quant_choice, QuantChoice::Current);
     assert_eq!(app.advisor.context_tokens(), 32_768);
     assert_eq!(app.advisor.concurrency(), 1);
+    assert_eq!(app.advisor.active_scenario, None);
 
     // Scroll parameter advice on a compact screen via PgUp/PgDn/Home/End and mouse wheel.
     render_app(&app, 80, 24);
@@ -218,14 +250,17 @@ fn advisor_keys_and_mouse_scroll_switch_engines_quant_ctx_kv_slots_and_help() {
     press(&mut app, KeyCode::Home);
     assert_eq!(app.advisor.scroll, 0);
 
-    // Help modal documents arrow navigation for context and slots.
+    // Help modal documents arrow navigation across options and what-if scenarios.
     press(&mut app, KeyCode::Char('?'));
     let help = render_app(&app, 120, 38);
     assert!(
-        help.contains("select target context window (8k–256k)"),
+        help.contains("move between engine, quant, ctx, kv, slots, what-if"),
         "{help}"
     );
-    assert!(help.contains("select concurrent request slots"), "{help}");
+    assert!(
+        help.contains("select option or apply what-if scenario live"),
+        "{help}"
+    );
     press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('5'));

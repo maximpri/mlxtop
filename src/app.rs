@@ -798,48 +798,70 @@ impl App {
         }
         if self.tab == 3 {
             match key.code {
-                KeyCode::Up => {
-                    self.advisor.step_context(false);
-                    return;
-                }
-                KeyCode::Down => {
-                    self.advisor.step_context(true);
-                    return;
-                }
                 KeyCode::Left => {
-                    self.advisor.step_concurrency(false);
+                    self.advisor.step_focus(false);
                     return;
                 }
                 KeyCode::Right => {
-                    self.advisor.step_concurrency(true);
+                    self.advisor.step_focus(true);
+                    return;
+                }
+                KeyCode::Up => {
+                    let sc = crate::advisor::scenarios_for(&self.collector.current, &self.advisor);
+                    self.advisor
+                        .step_focused(&self.collector.current, false, &sc);
+                    return;
+                }
+                KeyCode::Down => {
+                    let sc = crate::advisor::scenarios_for(&self.collector.current, &self.advisor);
+                    self.advisor
+                        .step_focused(&self.collector.current, true, &sc);
+                    return;
+                }
+                KeyCode::Enter => {
+                    let sc = crate::advisor::scenarios_for(&self.collector.current, &self.advisor);
+                    self.advisor.activate_focused(&self.collector.current, &sc);
                     return;
                 }
                 KeyCode::Char('[') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Engine;
                     self.advisor.step_engine(&self.collector.current, false);
                     return;
                 }
                 KeyCode::Char(']') | KeyCode::Char('e') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Engine;
                     self.advisor.step_engine(&self.collector.current, true);
                     return;
                 }
                 KeyCode::Char('w') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Quant;
                     self.advisor.cycle_quant();
                     return;
                 }
                 KeyCode::Char('c') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Context;
                     self.advisor.cycle_context(true);
                     return;
                 }
                 KeyCode::Char('C') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Context;
                     self.advisor.cycle_context(false);
                     return;
                 }
                 KeyCode::Char('k') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Kv;
                     self.advisor.cycle_kv();
                     return;
                 }
                 KeyCode::Char('n') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Slots;
                     self.advisor.cycle_concurrency();
+                    return;
+                }
+                KeyCode::Char('s') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Scenario;
+                    let sc = crate::advisor::scenarios_for(&self.collector.current, &self.advisor);
+                    self.advisor.step_scenario(true, &sc);
                     return;
                 }
                 KeyCode::Char('0') => {
