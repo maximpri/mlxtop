@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.9.0-rc.10 — 2026-12-16
+
+This candidate aligns Advisor's right-side engine parameter recommendations with
+the computed memory ceiling and polishes `what fits` panel sizing and quant
+labels.
+
+### Fixed
+
+- **Engine concurrency caps match the server memory limit.** `TensorFold` and
+  `vLLM` now recommend the computed safe `max_num_seqs` instead of inflating it
+  above the active model's actual user ceiling.
+- **`TensorFold` quant labels and live context sizing.** `TensorFold` now uses
+  `4-bit`/`6-bit`/`8-bit` labels instead of CUDA-only `AWQ4`/`FP8` and updates
+  its KV pool recommendation with your selected context size.
+- **Tighter `what fits` panel fit.** Removed the extra blank row inside the
+  `what fits` box and widened column spacing on wide screens.
+
 ## 3.9.0-rc.9 — 2026-12-16
 
 This candidate simplifies Advisor around one direct answer table showing which
