@@ -149,10 +149,13 @@ impl EngineKind {
 
     pub(crate) fn quant_family(self) -> QuantFamily {
         match self {
-            Self::Omlx | Self::MlxLm | Self::MlxServe | Self::Strata | Self::Basalt => {
-                QuantFamily::Mlx
-            }
-            Self::Vllm | Self::Sglang | Self::TensorFold => QuantFamily::GpuServe,
+            Self::Omlx
+            | Self::MlxLm
+            | Self::MlxServe
+            | Self::TensorFold
+            | Self::Strata
+            | Self::Basalt => QuantFamily::Mlx,
+            Self::Vllm | Self::Sglang => QuantFamily::GpuServe,
             Self::Splash
             | Self::LlamaCpp
             | Self::Ollama
@@ -1723,9 +1726,9 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,
                 parameter: "Weight quant (GGUF)".into(),
-                value: "Compare Q4_K_M / UD-Q4_K_XL / Q6_K [w]".into(),
+                value: "Compare Q4_K_M / UD-Q4_K_XL / Q6_K".into(),
                 effect: "Keeps all layers in Metal".into(),
-                reason: "Press w to simulate dropping or raising one quant step against this server's budget.".into(),
+                reason: "Use the Quant row on the left to compare weight size and max context against this server's budget.".into(),
             });
         }
         EngineKind::LlamaCpp => {
@@ -1881,10 +1884,7 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "--max-model-len & --max-num-seqs".into(),
-                value: format!(
-                    "--max-model-len {context_tokens} --max-num-seqs {}",
-                    rec_slots.max(4) * 4
-                ),
+                value: format!("--max-model-len {context_tokens} --max-num-seqs {rec_slots}"),
                 effect: "Prevents KV pool starvation".into(),
                 reason: "Caps worst-case reservation so scheduler never preempts running requests."
                     .into(),
@@ -2107,8 +2107,16 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "GPU memory budget & KV pool".into(),
-                value: format!("Target ≤ {} total", bytes(budget.usable_bytes())),
-                effect: "Prevents preemptions & refusals".into(),
+                value: if kv_bytes > 0 {
+                    format!(
+                        "ctx {ctx_label} · KV ~{} (≤ {} total)",
+                        bytes(kv_bytes),
+                        bytes(budget.usable_bytes())
+                    )
+                } else {
+                    format!("Target ≤ {} total", bytes(budget.usable_bytes()))
+                },
+                effect: kv_save_note,
                 reason: "Sizing max context and pool budget keeps admission control from rejecting bursts.".into(),
             });
             items.push(AdviceItem {
@@ -2121,8 +2129,8 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,
                 parameter: "Concurrency cap".into(),
-                value: format!("max_num_seqs = {}", rec_slots.max(2) * 2),
-                effect: "Smooths tail latency".into(),
+                value: format!("max_num_seqs = {rec_slots}"),
+                effect: "Matches this server's memory ceiling".into(),
                 reason:
                     "Queues excess requests cleanly instead of triggering KV cache eviction storms."
                         .into(),
@@ -2153,8 +2161,8 @@ fn build_advice(
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,
-                parameter: "Concurrency slots".into(),
-                value: format!("{rec_slots} active requests"),
+                parameter: "Concurrency cap".into(),
+                value: format!("{rec_slots} active request(s)"),
                 effect: "Keeps first-token p95 low".into(),
                 reason: "Limits parallel prefill contention on unified memory.".into(),
             });
@@ -2170,7 +2178,7 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "Quant & context sizing".into(),
-                value: format!("ctx {ctx_label} · {rec_slots} slot(s)"),
+                value: format!("ctx {ctx_label} · {rec_slots} parallel user(s)"),
                 effect: "Fits resident + KV comfortably".into(),
                 reason: "Keep active model + KV below 88% of budget to maintain fast TTFT.".into(),
             });
@@ -2188,7 +2196,7 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "Context & concurrency".into(),
-                value: format!("ctx {ctx_label} · {rec_slots} slot(s)"),
+                value: format!("ctx {ctx_label} · {rec_slots} parallel user(s)"),
                 effect: kv_save_note,
                 reason: "Right-sizing context avoids upfront memory exhaustion on unified RAM."
                     .into(),

@@ -330,8 +330,8 @@ fn draw_left_workspace(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         return;
     }
 
-    if area.height >= 20 {
-        let fit_h = 10u16.min(area.height.saturating_sub(10));
+    if area.height >= 19 {
+        let fit_h = 9u16.min(area.height.saturating_sub(10));
         let split = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(fit_h), Constraint::Min(10)])
@@ -372,10 +372,11 @@ fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let width = usize::from(inner.width);
     let show_verdict = width >= 68;
     let show_speed = width >= 58;
+    let roomy = width >= 76;
     let name_w: usize = 13;
-    let weight_w: usize = 9;
-    let kv_w: usize = 9;
-    let speed_w: usize = 8;
+    let weight_w: usize = if roomy { 10 } else { 9 };
+    let kv_w: usize = if roomy { 10 } else { 9 };
+    let speed_w: usize = if roomy { 9 } else { 8 };
 
     let fp16_hdr = format!("{} KV", KvPrecision::Fp16.label(report.engine));
     let int8_hdr = format!("{} KV", KvPrecision::Int8.label(report.engine));

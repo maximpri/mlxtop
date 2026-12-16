@@ -479,7 +479,7 @@ fn what_fits_table_answers_quant_context_and_kv_cache_across_budgets() {
     assert!(q6_2u.verdict.contains("Q4_0"));
 
     // Dense model with large KV where even Q4_0 KV caps context below 262k.
-    let mut s_dense = s_m4;
+    let mut s_dense = s_m4.clone();
     s_dense.model.resident_weights_bytes = Some(24 * GIB);
     s_dense.model.kv_bytes_per_token_reported = Some(128 * 1024);
     s_dense.model.kv_bytes_per_element = Some(1.0);
@@ -487,4 +487,23 @@ fn what_fits_table_answers_quant_context_and_kv_cache_across_budgets() {
     let cur = r_dense.quant_impact.iter().find(|r| r.is_live).unwrap();
     assert!(cur.max_ctx_by_kv[2] < 262_144);
     assert!(cur.verdict.contains("up to"));
+
+    // TensorFold respects max_users == 1 (never recommends max_num_seqs = 4 when only 1 fits)
+    // and uses MLX-style 4-bit/6-bit labels instead of CUDA AWQ4.
+    let tf_state = AdvisorState {
+        engine_override: Some(EngineKind::TensorFold),
+        quant_choice: QuantChoice::Q6,
+        context_index: 5, // 262.1k
+        ..AdvisorState::default()
+    };
+    let r_tf = AdvisorReport::build(&s_m4, &[], &tf_state);
+    assert_eq!(r_tf.max_users_at_context, Some(1));
+    assert!(r_tf.quant_impact.iter().any(|r| r.label == "4-bit"));
+    assert!(r_tf.quant_impact.iter().all(|r| r.label != "AWQ4"));
+    let cap_tip = r_tf
+        .advice
+        .iter()
+        .find(|a| a.parameter == "Concurrency cap")
+        .unwrap();
+    assert_eq!(cap_tip.value, "max_num_seqs = 1");
 }
