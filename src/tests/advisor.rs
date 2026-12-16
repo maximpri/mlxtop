@@ -172,13 +172,70 @@ fn live_loaded_model_uses_real_measured_bytes_and_builds_parameter_combinations(
         .iter()
         .find(|r| r.label == "Q4_K_M")
         .unwrap();
+    let q6 = report
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q6_K")
+        .unwrap();
     let q8 = report
         .quant_impact
         .iter()
         .find(|r| r.label == "Q8_0")
         .unwrap();
+    let f16 = report
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "F16")
+        .unwrap();
     assert!(q4.eval.weights_bytes < selected.weights_bytes);
+    assert!(q6.eval.weights_bytes > selected.weights_bytes);
+    assert!(q8.eval.weights_bytes > q6.eval.weights_bytes);
+    assert!(f16.eval.weights_bytes < 90 * GIB);
     assert_eq!(q8.eval.grade, FitGrade::Overflow);
+    // Max context never exceeds the model's trained ceiling (262k).
+    assert!(q4.max_context <= 262_144);
+    assert_eq!(report.concurrency_tradeoff.len(), 4);
+    // Live active DFlash + Metal limit are marked Active rather than actionable High.
+    assert!(report
+        .advice
+        .iter()
+        .any(|a| a.parameter == "DFlash draft model" && a.impact == AdviceImpact::Active));
+    assert!(report
+        .advice
+        .iter()
+        .any(|a| a.parameter == "iogpu.wired_limit_mb" && a.impact == AdviceImpact::Active));
+
+    // Regression: a model with extra non-resident parameters (e.g. 56B total with
+    // 22.5 GiB resident UD-Q4_K_XL) must scale from its quant name (~5.35 bpw),
+    // never from 22.5 GiB / 56B (~3.4 bpw) which inflated Q4_K_M above UD-Q4_K_XL.
+    let mut engram_like = splash_m4_max_sample();
+    engram_like.model.resident_weights_bytes = Some(22_500 * MIB);
+    engram_like.model.parameters = Some(56_000_000_000);
+    engram_like.model.bits_per_weight = None;
+    let r_engram = AdvisorReport::build(&engram_like, &[], &AdvisorState::default());
+    let cur = r_engram.selected_eval.as_ref().unwrap().weights_bytes;
+    let q4_e = r_engram
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q4_K_M")
+        .unwrap()
+        .eval
+        .weights_bytes;
+    let f16_e = r_engram
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "F16")
+        .unwrap()
+        .eval
+        .weights_bytes;
+    assert!(
+        q4_e < cur,
+        "Q4_K_M ({q4_e}) must be smaller than UD-Q4_K_XL ({cur})"
+    );
+    assert!(
+        f16_e < 75 * GIB,
+        "F16 ({f16_e}) should be ~67 GiB, not >100 GiB"
+    );
 }
 
 #[test]

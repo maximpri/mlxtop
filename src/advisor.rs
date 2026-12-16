@@ -588,11 +588,15 @@ fn infer_bpw_from_quant_name(label: &str) -> Option<f64> {
     } else if upper.contains("Q8") || upper.contains("FP8") || upper.contains("8-BIT") {
         Some(8.5)
     } else if upper.contains("Q6") || upper.contains("6-BIT") {
-        Some(6.6)
+        Some(6.55)
     } else if upper.contains("Q5") || upper.contains("5-BIT") {
         Some(5.7)
     } else if upper.contains("Q4_K_XL") || upper.contains("UD-Q4") {
-        Some(5.5)
+        Some(5.35)
+    } else if upper.contains("Q4_K_L") {
+        Some(5.05)
+    } else if upper.contains("Q4_K_S") {
+        Some(4.40)
     } else if upper.contains("Q4")
         || upper.contains("IQ4")
         || upper.contains("AWQ")
@@ -600,8 +604,12 @@ fn infer_bpw_from_quant_name(label: &str) -> Option<f64> {
         || upper.contains("MXFP4")
     {
         Some(4.65)
+    } else if upper.contains("Q3_K_XL") {
+        Some(4.20)
     } else if upper.contains("Q3") || upper.contains("3-BIT") {
         Some(3.7)
+    } else if upper.contains("Q2_K_XL") {
+        Some(3.30)
     } else if upper.contains("Q2") || upper.contains("2-BIT") {
         Some(2.8)
     } else {
@@ -657,18 +665,24 @@ impl ActiveModelProfile {
             (((params as f64) * bpw / 8.0).round() as u64, false)
         };
 
-        // Determine current effective bits-per-weight for accurate what-if quant scaling.
-        let measured_bpw = facts
-            .parameters
-            .filter(|p| *p > 0)
-            .map(|p| (weight_bytes as f64 * 8.0) / p as f64)
-            .filter(|bpw| (2.0..=32.0).contains(bpw));
-        let current_bpw = measured_bpw
-            .or_else(|| {
+        // Determine current effective bits-per-weight for proportional what-if
+        // quant scaling. Prefer `bits_per_weight` (computed from active pass
+        // tensors) or the quant name before dividing resident bytes by total
+        // parameters, because streamed tables (Engram) or vision towers make
+        // resident_bytes / total_parameters artificially low.
+        let unsplit = facts.engram.is_none() && sample.llm_model_offloaded.unwrap_or(0) == 0;
+        let measured_bpw = unsplit
+            .then(|| {
                 facts
-                    .bits_per_weight
-                    .filter(|bpw| (2.0..=32.0).contains(bpw))
+                    .parameters
+                    .filter(|p| *p > 0)
+                    .map(|p| (weight_bytes as f64 * 8.0) / p as f64)
+                    .filter(|bpw| (2.5..=20.0).contains(bpw))
             })
+            .flatten();
+        let current_bpw = facts
+            .bits_per_weight
+            .filter(|bpw| (2.0..=32.0).contains(bpw))
             .or_else(|| {
                 facts
                     .quantization
@@ -676,6 +690,7 @@ impl ActiveModelProfile {
                     .and_then(infer_bpw_from_quant_name)
             })
             .or_else(|| infer_bpw_from_quant_name(&sample.llm_model))
+            .or(measured_bpw)
             .unwrap_or(4.8);
 
         // Normalize KV bytes per token back to FP16 so the KV selector scales accurately.
@@ -762,11 +777,21 @@ pub(crate) struct ComboEval {
     pub(crate) weights_bytes: u64,
     pub(crate) state_bytes: u64,
     pub(crate) kv_bytes: u64,
+    pub(crate) overhead_bytes: u64,
     pub(crate) total_bytes: u64,
     pub(crate) budget_pct: f64,
     pub(crate) headroom_bytes: i64,
     pub(crate) est_tps: Option<f64>,
     pub(crate) grade: FitGrade,
+}
+
+/// One row of the concurrency throughput vs memory tradeoff table.
+#[derive(Clone, Debug)]
+pub(crate) struct ConcurrencyRow {
+    pub(crate) slots: u8,
+    pub(crate) selected: bool,
+    pub(crate) eval: ComboEval,
+    pub(crate) aggregate_tps: Option<f64>,
 }
 
 /// One row of the `CONTEXT × SLOTS` matrix for the active model.
@@ -802,6 +827,8 @@ pub(crate) enum AdviceImpact {
     LiveAction,
     High,
     Medium,
+    /// Already enabled and well-configured on the live server.
+    Active,
 }
 
 /// One actionable parameter recommendation for the selected engine.
@@ -831,6 +858,7 @@ pub(crate) struct AdvisorReport {
     pub(crate) context_matrix: Vec<ContextMatrixRow>,
     pub(crate) quant_impact: Vec<QuantImpactRow>,
     pub(crate) kv_impact: Vec<KvImpactRow>,
+    pub(crate) concurrency_tradeoff: Vec<ConcurrencyRow>,
     pub(crate) advice: Vec<AdviceItem>,
     pub(crate) headline: String,
 }
@@ -898,6 +926,7 @@ fn evaluate_combo(
         weights_bytes,
         state_bytes,
         kv_bytes,
+        overhead_bytes,
         total_bytes,
         budget_pct,
         headroom_bytes,
@@ -933,7 +962,11 @@ fn max_context_for(
         return 0;
     }
     let raw = (room as f64 / kv_per_tok).floor() as u64;
-    let cap = model.context_trained.unwrap_or(262_144).max(262_144);
+    let cap = model
+        .context_trained
+        .filter(|c| *c > 0)
+        .unwrap_or(262_144)
+        .min(262_144);
     raw.min(cap)
 }
 
@@ -974,6 +1007,7 @@ impl AdvisorReport {
             context_matrix,
             quant_impact,
             kv_impact,
+            concurrency_tradeoff,
         ) = if let Some(model) = &active_model {
             let selected = evaluate_combo(
                 model,
@@ -1052,6 +1086,27 @@ impl AdvisorReport {
                 })
                 .collect();
 
+            let conc_rows = CONCURRENCY_PRESETS
+                .iter()
+                .map(|&slots| {
+                    let ev = evaluate_combo(
+                        model,
+                        &budget,
+                        quant_choice,
+                        context_tokens,
+                        kv_precision,
+                        slots,
+                    );
+                    let aggregate_tps = ev.est_tps.map(|tps| tps * f64::from(slots));
+                    ConcurrencyRow {
+                        slots,
+                        selected: slots == concurrency,
+                        eval: ev,
+                        aggregate_tps,
+                    }
+                })
+                .collect();
+
             (
                 Some(selected),
                 kv_saved,
@@ -1060,9 +1115,19 @@ impl AdvisorReport {
                 matrix,
                 q_rows,
                 kv_rows,
+                conc_rows,
             )
         } else {
-            (None, 0, None, None, Vec::new(), Vec::new(), Vec::new())
+            (
+                None,
+                0,
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
         };
 
         let live_summary = build_live_summary(sample);
@@ -1106,6 +1171,7 @@ impl AdvisorReport {
             context_matrix,
             quant_impact,
             kv_impact,
+            concurrency_tradeoff,
             advice,
             headline,
         }
@@ -1305,10 +1371,10 @@ fn build_advice(
         match current_pct {
             Some(pct) if pct >= 80.0 => {
                 items.push(AdviceItem {
-                    impact: AdviceImpact::Medium,
+                    impact: AdviceImpact::Active,
                     parameter: "iogpu.wired_limit_mb".into(),
                     value: format!(
-                        "already {} ({pct:.0}% RAM) ✓",
+                        "{} ({pct:.0}% RAM) ✓",
                         bytes(budget.metal_wired_limit.unwrap_or(0))
                     ),
                     effect: "High Metal ceiling active".into(),
@@ -1391,21 +1457,41 @@ fn build_advice(
             });
         }
         EngineKind::Splash => {
+            let draft_active = engine_is_live
+                && (sample.model.draft == Some(true) || sample.llm_draft_acceptance.is_some());
+            if draft_active {
+                let status = match (sample.llm_draft_acceptance, sample.llm_tokens_per_pass) {
+                    (Some(acc), Some(tpp)) => {
+                        format!("active · {:.0}% accept · {tpp:.1} tok/pass ✓", acc * 100.0)
+                    }
+                    (Some(acc), None) => format!("active · {:.0}% accept ✓", acc * 100.0),
+                    _ => "active ✓".into(),
+                };
+                items.push(AdviceItem {
+                    impact: AdviceImpact::Active,
+                    parameter: "DFlash draft model".into(),
+                    value: status,
+                    effect: "Multiplying tokens per memory pass".into(),
+                    reason: "Drafting is active; acceptance ≥40% delivers strong decode speedup on Apple Silicon.".into(),
+                });
+            } else {
+                items.push(AdviceItem {
+                    impact: AdviceImpact::High,
+                    parameter: "DFlash draft model".into(),
+                    value: "--draft-model <matched DFlash>".into(),
+                    effect: "+1.8–3.0× decode tok/s".into(),
+                    reason: "Draft acceptance ≥40% multiplies tokens per memory pass on bandwidth-bound Macs.".into(),
+                });
+            }
             items.push(AdviceItem {
-                impact: AdviceImpact::High,
-                parameter: "DFlash draft model".into(),
-                value: "--draft-model <matched DFlash>".into(),
-                effect: "+1.8–3.0× decode tok/s".into(),
-                reason: "Draft acceptance ≥40% multiplies tokens per memory pass on bandwidth-bound Macs.".into(),
-            });
-            items.push(AdviceItem {
-                impact: AdviceImpact::High,
+                impact: if engine_is_live {
+                    AdviceImpact::Active
+                } else {
+                    AdviceImpact::High
+                },
                 parameter: "KV cache pages (int8)".into(),
                 value: if kv_bytes > 0 {
-                    format!(
-                        "int8 active · {} @ {ctx_label}×{concurrency}",
-                        bytes(kv_bytes)
-                    )
+                    format!("active · {} @ {ctx_label}×{concurrency} ✓", bytes(kv_bytes))
                 } else {
                     format!("int8 active @ {ctx_label}×{concurrency}")
                 },

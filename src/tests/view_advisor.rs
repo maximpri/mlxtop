@@ -79,12 +79,15 @@ fn advisor_renders_parameter_combinations_for_active_model_without_synthetic_mod
             rendered.contains("parameter combinations"),
             "{w}x{h}:\n{rendered}"
         );
-        assert!(rendered.contains("CTX × SLOTS"), "{w}x{h}:\n{rendered}");
+        assert!(rendered.contains("CTX \\ SLOT"), "{w}x{h}:\n{rendered}");
         assert!(
             rendered.contains("Splash parameters"),
             "{w}x{h}:\n{rendered}"
         );
         assert!(rendered.contains("q quit"), "{w}x{h}:\n{rendered}");
+        assert!(!rendered.contains("FP16max"), "{w}x{h}:\n{rendered}");
+        assert!(!rendered.contains("SLOTS★"), "{w}x{h}:\n{rendered}");
+        assert!(!rendered.contains("SLOT★"), "{w}x{h}:\n{rendered}");
         // Never fabricates unrelated models.
         assert!(!rendered.contains("8B dense"), "{w}x{h}:\n{rendered}");
         assert!(!rendered.contains("70B dense"), "{w}x{h}:\n{rendered}");
@@ -110,13 +113,17 @@ fn advisor_renders_clean_no_model_state_and_all_five_themes() {
         Theme::Terminal,
     ] {
         app.theme = theme;
-        let rendered = render_app(&app, 150, 40);
+        let rendered = render_app(&app, 150, 44);
         assert!(
             rendered.contains("weight quant impact"),
             "{theme:?}:\n{rendered}"
         );
         assert!(
             rendered.contains("kv cache precision impact"),
+            "{theme:?}:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("concurrency tradeoff"),
             "{theme:?}:\n{rendered}"
         );
     }

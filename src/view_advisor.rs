@@ -4,8 +4,8 @@
 //! (`c`), KV cache precision (`k`), and concurrent slots (`n`) fit and perform
 //! across all 17 supported inference engines.
 use crate::advisor::{
-    AdviceImpact, AdviceItem, AdvisorReport, ComboEval, ContextMatrixRow, EngineKind, FitGrade,
-    KvImpactRow, QuantImpactRow, CONCURRENCY_PRESETS,
+    AdviceImpact, AdviceItem, AdvisorReport, ComboEval, ConcurrencyRow, ContextMatrixRow,
+    EngineKind, FitGrade, KvImpactRow, QuantImpactRow, CONCURRENCY_PRESETS,
 };
 use crate::app::App;
 use crate::formatting::{bytes, compact_tokens};
@@ -228,6 +228,13 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
                     Style::default().fg(GREEN),
                 ));
             }
+            if eval.overhead_bytes > 0 && usize::from(inner.width) >= 134 {
+                spans.push(sep());
+                spans.push(Span::styled(
+                    format!("buf {}", bytes(eval.overhead_bytes)),
+                    Style::default().fg(MUTED),
+                ));
+            }
             if usize::from(inner.width) >= 88 {
                 spans.push(sep());
                 if eval.headroom_bytes >= 0 {
@@ -299,8 +306,7 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
 fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let subtitle = match &report.active_model {
         Some(model) => format!(
-            "  {} · {} · kv {}",
-            truncate_cell(&model.name, 24),
+            "  {} · kv {}",
             report
                 .quant_choice
                 .short_label(report.engine.quant_family(), model.quantization.as_deref()),
@@ -331,12 +337,15 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
     };
 
     let wide = usize::from(inner.width) >= 72;
-    let ctx_w: usize = if wide { 11 } else { 9 };
+    let ctx_w: usize = if wide { 13 } else { 11 };
     let cell_w: usize = if wide { 12 } else { 11 };
 
     // Section 1: CONTEXT × SLOTS combination grid for this exact model.
     let mut header = vec![Span::styled(
-        format!("{:<ctx_w$}", "CTX × SLOTS"),
+        format!(
+            "{:<ctx_w$}",
+            if wide { "CTX \\ SLOTS" } else { "CTX \\ SLOT" }
+        ),
         Style::default().fg(MUTED),
     )];
     for slots in CONCURRENCY_PRESETS {
@@ -457,6 +466,43 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
                 break;
             }
             lines.push(render_kv_row(kv_row, report.concurrency));
+        }
+    }
+
+    // Section 4: Concurrency throughput vs memory tradeoff (when vertical space allows).
+    let remaining = usize::from(inner.height).saturating_sub(lines.len());
+    if remaining >= 7 && !report.concurrency_tradeoff.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            heading_span("concurrency tradeoff"),
+            Span::styled(
+                format!(
+                    "  [n] per-user vs aggregate speed at {} ctx",
+                    compact_tokens(report.context_tokens)
+                ),
+                Style::default().fg(MUTED),
+            ),
+        ]));
+        let c_header = if wide {
+            format!(
+                "{:<10}{:<10}{:<11}{:<12}{}",
+                "SLOTS", "TOTAL", "PER USER", "AGGREGATE", "BUDGET"
+            )
+        } else {
+            format!(
+                "{:<9}{:<10}{:<11}{}",
+                "SLOTS", "TOTAL", "PER USER", "AGGREGATE"
+            )
+        };
+        lines.push(Line::from(Span::styled(
+            c_header,
+            Style::default().fg(MUTED),
+        )));
+        for c_row in &report.concurrency_tradeoff {
+            if lines.len() >= usize::from(inner.height) {
+                break;
+            }
+            lines.push(render_concurrency_row(c_row, wide));
         }
     }
 
@@ -723,11 +769,82 @@ fn render_kv_row(row: &KvImpactRow, concurrency: u8) -> Line<'static> {
             Style::default().fg(Color::White),
         ),
         Span::styled(
-            format!("{delta:<17}"),
+            format!("{delta:<19} "),
             Style::default().fg(if row.saved_vs_fp16 > 0 { GREEN } else { MUTED }),
         ),
         Span::styled(cap, Style::default().fg(MUTED)),
     ])
+}
+
+fn render_concurrency_row(row: &ConcurrencyRow, wide: bool) -> Line<'static> {
+    let prefix = if row.selected { "★ " } else { "  " };
+    let slots_label = format!("{prefix}{}x", row.slots);
+    let slots_w: usize = if wide { 10 } else { 9 };
+    let grade_color = match row.eval.grade {
+        FitGrade::Comfortable => GREEN,
+        FitGrade::Tight => YELLOW,
+        FitGrade::Overflow => RED,
+    };
+    let per_user = if row.eval.grade == FitGrade::Overflow {
+        "spill".into()
+    } else {
+        row.eval
+            .est_tps
+            .map_or_else(|| "—".into(), |tps| format!("~{tps:.0} t/s"))
+    };
+    let aggregate = if row.eval.grade == FitGrade::Overflow {
+        "—".into()
+    } else {
+        row.aggregate_tps
+            .map_or_else(|| "—".into(), |tps| format!("~{tps:.0} t/s"))
+    };
+    let mut spans = vec![
+        Span::styled(
+            format!("{slots_label:<slots_w$}"),
+            if row.selected {
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            },
+        ),
+        Span::styled(
+            format!("{:<10}", bytes(row.eval.total_bytes)),
+            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
+                RED
+            } else {
+                Color::White
+            }),
+        ),
+        Span::styled(
+            format!("{per_user:<11}"),
+            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
+                DIM
+            } else {
+                Color::White
+            }),
+        ),
+        Span::styled(
+            format!("{aggregate:<12}"),
+            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
+                DIM
+            } else {
+                CYAN
+            }),
+        ),
+    ];
+    if wide {
+        if row.eval.grade == FitGrade::Overflow {
+            spans.extend(stipple_meter(100.0, 8, RED));
+            spans.push(Span::styled(" over", Style::default().fg(RED)));
+        } else {
+            spans.extend(stipple_meter(row.eval.budget_pct, 8, grade_color));
+            spans.push(Span::styled(
+                format!(" {:>3.0}%", row.eval.budget_pct.min(999.0)),
+                Style::default().fg(MUTED),
+            ));
+        }
+    }
+    Line::from(spans)
 }
 
 fn draw_advice_column(
@@ -795,6 +912,7 @@ fn render_advice_item(out: &mut Vec<Line<'static>>, item: &AdviceItem, width: us
         AdviceImpact::LiveAction => ("▲ LIVE ", YELLOW),
         AdviceImpact::High => ("▲ HIGH ", GREEN),
         AdviceImpact::Medium => ("● MED  ", BLUE),
+        AdviceImpact::Active => ("✓ OK   ", GREEN),
     };
 
     let mut head = vec![
