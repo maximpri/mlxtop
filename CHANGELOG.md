@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.9.0-rc.7 — 2026-12-15
+
+This candidate makes every what-if option and tuning scenario in Advisor
+interactive using only arrow keys and Enter, with live focus highlights across
+every section.
+
+### Highlights
+
+- **Unified arrow-key what-if control bar.** Press `←` and `→` to glide focus
+  across `engine`, `quant`, `ctx`, `kv`, `slots` and `what-if`. Press `↑` and
+  `↓` to step the focused option live while watching memory, headroom and decode
+  speed update immediately.
+- **Interactive `what-if scenarios`.** Focusing `what-if` (or pressing `s`) lets
+  you step through `max quality`, `max speed`, `long context` and `multi-user`
+  with `↑` and `↓` or `Enter`. Selecting a scenario applies its full quant,
+  context, KV precision and slot combination across every panel.
+- **Clear active-section cues.** The focused control renders as a highlighted
+  pill in the top bar and marks its matching section (`▸`) and selected row
+  below. Direct jump keys (`w`, `c`, `k`, `n`, `s`, `[`/`]`, `0`) still work.
+
 ## 3.9.0-rc.6 — 2026-12-15
 
 This candidate lets you step through context sizes and concurrent slots directly
