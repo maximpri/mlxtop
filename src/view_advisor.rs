@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! Advisor view (`4 Advisor`): focuses strictly on the active model on this
-//! server and how combinations of weight quantization (`w`), context window
-//! (`c`), KV cache precision (`k`), and concurrent slots (`n`) fit and perform
-//! across all 17 supported inference engines.
+//! Advisor view (`4 Advisor`): answers "what quant, context window, and KV
+//! cache will fit on this server?" at a glance, with a simple 5-knob tuner
+//! (`↑↓` pick parameter, `←→` adjust value) and engine-specific settings across
+//! all 17 supported inference engines.
 use crate::advisor::{
-    AdviceImpact, AdviceItem, AdvisorFocus, AdvisorReport, ComboEval, ConcurrencyRow,
-    ContextMatrixRow, EngineKind, FitGrade, KvImpactRow, QuantImpactRow, TuningScenario,
-    CONCURRENCY_PRESETS,
+    AdviceImpact, AdviceItem, AdvisorFocus, AdvisorReport, EngineKind, FitGrade, KvPrecision,
+    QuantImpactRow, CONCURRENCY_PRESETS,
 };
 use crate::app::App;
 use crate::formatting::{bytes, compact_tokens};
@@ -34,48 +33,32 @@ impl App {
             .constraints([Constraint::Length(top_height), Constraint::Min(4)])
             .split(area);
 
-        draw_server_banner(frame, rows[0], &report);
+        draw_summary_banner(frame, rows[0], &report);
 
-        if rows[1].width >= 106 {
+        if rows[1].width >= 104 {
             let cols = Layout::default()
                 .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+                .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
                 .split(rows[1]);
-            draw_combinations_column(frame, cols[0], &report);
-            if !report.scenarios.is_empty() && cols[1].height >= 22 {
-                let scenario_h = if cols[1].height >= 30 { 13 } else { 10 };
-                let right = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Length(scenario_h), Constraint::Min(10)])
-                    .split(cols[1]);
-                draw_scenarios_panel(frame, right[0], &report);
-                draw_advice_column(
-                    frame,
-                    right[1],
-                    &report,
-                    self.advisor.scroll,
-                    &self.advisor.max_scroll,
-                );
-            } else {
-                draw_advice_column(
-                    frame,
-                    cols[1],
-                    &report,
-                    self.advisor.scroll,
-                    &self.advisor.max_scroll,
-                );
-            }
+            draw_left_workspace(frame, cols[0], &report);
+            draw_advice_column(
+                frame,
+                cols[1],
+                &report,
+                self.advisor.scroll,
+                &self.advisor.max_scroll,
+            );
         } else {
-            let combo_rows = if report.active_model.is_some() {
-                (report.context_matrix.len() as u16 + 4).min(rows[1].height / 2 + 2)
+            let left_h = if report.active_model.is_some() {
+                (rows[1].height / 2 + 3).min(rows[1].height.saturating_sub(5))
             } else {
-                6
+                7
             };
             let stacked = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(combo_rows.max(5)), Constraint::Min(4)])
+                .constraints([Constraint::Length(left_h.max(5)), Constraint::Min(4)])
                 .split(rows[1]);
-            draw_combinations_column(frame, stacked[0], &report);
+            draw_left_workspace(frame, stacked[0], &report);
             draw_advice_column(
                 frame,
                 stacked[1],
@@ -87,7 +70,7 @@ impl App {
     }
 }
 
-fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
+fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let engine = report.engine;
     let total_engines = EngineKind::ALL.len();
     let engine_pos = engine.index() + 1;
@@ -139,125 +122,38 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     }
 
     let sep = || Span::styled(" · ", Style::default().fg(DIM));
-    let pill =
-        |focused: bool, label: &str, value: String, value_color: Color| -> Vec<Span<'static>> {
-            if focused {
-                vec![Span::styled(
-                    format!(" ↕ {label} {value} "),
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(CYAN)
-                        .add_modifier(Modifier::BOLD),
-                )]
-            } else {
-                vec![
-                    Span::styled(format!("{label} "), Style::default().fg(MUTED)),
-                    Span::styled(
-                        value,
-                        Style::default()
-                            .fg(value_color)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]
-            }
-        };
-    let live_quant = report
-        .active_model
-        .as_ref()
-        .and_then(|m| m.quantization.as_deref());
-    let quant_label = report
-        .quant_choice
-        .short_label(engine.quant_family(), live_quant);
-    let checked_count = report.selected_scenarios.iter().filter(|on| **on).count();
-    let scenario_label = match checked_count {
-        0 => "custom".into(),
-        1 => report
-            .selected_scenarios
-            .iter()
-            .position(|on| *on)
-            .and_then(|i| report.scenarios.get(i))
-            .map_or_else(|| "1 goal".into(), |sc| sc.if_label.clone()),
-        n => format!("{n} goals"),
-    };
+    let mut lines = Vec::new();
 
-    // Row 0: interactive what-if control bar (`←→` moves focus, `↑↓` changes value).
-    let mut controls = Vec::new();
-    let engine_value = format!(
-        "{} ({live_tag} {engine_pos}/{total_engines})",
-        engine.label()
-    );
-    if report.focus == AdvisorFocus::Engine {
-        controls.push(Span::styled(
-            format!(" ↕ {engine_value} "),
-            Style::default()
-                .fg(Color::Black)
-                .bg(CYAN)
-                .add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        controls.push(Span::styled(
-            engine.label(),
+    // Row 0: clear fit verdict + live telemetry summary.
+    let (icon, icon_color) = match report.selected_eval.as_ref().map(|e| e.grade) {
+        Some(FitGrade::Comfortable) | None => ("✓ ", GREEN),
+        Some(FitGrade::Tight) => ("◐ ", YELLOW),
+        Some(FitGrade::Overflow) => ("✕ ", RED),
+    };
+    let mut verdict_row = vec![
+        Span::styled(
+            icon,
+            Style::default().fg(icon_color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            report.headline.clone(),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
-        ));
-        controls.push(Span::styled(
-            format!(" ({live_tag} {engine_pos}/{total_engines})"),
-            Style::default().fg(if report.engine_is_live { GREEN } else { MUTED }),
-        ));
+        ),
+    ];
+    if let Some(live) = &report.live_summary {
+        if usize::from(inner.width) >= 104 {
+            verdict_row.push(Span::raw("   "));
+            verdict_row.push(Span::styled(live.clone(), Style::default().fg(MUTED)));
+        }
     }
-    controls.push(sep());
-    controls.extend(pill(
-        report.focus == AdvisorFocus::Quant,
-        "quant",
-        quant_label,
-        Color::White,
-    ));
-    controls.push(sep());
-    controls.extend(pill(
-        report.focus == AdvisorFocus::Context,
-        "ctx",
-        compact_tokens(report.context_tokens),
-        Color::White,
-    ));
-    controls.push(sep());
-    controls.extend(pill(
-        report.focus == AdvisorFocus::Kv,
-        "kv",
-        report.kv_precision.label(engine).to_owned(),
-        Color::White,
-    ));
-    controls.push(sep());
-    controls.extend(pill(
-        report.focus == AdvisorFocus::Slots,
-        "slots",
-        report.concurrency.to_string(),
-        Color::White,
-    ));
-    controls.push(sep());
-    controls.extend(pill(
-        report.focus == AdvisorFocus::Scenario,
-        "what-if",
-        scenario_label,
-        if checked_count > 0 {
-            GREEN
-        } else {
-            Color::White
-        },
-    ));
-    if usize::from(inner.width) >= 122 {
-        controls.push(sep());
-        controls.push(Span::styled(
-            engine.kv_allocation_label(),
-            Style::default().fg(MUTED),
-        ));
-    }
-    let mut lines = vec![Line::from(controls)];
+    lines.push(Line::from(verdict_row));
 
-    // Row 1: exact stacked memory allocation bar for this model & parameter combo.
+    // Row 1: exact stacked memory bar for the selected configuration.
     if inner.height >= 2 {
         let total_budget = report.budget.budget_bytes.max(1);
-        let bar_cells = usize::from(inner.width).clamp(16, 40) / 2;
+        let bar_cells = usize::from(inner.width).clamp(16, 42) / 2;
         if let Some(eval) = &report.selected_eval {
             let weights_color = match eval.grade {
                 FitGrade::Comfortable => CYAN,
@@ -307,7 +203,7 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
                 format!("{kv_tag} {}", bytes(eval.kv_bytes)),
                 Style::default().fg(Color::White),
             ));
-            if report.kv_savings_vs_fp16 > 0 && usize::from(inner.width) >= 96 {
+            if report.kv_savings_vs_fp16 > 0 && usize::from(inner.width) >= 98 {
                 spans.push(Span::styled(
                     format!(" (-{} vs FP16)", bytes(report.kv_savings_vs_fp16)),
                     Style::default().fg(GREEN),
@@ -362,24 +258,64 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         }
     }
 
-    // Row 2: verdict headline + live telemetry summary.
+    // Row 2: concise readout of the active tuning selection.
     if inner.height >= 3 {
-        let (icon, color) = match report.selected_eval.as_ref().map(|e| e.grade) {
-            Some(FitGrade::Comfortable) | None => ("✓ ", GREEN),
-            Some(FitGrade::Tight) => ("◐ ", YELLOW),
-            Some(FitGrade::Overflow) => ("✕ ", RED),
+        let live_quant = report
+            .active_model
+            .as_ref()
+            .and_then(|m| m.quantization.as_deref());
+        let quant_label = report
+            .quant_choice
+            .short_label(engine.quant_family(), live_quant);
+        let users_word = if report.concurrency == 1 {
+            "1 user".to_owned()
+        } else {
+            format!("{} users", report.concurrency)
         };
-        let mut summary = vec![
-            Span::styled(icon, Style::default().fg(color)),
-            Span::styled(report.headline.clone(), Style::default().fg(Color::White)),
+        let mut sel = vec![
+            Span::styled("Selection  ", Style::default().fg(MUTED)),
+            Span::styled(
+                quant_label,
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+            ),
+            sep(),
+            Span::styled(
+                format!("{} ctx", compact_tokens(report.context_tokens)),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            sep(),
+            Span::styled(
+                format!("{} KV", report.kv_precision.label(engine)),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            sep(),
+            Span::styled(
+                users_word,
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            sep(),
+            Span::styled(
+                format!(
+                    "{} ({live_tag} {engine_pos}/{total_engines})",
+                    engine.label()
+                ),
+                Style::default().fg(if report.engine_is_live { GREEN } else { MUTED }),
+            ),
         ];
-        if let Some(live) = &report.live_summary {
-            if usize::from(inner.width) >= 104 {
-                summary.push(Span::styled("   ", Style::default()));
-                summary.push(Span::styled(live.clone(), Style::default().fg(MUTED)));
-            }
+        if usize::from(inner.width) >= 112 {
+            sel.push(sep());
+            sel.push(Span::styled(
+                engine.kv_allocation_label(),
+                Style::default().fg(MUTED),
+            ));
         }
-        lines.push(Line::from(summary));
+        lines.push(Line::from(sel));
     }
 
     frame.render_widget(
@@ -388,26 +324,43 @@ fn draw_server_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     );
 }
 
-fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
-    let subtitle = match &report.active_model {
-        Some(model) => format!(
-            "  {} · kv {}",
-            report
-                .quant_choice
-                .short_label(report.engine.quant_family(), model.quantization.as_deref()),
-            report.kv_precision.label(report.engine)
-        ),
-        None => "  start a model to explore combinations".into(),
+fn draw_left_workspace(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
+    if report.active_model.is_none() {
+        draw_no_model_panel(frame, area, report);
+        return;
+    }
+
+    if area.height >= 20 {
+        let fit_h = 10u16.min(area.height.saturating_sub(10));
+        let split = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(fit_h), Constraint::Min(10)])
+            .split(area);
+        draw_what_fits_panel(frame, split[0], report);
+        draw_tune_panel(frame, split[1], report);
+    } else {
+        draw_what_fits_panel(frame, area, report);
+    }
+}
+
+/// The direct answer panel: for each quant, shows weights and the exact max
+/// context that fits under FP16, int8, and Q4 KV cache at the active user count.
+fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
+    let users_label = if report.concurrency == 1 {
+        "1 user".to_owned()
+    } else {
+        format!("{} users", report.concurrency)
     };
+    let subtitle = format!("  {users_label} · {}", bytes(report.budget.budget_bytes));
     let inner = draw_canvas_panel(
         frame,
         area,
         Line::from(vec![
-            heading_span("parameter combinations"),
+            heading_span("what fits"),
             Span::styled(subtitle, Style::default().fg(MUTED)),
         ]),
         Some(Line::from(Span::styled(
-            "● fits ≤88%  ◐ tight  ✕ over",
+            "● fits  ◐ tight  ✕ no fit",
             Style::default().fg(MUTED),
         ))),
         None,
@@ -416,214 +369,81 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
         return;
     }
 
-    let Some(model) = &report.active_model else {
-        draw_no_model_state(frame, inner, report);
-        return;
+    let width = usize::from(inner.width);
+    let show_verdict = width >= 68;
+    let show_speed = width >= 58;
+    let name_w: usize = 13;
+    let weight_w: usize = 9;
+    let kv_w: usize = 9;
+    let speed_w: usize = 8;
+
+    let fp16_hdr = format!("{} KV", KvPrecision::Fp16.label(report.engine));
+    let int8_hdr = format!("{} KV", KvPrecision::Int8.label(report.engine));
+    let int4_hdr = format!("{} KV", KvPrecision::Int4.label(report.engine));
+
+    let kv_hdr_style = |prec: KvPrecision| {
+        if prec == report.kv_precision {
+            Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(MUTED)
+        }
     };
 
-    let wide = usize::from(inner.width) >= 72;
-    let show_speed = usize::from(inner.width) >= 73;
-    let ctx_w: usize = if wide { 12 } else { 11 };
-    let cell_w: usize = 11;
-
-    // Section 1: CONTEXT × SLOTS combination grid for this exact model.
-    let mut header = vec![Span::styled(
-        format!(
-            "{:<ctx_w$}",
-            if wide { "CTX \\ SLOTS" } else { "CTX \\ SLOT" }
+    let mut header = vec![
+        Span::styled(format!("{:<name_w$}", "QUANT"), Style::default().fg(MUTED)),
+        Span::styled(
+            format!("{:<weight_w$}", "WEIGHTS"),
+            Style::default().fg(MUTED),
         ),
-        Style::default().fg(MUTED),
-    )];
-    for slots in CONCURRENCY_PRESETS {
-        let active = slots == report.concurrency;
-        let label = if slots == 1 {
-            "1 slot".to_owned()
-        } else {
-            format!("{slots} slots")
-        };
-        let label = if active {
-            format!("★ {label}")
-        } else {
-            label
-        };
-        header.push(Span::styled(
-            format!("{label:<cell_w$}"),
-            if active {
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(MUTED)
-            },
-        ));
-    }
+        Span::styled(
+            format!("{fp16_hdr:<kv_w$}"),
+            kv_hdr_style(KvPrecision::Fp16),
+        ),
+        Span::styled(
+            format!("{int8_hdr:<kv_w$}"),
+            kv_hdr_style(KvPrecision::Int8),
+        ),
+        Span::styled(
+            format!("{int4_hdr:<kv_w$}"),
+            kv_hdr_style(KvPrecision::Int4),
+        ),
+    ];
     if show_speed {
         header.push(Span::styled(
-            format!("AT {}x · RAM/SPEED", report.concurrency),
+            format!("{:<speed_w$}", "SPEED"),
             Style::default().fg(MUTED),
         ));
-    } else if wide {
-        header.push(Span::styled(
-            format!("AT {}x", report.concurrency),
-            Style::default().fg(MUTED),
-        ));
+    }
+    if show_verdict {
+        header.push(Span::styled("VERDICT", Style::default().fg(MUTED)));
     }
 
     let mut lines = vec![
         Line::from(header),
         Line::from(Span::styled(
-            "─".repeat(usize::from(inner.width).min(98)),
+            "─".repeat(width.min(104)),
             Style::default().fg(DIM),
         )),
     ];
 
-    let active_slot_idx = CONCURRENCY_PRESETS
-        .iter()
-        .position(|s| *s == report.concurrency)
-        .unwrap_or(0);
+    let used_before_verdict = name_w + weight_w + kv_w * 3 + if show_speed { speed_w } else { 0 };
+    let verdict_w = width.saturating_sub(used_before_verdict);
 
-    for row in &report.context_matrix {
-        lines.push(render_context_row(
+    for row in &report.quant_impact {
+        if lines.len() >= usize::from(inner.height) {
+            break;
+        }
+        lines.push(render_what_fits_row(
             row,
-            ctx_w,
-            cell_w,
-            wide,
+            report.kv_precision,
+            name_w,
+            weight_w,
+            kv_w,
+            speed_w,
             show_speed,
-            active_slot_idx,
-            report.budget.budget_bytes,
+            show_verdict,
+            verdict_w,
         ));
-    }
-
-    // Section 2: Quantization impact on THIS exact model at active (ctx, slots, kv).
-    let remaining = usize::from(inner.height).saturating_sub(lines.len());
-    if remaining >= 8 {
-        lines.push(Line::from(""));
-        let q_focused = report.focus == AdvisorFocus::Quant;
-        lines.push(Line::from(vec![
-            if q_focused {
-                Span::styled(
-                    "▸ weight quant impact",
-                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                )
-            } else {
-                heading_span("weight quant impact")
-            },
-            Span::styled(
-                format!(
-                    "  {} this model at {} × {} ({})",
-                    if q_focused { "[↑↓]" } else { "[w]" },
-                    compact_tokens(report.context_tokens),
-                    report.concurrency,
-                    report.kv_precision.label(report.engine)
-                ),
-                Style::default().fg(MUTED),
-            ),
-        ]));
-        let max_ctx_hdr = format!("MAX CTX@{}x", report.concurrency);
-        let q_header = if wide {
-            format!(
-                "{:<14}{:<10}{:<10}{:<11}{:<10}{}",
-                "QUANT", "WEIGHTS", "TOTAL", max_ctx_hdr, "EST TOK/S", "BUDGET"
-            )
-        } else {
-            format!(
-                "{:<12}{:<10}{:<10}{}",
-                "QUANT", "WEIGHTS", "TOTAL", max_ctx_hdr
-            )
-        };
-        lines.push(Line::from(Span::styled(
-            q_header,
-            Style::default().fg(MUTED),
-        )));
-        for q_row in &report.quant_impact {
-            if lines.len() >= usize::from(inner.height) {
-                break;
-            }
-            lines.push(render_quant_row(q_row, wide));
-        }
-    }
-
-    // Section 3: KV cache precision impact on THIS model at active (quant, ctx, slots).
-    let remaining = usize::from(inner.height).saturating_sub(lines.len());
-    if remaining >= 5 {
-        lines.push(Line::from(""));
-        let kv_focused = report.focus == AdvisorFocus::Kv;
-        let kv_hint = if kv_focused { "[↑↓]" } else { "[k]" };
-        let kv_note = if model.kv_measured {
-            format!(
-                "  {kv_hint} measured {:.1} KiB/tok (FP16 eq) · {} × {}",
-                model.kv_fp16_bytes_per_tok / 1024.0,
-                compact_tokens(report.context_tokens),
-                report.concurrency
-            )
-        } else {
-            format!(
-                "  {kv_hint} estimated KV · {} × {}",
-                compact_tokens(report.context_tokens),
-                report.concurrency
-            )
-        };
-        lines.push(Line::from(vec![
-            if kv_focused {
-                Span::styled(
-                    "▸ kv cache precision impact",
-                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                )
-            } else {
-                heading_span("kv cache precision impact")
-            },
-            Span::styled(kv_note, Style::default().fg(MUTED)),
-        ]));
-        for kv_row in &report.kv_impact {
-            if lines.len() >= usize::from(inner.height) {
-                break;
-            }
-            lines.push(render_kv_row(kv_row, report.concurrency));
-        }
-    }
-
-    // Section 4: Concurrency throughput vs memory tradeoff (when vertical space allows).
-    let remaining = usize::from(inner.height).saturating_sub(lines.len());
-    if remaining >= 7 && !report.concurrency_tradeoff.is_empty() {
-        lines.push(Line::from(""));
-        let s_focused = report.focus == AdvisorFocus::Slots;
-        lines.push(Line::from(vec![
-            if s_focused {
-                Span::styled(
-                    "▸ concurrency tradeoff",
-                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                )
-            } else {
-                heading_span("concurrency tradeoff")
-            },
-            Span::styled(
-                format!(
-                    "  {} per-user vs aggregate speed at {} ctx",
-                    if s_focused { "[↑↓]" } else { "[n]" },
-                    compact_tokens(report.context_tokens)
-                ),
-                Style::default().fg(MUTED),
-            ),
-        ]));
-        let c_header = if wide {
-            format!(
-                "{:<10}{:<10}{:<11}{:<12}{}",
-                "SLOTS", "TOTAL", "PER USER", "AGGREGATE", "BUDGET"
-            )
-        } else {
-            format!(
-                "{:<9}{:<10}{:<11}{}",
-                "SLOTS", "TOTAL", "PER USER", "AGGREGATE"
-            )
-        };
-        lines.push(Line::from(Span::styled(
-            c_header,
-            Style::default().fg(MUTED),
-        )));
-        for c_row in &report.concurrency_tradeoff {
-            if lines.len() >= usize::from(inner.height) {
-                break;
-            }
-            lines.push(render_concurrency_row(c_row, wide));
-        }
     }
 
     frame.render_widget(
@@ -632,7 +452,493 @@ fn draw_combinations_column(frame: &mut Frame, area: Rect, report: &AdvisorRepor
     );
 }
 
-fn draw_no_model_state(frame: &mut Frame, inner: Rect, report: &AdvisorReport) {
+#[allow(clippy::too_many_arguments)]
+fn render_what_fits_row(
+    row: &QuantImpactRow,
+    active_kv: KvPrecision,
+    name_w: usize,
+    weight_w: usize,
+    kv_w: usize,
+    speed_w: usize,
+    show_speed: bool,
+    show_verdict: bool,
+    verdict_w: usize,
+) -> Line<'static> {
+    let bg = if row.selected { SELECTED_ROW } else { PANEL };
+    let prefix = if row.selected {
+        "★ "
+    } else if row.is_live {
+        "• "
+    } else {
+        "  "
+    };
+    let label = truncate_cell(&format!("{prefix}{}", row.label), name_w.saturating_sub(1));
+    let name_style = if row.selected {
+        Style::default()
+            .fg(CYAN)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else if row.max_ctx_by_kv[2] == 0 {
+        Style::default().fg(MUTED).bg(bg)
+    } else {
+        Style::default().fg(Color::White).bg(bg)
+    };
+
+    let mut spans = vec![
+        Span::styled(format!("{label:<name_w$}"), name_style),
+        Span::styled(
+            format!("{:<weight_w$}", compact_gib(row.eval.weights_bytes)),
+            Style::default()
+                .fg(if row.max_ctx_by_kv[2] == 0 {
+                    RED
+                } else {
+                    MUTED
+                })
+                .bg(bg),
+        ),
+    ];
+
+    for (i, prec) in KvPrecision::ALL.iter().enumerate() {
+        let max_ctx = row.max_ctx_by_kv[i];
+        let grade = row.grade_by_kv[i];
+        let is_active_cell = row.selected && *prec == active_kv;
+        let (glyph, color, text) = if max_ctx == 0 {
+            ("✕", RED, "no fit".to_owned())
+        } else {
+            let (g, c) = match grade {
+                FitGrade::Comfortable => ("●", GREEN),
+                FitGrade::Tight => ("◐", YELLOW),
+                FitGrade::Overflow => ("✕", RED),
+            };
+            (g, c, compact_tokens(max_ctx))
+        };
+        let combined = truncate_cell(&format!("{glyph} {text}"), kv_w.saturating_sub(1));
+        let padded = format!("{combined:<kv_w$}");
+        let rest = padded.strip_prefix(glyph).unwrap_or(&padded).to_owned();
+        spans.push(Span::styled(
+            glyph.to_owned(),
+            Style::default().fg(color).bg(bg),
+        ));
+        let text_style = if is_active_cell {
+            Style::default()
+                .fg(Color::White)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else if max_ctx == 0 {
+            Style::default().fg(DIM).bg(bg)
+        } else {
+            Style::default().fg(Color::White).bg(bg)
+        };
+        spans.push(Span::styled(rest, text_style));
+    }
+
+    if show_speed {
+        let speed_text = if row.eval.grade == FitGrade::Overflow {
+            "—".into()
+        } else {
+            row.eval
+                .est_tps
+                .map_or_else(|| "—".into(), |tps| format!("~{tps:.0} t/s"))
+        };
+        spans.push(Span::styled(
+            format!("{speed_text:<speed_w$}"),
+            Style::default()
+                .fg(if row.eval.grade == FitGrade::Overflow {
+                    DIM
+                } else {
+                    Color::White
+                })
+                .bg(bg),
+        ));
+    }
+
+    if show_verdict && verdict_w > 0 {
+        let verdict_color = if row.max_ctx_by_kv[2] == 0 {
+            RED
+        } else if row.eval.grade == FitGrade::Tight || row.grade_by_kv[0] != FitGrade::Comfortable {
+            YELLOW
+        } else {
+            GREEN
+        };
+        let text = truncate_cell(&row.verdict, verdict_w);
+        spans.push(Span::styled(
+            text,
+            Style::default().fg(verdict_color).bg(bg),
+        ));
+    }
+
+    Line::from(spans)
+}
+
+/// Interactive 5-knob tuning console: `↑↓` picks a parameter, `←→` adjusts it.
+fn draw_tune_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
+    let inner = draw_canvas_panel(
+        frame,
+        area,
+        Line::from(vec![
+            heading_span("tune parameters"),
+            Span::styled(
+                "  ↑↓ pick · ←→ change · 0 reset",
+                Style::default().fg(MUTED),
+            ),
+        ]),
+        None,
+        None,
+    );
+    if inner.height == 0 || inner.width < 24 {
+        return;
+    }
+
+    let width = usize::from(inner.width);
+    let label_w: usize = 16;
+    let spaced = usize::from(inner.height) >= 14;
+    let mut lines: Vec<Line> = Vec::new();
+
+    // 1. Quantization selector.
+    push_knob(
+        &mut lines,
+        report.focus == AdvisorFocus::Quant,
+        "Quant",
+        label_w,
+        render_quant_chips(report),
+        quant_detail_line(report),
+        width,
+        spaced,
+        false,
+    );
+
+    // 2. Context window selector.
+    push_knob(
+        &mut lines,
+        report.focus == AdvisorFocus::Context,
+        "Context Window",
+        label_w,
+        render_context_chips(report),
+        context_detail_line(report),
+        width,
+        spaced,
+        true,
+    );
+
+    // 3. KV cache precision selector.
+    push_knob(
+        &mut lines,
+        report.focus == AdvisorFocus::Kv,
+        "KV Cache",
+        label_w,
+        render_kv_chips(report),
+        kv_detail_line(report),
+        width,
+        spaced,
+        true,
+    );
+
+    // 4. Parallel users selector.
+    push_knob(
+        &mut lines,
+        report.focus == AdvisorFocus::Users,
+        "Parallel Users",
+        label_w,
+        render_user_chips(report),
+        users_detail_line(report),
+        width,
+        spaced,
+        true,
+    );
+
+    // 5. Inference engine selector.
+    push_knob(
+        &mut lines,
+        report.focus == AdvisorFocus::Engine,
+        "Engine",
+        label_w,
+        render_engine_chip(report),
+        format!(
+            "{} · ←→ previews any of {} supported engines",
+            report.engine.kv_allocation_label(),
+            EngineKind::ALL.len()
+        ),
+        width,
+        spaced,
+        true,
+    );
+
+    lines.truncate(usize::from(inner.height));
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(PANEL)),
+        inner,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_knob(
+    out: &mut Vec<Line<'static>>,
+    focused: bool,
+    title: &str,
+    label_w: usize,
+    chips: Vec<Span<'static>>,
+    detail: String,
+    width: usize,
+    spaced: bool,
+    leading_gap: bool,
+) {
+    if leading_gap && spaced {
+        out.push(Line::from(""));
+    }
+    let bg = if focused { SELECTED_ROW } else { PANEL };
+    let mut row = vec![
+        Span::styled(
+            if focused { "▸ " } else { "  " },
+            Style::default()
+                .fg(CYAN)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{title:<label_w$}"),
+            Style::default()
+                .fg(if focused { Color::White } else { MUTED })
+                .bg(bg)
+                .add_modifier(if focused {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ),
+    ];
+    row.extend(chips);
+    out.push(Line::from(row));
+
+    let indent = " ".repeat(label_w + 2);
+    let detail_text = truncate_cell(&detail, width.saturating_sub(label_w + 2));
+    out.push(Line::from(vec![
+        Span::raw(indent),
+        Span::styled(detail_text, Style::default().fg(MUTED)),
+    ]));
+}
+
+fn chip_span(text: String, selected: bool, focused: bool, grade: FitGrade) -> Span<'static> {
+    if selected {
+        let bg = if focused { CYAN } else { SELECTED_ROW };
+        let fg = if focused { Color::Black } else { CYAN };
+        Span::styled(
+            format!(" {text} "),
+            Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        let fg = match grade {
+            FitGrade::Comfortable => Color::White,
+            FitGrade::Tight => YELLOW,
+            FitGrade::Overflow => RED,
+        };
+        Span::styled(format!(" {text} "), Style::default().fg(fg))
+    }
+}
+
+fn render_quant_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
+    let focused = report.focus == AdvisorFocus::Quant;
+    let mut spans = Vec::new();
+    for (idx, row) in report.quant_impact.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw(" "));
+        }
+        let tag = if row.max_ctx_by_kv[2] == 0 {
+            format!("{}✕", row.label)
+        } else {
+            row.label.clone()
+        };
+        spans.push(chip_span(tag, row.selected, focused, row.eval.grade));
+    }
+    spans
+}
+
+fn render_context_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
+    let focused = report.focus == AdvisorFocus::Context;
+    let slot_idx = CONCURRENCY_PRESETS
+        .iter()
+        .position(|s| *s == report.concurrency)
+        .unwrap_or(0);
+    let mut spans = Vec::new();
+    for (idx, row) in report.context_matrix.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw(" "));
+        }
+        let grade = row.cells[slot_idx].grade;
+        let label = if grade == FitGrade::Overflow {
+            format!("{}✕", compact_tokens(row.context_tokens))
+        } else {
+            compact_tokens(row.context_tokens)
+        };
+        spans.push(chip_span(label, row.selected, focused, grade));
+    }
+    spans
+}
+
+fn render_kv_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
+    let focused = report.focus == AdvisorFocus::Kv;
+    let mut spans = Vec::new();
+    for (idx, row) in report.kv_impact.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw(" "));
+        }
+        let grade = if row.max_context == 0 {
+            FitGrade::Overflow
+        } else if row.max_context < report.context_tokens {
+            FitGrade::Tight
+        } else {
+            FitGrade::Comfortable
+        };
+        let label = format!("{} ({})", row.label, bytes(row.kv_bytes));
+        spans.push(chip_span(label, row.selected, focused, grade));
+    }
+    spans
+}
+
+fn render_user_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
+    let focused = report.focus == AdvisorFocus::Users;
+    let mut spans = Vec::new();
+    for (idx, row) in report.concurrency_tradeoff.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw(" "));
+        }
+        let label = if row.eval.grade == FitGrade::Overflow {
+            format!("{}✕", row.slots)
+        } else if row.slots == 1 {
+            "1 user".to_owned()
+        } else {
+            format!("{} users", row.slots)
+        };
+        spans.push(chip_span(label, row.selected, focused, row.eval.grade));
+    }
+    spans
+}
+
+fn render_engine_chip(report: &AdvisorReport) -> Vec<Span<'static>> {
+    let focused = report.focus == AdvisorFocus::Engine;
+    let pos = report.engine.index() + 1;
+    let total = EngineKind::ALL.len();
+    let tag = if report.engine_is_live {
+        "live"
+    } else {
+        "preview"
+    };
+    let label = format!("◀ {} ({tag} {pos}/{total}) ▶", report.engine.label());
+    vec![chip_span(label, true, focused, FitGrade::Comfortable)]
+}
+
+fn quant_detail_line(report: &AdvisorReport) -> String {
+    let Some(row) = report.quant_impact.iter().find(|r| r.selected) else {
+        return String::new();
+    };
+    let eval = &row.eval;
+    let speed = eval
+        .est_tps
+        .map_or_else(|| "spill".into(), |t| format!("~{t:.0} t/s"));
+    let live_tag = if row.is_live { " (loaded)" } else { "" };
+    if eval.grade == FitGrade::Overflow {
+        format!(
+            "{} weights{live_tag} · total {} (+{} over {})",
+            bytes(eval.weights_bytes),
+            bytes(eval.total_bytes),
+            bytes(eval.headroom_bytes.unsigned_abs()),
+            bytes(report.budget.budget_bytes)
+        )
+    } else {
+        format!(
+            "{} weights{live_tag} · total {} ({:.0}%) · max {} · {speed}",
+            bytes(eval.weights_bytes),
+            bytes(eval.total_bytes),
+            eval.budget_pct.min(999.0),
+            compact_tokens(row.max_context),
+        )
+    }
+}
+
+fn context_detail_line(report: &AdvisorReport) -> String {
+    let kv_size = report
+        .selected_eval
+        .as_ref()
+        .map_or_else(|| "—".into(), |e| bytes(e.kv_bytes));
+    let max_ctx = report
+        .max_context_at_users
+        .filter(|c| *c > 0)
+        .map_or_else(|| "over budget".into(), compact_tokens);
+    let users = if report.concurrency == 1 {
+        "1 user".to_owned()
+    } else {
+        format!("{} users", report.concurrency)
+    };
+    format!(
+        "KV cache {kv_size} at {} · max context for {users}: {max_ctx}",
+        compact_tokens(report.context_tokens)
+    )
+}
+
+fn kv_detail_line(report: &AdvisorReport) -> String {
+    let measured = match &report.active_model {
+        Some(m) if m.kv_measured => {
+            format!(
+                "measured {:.1} KiB/tok (FP16 eq)",
+                m.kv_fp16_bytes_per_tok / 1024.0
+            )
+        }
+        _ => "estimated KV per token".into(),
+    };
+    if report.kv_savings_vs_fp16 > 0 {
+        format!(
+            "saves {} vs FP16 at {} · {measured}",
+            bytes(report.kv_savings_vs_fp16),
+            compact_tokens(report.context_tokens)
+        )
+    } else {
+        format!("FP16 baseline (uncompressed) · {measured}")
+    }
+}
+
+fn users_detail_line(report: &AdvisorReport) -> String {
+    let Some(active) = report.concurrency_tradeoff.iter().find(|r| r.selected) else {
+        return String::new();
+    };
+    let speed = if active.eval.grade == FitGrade::Overflow {
+        format!(
+            "+{} over budget",
+            bytes(active.eval.headroom_bytes.unsigned_abs())
+        )
+    } else {
+        match (active.eval.est_tps, active.aggregate_tps) {
+            (Some(each), Some(agg)) if active.slots > 1 => {
+                format!("~{each:.0} t/s each (~{agg:.0} t/s total)")
+            }
+            (Some(each), _) => format!("~{each:.0} t/s per user"),
+            _ => bytes(active.eval.total_bytes),
+        }
+    };
+    let max_u = report
+        .max_users_at_context
+        .map_or_else(|| "—".into(), |u| u.to_string());
+    format!(
+        "{speed} · max parallel users at {}: {max_u}",
+        compact_tokens(report.context_tokens)
+    )
+}
+
+fn draw_no_model_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
+    let inner = draw_canvas_panel(
+        frame,
+        area,
+        Line::from(vec![
+            heading_span("what fits"),
+            Span::styled(
+                "  start a model to measure exact fit",
+                Style::default().fg(MUTED),
+            ),
+        ]),
+        None,
+        None,
+    );
+    if inner.height == 0 || inner.width < 20 {
+        return;
+    }
     let usable = report.budget.usable_bytes();
     let max_b_4 = usable as f64 / (0.58 * 1e9);
     let max_b_6 = usable as f64 / (0.82 * 1e9);
@@ -646,11 +952,11 @@ fn draw_no_model_state(frame: &mut Frame, inner: Rect, report: &AdvisorReport) {
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "Start a model in any supported engine to see exact Context × Slots, weight",
+            "Start a model in any supported engine to see exactly which quant, context",
             Style::default().fg(MUTED),
         )),
         Line::from(Span::styled(
-            "quantization, and KV cache precision combinations measured for that model.",
+            "window, and KV cache compression fit on this machine.",
             Style::default().fg(MUTED),
         )),
         Line::from(""),
@@ -702,503 +1008,6 @@ fn draw_no_model_state(frame: &mut Frame, inner: Rect, report: &AdvisorReport) {
     );
 }
 
-fn render_context_row(
-    row: &ContextMatrixRow,
-    ctx_w: usize,
-    cell_w: usize,
-    wide: bool,
-    show_speed: bool,
-    active_slot_idx: usize,
-    budget_bytes: u64,
-) -> Line<'static> {
-    let prefix = if row.selected { "★ " } else { "  " };
-    let ctx_label = format!("{prefix}{}", compact_tokens(row.context_tokens));
-    let label_style = if row.selected {
-        Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::White)
-    };
-    let mut spans = vec![Span::styled(format!("{ctx_label:<ctx_w$}"), label_style)];
-
-    for (idx, cell) in row.cells.iter().enumerate() {
-        let is_active = row.selected && idx == active_slot_idx;
-        let (glyph, color, text) = format_combo_cell(cell, budget_bytes);
-        let combined = truncate_cell(&format!("{glyph} {text}"), cell_w.saturating_sub(1));
-        let padded = format!("{combined:<cell_w$}");
-        let rest = padded.strip_prefix(glyph).unwrap_or(&padded).to_owned();
-        let glyph_style = if is_active {
-            Style::default()
-                .fg(color)
-                .bg(SELECTED_ROW)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(color)
-        };
-        let text_style = if is_active {
-            Style::default()
-                .fg(Color::White)
-                .bg(SELECTED_ROW)
-                .add_modifier(Modifier::BOLD)
-        } else if cell.grade == FitGrade::Overflow {
-            Style::default().fg(DIM)
-        } else {
-            Style::default().fg(Color::White)
-        };
-        spans.push(Span::styled(glyph.to_owned(), glyph_style));
-        spans.push(Span::styled(rest, text_style));
-    }
-
-    if wide {
-        let active = &row.cells[active_slot_idx];
-        let color = match active.grade {
-            FitGrade::Comfortable => GREEN,
-            FitGrade::Tight => YELLOW,
-            FitGrade::Overflow => RED,
-        };
-        let bar_w = if show_speed { 6 } else { 8 };
-        if active.grade == FitGrade::Overflow {
-            spans.extend(stipple_meter(100.0, bar_w, RED));
-            spans.push(Span::styled(
-                if show_speed { " over spill" } else { " over" },
-                Style::default().fg(RED),
-            ));
-        } else {
-            spans.extend(stipple_meter(active.budget_pct, bar_w, color));
-            spans.push(Span::styled(
-                format!(" {:>3.0}%", active.budget_pct.min(999.0)),
-                Style::default().fg(if row.selected { Color::White } else { MUTED }),
-            ));
-            if show_speed {
-                if let Some(tps) = active.est_tps {
-                    spans.push(Span::styled(
-                        format!(" ~{tps:.0}t/s"),
-                        Style::default().fg(if row.selected { CYAN } else { MUTED }),
-                    ));
-                }
-            }
-        }
-    }
-
-    Line::from(spans)
-}
-
-fn format_combo_cell(eval: &ComboEval, budget_bytes: u64) -> (&'static str, Color, String) {
-    match eval.grade {
-        FitGrade::Comfortable => (
-            "●",
-            GREEN,
-            format!("{:.1}G", eval.total_bytes as f64 / (1u64 << 30) as f64),
-        ),
-        FitGrade::Tight => (
-            "◐",
-            YELLOW,
-            format!("{:.1}G", eval.total_bytes as f64 / (1u64 << 30) as f64),
-        ),
-        FitGrade::Overflow => {
-            let over = eval.total_bytes.saturating_sub(budget_bytes);
-            let over_gib = over as f64 / (1u64 << 30) as f64;
-            let text = if over_gib >= 0.5 {
-                format!("+{over_gib:.1}G")
-            } else {
-                "over".into()
-            };
-            ("✕", RED, text)
-        }
-    }
-}
-
-fn render_quant_row(row: &QuantImpactRow, wide: bool) -> Line<'static> {
-    let prefix = if row.selected { "★ " } else { "  " };
-    let name_w: usize = if wide { 14 } else { 12 };
-    let label = truncate_cell(&format!("{prefix}{}", row.label), name_w.saturating_sub(1));
-    let name_style = if row.selected {
-        Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::White)
-    };
-    let grade_color = match row.eval.grade {
-        FitGrade::Comfortable => GREEN,
-        FitGrade::Tight => YELLOW,
-        FitGrade::Overflow => RED,
-    };
-    let max_ctx_text = if row.max_context > 0 {
-        compact_tokens(row.max_context)
-    } else {
-        "over".into()
-    };
-    let max_ctx_color = if row.max_context == 0 {
-        RED
-    } else if row.eval.grade == FitGrade::Overflow {
-        YELLOW
-    } else {
-        grade_color
-    };
-    let mut spans = vec![
-        Span::styled(format!("{label:<name_w$}"), name_style),
-        Span::styled(
-            format!("{:<10}", bytes(row.eval.weights_bytes)),
-            Style::default().fg(MUTED),
-        ),
-        Span::styled(
-            format!("{:<10}", bytes(row.eval.total_bytes)),
-            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
-                RED
-            } else {
-                Color::White
-            }),
-        ),
-        Span::styled(
-            format!("{max_ctx_text:<11}"),
-            Style::default().fg(max_ctx_color),
-        ),
-    ];
-    if wide {
-        let speed_text = if row.eval.grade == FitGrade::Overflow {
-            "spill".into()
-        } else {
-            row.eval
-                .est_tps
-                .map_or_else(|| "—".into(), |tps| format!("~{tps:.0} t/s"))
-        };
-        spans.push(Span::styled(
-            format!("{speed_text:<10}"),
-            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
-                DIM
-            } else {
-                Color::White
-            }),
-        ));
-        if row.eval.grade == FitGrade::Overflow {
-            spans.extend(stipple_meter(100.0, 8, RED));
-            spans.push(Span::styled(" over", Style::default().fg(RED)));
-        } else {
-            spans.extend(stipple_meter(row.eval.budget_pct, 8, grade_color));
-            spans.push(Span::styled(
-                format!(" {:>3.0}%", row.eval.budget_pct.min(999.0)),
-                Style::default().fg(MUTED),
-            ));
-        }
-    }
-    Line::from(spans)
-}
-
-fn render_kv_row(row: &KvImpactRow, concurrency: u8) -> Line<'static> {
-    let (mark, mark_color) = if row.selected {
-        ("★ ", CYAN)
-    } else {
-        ("▪ ", BLUE)
-    };
-    let delta = if row.saved_vs_fp16 > 0 {
-        format!("-{} vs FP16", bytes(row.saved_vs_fp16))
-    } else {
-        "baseline".into()
-    };
-    let cap = if row.max_context > 0 {
-        format!(
-            "max ctx {} @{concurrency}x",
-            compact_tokens(row.max_context)
-        )
-    } else {
-        "over budget".into()
-    };
-    Line::from(vec![
-        Span::styled(mark, Style::default().fg(mark_color)),
-        Span::styled(
-            format!("{:<9}", row.label),
-            if row.selected {
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::White)
-            },
-        ),
-        Span::styled(
-            format!("{:<11}", bytes(row.kv_bytes)),
-            Style::default().fg(Color::White),
-        ),
-        Span::styled(
-            format!("{delta:<19} "),
-            Style::default().fg(if row.saved_vs_fp16 > 0 { GREEN } else { MUTED }),
-        ),
-        Span::styled(cap, Style::default().fg(MUTED)),
-    ])
-}
-
-fn render_concurrency_row(row: &ConcurrencyRow, wide: bool) -> Line<'static> {
-    let prefix = if row.selected { "★ " } else { "  " };
-    let slots_label = format!("{prefix}{}x", row.slots);
-    let slots_w: usize = if wide { 10 } else { 9 };
-    let grade_color = match row.eval.grade {
-        FitGrade::Comfortable => GREEN,
-        FitGrade::Tight => YELLOW,
-        FitGrade::Overflow => RED,
-    };
-    let per_user = if row.eval.grade == FitGrade::Overflow {
-        "spill".into()
-    } else {
-        row.eval
-            .est_tps
-            .map_or_else(|| "—".into(), |tps| format!("~{tps:.0} t/s"))
-    };
-    let aggregate = if row.eval.grade == FitGrade::Overflow {
-        "—".into()
-    } else {
-        row.aggregate_tps
-            .map_or_else(|| "—".into(), |tps| format!("~{tps:.0} t/s"))
-    };
-    let mut spans = vec![
-        Span::styled(
-            format!("{slots_label:<slots_w$}"),
-            if row.selected {
-                Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::White)
-            },
-        ),
-        Span::styled(
-            format!("{:<10}", bytes(row.eval.total_bytes)),
-            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
-                RED
-            } else {
-                Color::White
-            }),
-        ),
-        Span::styled(
-            format!("{per_user:<11}"),
-            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
-                DIM
-            } else {
-                Color::White
-            }),
-        ),
-        Span::styled(
-            format!("{aggregate:<12}"),
-            Style::default().fg(if row.eval.grade == FitGrade::Overflow {
-                DIM
-            } else {
-                CYAN
-            }),
-        ),
-    ];
-    if wide {
-        if row.eval.grade == FitGrade::Overflow {
-            spans.extend(stipple_meter(100.0, 8, RED));
-            spans.push(Span::styled(" over", Style::default().fg(RED)));
-        } else {
-            spans.extend(stipple_meter(row.eval.budget_pct, 8, grade_color));
-            spans.push(Span::styled(
-                format!(" {:>3.0}%", row.eval.budget_pct.min(999.0)),
-                Style::default().fg(MUTED),
-            ));
-        }
-    }
-    Line::from(spans)
-}
-
-fn draw_scenarios_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
-    let focused = report.focus == AdvisorFocus::Scenario;
-    let checked_count = report.selected_scenarios.iter().filter(|on| **on).count();
-    let subtitle = format!("  this model on {}", bytes(report.budget.budget_bytes));
-    let right_hint = if focused {
-        if checked_count > 0 {
-            format!("★ {checked_count} on · ↑↓ · Space/Enter")
-        } else {
-            "↑↓ move · Space/Enter toggle".into()
-        }
-    } else if checked_count > 0 {
-        format!("★ {checked_count} active · [s] or ←→")
-    } else {
-        "multi-select · [s] or ←→".into()
-    };
-    let inner = draw_canvas_panel(
-        frame,
-        area,
-        Line::from(vec![
-            if focused {
-                Span::styled(
-                    "▸ what-if scenarios",
-                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                )
-            } else {
-                heading_span("what-if scenarios")
-            },
-            Span::styled(subtitle, Style::default().fg(MUTED)),
-        ]),
-        Some(Line::from(Span::styled(
-            right_hint,
-            Style::default().fg(if focused || checked_count > 0 {
-                CYAN
-            } else {
-                MUTED
-            }),
-        ))),
-        None,
-    );
-    if inner.height == 0 || inner.width < 24 {
-        return;
-    }
-
-    let width = usize::from(inner.width);
-    let label_w: usize = 13;
-    let recipe_w = width.saturating_sub(6 + label_w + 2);
-    let has_footer = usize::from(inner.height) >= report.scenarios.len() * 2 + 2;
-    let list_budget = if has_footer {
-        usize::from(inner.height).saturating_sub(2)
-    } else {
-        usize::from(inner.height)
-    };
-    let mut lines: Vec<Line> = Vec::new();
-    for (idx, sc) in report.scenarios.iter().enumerate() {
-        let checked = report.selected_scenarios.get(idx).copied().unwrap_or(false);
-        let is_cursor = focused && report.scenario_cursor == idx;
-        if lines.len() >= list_budget {
-            break;
-        }
-        lines.push(render_scenario_if(
-            sc, label_w, recipe_w, checked, is_cursor,
-        ));
-        if lines.len() >= list_budget {
-            break;
-        }
-        lines.push(render_scenario_else(sc, label_w, recipe_w, is_cursor));
-    }
-
-    if has_footer {
-        lines.push(Line::from(Span::styled(
-            "─".repeat(width.min(98)),
-            Style::default().fg(DIM),
-        )));
-        if let Some(combined) = &report.combined_scenario {
-            let grade_color = match combined.grade {
-                FitGrade::Comfortable => GREEN,
-                FitGrade::Tight => YELLOW,
-                FitGrade::Overflow => RED,
-            };
-            let prefix = if combined.count == 1 {
-                "★ ACTIVE: ".to_owned()
-            } else {
-                format!("★ COMBINED ({}): ", combined.count)
-            };
-            let summary = truncate_cell(
-                &combined.summary,
-                width.saturating_sub(prefix.chars().count()),
-            );
-            lines.push(Line::from(vec![
-                Span::styled(
-                    prefix,
-                    Style::default()
-                        .fg(grade_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    summary,
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
-        } else {
-            let hint = truncate_cell(
-                "  Toggle 1+ goals with Space / Enter to combine parameters",
-                width,
-            );
-            lines.push(Line::from(Span::styled(hint, Style::default().fg(MUTED))));
-        }
-    }
-
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(PANEL)),
-        inner,
-    );
-}
-
-fn render_scenario_if(
-    sc: &TuningScenario,
-    label_w: usize,
-    recipe_w: usize,
-    checked: bool,
-    is_cursor: bool,
-) -> Line<'static> {
-    let arrow_color = match sc.grade {
-        FitGrade::Comfortable => GREEN,
-        FitGrade::Tight => YELLOW,
-        FitGrade::Overflow => RED,
-    };
-    let label = truncate_cell(&sc.if_label, label_w.saturating_sub(1));
-    let recipe = truncate_cell(&sc.then_recipe, recipe_w);
-    let bg = if is_cursor { SELECTED_ROW } else { PANEL };
-    let (box_glyph, box_color) = if checked {
-        ("[✓] ", GREEN)
-    } else {
-        ("[ ] ", DIM)
-    };
-    Line::from(vec![
-        Span::styled(
-            if is_cursor { "▸ " } else { "  " },
-            Style::default()
-                .fg(CYAN)
-                .bg(bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            box_glyph,
-            Style::default()
-                .fg(box_color)
-                .bg(bg)
-                .add_modifier(if checked {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-        ),
-        Span::styled(
-            format!("{label:<label_w$}"),
-            Style::default()
-                .fg(if checked || is_cursor {
-                    Color::White
-                } else {
-                    MUTED
-                })
-                .bg(bg)
-                .add_modifier(if checked || is_cursor {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-        ),
-        Span::styled("→ ", Style::default().fg(arrow_color).bg(bg)),
-        Span::styled(recipe, Style::default().fg(Color::White).bg(bg)),
-    ])
-}
-
-fn render_scenario_else(
-    sc: &TuningScenario,
-    label_w: usize,
-    recipe_w: usize,
-    is_cursor: bool,
-) -> Line<'static> {
-    let else_w = label_w.saturating_sub(1);
-    let label = truncate_cell(&sc.else_label, else_w.saturating_sub(1));
-    let recipe = truncate_cell(&sc.else_recipe, recipe_w);
-    let (arrow_color, recipe_color) = if sc.else_overflow {
-        (RED, RED)
-    } else {
-        (DIM, MUTED)
-    };
-    let bg = if is_cursor { SELECTED_ROW } else { PANEL };
-    Line::from(vec![
-        Span::styled("  ", Style::default().bg(bg)),
-        Span::styled("ELSE ", Style::default().fg(BLUE).bg(bg)),
-        Span::styled(
-            format!("{label:<else_w$}"),
-            Style::default().fg(MUTED).bg(bg),
-        ),
-        Span::styled("→ ", Style::default().fg(arrow_color).bg(bg)),
-        Span::styled(recipe, Style::default().fg(recipe_color).bg(bg)),
-    ])
-}
-
 fn draw_advice_column(
     frame: &mut Frame,
     area: Rect,
@@ -1229,7 +1038,7 @@ fn draw_advice_column(
         area,
         Line::from(vec![
             heading_span(title),
-            Span::styled("  tuned for this server", Style::default().fg(MUTED)),
+            Span::styled("  for this server", Style::default().fg(MUTED)),
         ]),
         Some(reading),
         None,
@@ -1307,6 +1116,10 @@ fn render_advice_item(out: &mut Vec<Line<'static>>, item: &AdviceItem, width: us
     }
 }
 
+fn compact_gib(bytes_val: u64) -> String {
+    format!("{:.1} GiB", bytes_val as f64 / (1u64 << 30) as f64)
+}
+
 fn truncate_cell(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
@@ -1314,9 +1127,9 @@ fn truncate_cell(text: &str, max_chars: usize) -> String {
     if max_chars <= 1 {
         return text.chars().take(max_chars).collect();
     }
-    let mut out: String = text.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
+    let mut s: String = text.chars().take(max_chars - 1).collect();
+    s.push('…');
+    s
 }
 
 #[cfg(test)]

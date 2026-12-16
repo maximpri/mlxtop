@@ -798,31 +798,24 @@ impl App {
         }
         if self.tab == 3 {
             match key.code {
-                KeyCode::Left => {
+                KeyCode::Up => {
                     self.advisor.step_focus(false);
                     return;
                 }
-                KeyCode::Right => {
+                KeyCode::Down => {
                     self.advisor.step_focus(true);
                     return;
                 }
-                KeyCode::Up => {
+                KeyCode::Left => {
                     self.advisor.step_focused(&self.collector.current, false);
                     return;
                 }
-                KeyCode::Down => {
+                KeyCode::Right => {
                     self.advisor.step_focused(&self.collector.current, true);
                     return;
                 }
                 KeyCode::Enter => {
                     self.advisor.activate_focused(&self.collector.current);
-                    return;
-                }
-                KeyCode::Char(' ')
-                    if self.advisor.focus == crate::advisor::AdvisorFocus::Scenario =>
-                {
-                    self.advisor
-                        .toggle_scenario_at_cursor(&self.collector.current);
                     return;
                 }
                 KeyCode::Char('[') => {
@@ -856,17 +849,8 @@ impl App {
                     return;
                 }
                 KeyCode::Char('n') => {
-                    self.advisor.focus = crate::advisor::AdvisorFocus::Slots;
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Users;
                     self.advisor.cycle_concurrency();
-                    return;
-                }
-                KeyCode::Char('s') => {
-                    let already = self.advisor.focus == crate::advisor::AdvisorFocus::Scenario;
-                    self.advisor.focus = crate::advisor::AdvisorFocus::Scenario;
-                    if already || self.advisor.selected_scenario_count() == 0 {
-                        self.advisor
-                            .toggle_scenario_at_cursor(&self.collector.current);
-                    }
                     return;
                 }
                 KeyCode::Char('0') => {

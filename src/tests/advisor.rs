@@ -431,86 +431,60 @@ fn advisor_state_knobs_cycle_quant_ctx_kv_slots_and_reset() {
 }
 
 #[test]
-fn tuning_scenarios_cover_quality_speed_context_and_concurrency_branches() {
-    // Case 1: Q6_K fits, Q8_0 overflows (M4 Max 32 GiB with 22.5 GiB UD-Q4_K_XL).
+fn what_fits_table_answers_quant_context_and_kv_cache_across_budgets() {
+    // M4 Max 32 GiB with 22.5 GiB UD-Q4_K_XL and realistic 20.7 KiB/tok FP16-eq KV.
     let mut s_m4 = splash_m4_max_sample();
     s_m4.model.resident_weights_bytes = Some(22_500 * MIB);
     s_m4.model.kv_bytes_per_token_reported = Some(10_800);
     s_m4.model.kv_bytes_per_element = Some(1.015625);
     let r_m4 = AdvisorReport::build(&s_m4, &[], &AdvisorState::default());
-    assert_eq!(r_m4.scenarios.len(), 4);
-    assert_eq!(r_m4.scenarios[0].if_label, "max quality");
-    assert!(r_m4.scenarios[0].then_recipe.contains("Q6_K"));
-    assert!(r_m4.scenarios[0].else_recipe.contains("Q8_0"));
-    assert!(r_m4.scenarios[0].else_overflow);
-    assert_eq!(r_m4.scenarios[1].if_label, "max speed");
-    assert!(r_m4.scenarios[1].then_recipe.contains("Q4_K_M"));
-    assert_eq!(r_m4.scenarios[2].if_label, "long context");
-    assert_eq!(r_m4.scenarios[3].if_label, "multi-user");
 
-    // Case 2: Q8_0 fits comfortably (96 GiB server).
-    let mut s_big = s_m4.clone();
-    s_big.total_memory = 128 * GIB;
-    s_big.metal.resource_limit = Some(96 * GIB);
-    let r_big = AdvisorReport::build(&s_big, &[], &AdvisorState::default());
-    assert!(r_big.scenarios[0].then_recipe.contains("Q8_0"));
-    assert!(!r_big.scenarios[0].else_overflow);
+    // Sorted smallest -> largest by weight bytes.
+    let weights: Vec<u64> = r_m4
+        .quant_impact
+        .iter()
+        .map(|r| r.eval.weights_bytes)
+        .collect();
+    assert!(weights.windows(2).all(|w| w[0] <= w[1]));
 
-    // Case 3: Only Q4/Current fits, Q6_K overflows (28 GiB weights on 32 GiB).
-    let mut s_tight = s_m4.clone();
-    s_tight.model.resident_weights_bytes = Some(28 * GIB);
-    s_tight.model.quantization = Some("Q4_K_M".into());
-    s_tight.model.sequence_state_bytes = Some(1024 * MIB);
-    let r_tight = AdvisorReport::build(&s_tight, &[], &AdvisorState::default());
-    assert!(r_tight.scenarios[0].else_recipe.contains("Q6_K"));
-    assert!(r_tight.scenarios[0].else_overflow);
-    assert!(r_tight.scenarios[1].then_recipe.contains("keep Q4_K_M"));
+    let q6 = r_m4
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q6_K")
+        .unwrap();
+    // Q6_K needs compressed KV to hit full 262.1k on 32 GiB Metal.
+    assert!(q6.max_ctx_by_kv[0] < q6.max_ctx_by_kv[1]);
+    assert_eq!(q6.max_ctx_by_kv[1], 262_144);
+    assert!(q6.verdict.contains("int8"));
 
-    // Case 4: Even Q4 overflows (50 GiB weights on 32 GiB).
-    let mut s_over = s_m4.clone();
-    s_over.model.resident_weights_bytes = Some(50 * GIB);
-    let r_over = AdvisorReport::build(&s_over, &[], &AdvisorState::default());
-    assert_eq!(r_over.scenarios[0].if_label, "fit budget");
-    assert_eq!(r_over.scenarios[0].grade, FitGrade::Overflow);
+    let q8 = r_m4
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q8_0")
+        .unwrap();
+    assert_eq!(q8.max_ctx_by_kv, [0, 0, 0]);
+    assert!(q8.verdict.contains("won't fit"));
 
-    // Case 5: Full-attention model where int8 KV extends max ctx beyond FP16 KV.
-    let mut s_dense = s_m4.clone();
+    // Raising to 2 parallel users shows Q6_K needing Q4_0 KV for 262.1k.
+    let mut state_2u = AdvisorState::default();
+    state_2u.step_concurrency(true);
+    let r_2u = AdvisorReport::build(&s_m4, &[], &state_2u);
+    let q6_2u = r_2u
+        .quant_impact
+        .iter()
+        .find(|r| r.label == "Q6_K")
+        .unwrap();
+    assert!(q6_2u.max_ctx_by_kv[0] < q6_2u.max_ctx_by_kv[1]);
+    assert!(q6_2u.max_ctx_by_kv[1] < q6_2u.max_ctx_by_kv[2]);
+    assert!(q6_2u.verdict.contains("Q4_0"));
+
+    // Dense model with large KV where even Q4_0 KV caps context below 262k.
+    let mut s_dense = s_m4;
     s_dense.model.resident_weights_bytes = Some(24 * GIB);
-    s_dense.model.kv_bytes_per_token_reported = Some(64 * 1024);
+    s_dense.model.kv_bytes_per_token_reported = Some(128 * 1024);
     s_dense.model.kv_bytes_per_element = Some(1.0);
     let r_dense = AdvisorReport::build(&s_dense, &[], &AdvisorState::default());
-    assert!(r_dense.scenarios[2].else_recipe.contains("caps ctx"));
-
-    // Case 6: Multi-select solver combines arbitrary subsets of goals cleanly.
-    // quality + multi-user -> Q6_K @ 4x with capped ctx
-    let mut state = AdvisorState {
-        selected_scenarios: [true, false, false, true],
-        ..AdvisorState::default()
-    };
-    state.apply_selected_scenarios(&s_m4);
-    assert_eq!(state.quant_choice, QuantChoice::Q6);
-    assert_eq!(state.concurrency(), 4);
-    assert!(state.context_tokens() <= 131_072);
-    let r_combo = AdvisorReport::build(&s_m4, &[], &state);
-    let comb = r_combo.combined_scenario.as_ref().unwrap();
-    assert_eq!(comb.count, 2);
-    assert!(comb.summary.contains("Q6_K"));
-    assert!(comb.summary.contains("4x"));
-
-    // quality + speed -> balanced current quant
-    state.selected_scenarios = [true, true, false, false];
-    state.apply_selected_scenarios(&s_m4);
-    assert_eq!(state.quant_choice, QuantChoice::Current);
-
-    // speed + long context + multi-user -> Q4_K_M @ 4x max fitting ctx
-    state.selected_scenarios = [false, true, true, true];
-    state.apply_selected_scenarios(&s_m4);
-    assert_eq!(state.quant_choice, QuantChoice::Q4);
-    assert_eq!(state.concurrency(), 4);
-    assert!(state.context_tokens() >= 131_072);
-
-    // dense long context triggers Int4 KV when Int4 unlocks a higher preset tier
-    state.selected_scenarios = [false, false, true, false];
-    state.apply_selected_scenarios(&s_dense);
-    assert_eq!(state.kv_precision, KvPrecision::Int4);
+    let cur = r_dense.quant_impact.iter().find(|r| r.is_live).unwrap();
+    assert!(cur.max_ctx_by_kv[2] < 262_144);
+    assert!(cur.verdict.contains("up to"));
 }

@@ -200,12 +200,10 @@ impl App {
                     ("Space", if self.paused { "resume" } else { "pause" }),
                 ],
                 3 => vec![
-                    ("←→", "option"),
-                    ("↑↓", "move"),
-                    ("Space/Enter", "toggle"),
-                    ("w/c/k/n/s", "jump"),
-                    ("PgUp/Dn", "tips"),
+                    ("↑↓", "parameter"),
+                    ("←→", "adjust"),
                     ("0", "reset"),
+                    ("PgUp/Dn", "tips"),
                     ("Tab", "view"),
                 ],
                 _ if self.settings.editing.is_some() => {
@@ -495,13 +493,11 @@ impl App {
                 Line::from("f or /          filter processes; c clears filter"),
             ],
             3 => vec![
-                Line::from("←→              move between engine, quant, ctx, kv, slots, what-if"),
-                Line::from("↑↓              step focused option or move across what-if goals"),
-                Line::from("Space / Enter   toggle multiple what-if goals to combine them live"),
-                Line::from("w / c / k / n   jump to quant, context, KV precision, or slots"),
-                Line::from("s               jump to what-if scenarios and toggle goal"),
+                Line::from("↑↓              pick parameter (Quant, Context, KV, Users, Engine)"),
+                Line::from("←→ / Enter      adjust the selected parameter live"),
+                Line::from("w / c / k / n   jump straight to quant, context, KV cache, or users"),
                 Line::from("[ / ] or e      switch inference engine (17 supported)"),
-                Line::from("0 / a           reset to live engine and clear goals"),
+                Line::from("0 / a           reset to live engine and defaults"),
                 Line::from("PgUp / PgDn     scroll engine parameter advice"),
             ],
             4 => vec![
