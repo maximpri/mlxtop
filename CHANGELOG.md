@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.9.0-rc.8 — 2026-12-16
+
+This candidate upgrades Advisor's `what-if scenarios` panel to multi-selection so
+you can combine any set of tuning goals live and see the resulting memory and
+speed tradeoff immediately.
+
+### Highlights
+
+- **Multi-select what-if goals.** Focus `what-if` with `←` and `→` (or press
+  `s`), move across `max quality`, `max speed`, `long context` and `multi-user`
+  with `↑` and `↓`, and toggle any combination with `Space` or `Enter`.
+- **Live combined parameter solver.** Combining multiple goals computes the best
+  fitting quantization, context window, KV precision and slot count together,
+  applies it across every table and shows the combined summary (`★ COMBINED`).
+
+### Fixed
+
+- **Label spacing and draft speed realism.** Added spacing between
+  `long context` and `→` in the scenarios panel, and scaled speculative draft
+  `tokens_per_pass` gains realistically so estimated decode speeds stay aligned
+  with live measurements.
+
 ## 3.9.0-rc.7 — 2026-12-15
 
 This candidate makes every what-if option and tuning scenario in Advisor
