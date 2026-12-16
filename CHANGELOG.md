@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.9.0-rc.5 — 2026-12-15
+
+This candidate fixes whole-model quantization sizing for dynamic MoE models and
+adds a dedicated `if / else scenarios` panel to Advisor so tuning tradeoffs are
+immediately clear.
+
+### Highlights
+
+- **If / else tuning scenarios panel.** Advisor now computes four concrete rules
+  for the active model on your server: max quality, max speed, long context and
+  multi-user concurrency. Each rule shows the exact parameter combo to set and
+  what happens on the `ELSE` branch when you raise quant, context or slots.
+- **Slot-linked max context column.** The weight quant table now labels its
+  context ceiling `MAX CTX@Nx` for the selected slot count and highlights in
+  amber when a quant fits only at a shorter context window.
+
+### Fixed
+
+- **Dynamic MoE quant sizing no longer underestimates Q6 and Q8.** Active-pass
+  bits per weight reflect higher-precision attention and output layers rather
+  than bulk routed experts. Advisor now scales whole-model weights and speed
+  from whole-model quant precision, so `Q8_0` on a 35B model correctly shows as
+  overflowing a 32 GiB Metal budget instead of fitting.
+
 ## 3.9.0-rc.4 — 2026-12-15
 
 This candidate fixes dynamic quantization math in Advisor, adds a concurrency
