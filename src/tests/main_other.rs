@@ -64,7 +64,7 @@ fn nvidia_selection_follows_uuid_and_missing_utilization_remains_visible() {
     let screen = render_nvidia_overview(&app, 180, 50);
     assert!(screen.contains("unavailable"));
     assert!(screen.contains("— / 24.0 GiB"));
-    assert!(!render_app(&test_app(0), 80, 24).contains("GPU DEVICES"));
+    assert!(!render_app(&test_app(0), 80, 24).contains("GPU devices"));
 }
 
 #[test]
