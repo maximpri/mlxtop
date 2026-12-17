@@ -186,11 +186,7 @@ pub(crate) fn gpu_memory(sample: &Sample) -> Option<u64> {
     if let crate::gpu::Memory::Dedicated { used, .. } = crate::gpu::memory(&sample.gpus) {
         return Some(used);
     }
-    match sample.gpu_memory() {
-        crate::gpu::Memory::Dedicated { used, .. } => Some(used),
-        crate::gpu::Memory::Shared => sample.gpu_in_use,
-        crate::gpu::Memory::Unknown => None,
-    }
+    sample.gpu_in_use
 }
 
 /// `4m`, `45s`: how long ago, to the minute once it is minutes.
