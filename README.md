@@ -61,9 +61,16 @@ On Apple silicon it also shows the GPU's power and clock speed, without
 sudo. `clock held` means the GPU is busy but running below its top speed.
 
 **What happens when agents share a model.** Each session gets its own row,
-its speed and its last ten minutes. Sharing a model makes answers slower,
-and mlxtop doesn't report that as a fault. With Splash it tells a coding
+its own live speed and its last ten minutes, alongside the server's total.
+Aggregate-only engines label concurrent totals (`total of N requests`) so a
+shared burst never reads as one request's speed. Sharing a model makes answers
+slower, and mlxtop doesn't report that as a fault. With Splash it tells a coding
 agent from the subagents it starts: `1 agent · 4 subagents`.
+
+**Whether prefix caching is actually working.** The KV cache panel shows a
+cached-vs-computed share bar over a time-aligned hit strip (`●` hit, `◐`
+partial, blue cold open, red follow-up miss), and expands to the full `0–100%`
+history with `Enter`.
 
 ## Install
 
@@ -179,7 +186,7 @@ what each engine adds.
 | [oMLX](https://github.com/jundot/omlx) | 🟢 live | ✅ | ✅ | ✅ | Requests with prefill progress; follows oMLX serving through Splash |
 | [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Model catalogue |
 | [KoboldCpp](https://github.com/LostRuins/koboldcpp) | 🟡 last request | ✅ | — | — | Model name, the last request's token counts |
-| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Prefill progress, DFlash acceptance, first-token time, the model's quant, Engram table and loop adapter |
+| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request live speed, prefill progress, DFlash acceptance, first-token time, quant, Engram table and loop adapter |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | 🟢 live | ✅ | ✅ | ✅ | Each running request's own speed (mlx-serve needs `--metrics`) |
 | [TensorFold](https://github.com/ashhart/TensorFold) | 🟢 live | ✅ | ✅ | ✅ | Draft tokens per pass, preemptions, refused requests |
 | [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, first-token time, each finished request's prompt and cache share |

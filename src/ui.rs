@@ -13,8 +13,8 @@ use crate::domain::{ChartMetric, ChartPoint, Tone};
 use crate::formatting::{activity_frame, spinner_frame, telemetry_age};
 use crate::host::Platform;
 use crate::theme::{
-    draw_canvas_panel, heading_span, modal_block, stipple_meter, AREA_FILL, CYAN, DIM, MUTED,
-    PANEL_RAISED, RED, YELLOW,
+    draw_canvas_panel, heading_span, modal_block, stipple_meter, AREA_FILL, BLUE, CYAN, DIM, GREEN,
+    MUTED, PANEL_RAISED, RED, UNUSUAL, YELLOW,
 };
 use crate::{drop_marks, gpu_dashboard, model_dashboard, operator_charts, request_dashboard};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -2135,11 +2135,8 @@ impl App {
         if self.draw_panel_rows(frame, area, &mut inner, history, metric, current_tone) {
             return;
         }
-        let compact_percent = inner.height < 3
-            && matches!(
-                metric,
-                ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Cache
-            );
+        let compact_percent =
+            inner.height < 3 && matches!(metric, ChartMetric::Memory | ChartMetric::Gpu);
         if compact_percent {
             let measured = current.map(|value| (value as f64, format!("{value}%"), current_tone));
             if let Some((value, label, tone)) = measured {
@@ -2229,6 +2226,15 @@ impl App {
                     1,
                 ),
             );
+            return;
+        }
+        // In Overview's compact KV cache panel, a horizontal cached-vs-computed
+        // share bar plus a time-aligned hit/miss strip replaces vertical
+        // full-height bars (which look like a green barcode on healthy runs).
+        // Expanding the panel (`Enter`) or giving it >=7 plot rows shows the
+        // full 0–100% history plot.
+        if metric == ChartMetric::Cache && !self.charts.expanded && inner.height <= 6 {
+            self.draw_cache_gauge_panel(frame, inner, history);
             return;
         }
         // Zero is a measurement, not an absent sample. Keep the zero trace
@@ -2620,6 +2626,198 @@ impl App {
                 Rect::new(inner.x, inner.y + inner.height / 2 - 1, inner.width, 1),
             );
         }
+    }
+
+    /// Compact KV cache panel: a horizontal cached-vs-computed share gauge for
+    /// the visible interval history plus a time-aligned event strip (`hits`)
+    /// underneath, replacing tall green vertical barcodes on healthy sessions.
+    fn draw_cache_gauge_panel(
+        &self,
+        frame: &mut Frame,
+        inner: Rect,
+        history: &VecDeque<ChartPoint>,
+    ) {
+        let prefix = if inner.width >= 18 { "hits  " } else { "" };
+        let strip_w = usize::from(inner.width).saturating_sub(prefix.len()).max(1);
+        let strip_visible = self.charts.visible_samples(Chart::Cache, strip_w);
+        let points = chart_columns(history, strip_visible);
+        let visible_points = stretch_chart_columns(&points, strip_w);
+
+        // Summarise only measured intervals in the visible window (never
+        // substituting the server's lifetime average).
+        let (mut sum, mut count, mut misses, mut cold_opens) = (0_u64, 0_u64, 0_u64, 0_u64);
+        let (mut any_unusual, mut any_red, mut any_yellow) = (false, false, false);
+        for point in history.iter().rev().take(strip_visible) {
+            let Some(raw) = point.value else {
+                continue;
+            };
+            let value = normalize_chart_value(ChartMetric::Cache, raw);
+            sum = sum.saturating_add(value);
+            count += 1;
+            match point.tone {
+                Tone::Unusual => {
+                    any_unusual = true;
+                    misses += 1;
+                }
+                Tone::Red => {
+                    any_red = true;
+                    misses += 1;
+                }
+                Tone::Yellow => {
+                    any_yellow = true;
+                    misses += 1;
+                }
+                Tone::Cyan if value == 0 => cold_opens += 1,
+                _ => {}
+            }
+        }
+        let avg_hit = if count > 0 {
+            ((sum * 2 + count) / (2 * count)).min(100)
+        } else {
+            return;
+        };
+        let computed_color = if any_unusual {
+            UNUSUAL
+        } else if any_red {
+            RED
+        } else if any_yellow {
+            YELLOW
+        } else {
+            BLUE
+        };
+        let label_color = if any_unusual {
+            UNUSUAL
+        } else if avg_hit == 0 && any_red {
+            RED
+        } else if avg_hit == 0 && cold_opens > 0 {
+            BLUE
+        } else {
+            match ChartMetric::Cache.tone(avg_hit, self.thresholds) {
+                Tone::Red if any_red => RED,
+                Tone::Yellow if any_yellow || any_red => YELLOW,
+                Tone::Red | Tone::Yellow => BLUE,
+                _ => GREEN,
+            }
+        };
+
+        // Row 0: horizontal cached vs computed share bar + percentage reading.
+        let tail = if inner.width >= 26 {
+            format!("  {avg_hit}% cached")
+        } else {
+            format!(" {avg_hit}%")
+        };
+        let bar_w = usize::from(inner.width).saturating_sub(tail.len());
+        let mut bar_spans = Vec::new();
+        if bar_w > 0 {
+            let eighths = ((avg_hit as f64 / 100.0) * (bar_w * 8) as f64).round() as usize;
+            let full = (eighths / 8).min(bar_w);
+            let remainder = if full < bar_w { eighths % 8 } else { 0 };
+            if full > 0 {
+                bar_spans.push(Span::styled("█".repeat(full), Style::default().fg(GREEN)));
+            }
+            if remainder > 0 {
+                const PARTIALS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+                bar_spans.push(Span::styled(
+                    PARTIALS[remainder].to_string(),
+                    Style::default().fg(GREEN).bg(computed_color),
+                ));
+            }
+            let rest = bar_w.saturating_sub(full + usize::from(remainder > 0));
+            if rest > 0 {
+                bar_spans.push(Span::styled(
+                    "█".repeat(rest),
+                    Style::default().fg(computed_color),
+                ));
+            }
+        }
+        bar_spans.push(Span::styled(
+            tail,
+            Style::default()
+                .fg(label_color)
+                .add_modifier(Modifier::BOLD),
+        ));
+        frame.render_widget(
+            Paragraph::new(Line::from(bar_spans)),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
+        if inner.height < 2 {
+            return;
+        }
+
+        // Optional quiet legend row when the panel has 4..=6 inner rows.
+        if inner.height >= 4 {
+            let mut legend = vec![
+                Span::styled("■ ", Style::default().fg(GREEN)),
+                Span::styled("cached  ", Style::default().fg(MUTED)),
+                Span::styled("■ ", Style::default().fg(computed_color)),
+                Span::styled(
+                    if any_red || any_unusual {
+                        "missed"
+                    } else {
+                        "computed"
+                    },
+                    Style::default().fg(MUTED),
+                ),
+            ];
+            let summary = if misses > 0 {
+                format!(" · {misses} miss / {count}")
+            } else if cold_opens > 0 {
+                format!(" · {cold_opens} new / {count}")
+            } else {
+                format!(" · {count} hit{}", if count == 1 { "" } else { "s" })
+            };
+            let used: usize = legend.iter().map(Span::width).sum();
+            if used + summary.len() <= usize::from(inner.width) {
+                legend.push(Span::styled(
+                    summary,
+                    Style::default().fg(if misses > 0 { computed_color } else { MUTED }),
+                ));
+            }
+            if legend.iter().map(Span::width).sum::<usize>() <= usize::from(inner.width) {
+                frame.render_widget(
+                    Paragraph::new(Line::from(legend)),
+                    Rect::new(inner.x, inner.y + 1, inner.width, 1),
+                );
+            }
+        }
+
+        // Bottom row: time-aligned event strip on the shared Overview window.
+        let mut strip = Vec::with_capacity(visible_points.len() + 1);
+        if !prefix.is_empty() {
+            strip.push(Span::styled(prefix, Style::default().fg(MUTED)));
+        }
+        let samples = points.len().max(1);
+        let gaps = strip_w >= 2 * samples;
+        for (column, point) in visible_points.iter().enumerate() {
+            let Some(raw) = point.value else {
+                strip.push(Span::raw(" "));
+                continue;
+            };
+            if gaps && (column + 1) * samples / strip_w != column * samples / strip_w {
+                strip.push(Span::raw(" "));
+                continue;
+            }
+            let value = normalize_chart_value(ChartMetric::Cache, raw);
+            let (glyph, color) = match point.tone {
+                Tone::Unusual => ("●", UNUSUAL),
+                Tone::Red => ("●", RED),
+                Tone::Yellow => (if value > 0 { "◐" } else { "●" }, YELLOW),
+                Tone::Cyan if value == 0 => ("●", BLUE),
+                Tone::Cyan if value < 80 => ("◐", BLUE),
+                _ if value < 80 => ("◐", GREEN),
+                _ => ("●", GREEN),
+            };
+            strip.push(Span::styled(glyph, Style::default().fg(color)));
+        }
+        let strip_y = if inner.height >= 4 {
+            inner.y + 3
+        } else {
+            inner.bottom() - 1
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(strip)),
+            Rect::new(inner.x, strip_y, inner.width, 1),
+        );
     }
 
     pub(crate) fn draw_journal(&self, frame: &mut Frame, area: Rect) {

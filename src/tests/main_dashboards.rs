@@ -329,6 +329,12 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
             // A bar of filled cells (blank in text) cutting the guides, not a point.
             assert!(screen.contains("┄ ┄") && screen.contains("─ ─"), "{screen}");
             assert!(!screen.contains('●'), "{screen}");
+        } else if metric == ChartMetric::Cache {
+            // Compact KV cache draws the horizontal share gauge and event dot strip.
+            assert!(
+                screen.contains("0% cached") && screen.contains("hits") && screen.contains('●'),
+                "{screen}"
+            );
         } else if chart_form(metric) == ChartForm::Bars {
             assert!(!screen.contains('●'), "bars, not points\n{screen}");
         } else {
@@ -2683,6 +2689,25 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
     assert!(text.contains("live 43.6 tok/s"), "{text}");
     assert!(text.contains("tok/s · total of 2 requests"), "{text}");
 
+    // Aggregate-only engines (vLLM, SGLang, TensorFold, TGI, etc.) do not list
+    // individual requests, but still report active_requests: keep labelling
+    // their multi-request generation speed as a total.
+    app.collector.current.llm_requests.clear();
+    app.collector.current.llm_active_requests = Some(4);
+    let aggregate = render_view(60, 8, |frame| {
+        app.render_indicator_chart(
+            frame,
+            frame.area(),
+            "generation",
+            &generation,
+            ChartMetric::Generation,
+        )
+    });
+    assert!(
+        aggregate.contains("tok/s · total of 4 requests"),
+        "{aggregate}"
+    );
+
     let mut last = ChartPoint::new(Some(717), Tone::Green);
     last.observed_at = SystemTime::now() - Duration::from_secs(1);
     let prefill = VecDeque::from([last, ChartPoint::new(None, Tone::Muted)]);
@@ -5005,6 +5030,162 @@ fn a_cache_miss_is_a_full_bar_red_only_for_follow_ups() {
         "{opening:?}"
     );
     assert!(colours(column(3)).iter().all(|fg| *fg == GREEN));
+}
+
+/// Compact KV cache panels (Overview above runtime disk, `inner.height <= 6`)
+/// draw a horizontal cached-vs-computed share gauge over a time-aligned `hits`
+/// event strip instead of tall vertical green barcodes, and expand to the full
+/// 0–100% plot when expanded.
+#[test]
+fn compact_kv_cache_draws_horizontal_share_gauge_and_event_strip() {
+    let mut app = test_app(0);
+    app.collector.current.llm_cache_efficiency = Some(99.0);
+    app.collector.current.llm_prefix_hit_rate = Some(99.0);
+
+    // Healthy sporadic 99–100% hits separated by idle ticks (no misses).
+    let mut healthy = VecDeque::new();
+    for i in 0..30 {
+        let reuse = (i % 3 == 0).then_some(if i % 6 == 0 { 100 } else { 98 });
+        let (tone, split) = crate::collector::cache_interval(reuse, false, defaults());
+        crate::history::push_split_history(&mut healthy, reuse, tone, split, 300);
+    }
+    let compact = render_view(54, 5, |frame| {
+        app.render_indicator_chart(
+            frame,
+            frame.area(),
+            "KV cache",
+            &healthy,
+            ChartMetric::Cache,
+        )
+    });
+    assert!(compact.contains("99% cached"), "{compact}");
+    assert!(compact.contains("hits"), "{compact}");
+    assert!(compact.contains('●'), "{compact}");
+    assert!(
+        !compact.contains("50%"),
+        "compact gauge replaces 0–100% vertical barcode axis:\n{compact}"
+    );
+
+    // 4-row interior adds the quiet cached/computed legend row.
+    let medium = render_view(54, 6, |frame| {
+        app.render_indicator_chart(
+            frame,
+            frame.area(),
+            "KV cache",
+            &healthy,
+            ChartMetric::Cache,
+        )
+    });
+    assert!(
+        medium.contains("cached") && medium.contains("computed"),
+        "{medium}"
+    );
+    assert!(medium.contains("10 hits"), "{medium}");
+
+    // Follow-up miss vs cold opening prompt vs partial hit vs unusual slowdown.
+    let mut mixed = VecDeque::new();
+    for (reuse, opening, unusual) in [
+        (Some(0), false, false),
+        (Some(0), true, false),
+        (Some(60), false, false),
+        (Some(45), false, false),
+        (Some(30), false, true),
+    ] {
+        let (mut tone, split) = crate::collector::cache_interval(reuse, opening, defaults());
+        if unusual {
+            tone = Tone::Unusual;
+        }
+        crate::history::push_split_history(&mut mixed, reuse, tone, split, 300);
+    }
+    let mixed_view = render_view(54, 6, |frame| {
+        app.render_indicator_chart(frame, frame.area(), "KV cache", &mixed, ChartMetric::Cache)
+    });
+    assert!(mixed_view.contains("missed"), "{mixed_view}");
+    assert!(mixed_view.contains('◐'), "{mixed_view}");
+    assert!(mixed_view.contains('●'), "{mixed_view}");
+
+    // Cold opening prompt alone (0% cached) stays blue, never red.
+    let mut cold = VecDeque::new();
+    let (tone, split) = crate::collector::cache_interval(Some(0), true, defaults());
+    crate::history::push_split_history(&mut cold, Some(0), tone, split, 300);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(50, 6)).unwrap();
+    terminal
+        .draw(|frame| {
+            app.render_indicator_chart(frame, frame.area(), "KV cache", &cold, ChartMetric::Cache)
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let bar_colors: Vec<_> = (1..49)
+        .filter(|x| buf[(*x, 1)].symbol() == "█")
+        .map(|x| buf[(x, 1)].fg)
+        .collect();
+    assert!(!bar_colors.is_empty());
+    assert!(
+        bar_colors.iter().all(|c| *c == crate::theme::BLUE),
+        "cold opening prompt must use computed blue, got {bar_colors:?}"
+    );
+    let cold_text = render_view(50, 6, |frame| {
+        app.render_indicator_chart(frame, frame.area(), "KV cache", &cold, ChartMetric::Cache)
+    });
+    assert!(cold_text.contains("1 new / 1"), "{cold_text}");
+
+    // Follow-up miss alone (0% cached) renders in red.
+    let mut missed = VecDeque::new();
+    let (tone, split) = crate::collector::cache_interval(Some(0), false, defaults());
+    crate::history::push_split_history(&mut missed, Some(0), tone, split, 300);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(50, 5)).unwrap();
+    terminal
+        .draw(|frame| {
+            app.render_indicator_chart(frame, frame.area(), "KV cache", &missed, ChartMetric::Cache)
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let miss_colors: Vec<_> = (1..49)
+        .filter(|x| buf[(*x, 1)].symbol() == "█")
+        .map(|x| buf[(x, 1)].fg)
+        .collect();
+    assert!(!miss_colors.is_empty());
+    assert!(miss_colors.iter().all(|c| *c == RED), "{miss_colors:?}");
+
+    // Warning-band follow-up (yellow) and partial opening prompt render cleanly.
+    let mut warn = VecDeque::new();
+    let (tone, split) = crate::collector::cache_interval(Some(50), false, defaults());
+    crate::history::push_split_history(&mut warn, Some(50), tone, split, 300);
+    let (tone, split) = crate::collector::cache_interval(Some(40), true, defaults());
+    crate::history::push_split_history(&mut warn, Some(40), tone, split, 300);
+    let warn_view = render_view(50, 6, |frame| {
+        app.render_indicator_chart(frame, frame.area(), "KV cache", &warn, ChartMetric::Cache)
+    });
+    assert!(warn_view.contains("45% cached"), "{warn_view}");
+    assert!(warn_view.contains('◐'), "{warn_view}");
+
+    // Ultra-compact (height 3, inner 1) and narrow (width 16) keep the gauge readable.
+    let tiny = render_view(16, 3, |frame| {
+        app.render_indicator_chart(
+            frame,
+            frame.area(),
+            "KV cache",
+            &healthy,
+            ChartMetric::Cache,
+        )
+    });
+    assert!(tiny.contains("99%"), "{tiny}");
+
+    // Expanded view (`Enter`) shows the full 0–100% history plot even at compact height.
+    app.charts.expanded = true;
+    let expanded = render_view(54, 6, |frame| {
+        app.render_indicator_chart(
+            frame,
+            frame.area(),
+            "KV cache",
+            &healthy,
+            ChartMetric::Cache,
+        )
+    });
+    assert!(
+        expanded.contains("100%") && expanded.contains("0%"),
+        "{expanded}"
+    );
 }
 
 /// A sample that takes long (finding the runtime's port, a slow server)
