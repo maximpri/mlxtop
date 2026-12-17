@@ -101,6 +101,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         api_key,
         interval,
         history,
+        provider,
         omx,
         memory_warn_load,
         memory_critical_load,
@@ -120,7 +121,22 @@ fn every_config_field_reaches_the_resolved_settings() {
         journal,
         panels,
     } = config.clone();
-    let OmxConfig { host, port } = omx.expect("the fixture sets omx");
+    assert_eq!(omx, None);
+    let crate::config::ProviderConfig {
+        engine,
+        url,
+        host,
+        port,
+        allow_remote_auth,
+    } = provider.expect("the fixture sets provider");
+    assert_eq!(config.provider_engine(), engine.as_deref());
+    assert_eq!(config.provider_url(), url.as_deref());
+    assert_eq!(config.provider_host(), host.as_deref());
+    assert_eq!(config.provider_port(), port);
+    assert_eq!(
+        config.allow_remote_auth(),
+        allow_remote_auth.unwrap_or(false)
+    );
 
     // The key reaches the lookup every runtime's login uses, and a logged
     // config never carries it.
@@ -143,9 +159,16 @@ fn every_config_field_reaches_the_resolved_settings() {
     assert_eq!(
         resolve_omlx_endpoint(&DiscoveredEndpoint::default(), &config),
         (
-            host.expect("the fixture sets omx.host"),
-            port.expect("the fixture sets omx.port")
+            host.expect("the fixture sets provider.host"),
+            port.expect("the fixture sets provider.port")
         )
+    );
+    // Legacy `omx` section still resolves for older config files when `provider` is unset.
+    let legacy: Config =
+        serde_json::from_str(r#"{"omx": {"host": "10.9.8.7", "port": 8765}}"#).unwrap();
+    assert_eq!(
+        resolve_omlx_endpoint(&DiscoveredEndpoint::default(), &legacy),
+        ("10.9.8.7".into(), 8765)
     );
 
     let thresholds = Thresholds::from_config(&config);

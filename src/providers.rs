@@ -366,6 +366,28 @@ pub(super) fn omlx_requests(stats: &Value) -> Vec<RequestUsage> {
     result
 }
 
+/// Every provider choice offered in Settings (`auto` plus all 17 supported engines).
+pub(crate) const PROVIDER_CHOICES: [&str; 18] = [
+    "auto",
+    "omlx",
+    "splash",
+    "llama.cpp",
+    "ollama",
+    "lmstudio",
+    "vllm",
+    "sglang",
+    "mlx-lm",
+    "mlx-serve",
+    "koboldcpp",
+    "localai",
+    "jan",
+    "gpt4all",
+    "tensorfold",
+    "strata",
+    "basalt",
+    "magnitude",
+];
+
 pub(crate) fn canonical_provider(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
         "omlx" => Some("oMLX"),
@@ -430,20 +452,35 @@ pub(super) struct Adapter {
 const UNCONFIGURED_PORT: Option<u16> = if cfg!(test) { Some(1) } else { None };
 
 impl Adapter {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(api_key: Option<String>) -> Self {
+        let config = crate::config::Config {
+            api_key: api_key.map(crate::config::Secret::from_raw),
+            ..crate::config::Config::default()
+        };
+        Self::from_config(&config)
+    }
+
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        let env_provider = env::var("MLXTOP_PROVIDER")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        let env_port_raw = env::var("MLXTOP_PROVIDER_PORT").ok();
+        let env_port = env_port_raw
+            .as_deref()
+            .and_then(|v| v.parse::<u16>().ok())
+            .filter(|p| *p > 0);
+        let config_port = config.provider_port();
         Self {
-            configured: env::var("MLXTOP_PROVIDER").ok(),
+            configured: env_provider.or_else(|| config.provider_engine().map(str::to_owned)),
             usage_file: env::var_os("MLXTOP_USAGE_FILE").map(PathBuf::from),
             // A test reads only a proxy state it wrote, never this machine's.
             proxy_folder: crate::baseline_store::default_path()
                 .filter(|_| !cfg!(test))
                 .and_then(|path| path.parent().map(Path::to_path_buf)),
             selected: None,
-            port: env::var("MLXTOP_PROVIDER_PORT")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .filter(|p| *p > 0)
-                .or(UNCONFIGURED_PORT),
+            port: env_port.or(config_port).or(UNCONFIGURED_PORT),
             cached: None,
             next_poll: Instant::now(),
             backoff: Duration::from_secs(1),
@@ -451,7 +488,7 @@ impl Adapter {
             kobold_session: 0,
             answered: Cell::default(),
             llama: LlamaRate::default(),
-            endpoint: native::Endpoint::from_env(api_key),
+            endpoint: native::Endpoint::from_config(config),
             metrics: native::MetricsHistory::default(),
             splash: splash::SplashHistory::default(),
             splash_tools: crate::splash_log::ToolLog::in_folder(
@@ -460,7 +497,7 @@ impl Adapter {
                     .filter(|_| !cfg!(test)),
             ),
             diagnostics: RefCell::default(),
-            config_error: env::var("MLXTOP_PROVIDER_PORT").ok().and_then(|s| {
+            config_error: env_port_raw.and_then(|s| {
                 if s.parse::<u16>().is_ok_and(|p| p > 0) {
                     None
                 } else {
@@ -481,9 +518,9 @@ impl Adapter {
         }
     }
 
-    /// Whether the port is the user's to say: configured, or a URL given.
+    /// Whether the port is the user's to say: configured, a URL given, or a remote host set.
     fn port_configured(&self) -> bool {
-        self.port.is_some() || self.endpoint.url.is_some()
+        self.port.is_some() || self.endpoint.url.is_some() || self.endpoint.is_remote()
     }
 
     /// Where to ask `path` of a runtime whose default port is `default`: a

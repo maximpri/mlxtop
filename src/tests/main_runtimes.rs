@@ -57,7 +57,7 @@ fn nvidia_dashboard_requires_linux_and_detected_cards() {
         assert_eq!(app.collector.current.has_discrete_gpus(), expected);
         for (width, height) in [(80, 24), (180, 50)] {
             let screen = render_app(&app, width, height);
-            assert_eq!(screen.contains("GPU DEVICES"), expected);
+            assert_eq!(screen.contains("GPU devices"), expected);
             assert_eq!(screen.contains("VRAM USED / TOTAL"), expected);
         }
         assert_eq!(

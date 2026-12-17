@@ -223,6 +223,7 @@ pub(crate) struct App {
     pub(crate) alarms: bool,
     pub(crate) thresholds: Thresholds,
     pub(crate) settings: Settings,
+    pub(crate) advisor: crate::advisor::AdvisorState,
     /// The last left click on a chart, to recognise a double click.
     pub(crate) last_click: Option<(Instant, Chart)>,
 }
@@ -287,6 +288,7 @@ impl App {
             alarms: config.alarms.unwrap_or(true),
             thresholds,
             settings: Settings::new(config_path()),
+            advisor: crate::advisor::AdvisorState::default(),
             last_click: None,
         }
     }
@@ -334,7 +336,7 @@ impl App {
             "{engine} at {} {asks}. Type or paste it, then Enter. Esc skips it; live rates stay off.",
             runtime.endpoint
         );
-        self.tab = 3;
+        self.tab = 4;
         self.charts.expanded = false;
         self.settings.reload();
         self.settings.select("api_key");
@@ -619,7 +621,7 @@ impl App {
             self.handle_global_key(key);
             return;
         }
-        if self.tab == 3 && self.handle_settings_key(key.code) {
+        if self.tab == 4 && self.handle_settings_key(key.code) {
             return;
         }
         if self.top_filtering {
@@ -794,6 +796,91 @@ impl App {
                 _ => {}
             }
         }
+        if self.tab == 3 {
+            match key.code {
+                KeyCode::Up => {
+                    self.advisor.step_focus(false);
+                    return;
+                }
+                KeyCode::Down => {
+                    self.advisor.step_focus(true);
+                    return;
+                }
+                KeyCode::Left => {
+                    self.advisor.step_focused(&self.collector.current, false);
+                    return;
+                }
+                KeyCode::Right => {
+                    self.advisor.step_focused(&self.collector.current, true);
+                    return;
+                }
+                KeyCode::Enter => {
+                    self.advisor.activate_focused(&self.collector.current);
+                    return;
+                }
+                KeyCode::Char('[') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Engine;
+                    self.advisor.step_engine(&self.collector.current, false);
+                    return;
+                }
+                KeyCode::Char(']') | KeyCode::Char('e') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Engine;
+                    self.advisor.step_engine(&self.collector.current, true);
+                    return;
+                }
+                KeyCode::Char('w') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Quant;
+                    self.advisor.cycle_quant();
+                    return;
+                }
+                KeyCode::Char('c') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Context;
+                    self.advisor.cycle_context(true);
+                    return;
+                }
+                KeyCode::Char('C') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Context;
+                    self.advisor.cycle_context(false);
+                    return;
+                }
+                KeyCode::Char('k') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Kv;
+                    self.advisor.cycle_kv();
+                    return;
+                }
+                KeyCode::Char('n') => {
+                    self.advisor.focus = crate::advisor::AdvisorFocus::Users;
+                    self.advisor.cycle_concurrency();
+                    return;
+                }
+                KeyCode::Char('0') => {
+                    self.advisor.reset_defaults();
+                    return;
+                }
+                KeyCode::Char('a') if self.alert.is_none() => {
+                    self.advisor.reset_defaults();
+                    return;
+                }
+                KeyCode::PageUp => {
+                    self.advisor.scroll = self.advisor.scroll.saturating_sub(6);
+                    return;
+                }
+                KeyCode::PageDown => {
+                    let max = self.advisor.max_scroll.get();
+                    self.advisor.scroll = self.advisor.scroll.saturating_add(6).min(max);
+                    return;
+                }
+                KeyCode::Home => {
+                    self.advisor.scroll = 0;
+                    return;
+                }
+                KeyCode::End => {
+                    self.advisor.scroll = self.advisor.max_scroll.get();
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.handle_global_key(key);
     }
 
@@ -831,6 +918,22 @@ impl App {
                 .hover
                 .set(crate::overview_layout::Target::Elsewhere);
             self.charts.pointer.set(None);
+            if self.tab == 3
+                && !self.help
+                && !self.summary_open
+                && !self.limits_open
+                && !self.quit_prompt
+                && !self.reset_prompt
+            {
+                let key = match mouse.kind {
+                    MouseEventKind::ScrollUp => Some(KeyCode::Up),
+                    MouseEventKind::ScrollDown => Some(KeyCode::Down),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    self.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+                }
+            }
             return;
         }
         // What the pointer is over: its shape, and the border highlighted.
@@ -1189,7 +1292,7 @@ impl App {
     pub(crate) fn handle_global_key(&mut self, key: KeyEvent) {
         let previous_tab = self.tab;
         self.handle_global_action(key);
-        if self.tab == 3 && previous_tab != 3 {
+        if self.tab == 4 && previous_tab != 4 {
             self.settings.reload();
         }
     }
@@ -1267,9 +1370,13 @@ impl App {
                 self.journal_scroll = 0;
             }
             KeyCode::Char('o') | KeyCode::Char('1') => self.tab = 0,
-            KeyCode::Char('4') => self.tab = 3,
-            KeyCode::Tab | KeyCode::Right => self.tab = (self.tab + 1) % 4,
-            KeyCode::BackTab | KeyCode::Left => self.tab = (self.tab + 3) % 4,
+            KeyCode::Char('4') => {
+                self.tab = 3;
+                self.advisor.scroll = 0;
+            }
+            KeyCode::Char('5') => self.tab = 4,
+            KeyCode::Tab | KeyCode::Right => self.tab = (self.tab + 1) % 5,
+            KeyCode::BackTab | KeyCode::Left => self.tab = (self.tab + 4) % 5,
             KeyCode::Char('?') | KeyCode::Char('h') => self.help = true,
             KeyCode::Char('}') => {
                 let seconds = self.interval.as_secs().saturating_add(1).min(60);

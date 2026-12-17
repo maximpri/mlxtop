@@ -98,14 +98,14 @@ fn reset_prompt(baselines: bool) -> App {
 }
 
 fn settings() -> App {
-    let mut app = test_app(3);
+    let mut app = test_app(4);
     populate_dashboard_fixture(&mut app);
-    app.tab = 3;
+    app.tab = 4;
     app.settings.select("baselines");
     app
 }
 
-const NOTICE: &str = "usual speeds now kept in ~/Library/Application Support/mlxtop/baselines.json · Settings (4) turns this off";
+const NOTICE: &str = "usual speeds now kept in ~/Library/Application Support/mlxtop/baselines.json · Settings (5) turns this off";
 
 /// The Journal with the notice the first save leaves, on `tab`.
 fn noticed(tab: usize) -> App {
@@ -233,7 +233,7 @@ fn the_finding_against_earlier_sessions_reads_where_a_slowdown_does() {
 fn reset_asks_first_and_offers_to_forget_kept_speeds() {
     let prompt = render_app(&reset_prompt(true), 80, 24);
     for line in [
-        "RESET?",
+        "reset?",
         "Clears charts, the Journal and session totals.",
         "y reset · any other key keeps everything",
         "f also forgets usual speeds kept across sessions",
@@ -278,7 +278,7 @@ fn reset_asks_first_and_offers_to_forget_kept_speeds() {
     // Too small a terminal still shows the question it is answering.
     let mut app = reset_prompt(true);
     render_app(&app, 60, 15);
-    assert!(render_app(&app, 60, 15).contains("RESET?"));
+    assert!(render_app(&app, 60, 15).contains("reset?"));
     app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
     assert!(!app.reset_prompt);
     // While it asks, the mouse does not reach the charts underneath.

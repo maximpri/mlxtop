@@ -64,21 +64,33 @@ pub(super) fn never_asked(path: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Endpoint {
     pub url: Option<String>,
+    pub host: Option<String>,
     pub api_key: Option<String>,
     pub allow_remote_auth: bool,
 }
 
 impl Endpoint {
-    /// The endpoint from the environment; the key from
-    /// `MLXTOP_PROVIDER_API_KEY`, else the one set in mlxtop's Settings.
-    pub fn from_env(configured_key: Option<String>) -> Self {
+    /// The endpoint from environment variables, falling back to `config.json`.
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        let env_url = env::var("MLXTOP_PROVIDER_URL")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        let url = env_url.or_else(|| config.provider_url().map(str::to_owned));
+        let host = if url.is_none() {
+            config.provider_host().map(str::to_owned)
+        } else {
+            None
+        };
         Self {
-            url: env::var("MLXTOP_PROVIDER_URL").ok(),
+            url,
+            host,
             api_key: env::var("MLXTOP_PROVIDER_API_KEY")
                 .ok()
                 .filter(|key| !key.trim().is_empty())
-                .or(configured_key),
-            allow_remote_auth: env::var("MLXTOP_ALLOW_REMOTE_AUTH").is_ok_and(|value| value == "1"),
+                .or_else(|| config.api_key()),
+            allow_remote_auth: env::var("MLXTOP_ALLOW_REMOTE_AUTH").is_ok_and(|value| value == "1")
+                || config.allow_remote_auth(),
         }
     }
 
@@ -94,23 +106,33 @@ impl Endpoint {
         !self.host_is(is_loopback_host)
     }
 
-    /// `test` of the configured URL's host; true with no URL (the default
-    /// is loopback) or one that does not parse.
+    /// `test` of the configured URL or host; true with neither (the default
+    /// is loopback) or a URL that does not parse.
     fn host_is(&self, test: fn(&str) -> bool) -> bool {
-        self.url
-            .as_deref()
-            .and_then(|url| url.parse::<ureq::http::Uri>().ok())
-            .and_then(|uri| uri.host().map(test))
-            .unwrap_or(true)
+        if let Some(url) = self.url.as_deref() {
+            return url
+                .parse::<ureq::http::Uri>()
+                .ok()
+                .and_then(|uri| uri.host().map(test))
+                .unwrap_or(true);
+        }
+        self.host.as_deref().map(test).unwrap_or(true)
     }
 
     pub fn base_url(&self, port: u16) -> Result<String, ProbeIssue> {
-        let default = format!("http://127.0.0.1:{port}");
-        let base = self
-            .url
-            .as_deref()
-            .unwrap_or(&default)
-            .trim_end_matches('/');
+        let built = match (&self.url, &self.host) {
+            (Some(url), _) => url.clone(),
+            (None, Some(host)) => {
+                let authority = if host.contains(':') && !host.starts_with('[') {
+                    format!("[{host}]")
+                } else {
+                    host.clone()
+                };
+                format!("http://{authority}:{port}")
+            }
+            (None, None) => format!("http://127.0.0.1:{port}"),
+        };
+        let base = built.trim_end_matches('/');
         crate::runtime_diagnostics::safe_endpoint(base).ok_or(ProbeIssue::InvalidEndpoint)
     }
 

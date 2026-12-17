@@ -4,11 +4,11 @@ use crate::app::App;
 use crate::diagnosis;
 use crate::domain::Tone;
 use crate::report::diagnostic_lines;
-use crate::theme::{CYAN, MUTED, PANEL};
+use crate::theme::{modal_block, CYAN, DIM, MUTED};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
 /// The assessment strip combines the current sample and run history.
@@ -200,9 +200,11 @@ fn wrapped(text: &[String], width: usize) -> Vec<Line<'static>> {
             || line.starts_with("CAPABILITIES")
         {
             for row in &mut result[start..] {
-                *row = row
-                    .clone()
-                    .style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD));
+                *row = row.clone().style(
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                );
             }
         }
     }
@@ -214,11 +216,15 @@ impl App {
         let reserved = self.alert_rows().min(area.height);
         area.y += reserved;
         area.height -= reserved;
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(" Diagnostics ")
-            .border_style(Style::default().fg(CYAN))
-            .style(Style::default().bg(PANEL));
+        let block = modal_block(
+            Line::from(Span::styled(
+                " diagnostics ",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            DIM,
+        );
         let inner = block.inner(area);
         let mut lines = diagnostic_lines(&self.collector.current, Some(&self.collector.run.decode));
         if self.paused {
@@ -227,26 +233,36 @@ impl App {
                 "PAUSED · retained observations; resume with Space".into(),
             );
         }
-        let lines = wrapped(&lines, usize::from(inner.width));
+        let pad = u16::from(inner.width >= 82);
+        let content = Rect::new(
+            inner.x + pad,
+            inner.y,
+            inner.width.saturating_sub(pad * 2),
+            inner.height,
+        );
+        let lines = wrapped(&lines, usize::from(content.width));
         let max = lines
             .len()
-            .saturating_sub(usize::from(inner.height))
+            .saturating_sub(usize::from(content.height))
             .min(u16::MAX as usize) as u16;
         self.diagnostics_max_scroll.set(max);
         let scroll = self.diagnostics_scroll.min(max);
         frame.render_widget(Clear, area);
-        let block = block.title_bottom(format!(
-            " {}–{} / {} lines · Esc closes ",
-            scroll + 1,
-            (usize::from(scroll) + usize::from(inner.height)).min(lines.len()),
-            lines.len()
-        ));
+        let block = block.title_bottom(Line::from(Span::styled(
+            format!(
+                " {}–{} / {} lines · Esc closes ",
+                scroll + 1,
+                (usize::from(scroll) + usize::from(content.height)).min(lines.len()),
+                lines.len()
+            ),
+            Style::default().fg(MUTED),
+        )));
         frame.render_widget(block, area);
         frame.render_widget(
             Paragraph::new(lines)
                 .scroll((scroll, 0))
                 .style(Style::default().fg(MUTED)),
-            inner,
+            content,
         );
     }
 }

@@ -4,18 +4,19 @@ use crate::domain::{ChartMetric, Sample};
 
 /// Prompts smaller than this keep a neutral CACHED color.
 const CACHE_GRADED_PROMPT: u64 = 4096;
-use crate::chart_render::meter_cells;
 use crate::formatting::token_count as exact;
 use crate::formatting::{
     compact_label, compact_tokens, duration_label, progress_percent, telemetry_age, time_left_label,
 };
 use crate::request_history::{same_request, Entry, History};
-use crate::theme::{BLUE, CYAN, DIM, EDGE, GREEN, MUTED, PANEL};
+use crate::theme::{
+    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, GREEN, MUTED, PANEL,
+};
 use crate::{chart_scale, domain};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::time::SystemTime;
 
@@ -125,13 +126,10 @@ fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
     // Token counts are whole numbers; round an even-sized median half up.
     let median = exact(sum.div_ceil(2) as u64);
     let mut line = Line::from(Span::styled(
-        format!(" median {median} tokens"),
+        format!("median {median} tokens"),
         Style::default().fg(MUTED),
     ));
     append_detail(&mut line, format!("recent {}", sizes.len()), MUTED, width);
-    if line.width() < usize::from(width) {
-        line.spans.push(Span::raw(" "));
-    }
     line
 }
 
@@ -503,10 +501,7 @@ fn progress_or_output(entry: &Entry, live: bool, sample: &Sample, width: u16) ->
         .min(30);
     let mut line = Line::from(Span::styled(label, Style::default().fg(CYAN)));
     if bar >= 6 {
-        line.spans.push(Span::styled(
-            meter_cells(percent as f64, bar),
-            Style::default().fg(CYAN).bg(EDGE),
-        ));
+        line.spans.extend(stipple_meter(percent as f64, bar, CYAN));
     }
     line.spans
         .push(Span::styled(tail, Style::default().fg(CYAN)));
@@ -734,20 +729,16 @@ pub(super) fn draw(
             .filter(|n| !pending_size(usage) && *n <= usage.prompt)
     });
     let mut title = Line::from(vec![
-        Span::styled(
-            " prompt load ",
-            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-        ),
+        heading_span("prompt load"),
         Span::styled(
             if selected.is_some() {
-                format!("· 0–{} tokens", exact(ceiling))
+                format!("  0–{} tokens", exact(ceiling))
             } else {
                 String::new()
             },
             Style::default().fg(MUTED),
         ),
     ]);
-    // The range's trailing space; an empty title already ends in one.
     if selected.is_some() {
         // A prompt cut at the top of the plot: the range is not all of it.
         let note = "· ↑ above scale";
@@ -758,14 +749,14 @@ pub(super) fn draw(
                 .spans
                 .push(Span::styled(format!(" {note}"), Style::default().fg(MUTED)));
         }
-        title.spans.push(Span::raw(" "));
         // What a bar's two colours are: the prompt the cache already held,
         // under what the model had to compute.
         let mut legend = vec![
-            Span::styled("█", Style::default().fg(GREEN)),
-            Span::styled(" cached ", Style::default().fg(MUTED)),
-            Span::styled("█", Style::default().fg(BLUE)),
-            Span::styled(" computed ", Style::default().fg(MUTED)),
+            Span::raw("  "),
+            Span::styled("▪ ", Style::default().fg(GREEN)),
+            Span::styled("cached  ", Style::default().fg(MUTED)),
+            Span::styled("▪ ", Style::default().fg(BLUE)),
+            Span::styled("computed", Style::default().fg(MUTED)),
         ];
         let unknown_shown = window.is_some_and(|(start, visible, _)| {
             history
@@ -776,24 +767,17 @@ pub(super) fn draw(
                 .any(|entry| !is_live(entry, sample) && cache_unknown(&entry.usage))
         });
         if unknown_shown {
-            legend.push(Span::styled("█", Style::default().fg(MUTED)));
-            legend.push(Span::styled(" unknown ", Style::default().fg(MUTED)));
+            legend.push(Span::raw("  "));
+            legend.push(Span::styled("▪ ", Style::default().fg(MUTED)));
+            legend.push(Span::styled("unknown", Style::default().fg(MUTED)));
         }
         let legend_width: usize = legend.iter().map(Span::width).sum();
         if title.width() + legend_width + 4 <= usize::from(area.width) {
             title.spans.extend(legend);
         }
     }
-    let mut block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(DIM))
-        .style(Style::default().bg(PANEL));
-    if let Some(index) = selected {
-        block = block.title_bottom(size_summary(history, index, area.width.saturating_sub(2)));
-    }
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let footer = selected.map(|index| size_summary(history, index, area.width.saturating_sub(2)));
+    let inner = draw_canvas_panel(frame, area, title, None, footer);
     if inner.is_empty() {
         return;
     }
@@ -1008,7 +992,7 @@ pub(super) fn draw(
         );
     }
     if other_runtime {
-        append_detail(&mut details, comparison, MUTED, details_room);
+        append_detail(&mut details, comparison.clone(), MUTED, details_room);
     }
     // Position in the history only matters while browsing older requests.
     if index + 1 < history.len() {
@@ -1080,6 +1064,7 @@ pub(super) fn draw(
                 inner.width,
             );
         }
+        append_detail(&mut output, comparison, MUTED, inner.width);
         frame.render_widget(
             Paragraph::new(output),
             Rect::new(inner.x, inner.y + 1, inner.width, 1),

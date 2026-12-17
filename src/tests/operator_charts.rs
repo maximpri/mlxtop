@@ -113,7 +113,8 @@ fn zero_queue_series_share_labeled_baseline_and_keep_border_intact() {
     assert_eq!(buffer[(40, 8)].fg, Color::White);
     assert_eq!(buffer[(1, 8)].symbol(), "0");
     assert!((2..8).all(|y| buffer[(40, y)].symbol() == " "));
-    assert_eq!(buffer[(1, 9)].symbol(), "─");
+    assert_eq!(buffer[(0, 9)].symbol(), "╰");
+    assert_eq!(buffer[(42, 9)].symbol(), "─");
 }
 
 #[test]
@@ -371,7 +372,7 @@ fn sessionize(history: &mut History) {
 /// last three rows, and the sessions keep what is above.
 fn sessions_of(text: &str) -> String {
     text.lines()
-        .take_while(|row| !row.contains("┌ queue"))
+        .take_while(|row| !row.contains("╭ queue") && !row.trim_start().starts_with("queue "))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -514,19 +515,23 @@ fn the_sessions_panel_gives_each_session_one_row_with_its_last_ten_minutes() {
     // Under the sessions, the queue: its counts and its window's bars.
     let strip: Vec<&str> = text.lines().skip(rows.len()).collect();
     assert!(
-        strip[0].contains("┌ queue") && strip[0].contains("1 active"),
+        strip[0].contains("queue") && strip[0].contains("1 active"),
         "{text}"
     );
     // The bottom edge keys the marks, then says how long requests took to
     // their first token (5 s, 0.5 s, 7 s and 3 s here): it comes before the
     // measured trade-off, which goes first when room is short.
     let bottom = rows.last().unwrap();
-    assert!(bottom.contains("· waiting ▂ prompt ▄ answer"), "{text}");
+    assert!(bottom.contains("· waiting  ▂ prompt  ▄ answer"), "{text}");
     assert!(
         bottom.contains("first token: median 4s · worst 7s"),
         "{text}"
     );
-    assert!(!bottom.contains("together"), "{text}");
+    assert!(bottom.contains("together 177 · alone 121 tok/s"), "{text}");
+    let (tight, _) = panel_at(&history, 88, 9);
+    let tight_sessions = sessions_of(&tight);
+    let tight_bottom = tight_sessions.lines().last().unwrap();
+    assert!(!tight_bottom.contains("together"), "{tight}");
     // With room, the trade-off and B's 3 s wait follow.
     let (wide, _) = panel_at(&history, 140, 9);
     let wide_sessions = sessions_of(&wide);
@@ -686,9 +691,9 @@ fn idle_sessions_are_listed_by_last_activity_and_dim_after_two_minutes() {
 #[test]
 fn short_of_rows_the_one_off_calls_go_first_then_the_sessions_idle_longest() {
     let history = five_sessions();
-    // Five rows inside and the scale: the one-off calls give way. Eleven
-    // rows leave them after the queue strip's three.
-    let (text, _) = panel_at(&history, 70, 11);
+    // Five rows inside and the scale: the one-off calls give way. Ten
+    // rows leave them after the compact 2-row queue strip.
+    let (text, _) = panel_at(&history, 70, 10);
     assert!(!text.contains("one-off"), "{text}");
     assert!(text.contains("│A ") && text.contains("│E "), "{text}");
     assert!(!text.contains("more"), "{text}");
@@ -1036,7 +1041,7 @@ fn enlarged_the_requests_now_sit_above_the_session_rows() {
     let enlarged = queue_text(&history, 16, None);
     for label in [
         "● GEN     #1    1.7k out",
-        "41.0 tok/s│",
+        "41.0 tok/s ",
         "sessions",
         "answer",
     ] {
@@ -1127,12 +1132,15 @@ fn a_request_without_its_own_rate_keeps_its_row() {
     for label in ["#1    340 out", "#2    4 out"] {
         assert!(both.contains(label), "missing {label}\n{both}");
     }
-    assert_eq!(both.matches("—│").count(), 2, "{both}");
+    assert_eq!(both.matches(" — ").count(), 2, "{both}");
     // A runtime that never reports a speed lists no rows; its timeline stays.
     let mut vllm = History::default();
     vllm.observe(&running("vLLM", 0, &[("x", 30, None), ("y", 40, None)]), 10);
     let usual = queue_text(&vllm, 16, None);
-    assert!(!usual.contains("—│") && usual.contains("answer"), "{usual}");
+    assert!(
+        !usual.contains(" — ") && usual.contains("answer"),
+        "{usual}"
+    );
 }
 
 #[test]

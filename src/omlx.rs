@@ -51,6 +51,8 @@ pub(crate) struct LlmTelemetryClient {
     pub(crate) open_admin: Option<(bool, Instant)>,
     /// The key set in mlxtop's own config, when there is one.
     api_key: Option<String>,
+    /// Whether config.json explicitly opted in to sending credentials to a remote host.
+    allow_remote_auth: bool,
     decode: crate::decode_tracker::DecodeTracker,
     /// Reads the served model's files for its facts.
     pub(crate) files: Box<dyn Host>,
@@ -61,9 +63,21 @@ pub(crate) struct LlmTelemetryClient {
 impl LlmTelemetryClient {
     pub(crate) fn from_config(config: &Config, home: Option<PathBuf>) -> Self {
         let (host, port) = read_omlx_endpoint(config, home.as_deref());
+        let omlx_selected = config
+            .provider_engine()
+            .is_none_or(|engine| crate::providers::canonical_provider(engine) == Some("oMLX"));
+        let configured_endpoint = config
+            .omx
+            .as_ref()
+            .is_some_and(|omx| omx.host.is_some() || omx.port.is_some())
+            || (omlx_selected
+                && (config.provider_url().is_some()
+                    || config.provider_host().is_some()
+                    || config.provider_port().is_some()));
         Self {
-            provider_adapter: providers::Adapter::new(config.api_key()),
+            provider_adapter: providers::Adapter::from_config(config),
             api_key: config.api_key(),
+            allow_remote_auth: config.allow_remote_auth(),
             home,
             host,
             port,
@@ -78,19 +92,13 @@ impl LlmTelemetryClient {
             retry_backoff: Duration::from_secs(1),
             runtime: RuntimeReport::default(),
             using_adapter: false,
-            login_allowed: config
-                .omx
-                .as_ref()
-                .is_some_and(|omx| omx.host.is_some() || omx.port.is_some()),
+            login_allowed: configured_endpoint,
             login_refused_at: None,
             open_admin: None,
             decode: Default::default(),
             files: Box::new(crate::host::System),
             models: OmlxModels::default(),
-            configured_endpoint: config
-                .omx
-                .as_ref()
-                .is_some_and(|omx| omx.host.is_some() || omx.port.is_some()),
+            configured_endpoint,
         }
     }
 
@@ -517,6 +525,7 @@ impl LlmTelemetryClient {
     fn fetch_api_json(&mut self, path: &str) -> Option<Value> {
         let may_send = self.login_allowed
             && (is_loopback_host(&self.host)
+                || self.allow_remote_auth
                 || env::var("MLXTOP_ALLOW_REMOTE_AUTH").as_deref() == Ok("1"));
         let bearer = may_send
             .then(|| omlx_api_key(self.home.as_deref(), self.api_key.as_deref()))
@@ -622,6 +631,7 @@ impl LlmTelemetryClient {
 
     pub(crate) fn login(&mut self) {
         if !is_loopback_host(&self.host)
+            && !self.allow_remote_auth
             && env::var("MLXTOP_ALLOW_REMOTE_AUTH").as_deref() != Ok("1")
         {
             self.runtime
@@ -739,14 +749,30 @@ pub(crate) fn resolve_omlx_endpoint(
     discovered: &DiscoveredEndpoint,
     config: &Config,
 ) -> (String, u16) {
+    let url_parts = config
+        .provider_url()
+        .and_then(|url| url.parse::<ureq::http::Uri>().ok())
+        .map(|uri| {
+            let host = uri.host().map(|h| h.trim_matches(['[', ']']).to_owned());
+            let port = uri
+                .port_u16()
+                .or_else(|| (uri.scheme_str() == Some("https")).then_some(443));
+            (host, port)
+        });
+    let (url_host, url_port) = url_parts.unwrap_or((None, None));
     let configured = config.omx.as_ref();
-    let host = configured
-        .and_then(|omx| omx.host.clone())
-        .filter(|host| !host.trim().is_empty())
+    let host = url_host
+        .or_else(|| config.provider_host().map(str::to_owned))
+        .or_else(|| {
+            configured
+                .and_then(|omx| omx.host.clone())
+                .filter(|host| !host.trim().is_empty())
+        })
         .or_else(|| discovered.host.clone())
         .unwrap_or_else(|| DEFAULT_OMLX_HOST.to_owned());
-    let port = configured
-        .and_then(|omx| omx.port)
+    let port = url_port
+        .or_else(|| config.provider_port())
+        .or_else(|| configured.and_then(|omx| omx.port))
         .or(discovered.port)
         .unwrap_or(DEFAULT_OMLX_PORT);
     (host, port)

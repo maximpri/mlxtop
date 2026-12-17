@@ -53,7 +53,13 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "api_key": "test-key-not-a-secret",
     "interval": 7,
     "history": 1234,
-    "omx": { "host": "10.1.2.3", "port": 9999 },
+    "provider": {
+        "engine": "ollama",
+        "url": "https://10.1.2.3:9999",
+        "host": "10.1.2.3",
+        "port": 9999,
+        "allow_remote_auth": true
+    },
     "memory_warn_load": 55,
     "memory_critical_load": 77,
     "gpu_warn_load": 44,
@@ -138,6 +144,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         settings: crate::settings::Settings::new(std::path::PathBuf::from(
             "/nonexistent/mlxtop-test/config.json",
         )),
+        advisor: crate::advisor::AdvisorState::default(),
         last_click: None,
     };
     (app, view_sender)

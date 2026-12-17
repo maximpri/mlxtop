@@ -214,7 +214,7 @@ fn the_engine_line_in_processes_drops_whole_readings_at_every_width() {
         let rows: Vec<&str> = screen.lines().collect();
         let title = rows
             .iter()
-            .position(|row| row.contains("SGLang ENGINE"))
+            .position(|row| row.contains("SGLang  engine"))
             .unwrap_or_else(|| panic!("{width}×{height}: no engine panel\n{screen}"));
         let shown = rows[title + 1].trim_matches(|c: char| c == '│' || c.is_whitespace());
         // Whole readings, in order: the rest are dropped, never cut.
@@ -319,7 +319,7 @@ fn the_engine_panel_draws_latency_as_ranges_and_says_it_once() {
     let rows: Vec<&str> = screen.lines().collect();
     let title = rows
         .iter()
-        .position(|row| row.contains("Splash ENGINE"))
+        .position(|row| row.contains("Splash  engine"))
         .unwrap();
     // The readings the ranges do not show, in order and whole.
     assert!(
@@ -359,7 +359,7 @@ fn the_engine_panel_draws_latency_as_ranges_and_says_it_once() {
     let rows: Vec<&str> = narrow.lines().collect();
     let title = rows
         .iter()
-        .position(|row| row.contains("Splash ENGINE"))
+        .position(|row| row.contains("Splash  engine"))
         .unwrap();
     let track = |row: &str| {
         let chars: Vec<char> = row.chars().collect();

@@ -1,5 +1,43 @@
 # Changelog
 
+## 3.9.0 — 2026-12-16
+
+mlxtop 3.9 adds a live Parameter Advisor (`4`) for the loaded model across all
+17 supported engines. It also replaces oMLX-only host fields with universal
+`Inference server` Settings (`5`) and refreshes the TUI across every view.
+
+### Highlights
+
+- **Parameter Advisor (`4 · Advisor`).** Press `4` to see in one `what fits`
+  table which quantization, context window and KV cache (`FP16`, `int8`, `Q4`)
+  fit on your server for the loaded model. Each row shows exact weight size,
+  maximum context per KV precision, estimated speed and a plain verdict.
+- **Live five-row parameter tuner.** Below `what fits`, press `↑` and `↓` to
+  pick `Quant`, `Context Window`, `KV Cache`, `Parallel Users` or `Engine`, and
+  press `←` and `→` to adjust it. The stacked memory bar, headroom and
+  engine-specific recommendations update live across all 17 supported engines.
+- **Universal Inference Server Settings (`5 · Settings`).** Settings now
+  configure any local or remote engine under `provider.*`: `Engine` (`auto`
+  plus all 17 engines), `Endpoint URL`, `Host`, `Port`, `API key` and explicit
+  remote-key opt-in. Changes apply immediately without restarting mlxtop, and
+  existing `omx.host`, `omx.port` and `MLXTOP_PROVIDER*` settings keep working.
+- **Refreshed TUI visual language.** Every view now draws on a true-black
+  canvas with thin rounded panel borders that drop only on compact strips to
+  save space. Stippled `░` headroom tracks, three-row hero digits on tall rate
+  charts, `▄` Journal cache bars and Limits time-lost bars keep readings clear.
+
+### Also improved
+
+- Settings moves to `5` (`1`–`5` switch Overview, Processes, Journal, Advisor
+  and Settings), with `←` and `→` stepping choice and toggle rows.
+- When DFlash drafting, int8 KV pages or a raised Metal wired limit are already
+  active, Advisor marks them `✓ OK` with live readings instead of setup steps.
+- Dynamic MoE quant scaling uses whole-model precision rather than active-pass
+  bits per weight, so `Q6` and `Q8` sizing stays accurate on tight budgets.
+
+Update with `mlxtop update`, or `brew upgrade maximpri/tap/mlxtop` if you
+installed with Homebrew.
+
 ## 3.8.0 — 2026-12-12
 
 Ollama, LM Studio and five other engines that report nothing while they

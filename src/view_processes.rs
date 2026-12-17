@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! The Processes view: the runtime's processes and what each holds.
 use crate::app::App;
-use crate::chart_render::meter_cells;
-use crate::domain::Tone;
 use crate::formatting::{bytes, telemetry_source};
 use crate::process_memory;
 use crate::processes::process_provider;
-use crate::theme::{panel, CYAN, EDGE, MUTED};
+use crate::theme::{
+    draw_canvas_panel, heading_span, panel_footer_row, stipple_meter, CYAN, MUTED, SELECTED_ROW,
+};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -158,7 +158,10 @@ impl App {
                 })
         });
         let strip = match &details {
-            Some(text) => 2 + u16::from(!text.is_empty()) + ranges.len() as u16,
+            Some(text) => {
+                // Top border/header + detail/range rows + bottom border/footer.
+                2 + u16::from(!text.is_empty()) + ranges.len() as u16
+            }
             None => 0,
         };
         let table_needs = (filtered.len() as u16).saturating_add(3).max(6);
@@ -183,54 +186,65 @@ impl App {
         .split(area);
         let selected_area = rows[3];
         if let Some(reading) = measured.filter(|_| footprint_rows > 0) {
-            let block = panel(&format!("footprint · PID {}", reading.pid), Tone::Cyan).title(
-                Line::from(Span::styled(
-                    format!(" {}  ", bytes(reading.footprint)),
-                    Style::default().fg(CYAN),
-                ))
-                .alignment(ratatui::layout::Alignment::Right),
-            );
-            let inner = block.inner(rows[2]);
-            frame.render_widget(block, rows[2]);
+            let title = Line::from(vec![
+                heading_span("footprint"),
+                Span::styled(format!("  PID {}", reading.pid), Style::default().fg(MUTED)),
+            ]);
+            let right = Line::from(Span::styled(
+                format!("{}  ", bytes(reading.footprint)),
+                Style::default().fg(CYAN),
+            ));
+            // Reserve a footer row so a drawn peak guide has a clean label line.
+            let footer_placeholder = Line::from(Span::raw(" "));
+            let inner =
+                draw_canvas_panel(frame, rows[2], title, Some(right), Some(footer_placeholder));
             let peak_drawn = crate::footprint_chart::draw(
                 frame,
                 inner,
                 &self.collector.footprint_history,
                 Some(reading.peak),
             );
-            // The dashed line is named on the border under it.
             if peak_drawn {
-                frame.buffer_mut().set_string(
-                    rows[2].x + 1,
-                    rows[2].bottom() - 1,
-                    format!(" ┄ peak {} ", bytes(reading.peak)),
-                    Style::default().fg(MUTED),
-                );
+                let frame_bottom = frame.area().bottom().saturating_sub(1);
+                if let Some(footer_y) = panel_footer_row(rows[2], frame_bottom) {
+                    frame.buffer_mut().set_string(
+                        rows[2].x + 2,
+                        footer_y,
+                        format!(" ┄ peak {} ", bytes(reading.peak)),
+                        Style::default().fg(MUTED).bg(crate::theme::PANEL),
+                    );
+                }
             }
         }
         let total_rss = filtered.iter().map(|p| p.rss).sum::<u64>();
         // An empty f64 sum is -0.0; adding 0.0 keeps the title at "0.0%".
         let total_cpu = filtered.iter().map(|p| p.cpu).sum::<f64>() + 0.0;
         if let Some(text) = &details {
-            // One line inside the border: later readings drop whole before
-            // one is cut. Diagnostics has them all.
             let mut lines = Vec::new();
             if !text.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    format!(" {}", whole_readings(text, room)),
+                    whole_readings(text, room),
                     Style::default().fg(CYAN),
                 )));
             }
-            let mut block = panel(&format!("{} ENGINE", sample.llm_provider), Tone::Cyan);
-            if !ranges.is_empty() {
-                // What the ranges are drawn on.
-                block = block.title_bottom(Line::from(Span::styled(
-                    " log scale, 1 ms to 100 s ",
-                    Style::default().fg(MUTED),
-                )));
-            }
             lines.extend(ranges);
-            frame.render_widget(Paragraph::new(lines).block(block), rows[0]);
+            let footer = (!lines.is_empty() && !readings.is_empty()).then(|| {
+                Line::from(Span::styled(
+                    "log scale, 1 ms to 100 s",
+                    Style::default().fg(MUTED),
+                ))
+            });
+            let inner = draw_canvas_panel(
+                frame,
+                rows[0],
+                Line::from(vec![
+                    heading_span(sample.llm_provider.clone()),
+                    Span::styled("  engine", Style::default().fg(MUTED)),
+                ]),
+                None,
+                footer,
+            );
+            frame.render_widget(Paragraph::new(lines), inner);
         }
         let selected = self.top_selected.min(filtered.len().saturating_sub(1));
         let visible = rows[1].height.saturating_sub(3).max(1) as usize;
@@ -334,12 +348,13 @@ impl App {
                     Cell::from(format!("{:.1}%", process.cpu)),
                 ];
                 if table_mode == 2 {
-                    // A three-cell meter on a dim track beside the share of RAM.
+                    // A three-cell stippled meter beside the share of RAM.
                     cells.push(Cell::from(match process.memory_percent {
-                        Some(value) => Line::from(vec![
-                            Span::styled(meter_cells(value, 3), Style::default().fg(CYAN).bg(EDGE)),
-                            Span::raw(format!(" {value:.1}%")),
-                        ]),
+                        Some(value) => {
+                            let mut spans = stipple_meter(value, 3, CYAN);
+                            spans.push(Span::raw(format!(" {value:.1}%")));
+                            Line::from(spans)
+                        }
                         None => Line::from("—"),
                     }));
                 }
@@ -370,8 +385,8 @@ impl App {
                 Row::new(cells)
             })
             .collect::<Vec<_>>();
-        let mut title = format!(
-            "LLM PROCESSES · {} · {}RSS {} · CPU {:.1}% · sort {}",
+        let mut meta = format!(
+            "{} · {}RSS {} · CPU {:.1}% · sort {}",
             filtered.len(),
             if footprints {
                 format!("footprint {} · ", bytes(total_footprint))
@@ -383,7 +398,7 @@ impl App {
             self.top_sort.label()
         );
         if filtered.len() > visible {
-            title.push_str(&format!(
+            meta.push_str(&format!(
                 " · {}–{} of {}",
                 start + 1,
                 (start + visible).min(filtered.len()),
@@ -391,7 +406,7 @@ impl App {
             ));
         }
         if !self.top_filter.is_empty() || self.top_filtering {
-            title.push_str(&format!(
+            meta.push_str(&format!(
                 " · filter /{}{}",
                 self.top_filter,
                 if self.top_filtering {
@@ -401,49 +416,48 @@ impl App {
                 }
             ));
         }
+        let room = usize::from(rows[1].width.saturating_sub(4));
+        let mut edge = String::from("compressed memory");
+        for (name, held) in compressed.largest.iter() {
+            let next = format!(
+                "{edge} · {} {}",
+                crate::formatting::compact_label(name, 24),
+                bytes(*held)
+            );
+            if Line::from(next.as_str()).width() > room {
+                break;
+            }
+            edge = next;
+        }
+        let table_footer = edge
+            .contains(" · ")
+            .then(|| Line::from(Span::styled(edge, Style::default().fg(MUTED))));
+        let table_inner = draw_canvas_panel(
+            frame,
+            rows[1],
+            Line::from(vec![
+                heading_span("processes"),
+                Span::styled(format!("  {meta}"), Style::default().fg(MUTED)),
+            ]),
+            None,
+            table_footer,
+        );
         let table = Table::new(table_rows, widths)
             .header(
                 Row::new(headers).style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD)),
             )
             .row_highlight_style(
                 Style::default()
-                    .bg(Color::Rgb(35, 48, 67))
+                    .bg(SELECTED_ROW)
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol("▸ ")
-            .block({
-                let block = panel(&title, Tone::Blue);
-                // Who holds compressed memory now, every program on the
-                // machine, most first: the runtime's rows above are only
-                // its own. As many as the edge has room for.
-                let room = usize::from(rows[1].width.saturating_sub(4));
-                let mut edge = String::from("compressed memory");
-                for (name, held) in compressed.largest.iter() {
-                    let next = format!(
-                        "{edge} · {} {}",
-                        crate::formatting::compact_label(name, 24),
-                        bytes(*held)
-                    );
-                    if Line::from(next.as_str()).width() > room {
-                        break;
-                    }
-                    edge = next;
-                }
-                if edge.contains(" · ") {
-                    block.title_bottom(Line::from(Span::styled(
-                        format!(" {edge} "),
-                        Style::default().fg(MUTED),
-                    )))
-                } else {
-                    block
-                }
-            });
+            .highlight_symbol("▸ ");
         let mut table_state = TableState::default();
         if !filtered.is_empty() {
             table_state.select(Some(selected.saturating_sub(start)));
         }
-        frame.render_stateful_widget(table, rows[1], &mut table_state);
+        frame.render_stateful_widget(table, table_inner, &mut table_state);
 
         let Some(process) = filtered.get(selected) else {
             let message = if self.top_filter.is_empty() {
@@ -451,11 +465,18 @@ impl App {
             } else {
                 "No processes match this filter. Press c to clear it or / to edit."
             };
+            let inner = draw_canvas_panel(
+                frame,
+                selected_area,
+                Line::from(heading_span("selected process")),
+                None,
+                None,
+            );
             frame.render_widget(
                 Paragraph::new(message)
-                    .wrap(Wrap { trim: true })
-                    .block(panel("SELECTED PROCESS", Tone::Muted)),
-                selected_area,
+                    .style(Style::default().fg(MUTED))
+                    .wrap(Wrap { trim: true }),
+                inner,
             );
             return;
         };
@@ -515,14 +536,19 @@ impl App {
             )));
         }
         detail.push(Line::from(format!("COMMAND {}", process.command)));
-        frame.render_widget(
-            Paragraph::new(detail)
-                .wrap(Wrap { trim: true })
-                .block(panel(
-                    &format!("SELECTED PROCESS · PID {} · {}", process.pid, process.name),
-                    Tone::Cyan,
-                )),
+        let inner = draw_canvas_panel(
+            frame,
             selected_area,
+            Line::from(vec![
+                heading_span("selected process"),
+                Span::styled(
+                    format!("  PID {} · {}", process.pid, process.name),
+                    Style::default().fg(MUTED),
+                ),
+            ]),
+            None,
+            None,
         );
+        frame.render_widget(Paragraph::new(detail).wrap(Wrap { trim: true }), inner);
     }
 }

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The Journal: the Overview's recent events and the full, filterable view.
 use crate::app::App;
-use crate::domain::{RequestMarks, SignalEvent, Tone};
+use crate::domain::{RequestMarks, SignalEvent};
 use crate::formatting::{compact_label, compact_tokens};
-use crate::phase_bar::{cached_span, phase_spans};
-use crate::theme::{panel, CYAN, DIM, MUTED};
-use ratatui::layout::{Alignment, Rect};
+use crate::phase_bar::{cached_spans, phase_spans};
+use crate::theme::{draw_canvas_panel, heading_span, CYAN, DIM, MUTED};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
@@ -57,14 +57,12 @@ pub(crate) fn request_row(marks: &RequestMarks, top: f64, room: usize) -> Option
     let head = format!("{:<5} {:>6}  ", marks.name, compact_tokens(marks.prompt));
     let words = format!(" {}", words.join(" · "));
     let left = head.chars().count() + CACHE_CELLS + words.chars().count();
-    let mut spans = vec![
-        Span::styled(head, white),
-        match marks.cached {
-            Some(cached) => cached_span(cached, marks.prompt, CACHE_CELLS),
-            None => Span::raw(" ".repeat(CACHE_CELLS)),
-        },
-        Span::styled(words, white),
-    ];
+    let mut spans = vec![Span::styled(head, white)];
+    match marks.cached {
+        Some(cached) => spans.extend(cached_spans(cached, marks.prompt, CACHE_CELLS)),
+        None => spans.push(Span::raw(" ".repeat(CACHE_CELLS))),
+    }
+    spans.push(Span::styled(words, white));
     let Some(timing) = marks.timing.filter(|timing| timing.total() > 0.0) else {
         return (left <= room).then(|| Line::from(spans));
     };
@@ -93,14 +91,8 @@ fn slowest<'a>(events: impl Iterator<Item = &'a SignalEvent>) -> f64 {
 
 impl App {
     pub(crate) fn draw_signal_log(&self, frame: &mut Frame, area: Rect) {
-        // Two spaces after the count, so the last one is free for the
-        // dashboard's close mark.
-        let mut block = panel("recent journal", Tone::Muted).title(
-            Line::from(Span::styled(" 3 full journal  ", Style::default().fg(CYAN)))
-                .alignment(Alignment::Right),
-        );
         // Changes, and only the finished requests that stand out: the rest
-        // are in the full Journal, and the bottom edge counts them.
+        // are in the full Journal, and the footer counts them.
         let shown: Vec<_> = self
             .collector
             .signals
@@ -108,32 +100,36 @@ impl App {
             .filter(|event| event.preview)
             .collect();
         let hidden = self.collector.signals.len() - shown.len();
-        // What the full Journal has besides: finished requests that did not
-        // stand out, and the details of a story told in one row here (a
-        // memory episode's pressure and paging rows, a state that flipped
-        // and flipped back).
         let requests = self
             .collector
             .signals
             .iter()
             .filter(|event| !event.preview && matches!(event.state.as_str(), "DONE" | "PROMPT"))
             .count();
-        if !self.collector.signals.is_empty() {
-            let mut count = format!(" {} events ", shown.len());
+        let footer = (!self.collector.signals.is_empty()).then(|| {
+            let mut count = format!("{} events", shown.len());
             let more = match (requests, hidden - requests) {
-                (_, 0) => format!("· {requests} requests in full journal "),
-                (0, others) => format!("· {others} more in full journal "),
+                (_, 0) => format!(" · {requests} requests in full journal"),
+                (0, others) => format!(" · {others} more in full journal"),
                 (requests, others) => {
-                    format!("· {requests} requests and {others} more in full journal ")
+                    format!(" · {requests} requests and {others} more in full journal")
                 }
             };
             if hidden > 0 && count.len() + more.chars().count() + 4 <= usize::from(area.width) {
                 count.push_str(&more);
             }
-            block = block.title_bottom(Line::from(Span::styled(count, Style::default().fg(MUTED))));
-        }
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+            Line::from(Span::styled(count, Style::default().fg(MUTED)))
+        });
+        let inner = draw_canvas_panel(
+            frame,
+            area,
+            Line::from(heading_span("recent journal")),
+            Some(Line::from(Span::styled(
+                "3 full journal  ",
+                Style::default().fg(MUTED),
+            ))),
+            footer,
+        );
         if inner.is_empty() {
             return;
         }
@@ -326,8 +322,8 @@ impl App {
         } else {
             Text::from(lines)
         };
-        let title = format!(
-            "EVENTS · {} · {}–{} of {}",
+        let range = format!(
+            "{} · {}–{} of {}",
             self.journal_filter_label(),
             if filtered_events.is_empty() {
                 0
@@ -337,19 +333,19 @@ impl App {
             (scroll + shown).min(filtered_events.len()),
             filtered_events.len()
         );
-        frame.render_widget(
-            Paragraph::new(text)
-                .block(panel(&title, Tone::Blue))
-                .wrap(Wrap { trim: true }),
-            area,
-        );
+        let title = Line::from(vec![
+            heading_span("events"),
+            Span::styled(format!("  {range}"), Style::default().fg(MUTED)),
+        ]);
+        let content = draw_canvas_panel(frame, area, title, None, None);
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), content);
         if filtered_events.len() > capacity {
             let mut scrollbar_state = ScrollbarState::new(filtered_events.len()).position(scroll);
             frame.render_stateful_widget(
                 Scrollbar::new(ScrollbarOrientation::VerticalRight)
                     .thumb_style(Style::default().fg(CYAN))
                     .track_style(Style::default().fg(DIM)),
-                area,
+                content,
                 &mut scrollbar_state,
             );
         }

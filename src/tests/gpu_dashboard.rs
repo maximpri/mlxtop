@@ -98,14 +98,14 @@ fn table(devices: &[gpu::Device], width: u16) -> String {
 fn the_table_keeps_its_primary_readings_and_adds_limits_as_width_allows() {
     let cards = two_cards();
     // Column labels and cells by the terminal width they appear from: the
-    // table's header row is four cells narrower than the terminal.
+    // borderless table's header row is two cells narrower than the terminal.
     let optional = [
-        (114, ["POWER", "183/450 W"]),
-        (160, ["CLOCK", "2520/3105 MHz"]),
-        (160, ["MEM BUSY", "71%"]),
-        (200, ["PCIE", "Gen4 x16"]),
+        (112, ["POWER", "183/450 W"]),
+        (152, ["CLOCK", "2520/3105 MHz"]),
+        (152, ["MEM BUSY", "71%"]),
+        (182, ["PCIE", "Gen4 x16"]),
     ];
-    for width in [80, 100, 112, 114, 120, 160, 200] {
+    for width in [80, 100, 110, 112, 120, 152, 200] {
         let screen = table(&cards, width);
         for primary in [
             "UTILIZATION",

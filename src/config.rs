@@ -37,6 +37,10 @@ pub(crate) const DEFAULT_OMLX_PORT: u16 = 8000;
 pub(crate) struct Secret(String);
 
 impl Secret {
+    pub(crate) fn from_raw(value: String) -> Self {
+        Self(value)
+    }
+
     /// The credential itself, trimmed; `None` when it is blank.
     pub(crate) fn expose(&self) -> Option<&str> {
         Some(self.0.trim()).filter(|key| !key.is_empty())
@@ -55,6 +59,9 @@ pub(crate) struct Config {
     pub(crate) api_key: Option<Secret>,
     pub(crate) interval: Option<u64>,
     pub(crate) history: Option<usize>,
+    /// Monitored inference server (any of the 17 supported engines, local or remote).
+    pub(crate) provider: Option<ProviderConfig>,
+    /// Legacy oMLX-only endpoint section; still honoured as a fallback when `provider` is unset.
     pub(crate) omx: Option<OmxConfig>,
     pub(crate) memory_warn_load: Option<u64>,
     pub(crate) memory_critical_load: Option<u64>,
@@ -102,6 +109,15 @@ pub(crate) struct JournalConfig {
 }
 
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+pub(crate) struct ProviderConfig {
+    pub(crate) engine: Option<String>,
+    pub(crate) url: Option<String>,
+    pub(crate) host: Option<String>,
+    pub(crate) port: Option<u16>,
+    pub(crate) allow_remote_auth: Option<bool>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
 pub(crate) struct OmxConfig {
     pub(crate) host: Option<String>,
     pub(crate) port: Option<u16>,
@@ -114,6 +130,49 @@ impl Config {
             .as_ref()
             .and_then(Secret::expose)
             .map(str::to_owned)
+    }
+
+    /// Selected inference engine from `provider.engine`, or `None` for auto-detect.
+    pub(crate) fn provider_engine(&self) -> Option<&str> {
+        self.provider
+            .as_ref()?
+            .engine
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("auto"))
+    }
+
+    /// Configured endpoint URL from `provider.url`, when non-empty.
+    pub(crate) fn provider_url(&self) -> Option<&str> {
+        self.provider
+            .as_ref()?
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+    }
+
+    /// Configured server host from `provider.host`, when non-empty.
+    pub(crate) fn provider_host(&self) -> Option<&str> {
+        self.provider
+            .as_ref()?
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+    }
+
+    /// Configured server port from `provider.port`, when valid (`> 0`).
+    pub(crate) fn provider_port(&self) -> Option<u16> {
+        self.provider.as_ref()?.port.filter(|port| *port > 0)
+    }
+
+    /// Whether sending credentials to a remote (non-loopback) inference server is allowed.
+    pub(crate) fn allow_remote_auth(&self) -> bool {
+        self.provider
+            .as_ref()
+            .and_then(|p| p.allow_remote_auth)
+            .unwrap_or(false)
     }
 }
 
@@ -320,6 +379,19 @@ pub(crate) fn load_doctor_config(path: &Path) -> Result<Config, &'static str> {
     }
     if config.omx.as_ref().and_then(|omx| omx.port) == Some(0) {
         return Err("oMLX port must be between 1 and 65535");
+    }
+    if config.provider.as_ref().and_then(|p| p.port) == Some(0) {
+        return Err("provider port must be between 1 and 65535");
+    }
+    if let Some(url) = config.provider_url() {
+        if crate::runtime_diagnostics::safe_endpoint(url).is_none() {
+            return Err("provider URL must be a valid http:// or https:// address");
+        }
+    }
+    if let Some(engine) = config.provider_engine() {
+        if crate::providers::canonical_provider(engine).is_none() {
+            return Err("unsupported provider engine in configuration");
+        }
     }
     Ok(config)
 }

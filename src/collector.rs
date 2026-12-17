@@ -325,7 +325,9 @@ pub(crate) struct Collector {
     pub(crate) view: CollectorView,
     pub(crate) history_limit: usize,
     pub(crate) thresholds: Thresholds,
-    /// The `omx` section the oMLX endpoint was resolved from.
+    /// The `provider` section the monitored inference server was resolved from.
+    pub(crate) provider: Option<crate::config::ProviderConfig>,
+    /// The legacy `omx` section the oMLX endpoint was resolved from.
     pub(crate) omx: Option<OmxConfig>,
     /// The configured inference-engine key the client was built with.
     pub(crate) api_key: Option<crate::config::Secret>,
@@ -469,6 +471,7 @@ impl Collector {
             },
             history_limit,
             thresholds: Thresholds::from_config(&config),
+            provider: config.provider.clone(),
             omx: config.omx.clone(),
             api_key: config.api_key.clone(),
             journal: config.journal.clone().unwrap_or_default(),
@@ -483,9 +486,13 @@ impl Collector {
         self.thresholds = Thresholds::from_config(config);
         self.journal = config.journal.clone().unwrap_or_default();
         self.compressed.apply(config);
-        // A new endpoint or key starts the client over: the old login session
-        // and a remembered refusal belong to what was configured before.
-        if config.omx != self.omx || config.api_key != self.api_key {
+        // A new provider, endpoint or key starts the client over: the old login
+        // session and a remembered refusal belong to what was configured before.
+        if config.provider != self.provider
+            || config.omx != self.omx
+            || config.api_key != self.api_key
+        {
+            self.provider = config.provider.clone();
             self.omx = config.omx.clone();
             self.api_key = config.api_key.clone();
             self.llm_client = LlmTelemetryClient::from_config(config, self.home.clone());
@@ -2102,7 +2109,7 @@ impl Collector {
                 add(
                     "SYSTEM",
                     format!(
-                        "config.json ignored: {} · open Settings (4)",
+                        "config.json ignored: {} · open Settings (5)",
                         compact_label(&reason, 60)
                     ),
                     Tone::Yellow,

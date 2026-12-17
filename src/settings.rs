@@ -13,11 +13,13 @@ use crate::config::{
     SWAP_WARN_RATE,
 };
 use crate::domain::MIB;
-use crate::theme::{CYAN, DIM, GREEN, MUTED, PANEL_RAISED, RED, YELLOW};
+use crate::theme::{
+    draw_canvas_panel, heading_span, CYAN, DIM, GREEN, MUTED, RED, SELECTED_ROW, YELLOW,
+};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use serde_json::{Map, Value};
 use std::fs;
@@ -39,11 +41,13 @@ pub(crate) enum Kind {
     Toggle {
         default: bool,
     },
-    /// One of a few names; Enter and Space step to the next.
+    /// One of a few names; Enter, Space, or Left/Right step through options.
     Choice {
         options: &'static [&'static str],
         default: &'static str,
     },
+    /// A full `http://` or `https://` server root URL for any local or remote engine.
+    Url,
     Host,
     Port,
     /// A credential: typed and shown as dots, never as its text.
@@ -51,7 +55,7 @@ pub(crate) enum Kind {
 }
 
 pub(crate) struct Field {
-    /// The JSON key; `omx.host` and `omx.port` live in the `omx` object.
+    /// The JSON key; `section.key` lives in the `section` object (e.g. `provider.url`).
     pub(crate) key: &'static str,
     pub(crate) section: &'static str,
     pub(crate) label: &'static str,
@@ -132,11 +136,49 @@ pub(crate) const FIELDS: &[Field] = &[
         kind: Kind::Toggle { default: true },
     },
     Field {
+        key: "provider.engine",
+        section: "Inference server",
+        label: "Engine",
+        help: "Which inference engine to monitor. auto detects any supported local server (17 engines). Pick an engine explicitly for a remote server or custom port. MLXTOP_PROVIDER overrides it.",
+        kind: Kind::Choice {
+            options: &crate::providers::PROVIDER_CHOICES,
+            default: "auto",
+        },
+    },
+    Field {
+        key: "provider.url",
+        section: "Inference server",
+        label: "Endpoint URL",
+        help: "Full local or remote server URL, such as http://192.168.1.20:8000 or https://llm.internal:8443. Works for any supported engine and overrides Host and Port. MLXTOP_PROVIDER_URL overrides it.",
+        kind: Kind::Url,
+    },
+    Field {
+        key: "provider.host",
+        section: "Inference server",
+        label: "Host",
+        help: "Server host name or IP for any local or remote engine (e.g. 127.0.0.1 or 192.168.50.132). Used when Endpoint URL is auto; unset uses loopback or the engine's own config.",
+        kind: Kind::Host,
+    },
+    Field {
+        key: "provider.port",
+        section: "Inference server",
+        label: "Port",
+        help: "Server port for any supported engine. Unset uses the engine's listening or default port (e.g. 8000, 11434, 8080, 1234). MLXTOP_PROVIDER_PORT overrides it.",
+        kind: Kind::Port,
+    },
+    Field {
         key: "api_key",
-        section: "Inference engine",
+        section: "Inference server",
         label: "API key",
-        help: "Sent when the monitored inference engine asks for a key: oMLX's admin key, or the key a server was started with. Kept in this file, readable by you only. MLXTOP_PROVIDER_API_KEY overrides it; unset, mlxtop uses the key oMLX keeps for itself.",
+        help: "Credential sent to the monitored inference server (admin key or Bearer token). Kept in this file, readable by you only. MLXTOP_PROVIDER_API_KEY overrides it.",
         kind: Kind::Secret,
+    },
+    Field {
+        key: "provider.allow_remote_auth",
+        section: "Inference server",
+        label: "Send key to remote host",
+        help: "Allow sending the API key to a non-loopback (remote) server. Off keeps credentials on loopback only. MLXTOP_ALLOW_REMOTE_AUTH=1 overrides it.",
+        kind: Kind::Toggle { default: false },
     },
     Field {
         key: "journal.prompts",
@@ -186,20 +228,6 @@ pub(crate) const FIELDS: &[Field] = &[
         label: "Thermal",
         help: "Thermal warning changes. Off stops recording new rows; charts are unchanged.",
         kind: Kind::Toggle { default: true },
-    },
-    Field {
-        key: "omx.host",
-        section: "oMLX server",
-        label: "Host",
-        help: "oMLX server host. Unset, mlxtop reads ~/.config/omlx-coding/server.env, then oMLX's settings.json, then uses 127.0.0.1.",
-        kind: Kind::Host,
-    },
-    Field {
-        key: "omx.port",
-        section: "oMLX server",
-        label: "Port",
-        help: "oMLX server port. Unset, mlxtop reads ~/.config/omlx-coding/server.env, OMLX_PORT, then ~/.omlx/settings.json, then uses 8000.",
-        kind: Kind::Port,
     },
     Field {
         key: "memory_warn_load",
@@ -358,10 +386,11 @@ const BASELINES_HELP: &str = if cfg!(target_os = "macos") {
 /// What a stored credential shows as, whatever its length.
 const SECRET_SHOWN: &str = "••••••••";
 
-/// The longest text a field takes: a key is longer than a number.
+/// The longest text a field takes: a key or URL is longer than a number.
 const fn text_limit(kind: Kind) -> usize {
     match kind {
         Kind::Secret => 512,
+        Kind::Url => 256,
         _ => 64,
     }
 }
@@ -402,7 +431,7 @@ impl Field {
             Kind::Rate { default } => self.display(&Value::from(default)),
             Kind::Toggle { default } => self.display(&Value::from(default)),
             Kind::Choice { default, .. } => default.into(),
-            Kind::Host | Kind::Port | Kind::Secret => "auto".into(),
+            Kind::Url | Kind::Host | Kind::Port | Kind::Secret => "auto".into(),
         }
     }
 
@@ -425,6 +454,15 @@ impl Field {
                 Ok(port) if port > 0 => Ok(Value::from(port)),
                 _ => Err("Enter a port from 1 to 65535".into()),
             },
+            Kind::Url => {
+                if !text.contains(char::is_whitespace)
+                    && crate::runtime_diagnostics::safe_endpoint(text).is_some()
+                {
+                    Ok(Value::from(text.trim_end_matches('/')))
+                } else {
+                    Err("Enter a full http:// or https:// URL without spaces".into())
+                }
+            }
             Kind::Host if !text.is_empty() && !text.contains(char::is_whitespace) => {
                 Ok(Value::from(text))
             }
@@ -669,6 +707,36 @@ impl App {
             KeyCode::Down => self.settings.move_selection(true),
             KeyCode::Home => self.settings.selected = 0,
             KeyCode::End => self.settings.selected = FIELDS.len() - 1,
+            KeyCode::Left | KeyCode::Right => match field.kind {
+                Kind::Choice { options, default } => {
+                    let current = self
+                        .settings
+                        .value(field)
+                        .and_then(Value::as_str)
+                        .unwrap_or(default)
+                        .to_owned();
+                    let at = options
+                        .iter()
+                        .position(|name| *name == current)
+                        .unwrap_or(0);
+                    let len = options.len();
+                    let next = if code == KeyCode::Right {
+                        options[(at + 1) % len]
+                    } else {
+                        options[(at + len - 1) % len]
+                    };
+                    self.save_setting(field, Some(Value::from(next)));
+                }
+                Kind::Toggle { default } => {
+                    let on = self
+                        .settings
+                        .value(field)
+                        .and_then(Value::as_bool)
+                        .unwrap_or(default);
+                    self.save_setting(field, Some(Value::Bool(!on)));
+                }
+                _ => return false,
+            },
             KeyCode::Enter | KeyCode::Char(' ') => match field.kind {
                 Kind::Toggle { default } => {
                     let on = self
@@ -737,23 +805,23 @@ impl App {
                     lines.push(Line::from(""));
                 }
                 section = field.section;
-                lines.push(Line::from(Span::styled(
-                    format!(" {section}"),
-                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                )));
+                lines.push(Line::from(vec![
+                    Span::styled("◆ ", Style::default().fg(DIM)),
+                    heading_span(section),
+                ]));
             }
             let selected = index == settings.selected;
             if selected {
                 selected_line = lines.len();
             }
             let row_style = if selected {
-                Style::default().bg(PANEL_RAISED)
+                Style::default().bg(SELECTED_ROW)
             } else {
                 Style::default()
             };
             let mut spans = vec![
                 Span::styled(
-                    if selected { " ▶ " } else { "   " },
+                    if selected { "▸ " } else { "  " },
                     Style::default().fg(CYAN),
                 ),
                 Span::styled(
@@ -801,18 +869,18 @@ impl App {
             }
             lines.push(Line::from(spans).style(row_style));
         }
-        let visible = usize::from(list_area.height.saturating_sub(2));
+        let list_inner = draw_canvas_panel(
+            frame,
+            list_area,
+            Line::from(heading_span("settings")),
+            None,
+            None,
+        );
+        let visible = usize::from(list_inner.height);
         let scroll = (selected_line + 1).saturating_sub(visible);
         frame.render_widget(
-            Paragraph::new(lines)
-                .scroll((u16::try_from(scroll).unwrap_or(0), 0))
-                .block(
-                    Block::default()
-                        .title(" settings ")
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(DIM)),
-                ),
-            list_area,
+            Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(0), 0)),
+            list_inner,
         );
 
         let field = settings.field();
@@ -872,7 +940,7 @@ impl App {
             } else if matches!(field.kind, Kind::Toggle { .. }) {
                 "Enter / Space toggle · x reset to default · changes apply now and are saved"
             } else if matches!(field.kind, Kind::Choice { .. }) {
-                "Enter / Space next · x reset to default · changes apply now and are saved"
+                "←→ / Enter / Space choose · x reset to default · changes apply now and are saved"
             } else {
                 "Enter edit · x reset to default · changes apply now and are saved"
             },
@@ -883,14 +951,19 @@ impl App {
             let last = detail.len() - 1;
             detail[..last].rotate_right(1);
         }
-        frame.render_widget(
-            Paragraph::new(detail).wrap(Wrap { trim: true }).block(
-                Block::default()
-                    .title(format!(" {} ", settings.display_path()))
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(DIM)),
-            ),
+        let detail_inner = draw_canvas_panel(
+            frame,
             detail_area,
+            Line::from(Span::styled(
+                settings.display_path(),
+                Style::default().fg(MUTED),
+            )),
+            None,
+            None,
+        );
+        frame.render_widget(
+            Paragraph::new(detail).wrap(Wrap { trim: true }),
+            detail_inner,
         );
     }
 }

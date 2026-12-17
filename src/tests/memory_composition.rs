@@ -58,12 +58,14 @@ fn composition_partitions_ram_and_never_exceeds_it() {
     let (symbols, _, backgrounds, drawn) = bar(&sample(), 32, true);
     assert!(drawn);
     assert_eq!(symbols.chars().count(), 32, "every column is assigned once");
-    // Solid fills, no textures: wired, app, compressed, cache, free track.
-    assert!(symbols.chars().all(|c| c == ' '), "{symbols}");
+    // Solid fills for occupied kinds, stippled track for free headroom.
+    let chars: Vec<char> = symbols.chars().collect();
+    assert!(chars[..28].iter().all(|c| *c == ' '), "{symbols}");
+    assert!(chars[28..32].iter().all(|c| *c == '░'), "{symbols}");
     let fills = kind_colors();
     assert_eq!(fills[0], BLUE);
     assert_eq!(fills[1], CYAN);
-    for (range, fill) in [(0..4, 0), (4..20, 1), (20..24, 2), (24..28, 3), (28..32, 4)] {
+    for (range, fill) in [(0..4, 0), (4..20, 1), (20..24, 2), (24..28, 3)] {
         assert!(
             backgrounds[range.clone()]
                 .iter()
@@ -71,6 +73,12 @@ fn composition_partitions_ram_and_never_exceeds_it() {
             "{range:?}: {backgrounds:?}"
         );
     }
+    assert!(
+        backgrounds[28..32]
+            .iter()
+            .all(|bg| *bg == crate::theme::PANEL),
+        "{backgrounds:?}"
+    );
     // Compressed and cache differ in lightness, not just in name.
     assert_ne!(fills[2], fills[3]);
     // Missing counters draw nothing and say so to the caller.

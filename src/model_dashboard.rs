@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 //! A dense system strip: runtime identity, workload and host facts share one border.
-use crate::chart_render::meter_cells;
 use crate::domain::{CorrelationCause, Sample, Tone};
 use crate::formatting::{
     activity_frame, bytes, compact_label, compact_tokens, compressed_memory_label,
@@ -8,7 +7,7 @@ use crate::formatting::{
     signed_rate, telemetry_age, telemetry_source,
 };
 use crate::theme::{
-    card_block, llm_status_tone, tone_badge, BLUE, CYAN, DIM, EDGE, MUTED, RED, YELLOW,
+    card_block, llm_status_tone, stipple_meter, tone_badge, BLUE, CYAN, DIM, MUTED, RED, YELLOW,
 };
 use crate::{gpu, request_history};
 use ratatui::layout::Rect;
@@ -430,31 +429,26 @@ fn gpu_memory_meter(sample: &Sample) -> Option<Vec<Span<'static>>> {
     } else {
         CYAN
     };
-    Some(vec![
-        Span::styled(
-            if sample.has_discrete_gpus() {
-                "VRAM "
-            } else {
-                "GPU mem "
-            },
-            Style::default().fg(MUTED),
-        ),
-        // The memory panel's GPU bar, in small: the same fill colour.
-        Span::styled(
-            meter_cells(percent, 5),
-            Style::default()
-                .fg(if color == CYAN && !sample.has_discrete_gpus() {
-                    crate::memory_headroom::gpu_fill()
-                } else {
-                    color
-                })
-                .bg(EDGE),
-        ),
-        Span::styled(
-            format!(" {} / {}", bytes(used), bytes(total)),
-            Style::default().fg(color),
-        ),
-    ])
+    let fill = if color == CYAN && !sample.has_discrete_gpus() {
+        crate::memory_headroom::gpu_fill()
+    } else {
+        color
+    };
+    let mut spans = vec![Span::styled(
+        if sample.has_discrete_gpus() {
+            "VRAM "
+        } else {
+            "GPU mem "
+        },
+        Style::default().fg(MUTED),
+    )];
+    // The memory panel's GPU bar, in small: stippled empty track.
+    spans.extend(stipple_meter(percent, 5, fill));
+    spans.push(Span::styled(
+        format!(" {} / {}", bytes(used), bytes(total)),
+        Style::default().fg(color),
+    ));
+    Some(spans)
 }
 
 pub(super) fn draw(

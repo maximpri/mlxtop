@@ -3,6 +3,7 @@
 // by name: `deny` (not `forbid`) so that one module can.
 #![deny(unsafe_code)]
 
+mod advisor;
 mod analysis;
 mod anomaly;
 mod app;
@@ -83,6 +84,7 @@ mod theme;
 mod transport;
 mod ui;
 mod update;
+mod view_advisor;
 mod view_chrome;
 mod view_journal;
 mod view_processes;

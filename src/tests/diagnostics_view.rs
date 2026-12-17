@@ -30,7 +30,7 @@ fn diagnostics_navigation_scrolls_without_changing_charts_or_polling() {
     press(&mut app, KeyCode::Char('d'));
     for (w, h) in [(80, 24), (120, 40), (180, 50)] {
         let screen = render_app(&app, w, h);
-        assert!(screen.contains("Diagnostics") && screen.contains("ASSESSMENT"));
+        assert!(screen.contains("diagnostics") && screen.contains("ASSESSMENT"));
         assert!(screen.contains("Endpoint:"));
     }
     render_app(&app, 80, 24);

@@ -613,6 +613,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
     });
     let endpoint = Endpoint {
         url: Some(format!("http://127.0.0.1:{port}/proxy/")),
+        host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
     };
@@ -627,6 +628,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
     ] {
         assert!(Endpoint {
             url: Some(url.into()),
+            host: None,
             api_key: None,
             allow_remote_auth: false,
         }
@@ -636,6 +638,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
     for key in ["", "abc\r\nHeader: injected"] {
         assert!(Endpoint {
             url: None,
+            host: None,
             api_key: Some(key.into()),
             allow_remote_auth: false,
         }
@@ -655,6 +658,7 @@ fn remote_endpoints_are_distinguished_from_loopback() {
         assert_eq!(
             Endpoint {
                 url: Some(url.into()),
+                host: None,
                 api_key: None,
                 allow_remote_auth: false,
             }
@@ -698,12 +702,58 @@ fn remote_credentials_require_the_existing_explicit_opt_in() {
     // error would pass while the guard was gone.
     let endpoint = Endpoint {
         url: Some("http://192.0.2.10:8080".into()),
+        host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
     };
     assert_eq!(
         endpoint.get(1, "/models"),
         Err(ProbeIssue::RemoteAuthBlocked)
+    );
+}
+
+#[test]
+fn provider_config_supports_remote_host_url_and_remote_auth_opt_in() {
+    let config: crate::config::Config = serde_json::from_str(
+        r#"{
+            "api_key": "remote-secret",
+            "provider": {
+                "engine": "splash",
+                "host": "192.0.2.25",
+                "port": 8000,
+                "allow_remote_auth": false
+            }
+        }"#,
+    )
+    .unwrap();
+    let endpoint = Endpoint::from_config(&config);
+    assert!(endpoint.is_remote());
+    assert_eq!(
+        endpoint.base_url(8000).as_deref(),
+        Ok("http://192.0.2.25:8000")
+    );
+    assert_eq!(
+        endpoint.get(8000, "/status"),
+        Err(ProbeIssue::RemoteAuthBlocked)
+    );
+
+    let url_cfg: crate::config::Config = serde_json::from_str(
+        r#"{
+            "api_key": "remote-secret",
+            "provider": {
+                "engine": "vllm",
+                "url": "https://llm.example.net:8443/",
+                "allow_remote_auth": true
+            }
+        }"#,
+    )
+    .unwrap();
+    let url_ep = Endpoint::from_config(&url_cfg);
+    assert!(url_ep.is_remote());
+    assert!(url_ep.allow_remote_auth);
+    assert_eq!(
+        url_ep.base_url(8000).as_deref(),
+        Ok("https://llm.example.net:8443")
     );
 }
 
@@ -2408,6 +2458,7 @@ fn ollama_show_carries_the_endpoints_key_and_the_model_in_a_json_body() {
     });
     let endpoint = Endpoint {
         url: None,
+        host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
     };
@@ -2435,6 +2486,7 @@ fn a_server_on_an_address_this_machine_holds_is_local_but_still_gets_no_credenti
     };
     let endpoint = |api_key: Option<&str>| Endpoint {
         url: Some(format!("http://{host}:8080")),
+        host: None,
         api_key: api_key.map(Into::into),
         allow_remote_auth: false,
     };

@@ -23,11 +23,11 @@ use crate::diagnosis;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
 use crate::formatting::{compact_tokens, duration_label, pressure_state_label};
 use crate::memory_headroom::{left_for, limit_room, Left};
-use crate::theme::{BACKGROUND, BLUE, CYAN, DIM, MUTED, PANEL, YELLOW};
+use crate::theme::{modal_block, BACKGROUND, BLUE, CYAN, DIM, MUTED, YELLOW};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui::Frame;
 use std::collections::VecDeque;
 
@@ -977,13 +977,15 @@ impl App {
         frame.render_widget(
             Paragraph::new(text)
                 .wrap(ratatui::widgets::Wrap { trim: true })
-                .block(
-                    Block::default()
-                        .title(" HELP ")
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(CYAN))
-                        .style(Style::default().bg(PANEL)),
-                ),
+                .block(modal_block(
+                    Line::from(Span::styled(
+                        " help ",
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    DIM,
+                )),
             popup,
         );
     }

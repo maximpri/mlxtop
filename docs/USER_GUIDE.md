@@ -679,7 +679,7 @@ on their own; they are what you asked the runtime to do.
 During a slowdown the same colour ties the panels together:
 
 - the usual-speed line turns yellow and the reason is named under the bars;
-- the border of the panel that shows the reason is tagged `▲ with gen drop ↓50%`;
+- the panel that shows the reason turns its border yellow with `▲` and tags its bottom edge `▲ with gen drop ↓50%`;
 - the sessions panel (or the queue chart) is tagged when the reason is how
   many requests waited.
 
@@ -1481,7 +1481,8 @@ Where a row border meets a column border, dragging moves both. While the
 pointer is over a border, the line to grab is drawn heavy and white (`━`,
 `┃`), with arrows at the pointer for the way it moves: `◀▶` across a column
 border, `↕` on a row border. Only that line is marked: the selected chart's
-cyan frame steps back until the pointer leaves, so the two are not confused.
+cyan border and `▸` marker step back until the pointer leaves, so the two
+are not confused.
 The footer says what a drag does there (`drag ◀▶ to resize columns ·
 double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
 corner). It stays marked while dragged. No panel
@@ -1885,6 +1886,36 @@ back to all.
 | `f` / `]` | Next event filter |
 | `[` | Previous event filter |
 
+### Advisor
+
+**Advisor** (`4`) focuses on the active model loaded on this server, combining
+its measured weight bytes, per-slot state, KV bytes per token, and this
+machine's memory budget and peak bandwidth across all 17 supported engines.
+
+- **Server & model banner:** shows the active model and quant, interactive
+  parameter knobs (`w` quant, `c` context, `k` KV precision, `n` slots), a live
+  stacked memory bar (`weights`, `state`, `KV`, and headroom left), and max
+  context / slot ceilings.
+- **Parameter combinations:** renders a `CTX × SLOTS` fit matrix (`8k`–`256k` ×
+  `1`/`2`/`4`/`8` slots) for the active model, a `weight quant impact` table
+  comparing the loaded quant against 4-bit, 6-bit, 8-bit and 16-bit, and a
+  `kv cache precision impact` breakdown (`FP16`, `Q8`/`int8`/`FP8`, `Q4`)
+  showing exact memory saved and max context unlocked.
+- **Engine parameters:** lists concrete flags, environment variables and values
+  computed for this server across all 17 supported engines, promoting live
+  bottlenecks (disk weight reads, CPU offload, memory pressure, lost prefix
+  cache, thermal limits) to the top when active.
+
+| Key | Action |
+| --- | --- |
+| `←` / `→` or `[` / `]` | Switch inference engine (17 supported) |
+| `w` | Cycle simulated weight quantization for the active model |
+| `c` / `C` | Cycle target context window (`8k`–`256k`) |
+| `k` | Cycle KV cache precision (`FP16`, `Q8`/`int8`/`FP8`, `Q4`) |
+| `n` | Cycle concurrent request slots (`1`, `2`, `4`, `8`) |
+| `0` / `a` | Reset to the auto-detected live engine and loaded quant |
+| `↑` / `↓` / `PgUp` / `PgDn` / wheel | Scroll engine parameter recommendations |
+
 ### Settings
 
 Settings lists every [configuration](#configuration) option, grouped into
@@ -1910,8 +1941,10 @@ one in the file, mlxtop opens Settings on this field with the cursor in it:
 type or paste the key and press Enter. Esc carries on without it; host
 readings do not need a key.
 
-**Theme** sets the colours: `auto` (the default), `dark`, `light`,
-`contrast` (black panels, brighter text and fuller colours), `colorblind`
+**Theme** sets the colours: `auto` (the default), `dark` (true-black
+flat canvas with thin rounded panel borders, monochrome chrome and pastel-vivid
+data hues), `light`,
+`contrast` (pure black, brighter text and fuller colours), `colorblind`
 (Okabe–Ito hues, so no grade relies on telling red from green) or `terminal`
 (your terminal's own sixteen colours and background). Enter or Space steps to
 the next; it is `"theme"` in `config.json`.
@@ -2539,7 +2572,7 @@ or `performance`:
 
 ## Configuration
 
-Press `4` to edit these options in [Settings](#settings), or create
+Press `5` to edit these options in [Settings](#settings), or create
 `~/.config/mlxtop/config.json` by hand. All fields are optional, and anything
 you leave out keeps its built-in default.
 
@@ -2547,9 +2580,12 @@ you leave out keeps its built-in default.
 {
   "interval": 2,
   "history": 500,
-  "omx": {
+  "provider": {
+    "engine": "auto",
+    "url": "http://127.0.0.1:8000",
     "host": "127.0.0.1",
-    "port": 8000
+    "port": 8000,
+    "allow_remote_auth": false
   },
   "memory_warn_load": 70,
   "memory_critical_load": 85,
@@ -2572,8 +2608,13 @@ you leave out keeps its built-in default.
 | `api_key` | string | unset | Key sent to the monitored inference engine when it asks for one; `MLXTOP_PROVIDER_API_KEY` overrides it. Keep the file readable by you only (Settings does) |
 | `interval` | integer | 1 | Refresh interval in seconds (1–60) |
 | `history` | integer | 300 | Chart/journal history size (20–3600) |
-| `omx.host` | string | "127.0.0.1" | oMLX server host |
-| `omx.port` | integer | 8000 | oMLX server port; unset, discovered as described in [oMLX telemetry](#omlx-telemetry) |
+| `provider.engine` | string | "auto" | Monitored engine (`auto`, or any of the 17 supported engines); `MLXTOP_PROVIDER` overrides it |
+| `provider.url` | string | unset | Full `http://` or `https://` root URL for any local or remote server; overrides `provider.host` and `provider.port`; `MLXTOP_PROVIDER_URL` overrides it |
+| `provider.host` | string | unset | Server host name or IP for any local or remote engine |
+| `provider.port` | integer | unset | Server port (1–65535) for any supported engine; `MLXTOP_PROVIDER_PORT` overrides it |
+| `provider.allow_remote_auth` | boolean | false | `true` opts in to sending `api_key` to a non-loopback (remote) host; `MLXTOP_ALLOW_REMOTE_AUTH=1` overrides it |
+| `omx.host` | string | "127.0.0.1" | Legacy oMLX-only server host (honoured when `provider` is unset) |
+| `omx.port` | integer | 8000 | Legacy oMLX-only server port (honoured when `provider` is unset) |
 | `memory_warn_load` | integer | 70 | Unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `memory_critical_load` | integer | 85 | Critical unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on, shown in orange |
@@ -2606,11 +2647,10 @@ memory pressure are always recorded.
 
 - **CLI arguments override config file values.** `--interval` and `--history` win
   over `interval` and `history`.
-- **Explicit endpoint settings override discovery.** mlxtop reads
-  `~/.config/omlx-coding/server.env`, `OMLX_PORT` and oMLX's `settings.json` to
-  find a running oMLX server, but a host or
-  port you set under `omx` always wins. Each field resolves on its own, so setting
-  only `omx.port` keeps the discovered host.
+- **Explicit endpoint settings override discovery.** Environment variables
+  (`MLXTOP_PROVIDER*`) override `provider.*` in `config.json`, which overrides
+  legacy `omx.*` and local discovery. Each field resolves on its own, so setting
+  only `provider.port` keeps the discovered host.
 - **Out-of-range `interval` or `history` in the file falls back to the default**
   and is recorded in the diagnostics log, so a typo in `config.json` cannot stop
   mlxtop from starting. The same value passed on the command line is still a hard

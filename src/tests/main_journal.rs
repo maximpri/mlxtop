@@ -172,7 +172,7 @@ fn overview_journal_retains_three_recent_events_at_screenshot_size() {
         !compact.contains("Event 11"),
         "compact Overview uses the journal preview space for the assessment"
     );
-    assert!(compact.contains("? help  q quit"));
+    assert!(compact.contains("? help · q quit"));
 }
 
 #[test]
@@ -1491,8 +1491,8 @@ fn five_sessions_read_cleanly_on_the_overview() {
     );
     // Prompt load: its rows are named, and the three requests awaiting
     // their size are one count.
-    assert!(screen.contains("│prompt "), "{screen}");
-    assert!(screen.contains("│tok/s "), "{screen}");
+    assert!(screen.contains(" prompt "), "{screen}");
+    assert!(screen.contains(" tok/s "), "{screen}");
     assert!(screen.contains("+3 awaiting size▲"), "{screen}");
     assert_eq!(screen.matches('…').count(), 0, "{screen}");
 }
@@ -1742,7 +1742,7 @@ fn a_request_row_draws_its_cache_share_and_its_time_as_bars() {
         .map(|span| span.content.as_ref())
         .collect();
     assert!(
-        text.starts_with("#3     20.0k  ███████  88% cached · 418 out"),
+        text.starts_with("#3     20.0k  ▄▄▄▄▄▄▄▄ 88% cached · 418 out"),
         "{text:?}"
     );
     // Eleven seconds of the slowest's twenty-two: half of sixteen cells.
@@ -1759,19 +1759,20 @@ fn a_request_row_draws_its_cache_share_and_its_time_as_bars() {
             .find(|span| span.content.starts_with(mark))
             .and_then(|span| span.style.fg)
     };
-    assert_eq!(color_of("█"), Some(GREEN));
+    assert_eq!(line.spans[1].style.fg, Some(GREEN));
+    assert_eq!(line.spans[1].style.bg, None);
+    assert_eq!(line.spans[2].style.fg, Some(BLUE));
+    assert_eq!(line.spans[2].style.bg, None);
+    assert_eq!(color_of("·"), Some(YELLOW));
+    assert_eq!(color_of("▂"), Some(BLUE));
     assert_eq!(
         line.spans
             .iter()
-            .find(|span| span.content.starts_with('█'))
-            .unwrap()
-            .style
-            .bg,
-        Some(BLUE)
+            .rev()
+            .find(|span| span.content.starts_with('▄'))
+            .and_then(|span| span.style.fg),
+        Some(CYAN)
     );
-    assert_eq!(color_of("·"), Some(YELLOW));
-    assert_eq!(color_of("▂"), Some(BLUE));
-    assert_eq!(color_of("▄"), Some(CYAN));
     // A narrower Journal draws the shorter bar, and a narrow one the words.
     let narrower = crate::view_journal::request_row(&timed("#3", 17_600, 1.0, 8.0, 2.0), 22.0, 98)
         .expect("fits with the shorter bar");
@@ -1852,12 +1853,12 @@ fn both_journals_draw_request_bars_wide_and_words_narrow() {
         };
         assert_eq!(
             cell("#1"),
-            ("█".to_owned(), GREEN, BLUE),
+            ("▄".to_owned(), GREEN, crate::theme::PANEL),
             "full journal: {full}"
         );
         assert_eq!(
             cell("#2"),
-            (" ".to_owned(), GREEN, BLUE),
+            ("▄".to_owned(), BLUE, crate::theme::PANEL),
             "full journal: {full}"
         );
     }
