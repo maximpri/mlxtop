@@ -2572,7 +2572,7 @@ or `performance`:
 
 ## Configuration
 
-Press `4` to edit these options in [Settings](#settings), or create
+Press `5` to edit these options in [Settings](#settings), or create
 `~/.config/mlxtop/config.json` by hand. All fields are optional, and anything
 you leave out keeps its built-in default.
 
@@ -2580,9 +2580,12 @@ you leave out keeps its built-in default.
 {
   "interval": 2,
   "history": 500,
-  "omx": {
+  "provider": {
+    "engine": "auto",
+    "url": "http://127.0.0.1:8000",
     "host": "127.0.0.1",
-    "port": 8000
+    "port": 8000,
+    "allow_remote_auth": false
   },
   "memory_warn_load": 70,
   "memory_critical_load": 85,
@@ -2605,8 +2608,13 @@ you leave out keeps its built-in default.
 | `api_key` | string | unset | Key sent to the monitored inference engine when it asks for one; `MLXTOP_PROVIDER_API_KEY` overrides it. Keep the file readable by you only (Settings does) |
 | `interval` | integer | 1 | Refresh interval in seconds (1–60) |
 | `history` | integer | 300 | Chart/journal history size (20–3600) |
-| `omx.host` | string | "127.0.0.1" | oMLX server host |
-| `omx.port` | integer | 8000 | oMLX server port; unset, discovered as described in [oMLX telemetry](#omlx-telemetry) |
+| `provider.engine` | string | "auto" | Monitored engine (`auto`, or any of the 17 supported engines); `MLXTOP_PROVIDER` overrides it |
+| `provider.url` | string | unset | Full `http://` or `https://` root URL for any local or remote server; overrides `provider.host` and `provider.port`; `MLXTOP_PROVIDER_URL` overrides it |
+| `provider.host` | string | unset | Server host name or IP for any local or remote engine |
+| `provider.port` | integer | unset | Server port (1–65535) for any supported engine; `MLXTOP_PROVIDER_PORT` overrides it |
+| `provider.allow_remote_auth` | boolean | false | `true` opts in to sending `api_key` to a non-loopback (remote) host; `MLXTOP_ALLOW_REMOTE_AUTH=1` overrides it |
+| `omx.host` | string | "127.0.0.1" | Legacy oMLX-only server host (honoured when `provider` is unset) |
+| `omx.port` | integer | 8000 | Legacy oMLX-only server port (honoured when `provider` is unset) |
 | `memory_warn_load` | integer | 70 | Unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `memory_critical_load` | integer | 85 | Critical unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on, shown in orange |
@@ -2639,11 +2647,10 @@ memory pressure are always recorded.
 
 - **CLI arguments override config file values.** `--interval` and `--history` win
   over `interval` and `history`.
-- **Explicit endpoint settings override discovery.** mlxtop reads
-  `~/.config/omlx-coding/server.env`, `OMLX_PORT` and oMLX's `settings.json` to
-  find a running oMLX server, but a host or
-  port you set under `omx` always wins. Each field resolves on its own, so setting
-  only `omx.port` keeps the discovered host.
+- **Explicit endpoint settings override discovery.** Environment variables
+  (`MLXTOP_PROVIDER*`) override `provider.*` in `config.json`, which overrides
+  legacy `omx.*` and local discovery. Each field resolves on its own, so setting
+  only `provider.port` keeps the discovered host.
 - **Out-of-range `interval` or `history` in the file falls back to the default**
   and is recorded in the diagnostics log, so a typo in `config.json` cannot stop
   mlxtop from starting. The same value passed on the command line is still a hard
