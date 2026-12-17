@@ -443,6 +443,15 @@ struct Tracked {
     decoded_at: Option<u64>,
     /// Engine decode tokens and time when it was first seen decoding alone.
     alone_from: Option<(u64, f64)>,
+    /// First observed `generated_tokens` and capture time while decoding, for
+    /// a finished concurrent request's average speed.
+    first_output: Option<(u64, Instant)>,
+    /// Last observed `generated_tokens` and capture time while decoding, for
+    /// per-request live speed when requests run concurrently.
+    last_output: Option<(u64, Instant)>,
+    /// Most recent live per-request speed from `generated_tokens` deltas,
+    /// preserved across cached snapshots (`captured <= prev_at`).
+    live_tps: Option<f64>,
     /// No other request ran at any capture since it started decoding alone.
     alone: bool,
     /// No other request ran at its last capture.
@@ -518,17 +527,20 @@ impl SplashHistory {
         self.holdups = Said::default();
     }
 
-    /// Each running request's own output speed while it decodes alone, and a completed record for
-    /// each one that has left the engine. With one request decoding, the engine's decode counters
-    /// are that request's: its speed is decode tokens over decode time, and its final output is
-    /// exact even when it finished between captures. Concurrent requests share the counters, so
-    /// they get no per-request speed, and a finished one keeps its last observed output.
+    /// Each running request's own output speed, and a completed record for
+    /// each one that has left the engine. With one request decoding alone,
+    /// the engine's decode counters are that request's: its speed is decode
+    /// tokens over decode time, and its final output is exact even when it
+    /// finished between captures. Concurrent requests compute their own live
+    /// speed from each request's `generated_tokens` delta between captures,
+    /// and a finished one keeps its last observed output and observed average.
     fn track(
         &mut self,
         current: Vec<(RequestUsage, bool)>,
         counters: Option<&Counters>,
         engine: Option<(Option<String>, Option<u64>)>,
         observed: SystemTime,
+        captured: Instant,
     ) -> (Vec<RequestUsage>, Vec<RequestUsage>) {
         if engine != self.tracked_engine {
             // A restarted engine reuses request IDs and forgets its requests.
@@ -536,6 +548,7 @@ impl SplashHistory {
             self.tracked_engine = engine;
         }
         let alone = current.len() == 1;
+        let max_span = super::rate_span(MAX_RATE_SPAN).as_secs_f64();
         let speed = |from: Option<(u64, f64)>| {
             let (tokens, millis) = from?;
             let counters = counters?;
@@ -554,17 +567,46 @@ impl SplashHistory {
                 usage: usage.clone(),
                 decoded_at: None,
                 alone_from: None,
+                first_output: None,
+                last_output: None,
+                live_tps: None,
                 alone: true,
                 last_alone: true,
             });
             tracked.alone &= alone;
             tracked.last_alone = alone;
+            if decoding {
+                if let Some(now_tokens) = usage.output {
+                    if tracked.first_output.is_none() {
+                        tracked.first_output = Some((now_tokens, captured));
+                    }
+                    if let Some((prev_tokens, prev_at)) = tracked.last_output {
+                        if captured > prev_at {
+                            let seconds = captured.duration_since(prev_at).as_secs_f64();
+                            if seconds >= 0.2 && seconds <= max_span && now_tokens >= prev_tokens {
+                                tracked.live_tps =
+                                    Some((now_tokens - prev_tokens) as f64 / seconds);
+                            } else if seconds > max_span {
+                                tracked.live_tps = None;
+                            }
+                        }
+                    }
+                    if tracked
+                        .last_output
+                        .is_none_or(|(_, prev_at)| captured > prev_at)
+                    {
+                        tracked.last_output = Some((now_tokens, captured));
+                    }
+                }
+            }
             if tracked.alone && decoding && tracked.alone_from.is_none() {
                 tracked.alone_from =
                     counters.and_then(|counters| Some((counters.decoded, counters.decode_ms?)));
             }
             if tracked.alone {
                 usage.output_tps = speed(tracked.alone_from);
+            } else if decoding {
+                usage.output_tps = tracked.live_tps;
             }
             tracked.decoded_at = counters.map(|counters| counters.decoded);
             tracked.usage = usage.clone();
@@ -590,7 +632,14 @@ impl SplashHistory {
                 if tracked.alone && quiet {
                     usage.output_tps = speed(tracked.alone_from).or(usage.output_tps);
                 } else if !tracked.alone {
-                    usage.output_tps = None;
+                    let average = tracked.first_output.zip(tracked.last_output).and_then(
+                        |((first_tok, first_at), (last_tok, last_at))| {
+                            let seconds = last_at.checked_duration_since(first_at)?.as_secs_f64();
+                            (seconds >= 0.2 && last_tok >= first_tok)
+                                .then(|| (last_tok - first_tok) as f64 / seconds)
+                        },
+                    );
+                    usage.output_tps = average.or(tracked.live_tps);
                 }
                 usage.completed = true;
                 usage.observed_at = Some(observed);
@@ -734,7 +783,8 @@ impl SplashHistory {
             })
             .collect();
         let engine = counters.as_ref().map(|counters| counters.engine.clone());
-        let (running_requests, finished) = self.track(current, counters.as_ref(), engine, observed);
+        let (running_requests, finished) =
+            self.track(current, counters.as_ref(), engine, observed, captured);
         if let [only] = running_requests.as_slice() {
             result.prompt_tokens = Some(only.prompt);
             result.output_tokens = only.output;

@@ -328,7 +328,7 @@ fn a_request_decoding_alone_gets_its_own_speed_and_an_exact_final_count() {
 }
 
 #[test]
-fn concurrent_requests_share_counters_so_get_no_per_request_speed() {
+fn concurrent_requests_report_per_request_speed_from_generated_tokens() {
     let mut history = SplashHistory::default();
     let now = Instant::now();
     let at = |seconds| now + Duration::from_secs(seconds);
@@ -338,28 +338,65 @@ fn concurrent_requests_share_counters_so_get_no_per_request_speed() {
             request(2, "decode", 300, 300, b)
         ])
     };
-    history
+    // First capture: no prior delta yet.
+    let first = history
         .observe(&timed(100, 1000.0, both(10, 5)), at(0))
         .unwrap();
+    assert!(first.requests.iter().all(|r| r.output_tps.is_none()));
+    // Asymmetric concurrent DFlash speeds: req 1 grows +35 tok/s, req 2 grows +254 tok/s.
     let result = history
-        .observe(&timed(300, 3000.0, both(110, 105)), at(1))
+        .observe(&timed(389, 2000.0, both(45, 259)), at(1))
         .unwrap();
-    assert!(result.requests.iter().all(|r| r.output_tps.is_none()));
-    // Request 2 finishes while 1 runs on: its last observed count, no speed.
+    let r1 = result.requests.iter().find(|r| r.id == "1").unwrap();
+    let r2 = result.requests.iter().find(|r| r.id == "2").unwrap();
+    assert_eq!(r1.output_tps, Some(35.0));
+    assert_eq!(r2.output_tps, Some(254.0));
+    // A cached status snapshot (`status_age_ms = 1000` at t=2s -> same capture t=1s)
+    // preserves the live speeds rather than dividing by zero.
+    let mut cached = timed(389, 2000.0, both(45, 259));
+    cached["transport"]["status_age_ms"] = json!(1000.0);
+    let repeated = history.observe(&cached, at(2)).unwrap();
+    assert_eq!(
+        repeated
+            .requests
+            .iter()
+            .find(|r| r.id == "1")
+            .unwrap()
+            .output_tps,
+        Some(35.0)
+    );
+    assert_eq!(
+        repeated
+            .requests
+            .iter()
+            .find(|r| r.id == "2")
+            .unwrap()
+            .output_tps,
+        Some(254.0)
+    );
+    // Request 2 finishes while 1 runs on (+45 tok over 2s -> 22.5 tok/s):
+    // 2 keeps its last observed count and observed average speed (254 tok/s).
     let result = history
         .observe(
-            &timed(400, 4000.0, json!([request(1, "decode", 900, 900, 210)])),
-            at(2),
+            &timed(434, 4000.0, json!([request(1, "decode", 900, 900, 90)])),
+            at(3),
         )
         .unwrap();
     let done: Vec<_> = result.requests.iter().filter(|r| r.completed).collect();
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].id, "2");
-    assert_eq!(done[0].output, Some(105));
-    assert_eq!(done[0].output_tps, None);
-    // Request 1 shared the engine before, so its speed stays unknown.
+    assert_eq!(done[0].output, Some(259));
+    assert_eq!(done[0].output_tps, Some(254.0));
     let running = result.requests.iter().find(|r| !r.completed).unwrap();
-    assert_eq!(running.output_tps, None);
+    assert_eq!(running.output_tps, Some(22.5));
+    // After a long gap past MAX_RATE_SPAN, stale live_tps clears.
+    let stale = history
+        .observe(
+            &timed(500, 5000.0, json!([request(1, "decode", 900, 900, 150)])),
+            at(50),
+        )
+        .unwrap();
+    assert_eq!(stale.requests[0].output_tps, None);
 }
 
 #[test]

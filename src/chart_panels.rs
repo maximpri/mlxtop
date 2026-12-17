@@ -251,7 +251,13 @@ impl App {
                     })
                     .flatten()
                     .map(|top| crate::chart_render::chart_axis_label(metric, top));
-                let mut unit = match (lanes_top, generating_requests(sample)) {
+                let writers = match generating_requests(sample) {
+                    0 if sample.llm_requests.is_empty() && sample.llm_generation_tps_live => {
+                        sample.llm_active_requests.unwrap_or(0) as usize
+                    }
+                    n => n,
+                };
+                let mut unit = match (lanes_top, writers) {
                     (Some(top), _) if area.width >= 38 => format!("0–{top} tok/s per request"),
                     (Some(top), _) => format!("0–{top} tok/s"),
                     (None, n) if n > 1 && area.width >= 38 => {

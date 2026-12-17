@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.9.1 — 2026-12-17
+
+mlxtop 3.9.1 redesigns the compact KV cache panel and adds per-request live
+speeds for concurrent Splash sessions. It also labels concurrent totals clearly
+across aggregate-only engines.
+
+### Highlights
+
+- **Cleaner compact KV cache panel.** In Overview, KV cache now draws a
+  cached-vs-computed share bar over a time-aligned `hits` strip (`●` hit, `◐`
+  partial, blue cold open, red miss). That removes the green vertical barcode on
+  healthy sessions. Press `Enter` to expand the panel to the full `0–100%` plot.
+- **Per-request live speeds on concurrent Splash sessions.** Splash now tracks
+  each concurrent request's own generated tokens between captures and keeps its
+  observed average on completion. `sessions` shows each session's actual tok/s,
+  `generation` splits into per-session lanes with per-session speeds in the
+  title, and `prompt load` shows each request's live speed.
+- **Multi-request totals across all 17 engines.** Engines that expose aggregate
+  `/metrics` without a per-request list (vLLM, SGLang, TensorFold, vLLM-MLX, TGI
+  and TabbyAPI) now fall back to `active_requests`. The generation chart labels
+  their concurrent runs as `total of N requests`.
+
+Update with `mlxtop update`, or `brew upgrade maximpri/tap/mlxtop` if you
+installed with Homebrew.
+
 ## 3.9.0 — 2026-12-16
 
 mlxtop 3.9 adds a live Parameter Advisor (`4`) for the loaded model across all
