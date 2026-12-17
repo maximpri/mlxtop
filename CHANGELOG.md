@@ -1,253 +1,42 @@
 # Changelog
 
-## 3.9.0-rc.11 — 2026-12-16
+## 3.9.0 — 2026-12-16
 
-This candidate replaces the oMLX-only host and port fields in Settings with a
-unified `Inference server` section that works for every local or remote engine
-mlxtop supports.
-
-### Highlights
-
-- **Universal `Inference server` settings.** Settings (`5`) now configure
-  `Engine` (`auto` plus all 17 supported engines), `Endpoint URL`, `Host`,
-  `Port`, `API key` and `Send key to remote host` under `provider.*` in
-  `config.json`. Changes apply immediately without restarting mlxtop.
-- **Arrow stepping for Settings choices.** Press `←` and `→` on any choice or
-  toggle row in Settings to step backward or forward through engines and themes.
-- **Backward compatibility preserved.** Existing `omx.host` and `omx.port` keys
-  in `config.json` and all `MLXTOP_PROVIDER*` environment variables continue to
-  work with environment variables taking precedence.
-
-## 3.9.0-rc.10 — 2026-12-16
-
-This candidate aligns Advisor's right-side engine parameter recommendations with
-the computed memory ceiling and polishes `what fits` panel sizing and quant
-labels.
-
-### Fixed
-
-- **Engine concurrency caps match the server memory limit.** `TensorFold` and
-  `vLLM` now recommend the computed safe `max_num_seqs` instead of inflating it
-  above the active model's actual user ceiling.
-- **`TensorFold` quant labels and live context sizing.** `TensorFold` now uses
-  `4-bit`/`6-bit`/`8-bit` labels instead of CUDA-only `AWQ4`/`FP8` and updates
-  its KV pool recommendation with your selected context size.
-- **Tighter `what fits` panel fit.** Removed the extra blank row inside the
-  `what fits` box and widened column spacing on wide screens.
-
-## 3.9.0-rc.9 — 2026-12-16
-
-This candidate simplifies Advisor around one direct answer table showing which
-quantization, context window and KV cache fit on your server, paired with a
-five-row arrow-key parameter tuner.
+mlxtop 3.9 adds a live Parameter Advisor (`4`) for the loaded model across all
+17 supported engines. It also replaces oMLX-only host fields with universal
+`Inference server` Settings (`5`) and refreshes the TUI across every view.
 
 ### Highlights
 
-- **Direct `what fits` answer table.** Every quantization tier now sits in one
-  table sorted from smallest to largest. Each row shows weight size, max context
-  under `FP16`, `int8` and `Q4` KV cache, speed and a plain verdict.
-- **Simple five-knob tuning console.** Press `↑` and `↓` to pick `Quant`,
-  `Context Window`, `KV Cache`, `Parallel Users` or `Engine`, and press `←` and
-  `→` to adjust it live. Removed internal `slots` jargon, overlapping tables and
-  the separate what-if checkbox panel.
-
-## 3.9.0-rc.8 — 2026-12-16
-
-This candidate upgrades Advisor's `what-if scenarios` panel to multi-selection so
-you can combine any set of tuning goals live and see the resulting memory and
-speed tradeoff immediately.
-
-### Highlights
-
-- **Multi-select what-if goals.** Focus `what-if` with `←` and `→` (or press
-  `s`), move across `max quality`, `max speed`, `long context` and `multi-user`
-  with `↑` and `↓`, and toggle any combination with `Space` or `Enter`.
-- **Live combined parameter solver.** Combining multiple goals computes the best
-  fitting quantization, context window, KV precision and slot count together,
-  applies it across every table and shows the combined summary (`★ COMBINED`).
-
-### Fixed
-
-- **Label spacing and draft speed realism.** Added spacing between
-  `long context` and `→` in the scenarios panel, and scaled speculative draft
-  `tokens_per_pass` gains realistically so estimated decode speeds stay aligned
-  with live measurements.
-
-## 3.9.0-rc.7 — 2026-12-15
-
-This candidate makes every what-if option and tuning scenario in Advisor
-interactive using only arrow keys and Enter, with live focus highlights across
-every section.
-
-### Highlights
-
-- **Unified arrow-key what-if control bar.** Press `←` and `→` to glide focus
-  across `engine`, `quant`, `ctx`, `kv`, `slots` and `what-if`. Press `↑` and
-  `↓` to step the focused option live while watching memory, headroom and decode
-  speed update immediately.
-- **Interactive `what-if scenarios`.** Focusing `what-if` (or pressing `s`) lets
-  you step through `max quality`, `max speed`, `long context` and `multi-user`
-  with `↑` and `↓` or `Enter`. Selecting a scenario applies its full quant,
-  context, KV precision and slot combination across every panel.
-- **Clear active-section cues.** The focused control renders as a highlighted
-  pill in the top bar and marks its matching section (`▸`) and selected row
-  below. Direct jump keys (`w`, `c`, `k`, `n`, `s`, `[`/`]`, `0`) still work.
-
-## 3.9.0-rc.6 — 2026-12-15
-
-This candidate lets you step through context sizes and concurrent slots directly
-with arrow keys in Advisor while watching live memory and decode speed impact on
-every row.
-
-### Highlights
-
-- **Arrow-key navigation across `CTX \ SLOTS`.** Press `↑` and `↓` to move
-  between context sizes (`8.2k` to `262.1k`) and `←` and `→` to move between
-  slot counts (`1` to `8`). The active `(ctx, slots)` cell highlights as you
-  move, and every panel updates live.
-- **Per-row memory and decode speed impact.** The right column of `CTX \ SLOTS`
-  now shows both the budget bar percentage and estimated decode `~t/s` at the
-  active slot count (`RAM/SPEED`).
-- **Engine switching and tip scrolling keys.** Use `[` and `]` (or `e`) to
-  switch inference engines and `PgUp`/`PgDn` (or mouse wheel) to scroll engine
-  parameter tips.
-
-## 3.9.0-rc.5 — 2026-12-15
-
-This candidate fixes whole-model quantization sizing for dynamic MoE models and
-adds a dedicated `if / else scenarios` panel to Advisor so tuning tradeoffs are
-immediately clear.
-
-### Highlights
-
-- **If / else tuning scenarios panel.** Advisor now computes four concrete rules
-  for the active model on your server: max quality, max speed, long context and
-  multi-user concurrency. Each rule shows the exact parameter combo to set and
-  what happens on the `ELSE` branch when you raise quant, context or slots.
-- **Slot-linked max context column.** The weight quant table now labels its
-  context ceiling `MAX CTX@Nx` for the selected slot count and highlights in
-  amber when a quant fits only at a shorter context window.
-
-### Fixed
-
-- **Dynamic MoE quant sizing no longer underestimates Q6 and Q8.** Active-pass
-  bits per weight reflect higher-precision attention and output layers rather
-  than bulk routed experts. Advisor now scales whole-model weights and speed
-  from whole-model quant precision, so `Q8_0` on a 35B model correctly shows as
-  overflowing a 32 GiB Metal budget instead of fitting.
-
-## 3.9.0-rc.4 — 2026-12-15
-
-This candidate fixes dynamic quantization math in Advisor, adds a concurrency
-speed-versus-memory tradeoff table, and marks live engine features as active
-instead of repeating setup steps.
-
-### Highlights
-
-- **Accurate what-if scaling for dynamic quants.** Advisor now bases what-if
-  weight scaling on active bits per weight and quant names before dividing by
-  total parameters. Before, models with streamed tables inflated `Q4_K_M` above
-  `UD-Q4_K_XL` and overstated `F16` size.
-- **Concurrency throughput tradeoff table.** Below the KV precision comparison,
-  Advisor now shows `1x`, `2x`, `4x` and `8x` slots side by side with total
-  memory, per-user speed, aggregate speed and a budget meter.
-- **Live features show as active.** When DFlash drafting, int8 KV pages or a
-  raised Metal wired limit are already active, Advisor marks them `✓ OK` with
-  live readings instead of suggesting setup.
-
-### Fixed
-
-- **Max context no longer exceeds the model's trained ceiling.** `max ctx` now
-  caps at the model's trained window (up to `262k`) instead of showing `825k`
-  or `1.0M`.
-- **Table alignment and top-bar clipping.** Added spacing between `CTX \ SLOTS`
-  and `★ 1 slot`, separated `vs FP16` from `max ctx`, showed the runtime buffer
-  in the top bar when wide, and kept `✕ over` visible in the panel header.
-
-## 3.9.0-rc.3 — 2026-12-15
-
-The Advisor tab (`4`) now focuses strictly on the model running on your server
-and how every combination of quantization, context window, KV precision and
-concurrency fits and performs. Generic placeholder models are gone.
-
-### Highlights
-
-- **Context × Slots matrix for your active model.** Advisor uses the loaded
-  model's real resident weights, per-slot state and measured KV bytes per token
-  to map `8k`–`256k` context against `1`, `2`, `4` and `8` slots. Before, it
-  listed synthetic model sizes and misestimated dynamic quants like `UD-Q4_K_XL`.
-- **Interactive weight quant and KV precision simulation.** Press `w` to test
-  the loaded model across its current quant, 4-bit, 6-bit, 8-bit and 16-bit,
-  seeing exact weights, total memory, max context and estimated tok/s. Press
-  `k` to compare `FP16`, `Q8`/`int8`/`FP8` and `Q4` KV cache savings.
-- **Exact stacked memory bar in the header.** The top bar splits the server
-  budget into weights, per-slot state, KV cache and remaining headroom for the
-  selected combination. When no model is loaded, Advisor shows the server's
-  usable budget without inventing models.
-
-## 3.9.0-rc.2 — 2026-12-15
-
-mlxtop adds a new Advisor tab (`4`) that shows which models, quantizations and
-engine parameters fit this server, across all 17 supported engines. Panel
-borders also return as thin rounded frames, skipping borders only on compact
-panels to save screen space.
-
-### Highlights
-
-- **New Advisor tab (`4`) for all 17 engines.** Press `4` to see this server's
-  usable memory budget, peak bandwidth and a live Model × Quant fit matrix
-  (`●` fits, `◐` tight, `✕` over). Each tier shows estimated decode speed and a
-  best-fit memory bar. Use `←`/`→` to switch engines, `c` for context
-  (`4k`–`256k`), `k` for KV precision and `n` for slots.
-- **Engine-specific parameter advice tuned to your machine.** Advisor lists
-  concrete flags and settings for oMLX, Splash, llama.cpp, Ollama, LM Studio,
-  vLLM, SGLang, mlx-lm, mlx-serve, KoboldCpp, LocalAI, Jan, GPT4All,
-  TensorFold, Strata, Basalt and Magnitude. Live bottlenecks such as disk
-  weight reads, CPU offload or memory pressure pin to the top when active.
-- **Thin rounded borders return where panels have room.** Panels of five rows
-  or more draw quiet rounded borders (`╭─╮│╰─╯`) with titles and footers
-  embedded in the edges. Shorter panels skip borders to keep vertical plot
-  space, while stippled tracks (`░`), hero digits and visual indicators stay
-  across every view.
+- **Parameter Advisor (`4 · Advisor`).** Press `4` to see in one `what fits`
+  table which quantization, context window and KV cache (`FP16`, `int8`, `Q4`)
+  fit on your server for the loaded model. Each row shows exact weight size,
+  maximum context per KV precision, estimated speed and a plain verdict.
+- **Live five-row parameter tuner.** Below `what fits`, press `↑` and `↓` to
+  pick `Quant`, `Context Window`, `KV Cache`, `Parallel Users` or `Engine`, and
+  press `←` and `→` to adjust it. The stacked memory bar, headroom and
+  engine-specific recommendations update live across all 17 supported engines.
+- **Universal Inference Server Settings (`5 · Settings`).** Settings now
+  configure any local or remote engine under `provider.*`: `Engine` (`auto`
+  plus all 17 engines), `Endpoint URL`, `Host`, `Port`, `API key` and explicit
+  remote-key opt-in. Changes apply immediately without restarting mlxtop, and
+  existing `omx.host`, `omx.port` and `MLXTOP_PROVIDER*` settings keep working.
+- **Refreshed TUI visual language.** Every view now draws on a true-black
+  canvas with thin rounded panel borders that drop only on compact strips to
+  save space. Stippled `░` headroom tracks, three-row hero digits on tall rate
+  charts, `▄` Journal cache bars and Limits time-lost bars keep readings clear.
 
 ### Also improved
 
 - Settings moves to `5` (`1`–`5` switch Overview, Processes, Journal, Advisor
-  and Settings), with all five full tab names still fitting at 80 columns.
-- Narrow 80-column paging titles no longer clip `memory not tight`.
+  and Settings), with `←` and `→` stepping choice and toggle rows.
+- When DFlash drafting, int8 KV pages or a raised Metal wired limit are already
+  active, Advisor marks them `✓ OK` with live readings instead of setup steps.
+- Dynamic MoE quant scaling uses whole-model precision rather than active-pass
+  bits per weight, so `Q6` and `Q8` sizing stays accurate on tight budgets.
 
-## 3.9.0-rc.1 — 2026-12-15
-
-mlxtop now opens with a flat, borderless canvas across every view. Panels sit
-in clean whitespace on a true-black background, and colour is reserved strictly
-for live data, states and slowdowns.
-
-### Highlights
-
-- **Borderless panels replace the box grid.** Every Overview, Processes,
-  Journal, Settings and GPU panel now separates with open gutters instead of
-  box outlines. Floating overlays such as Diagnostics, Limits, Help and
-  confirmation prompts keep thin rounded borders (`╭─╮│╰─╯`).
-- **Colour belongs to data, not chrome.** Panel titles, the top bar and the
-  footer are now monochrome white and muted grey. The focused panel shows a
-  quiet `▸` marker in its left gutter, and yellow marks only generation
-  slowdowns and their causes.
-- **Stippled tracks and large rate numbers make readings easier to scan.**
-  Memory, GPU, prefill, process and Limits meters use stippled `░` tracks for
-  headroom. Tall and expanded `generation` and `prefill` charts show the live
-  speed in three-row block digits above the plot.
-- **Drag guides appear only when you point at a gap.** Pointing between
-  Overview panels reveals a heavy white `━` or `┃` resize guide in the empty
-  gutter. The selected panel marker steps aside while you drag.
-
-### Also improved
-
-- The Journal's cached-share bars use half-height blocks (`▄`), so adjacent
-  request rows stay separate instead of fusing together.
-- The `what limits this server` overlay (`b`) adds a visual time-lost bar on
-  each limit row and sizes to its content.
-- All five themes (`dark`, `light`, `contrast`, `colorblind` and `terminal`)
-  follow the new flat canvas and updated palette.
+Update with `mlxtop update`, or `brew upgrade maximpri/tap/mlxtop` if you
+installed with Homebrew.
 
 ## 3.8.0 — 2026-12-12
 
