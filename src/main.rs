@@ -80,6 +80,7 @@ mod splash_log;
 mod swap_usage;
 mod terminal;
 mod terminal_background;
+mod terminal_caps;
 mod theme;
 mod transport;
 mod ui;

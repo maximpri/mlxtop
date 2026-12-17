@@ -613,12 +613,16 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         crate::terminal_background::detect();
     }
     let mut out = stdout();
-    execute!(
-        out,
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        crossterm::cursor::Hide
-    )?;
+    if config.mouse == Some(true) {
+        execute!(
+            out,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            crossterm::cursor::Hide
+        )?;
+    } else {
+        execute!(out, EnterAlternateScreen, crossterm::cursor::Hide)?;
+    }
     crate::logging::set_tui_active(true);
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;

@@ -830,8 +830,8 @@ fn replay_counts_what_first_tokens_lost_as_the_live_journal_tells_it() {
         "KV cache full                  1         —         —",
         "FINDINGS    4",
         "14:06:29  OVERLAP       two requests at once gained no throughput (0.97× one at a time) and made first tokens wait 3.0× as long · oMLX is set to run 1 at a time",
-        "14:06:57  CACHE MISS    B·34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
-        "14:06:58  MODEL LOAD    A·35 · first token waited 6.5s for the model to load",
+        "14:06:57  CACHE MISS    #34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
+        "14:06:58  MODEL LOAD    #35 · first token waited 6.5s for the model to load",
         "14:07:00  KV CACHE FULL 3 requests were recomputed",
     ] {
         assert!(report.contains(line), "missing {line}\n{report}");
@@ -1157,28 +1157,28 @@ fn five_sessions_reading_prompts_at_once_wait_for_their_first_tokens() {
     let (title, next) = said("03:35:35");
     assert_eq!(
         title,
-        "Waiting for first token · A 26s (≈12s alone) · B 24s (≈8s alone) · queued 23s"
+        "Waiting for first token · #1 26s (≈12s alone) · #4 24s (≈8s alone) · queued 23s"
     );
     assert_eq!(
         next,
-        "3 sessions are sending prompts at once; each waits for the others. Fewer at once, or a smaller first prompt, gets first tokens sooner."
+        "3 requests are sending prompts at once; each waits for the others. Fewer at once, or a smaller first prompt, gets first tokens sooner."
     );
     // Once listed, the queued request keeps its 25 s in the queue: it is
     // neither lost nor still counted as queued.
     assert_eq!(
         said("03:35:37").0,
-        "Waiting for first token · A 28s (≈13s alone) · B 26s (≈9s alone) · C 25s"
+        "Waiting for first token · #1 28s (≈13s alone) · #4 26s (≈9s alone) · #6 25s"
     );
     assert_eq!(
         said("03:35:54").0,
-        "Waiting for first token · A 45s (≈13s alone) · queued 17s"
+        "Waiting for first token · #1 45s (≈13s alone) · queued 17s"
     );
     // Once every first token has come, the verdict is calm again.
     assert_eq!(said("03:35:59").0, "Healthy · no bottleneck");
     // One Journal row for the whole wait, not one a poll.
     assert_eq!(
         take.first_token_rows,
-        ["2 requests waiting · longest B 11s (≈5s alone)"]
+        ["2 requests waiting · longest #2 11s (≈5s alone)"]
     );
     // `b` ranks it, with the time lost beyond reading alone.
     let limit = take

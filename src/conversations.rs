@@ -121,17 +121,6 @@ pub(crate) fn kind(tools: Option<&str>, most: Option<u32>) -> Kind {
     }
 }
 
-/// The row a conversation is drawn in: its own, or the one-off calls' (`Other`).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Lane {
-    Own(String),
-    /// Requests in the server whose prompt size the runtime has not
-    /// reported yet: a conversation is inferred from the size, so until then
-    /// they belong to none, and the sessions panel lists them together.
-    Unsized,
-    Other,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Tracker {
     pub(crate) conversations: VecDeque<Conversation>,
@@ -227,26 +216,10 @@ impl Tracker {
         self.letters > 1
     }
 
-    /// The letter conversation `id` is named by on every panel, once there are
-    /// several; `None` for a one-off call or while there is one conversation.
-    pub(crate) fn named(&self, id: Option<u64>) -> Option<&str> {
-        if !self.several() {
-            return None;
-        }
-        self.get(id?)?.letter.as_deref()
-    }
-
     pub(crate) fn get(&self, id: u64) -> Option<&Conversation> {
         self.conversations
             .iter()
             .find(|conversation| conversation.id == id)
-    }
-
-    /// The lane conversation `id` is drawn in; an unknown conversation is a one-off call.
-    pub(crate) fn lane(&self, id: Option<u64>) -> Lane {
-        id.and_then(|id| self.get(id))
-            .and_then(|conversation| conversation.letter.clone())
-            .map_or(Lane::Other, Lane::Own)
     }
 }
 
@@ -308,90 +281,6 @@ impl Stretch {
     pub(crate) fn first_token(&self) -> f64 {
         self.waiting + self.prompt
     }
-
-    pub(crate) fn end(&self) -> SystemTime {
-        self.start + Duration::from_secs_f64(self.waiting + self.prompt + self.answer)
-    }
-
-    /// The phase it was in over `[from, to)`, by the most time spent: none
-    /// when it was not in the server then.
-    fn doing_between(&self, from: SystemTime, to: SystemTime) -> Option<(Doing, f64)> {
-        let secs = |at: SystemTime| {
-            at.duration_since(self.start)
-                .map_or_else(|early| -early.duration().as_secs_f64(), |d| d.as_secs_f64())
-        };
-        let (a, b) = (secs(from), secs(to));
-        let parts = [
-            (Doing::Waiting, 0.0, self.waiting),
-            (Doing::Prompt, self.waiting, self.waiting + self.prompt),
-            (
-                Doing::Answer,
-                self.waiting + self.prompt,
-                self.waiting + self.prompt + self.answer,
-            ),
-        ];
-        parts
-            .into_iter()
-            .map(|(doing, lo, hi)| (doing, (b.min(hi) - a.max(lo)).max(0.0)))
-            .filter(|(_, overlap)| *overlap > 0.0)
-            .max_by(|x, y| x.1.total_cmp(&y.1).then(x.0.cmp(&y.0)))
-    }
-}
-
-/// What a conversation was doing in one column of its timeline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Doing {
-    Waiting,
-    Prompt,
-    Answer,
-}
-
-/// A timeline `width` columns wide covering the `WINDOW` up to `now`: each
-/// column the phase that took most of its time among `stretches`; every
-/// request in the window shows in one column at least, the one it ended in.
-pub(crate) fn timeline(
-    stretches: &[&Stretch],
-    now: SystemTime,
-    width: usize,
-) -> Vec<Option<Doing>> {
-    let mut columns = vec![None; width];
-    if width == 0 {
-        return columns;
-    }
-    let window = WINDOW.as_secs_f64();
-    let from = now.checked_sub(WINDOW).unwrap_or(now);
-    let at = |column: usize| from + Duration::from_secs_f64(window * column as f64 / width as f64);
-    let mut best = vec![0.0_f64; width];
-    for stretch in stretches {
-        let mut shown = false;
-        for (column, cell) in columns.iter_mut().enumerate() {
-            if let Some((doing, overlap)) = stretch.doing_between(at(column), at(column + 1)) {
-                if overlap > best[column] || (overlap == best[column] && Some(doing) > *cell) {
-                    best[column] = overlap;
-                    *cell = Some(doing);
-                    shown = true;
-                }
-            }
-        }
-        // Too short to win any column: the one it ended in shows it.
-        let end = stretch.end().min(now);
-        if let Some(since) = end.duration_since(from).ok().filter(|_| !shown) {
-            let column = ((since.as_secs_f64() / window * width as f64) as usize).min(width - 1);
-            if columns[column].is_none() {
-                let doing = if stretch.answer > 0.0 {
-                    Doing::Answer
-                } else if stretch.prompt > 0.0 {
-                    Doing::Prompt
-                } else if stretch.waiting > 0.0 {
-                    Doing::Waiting
-                } else {
-                    Doing::Answer
-                };
-                columns[column] = Some(doing);
-            }
-        }
-    }
-    columns
 }
 
 /// The middle of `values`: the mean of the two middle ones for an even count.

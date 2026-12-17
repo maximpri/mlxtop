@@ -109,8 +109,8 @@ impl ChartMetric {
                 thresholds.memory_warn_load,
                 thresholds.memory_critical_load,
             ),
-            // Saturation is graded red on the chart; it never rings the
-            // alarm or becomes a finding without a measured slowdown.
+            // Saturation is graded on the GPU bars using configured thresholds;
+            // it never rings the alarm or becomes a finding without a slowdown.
             Self::Gpu => load_tone(
                 value,
                 thresholds.gpu_warn_load,
@@ -526,6 +526,12 @@ pub(crate) struct CorrelationInsight {
     /// The usual generation speed for the work being done, and the speed
     /// below which it is slow.
     pub(crate) usual_speed: Option<(f64, f64)>,
+    /// Samples collected toward the baseline (`(have, needed)`) while the
+    /// usual speed for this work is still being learned.
+    pub(crate) baseline_progress: Option<(usize, usize)>,
+    /// Normalized excess (`>= 1.0`) of the leading correlated cause, when one
+    /// was scored against its baseline.
+    pub(crate) evidence_strength: Option<f64>,
     /// The work that usual speed is for (`1 request · 40k context`), or
     /// empty when it is taken over every kind of work.
     pub(crate) usual_for: String,

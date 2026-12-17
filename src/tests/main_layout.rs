@@ -106,6 +106,7 @@ fn dragging_a_column_border_moves_it_in_every_row_that_shares_it() {
     let mut app = arranged_app(&dir);
     render_app(&app, 180, 50);
     let memory = region(&app, Chart::Memory);
+    let start_width = memory.width;
     let border = memory.right() - 1;
     drag(
         &mut app,
@@ -114,13 +115,13 @@ fn dragging_a_column_border_moves_it_in_every_row_that_shares_it() {
     );
     let screen = render_app(&app, 180, 50);
     let (memory, generation) = (region(&app, Chart::Memory), region(&app, Chart::Generation));
-    assert_eq!(memory.width, 45, "{screen}");
-    // Generation below shares the column; prompt load still spans two.
+    assert_eq!(memory.width, start_width - 15, "{screen}");
+    // Generation below shares the column; the unified requests card spans full width.
     assert_eq!(generation.width, memory.width, "{screen}");
     assert_eq!(region(&app, Chart::Cache).x, memory.right(), "{screen}");
     assert_eq!(
-        region(&app, Chart::Prompt).right(),
-        region(&app, Chart::Queue).x,
+        region(&app, Chart::Prompt).width,
+        rows(&app)[1].width,
         "{screen}"
     );
     // No column narrower than its minimum, however far it is dragged.
@@ -280,13 +281,12 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
             .map(|x| buffer[(x, 49)].symbol().to_owned())
             .collect()
     };
-    // At rest: rounded borders, and the selected chart marked with cyan border + `▸`.
+    // At rest: rounded borders, and the selected chart marked with a cyan border.
     let selected = region(&app, app.charts.focused);
     let buffer = draw(&app);
     assert_eq!(buffer[(selected.x, selected.y)].symbol(), "╭");
     assert_eq!(buffer[(selected.x, selected.y)].fg, cyan);
-    assert_eq!(buffer[(selected.x + 1, selected.y)].symbol(), "▸");
-    assert_eq!(buffer[(selected.x + 1, selected.y)].fg, cyan);
+    assert_ne!(buffer[(selected.x + 1, selected.y)].symbol(), "▸");
     let edge = rows(&app)[0].bottom() - 1;
     // A horizontal border stroke along the split.
     let line = (0..180u16)
@@ -360,8 +360,8 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
     assert_ne!(buffer[(line, moved)].fg, white);
     // (The press on the border selected the chart under it.)
     let selected = region(&app, app.charts.focused);
-    assert_eq!(buffer[(selected.x + 1, selected.y)].symbol(), "▸");
-    assert_eq!(buffer[(selected.x + 1, selected.y)].fg, cyan);
+    assert_eq!(buffer[(selected.x, selected.y)].symbol(), "╭");
+    assert_eq!(buffer[(selected.x, selected.y)].fg, cyan);
     assert!(footer(&buffer).contains("Enter expand"));
 }
 
@@ -559,9 +559,9 @@ fn x_hides_the_selected_dashboards_panel_and_capital_x_shows_them_all() {
     assert!(saved(&dir).get("panels").is_none());
 }
 
-/// Every dashboard gets the mark: pointing at one, its top-right corner
-/// carries an `X`, whichever panel it is. A panel whose title runs into the
-/// corner would leave none, and the marks would be uneven.
+/// Every dashboard gets the mark: pointing at one, its top-right border corner
+/// carries a subtle `×`, whichever panel it is. A panel whose title runs into
+/// the corner would leave none, and the marks would be uneven.
 #[test]
 fn every_dashboard_shows_its_close_mark_when_pointed_at() {
     let dir = TempDir::new("panels-marks");
@@ -569,48 +569,60 @@ fn every_dashboard_shows_its_close_mark_when_pointed_at() {
     render_app(&app, 160, 42);
     let panels = app.charts.close.borrow().clone();
     let ids: Vec<&str> = panels.iter().map(|(d, _)| d.id()).collect();
-    // Every dashboard, and a dashboard drawn as more than one panel — the
-    // queue under the sessions, GPU power under the GPU — carries each of
-    // its panels.
+    // Every dashboard visible on Overview carries a close mark; Sessions is
+    // unified into the PromptLoad (`requests`) card when both are enabled.
     for dashboard in crate::panels::ALL {
+        if *dashboard == crate::panels::Dashboard::Sessions {
+            continue;
+        }
         assert!(ids.contains(&dashboard.id()), "{ids:?}");
     }
-    let at_rest = render_app(&app, 160, 42).matches('X').count();
+    let at_rest = render_app(&app, 160, 42).matches('×').count();
     for (dashboard, panel) in &panels {
+        // Pointing inside the panel shows the subtle muted `×`; pointing at the
+        // mark itself highlights it in red.
+        let inside = (panel.x + 1, panel.y + 1.min(panel.height.saturating_sub(1)));
+        mouse(&mut app, MouseEventKind::Moved, inside.0, inside.1);
+        let screen = render_app(&app, 160, 42);
+        assert_eq!(
+            screen.matches('×').count(),
+            at_rest + 1,
+            "{} has no mark when hovering panel\n{screen}",
+            dashboard.id()
+        );
         let mark = (panel.right() - 2, panel.y);
         mouse(&mut app, MouseEventKind::Moved, mark.0, mark.1);
         let screen = render_app(&app, 160, 42);
         assert_eq!(
-            screen.matches('X').count(),
+            screen.matches('×').count(),
             at_rest + 1,
-            "{} has no mark\n{screen}",
+            "{} has no mark when hovering corner\n{screen}",
             dashboard.id()
         );
     }
 }
 
-/// A dashboard's close mark: an `X` in its top-right corner while the
-/// pointer is over it, and a press on it hides that dashboard.
+/// A dashboard's close mark: a subtle `×` in its top-right border corner while
+/// the pointer is over it, and a press on it hides that dashboard.
 #[test]
 fn pointing_at_a_dashboard_shows_its_close_mark_and_pressing_it_hides_it() {
     let dir = TempDir::new("panels-close");
     let mut app = arranged_app(&dir);
     render_app(&app, 160, 42);
     // Nothing marked at rest: a mark always there would sit against the
-    // titles that run to the corner. One `X` is already on screen, in the
-    // provider's name.
-    let at_rest = render_app(&app, 160, 42).matches('X').count();
+    // titles that run to the corner.
+    let at_rest = render_app(&app, 160, 42).matches('×').count();
 
     let panels = app.charts.close.borrow().clone();
-    let (_, sessions) = panels
+    let (_, requests) = panels
         .iter()
-        .find(|(dashboard, _)| *dashboard == crate::panels::Dashboard::Sessions)
-        .expect("the sessions panel");
-    let mark = (sessions.right() - 2, sessions.y);
+        .find(|(dashboard, _)| *dashboard == crate::panels::Dashboard::PromptLoad)
+        .expect("the unified requests panel");
+    let mark = (requests.right() - 2, requests.y);
     mouse(&mut app, MouseEventKind::Moved, mark.0, mark.1);
     let screen = render_app(&app, 160, 42);
     // That dashboard's corner only, and not its neighbours'.
-    assert_eq!(screen.matches('X').count(), at_rest + 1, "{screen}");
+    assert_eq!(screen.matches('×').count(), at_rest + 1, "{screen}");
 
     mouse(
         &mut app,
@@ -619,11 +631,11 @@ fn pointing_at_a_dashboard_shows_its_close_mark_and_pressing_it_hides_it() {
         mark.1,
     );
     let screen = render_app(&app, 160, 42);
-    assert!(!screen.contains("┌ queue"), "{screen}");
-    assert!(!app.panels().shown(crate::panels::Dashboard::Sessions));
+    assert!(!screen.contains("requests  0–"), "{screen}");
+    assert!(!app.panels().shown(crate::panels::Dashboard::PromptLoad));
     assert_eq!(
         saved(&dir)["panels"],
-        serde_json::json!({"sessions": false})
+        serde_json::json!({"prompt_load": false})
     );
 
     // A press inside a panel but off its corner selects the chart under it
@@ -641,7 +653,7 @@ fn pointing_at_a_dashboard_shows_its_close_mark_and_pressing_it_hides_it() {
     assert!(app.panels().shown(crate::panels::Dashboard::Memory));
     assert_eq!(
         saved(&dir)["panels"],
-        serde_json::json!({"sessions": false})
+        serde_json::json!({"prompt_load": false})
     );
 }
 

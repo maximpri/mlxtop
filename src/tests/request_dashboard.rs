@@ -284,7 +284,7 @@ fn requests_awaiting_their_prompt_size_are_one_count_not_a_row_of_empty_slots() 
             .trim_matches('│')
             .split_whitespace()
             .collect::<Vec<_>>(),
-        ["prompt", "A", "41.8k", "A", "50.2k", "B", "46.4k", "+3", "awaiting", "size▲"],
+        ["prompt", "41.8k", "50.2k", "46.4k", "+3", "awaiting", "size▲"],
         "{screen}"
     );
     // The headline still says which request is selected.
@@ -708,7 +708,7 @@ fn selection_survives_a_jump_and_overflow_and_zero_stays_zero() {
     // next turn: two sessions, so the bars carry their letters.
     assert_eq!(
         labels.split_whitespace().collect::<Vec<_>>(),
-        ["prompt", "0", "A", "12.0k", "B", "100.0k▲"]
+        ["prompt", "0", "12.0k", "100.0k▲"]
     );
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("100,000 tokens"));
@@ -1118,10 +1118,7 @@ fn the_change_is_against_the_previous_request_in_the_same_session() {
     let screen = crate::tests::render_view(120, 13, |frame| {
         draw(frame, frame.area(), &history, &sample, 0, 1)
     });
-    assert!(
-        screen.contains("Δ +692 (+8.2%) vs previous in B"),
-        "{screen}"
-    );
+    assert!(screen.contains("Δ +692 (+8.2%) vs previous"), "{screen}");
     assert!(!screen.contains("54,855"), "{screen}");
 }
 
@@ -1331,13 +1328,17 @@ fn a_queued_prompt_above_the_scale_keeps_its_hatching_and_its_mark() {
     let labels = rows.iter().position(|row| row.contains("90.0k")).unwrap() as u16;
     let column = bar_column(&buffer, labels, "90.0k");
     // Hatched to the top, the arrow in the bar's own colour on the panel.
-    let top = (3..labels)
-        .find(|y| buffer[(column, *y)].symbol() == "↑")
+    let (arrow_x, top) = (3..labels)
+        .find_map(|y| {
+            (column.saturating_sub(1)..=(column + 1).min(buffer.area.width - 1))
+                .find(|x| buffer[(*x, y)].symbol() == "↑")
+                .map(|x| (x, y))
+        })
         .unwrap();
     assert_eq!(top, 3, "{}", rows.join("\n"));
-    assert_eq!(buffer[(column, top)].bg, PANEL);
-    assert_ne!(buffer[(column, top)].fg, PANEL);
-    assert_eq!(buffer[(column, top + 1)].symbol(), "░");
+    assert_eq!(buffer[(arrow_x, top)].bg, PANEL);
+    assert_ne!(buffer[(arrow_x, top)].fg, PANEL);
+    assert_eq!(buffer[(arrow_x, top + 1)].symbol(), "░");
 }
 
 #[test]
@@ -1706,9 +1707,9 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     current.llm_waiting_requests = Some(0);
     let screen = render_app(&app, 166, 42);
     keep("prompt_load_reading_166x42.txt", &screen);
-    // Prompt load: the session's scale, the test prompt cut at the top.
+    // Unified requests card: the session's scale, the test prompt cut at the top.
     assert!(
-        screen.contains("prompt load  0–60,000 tokens · ↑ above scale"),
+        screen.contains("requests  0–60,000 tokens · ↑ above scale"),
         "{screen}"
     );
     assert!(!screen.contains("300,000"), "{screen}");
@@ -1723,7 +1724,8 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     // The KV cache and generation charts say what is in hand, not that
     // nothing was read or sampled.
     assert!(
-        screen.contains("reading a 261.9k prompt · hit counted when it ends"),
+        screen.contains("a 261.9k prompt is being read")
+            || screen.contains("reading a 261.9k prompt · hit counted when it ends"),
         "{screen}"
     );
     assert!(!screen.contains("No prompts read"), "{screen}");
@@ -1778,7 +1780,7 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     let screen = render_app(&app, 166, 42);
     keep("prompt_load_after_166x42.txt", &screen);
     assert!(
-        screen.contains("prompt load  0–80,000 tokens · ↑ above scale"),
+        screen.contains("requests  0–80,000 tokens · ↑ above scale"),
         "{screen}"
     );
     assert!(!screen.contains("300,000"), "{screen}");

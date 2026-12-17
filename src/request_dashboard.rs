@@ -10,7 +10,7 @@ use crate::formatting::{
 };
 use crate::request_history::{same_request, Entry, History};
 use crate::theme::{
-    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, GREEN, MUTED, PANEL,
+    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, EDGE, GREEN, MUTED, PANEL,
 };
 use crate::{chart_scale, domain};
 use ratatui::layout::{Alignment, Rect};
@@ -89,9 +89,7 @@ fn history_window(history: &History, index: usize, width: u16, zoom: u16) -> (us
         .map(|entry| compact_tokens(entry.usage.prompt).len() as u16)
         .max()
         .unwrap_or(1)
-        .max(4)
-        // With several conversations each size leads with its conversation's letter.
-        + if history.conversations.several() { 2 } else { 0 };
+        .max(4);
     // Newest requests stay at the right edge, just like the time series.
     // A short history must not stretch its slots across the plot: one request
     // would float in the middle and move when another request arrived.
@@ -683,6 +681,144 @@ fn draw_bar(
     }
 }
 
+/// Unified Row 2 `requests` card: live in-flight requests + queue depth on the
+/// left, recent prompt load bars (cached vs computed + tok/s) on the right —
+/// one card telling the full request story without cross-chart letter matching.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_unified(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    operator_history: &crate::operator_history::History,
+    sample: &Sample,
+    scroll: usize,
+    zoom: u16,
+) {
+    let inner_w = area.width.saturating_sub(2);
+    let left_w = ((u32::from(inner_w) * 36 / 100) as u16)
+        .clamp(28, 54)
+        .min(inner_w.saturating_sub(20));
+    let right_w = inner_w.saturating_sub(left_w + 2);
+    let selected = history
+        .len()
+        .checked_sub(1)
+        .map(|last| last - scroll.min(last));
+    let window = selected.map(|index| {
+        let whole = history_window(history, index, right_w.max(1), zoom);
+        if right_w >= ROW_LABEL_GUTTER + LABELLED_MIN_SLOTS * whole.2 {
+            history_window(history, index, right_w - ROW_LABEL_GUTTER, zoom)
+        } else {
+            whole
+        }
+    });
+    let shown_prompts = || {
+        window.into_iter().flat_map(|(start, visible, _)| {
+            history
+                .entries
+                .iter()
+                .skip(start)
+                .take(visible)
+                .map(|entry| entry.usage.prompt)
+        })
+    };
+    let ceiling = chart_scale::ceiling(scale_peak(shown_prompts()), 1);
+    let above_scale = shown_prompts().any(|prompt| prompt > ceiling);
+    let live = selected.is_some_and(|i| is_live(&history.entries[i], sample));
+    let cached = selected.and_then(|i| {
+        let usage = &history.entries[i].usage;
+        usage
+            .cached
+            .filter(|n| !pending_size(usage) && *n <= usage.prompt)
+    });
+    let status_right = crate::operator_charts::live_status_summary(operator_history);
+    let title_budget = usize::from(inner_w).saturating_sub(status_right.width() + 4);
+    let mut title = Line::from(vec![
+        heading_span("requests"),
+        Span::styled(
+            if selected.is_some() {
+                format!("  0–{} tokens", exact(ceiling))
+            } else {
+                String::new()
+            },
+            Style::default().fg(MUTED),
+        ),
+    ]);
+    if selected.is_some() {
+        let note = "· ↑ above scale";
+        if above_scale && title.width() + 1 + Line::from(note).width() <= title_budget {
+            title
+                .spans
+                .push(Span::styled(format!(" {note}"), Style::default().fg(MUTED)));
+        }
+        let mut legend = vec![
+            Span::raw("  "),
+            Span::styled("▪ ", Style::default().fg(GREEN)),
+            Span::styled("cached  ", Style::default().fg(MUTED)),
+            Span::styled("▪ ", Style::default().fg(BLUE)),
+            Span::styled("computed", Style::default().fg(MUTED)),
+        ];
+        let unknown_shown = window.is_some_and(|(start, visible, _)| {
+            history
+                .entries
+                .iter()
+                .skip(start)
+                .take(visible)
+                .any(|entry| !is_live(entry, sample) && cache_unknown(&entry.usage))
+        });
+        if unknown_shown {
+            legend.push(Span::raw("  "));
+            legend.push(Span::styled("▪ ", Style::default().fg(MUTED)));
+            legend.push(Span::styled("unknown", Style::default().fg(MUTED)));
+        }
+        let legend_width: usize = legend.iter().map(Span::width).sum();
+        if title.width() + legend_width <= title_budget {
+            title.spans.extend(legend);
+        }
+    }
+    let mut footer = selected
+        .map(|index| size_summary(history, index, inner_w))
+        .unwrap_or_default();
+    for note in crate::operator_charts::extra_footer_notes(operator_history) {
+        if footer.spans.is_empty() {
+            if note.chars().count() + 2 <= usize::from(inner_w) {
+                footer
+                    .spans
+                    .push(Span::styled(note, Style::default().fg(MUTED)));
+            }
+        } else {
+            append_detail(&mut footer, note, MUTED, inner_w);
+        }
+    }
+    let footer_opt = (!footer.spans.is_empty()).then_some(footer);
+    let inner = draw_canvas_panel(frame, area, title, Some(status_right), footer_opt);
+    if inner.is_empty() {
+        return;
+    }
+    let left = Rect::new(inner.x, inner.y, left_w, inner.height);
+    crate::operator_charts::draw_live_and_queue_pane(
+        frame,
+        left,
+        operator_history,
+        history,
+        sample,
+    );
+    // Quiet hairline divider separating LIVE/QUEUE from RECENT TURNS.
+    let divider_x = inner.x + left_w;
+    if divider_x < inner.right() {
+        let buffer = frame.buffer_mut();
+        for y in inner.y..inner.bottom() {
+            buffer[(divider_x, y)].set_symbol("│").set_fg(EDGE);
+        }
+    }
+    let right_x = divider_x.saturating_add(2);
+    if right_x < inner.right() {
+        let right = Rect::new(right_x, inner.y, inner.right() - right_x, inner.height);
+        draw_prompt_body(
+            frame, right, history, sample, selected, window, ceiling, live, cached, zoom,
+        );
+    }
+}
+
 pub(super) fn draw(
     frame: &mut Frame,
     area: Rect,
@@ -781,6 +917,24 @@ pub(super) fn draw(
     if inner.is_empty() {
         return;
     }
+    draw_prompt_body(
+        frame, inner, history, sample, selected, window, ceiling, live, cached, zoom,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_prompt_body(
+    frame: &mut Frame,
+    inner: Rect,
+    history: &History,
+    sample: &Sample,
+    selected: Option<usize>,
+    window: Option<(usize, usize, u16)>,
+    ceiling: u64,
+    live: bool,
+    cached: Option<u64>,
+    zoom: u16,
+) {
     let Some(index) = selected else {
         // Nothing to chart yet: one line says why, and the Overview gives
         // this panel no more rows than that line needs.
@@ -816,12 +970,8 @@ pub(super) fn draw(
             .find(|earlier| earlier.conversation == Some(conversation)),
         None => index.checked_sub(1).and_then(|i| history.entries.get(i)),
     };
-    // Named only once there are several conversations, as the headline names the
-    // request: with one conversation `vs previous in A` says nothing.
-    let conversation_letter = history
-        .conversations
-        .named(entry.conversation)
-        .map(str::to_owned);
+    // Plain request numbers (`#16`) — no guessed cross-panel session letters.
+    let conversation_letter: Option<String> = None;
     let color = if live { CYAN } else { BLUE };
     let state = if live && entry.usage.queued {
         "queued"
@@ -873,24 +1023,9 @@ pub(super) fn draw(
             .color(),
     };
     let cache_span = Span::styled(cache_label, Style::default().fg(cache_color));
-    // Its number, as the queue, the generation lanes and Journal name it.
-    // With several conversations its name leads with its conversation's letter, in the
-    // conversation's colour: `A·16`.
-    let letter = history
-        .conversations
-        .named(entry.conversation)
-        .map(|letter| {
-            Span::styled(
-                format!("{letter}·"),
-                Style::default()
-                    .fg(crate::conversations::color(letter))
-                    .add_modifier(Modifier::BOLD),
-            )
-        });
+    // Plain `#16` request numbering across all panels — no letter-matching.
     let mut headline = Line::from(vec![
-        letter.unwrap_or_else(|| {
-            Span::styled("#", Style::default().fg(color).add_modifier(Modifier::BOLD))
-        }),
+        Span::styled("#", Style::default().fg(color).add_modifier(Modifier::BOLD)),
         Span::styled(
             format!("{} · ", entry.number),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -1224,19 +1359,7 @@ pub(super) fn draw(
         } else {
             Style::default().fg(MUTED)
         };
-        // Its conversation's letter, in the conversation's colour, before its size.
-        let label = match history.conversations.named(old.conversation) {
-            Some(letter) => Line::from(vec![
-                Span::styled(
-                    format!("{letter} "),
-                    Style::default()
-                        .fg(crate::conversations::color(letter))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(size, size_style),
-            ]),
-            None => Line::from(Span::styled(size, size_style)),
-        };
+        let label = Line::from(Span::styled(size, size_style));
         frame.render_widget(
             Paragraph::new(label).alignment(Alignment::Center),
             Rect::new(x, plot.bottom(), slot_width, 1),

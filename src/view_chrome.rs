@@ -113,11 +113,9 @@ impl App {
             if self.diagnostics_open {
                 " diagnostics".into()
             } else if self.tab == 0 && self.shows_conversations() {
-                // The queue's panel holds the sessions and the queue under
-                // them while the runtime lists its requests. The sessions
-                // are on their own ten-minute axis, which the charts' zoom
-                // does not touch.
-                " sessions · queue".into()
+                // Live requests and queue strip share this panel while the
+                // runtime lists individual requests.
+                " requests · queue".into()
             } else if self.tab == 0 {
                 format!(
                     " {} · {}×",
@@ -141,6 +139,14 @@ impl App {
                 ("PgUp/Dn", "page"),
                 ("Tab", "view"),
                 ("Space", if self.paused { "resume" } else { "pause" }),
+                (
+                    "m",
+                    if self.mouse_capture {
+                        "select"
+                    } else {
+                        "mouse"
+                    },
+                ),
             ]
         } else {
             let resizing = self.resizing();
@@ -182,6 +188,14 @@ impl App {
                     ("+/−", "zoom"),
                     ("Tab", "view"),
                     ("Space", if self.paused { "resume" } else { "pause" }),
+                    (
+                        "m",
+                        if self.mouse_capture {
+                            "select"
+                        } else {
+                            "mouse"
+                        },
+                    ),
                     ("Shift+↑↓", "requests"),
                     ("{ / }", "interval"),
                 ],
@@ -460,7 +474,7 @@ impl App {
             Line::from("d               diagnostics and runtime setup"),
             Line::from("u               session summary · b  what limits this server"),
             Line::from("Tab / Shift-Tab next / previous view"),
-            Line::from("Space / p       pause or resume"),
+            Line::from("Space / p       pause or resume · m  mouse / select text"),
             Line::from("r               reset history, chart zoom and alarm"),
             Line::from("{ / }           change refresh interval (1–60s)"),
             Line::from("a               acknowledge critical system alarm"),

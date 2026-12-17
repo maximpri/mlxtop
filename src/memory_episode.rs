@@ -94,6 +94,74 @@ struct Mark {
     runtime: u64,
 }
 
+/// Shared five-minute trail of GPU and runtime memory, used by both Journal
+/// memory episodes and session limits so both agree on memory growth before
+/// an episode (including discrete Linux/Windows GPUs).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GpuTrail {
+    marks: VecDeque<Mark>,
+}
+
+impl GpuTrail {
+    /// Record one sample at `at` and drop readings older than `GROWTH_WINDOW`.
+    pub(crate) fn record(&mut self, sample: &Sample, at: SystemTime) {
+        self.marks.push_back(Mark {
+            at,
+            gpu: gpu_memory(sample),
+            runtime: sample.runtime_memory(),
+        });
+        while self.marks.front().is_some_and(|mark| {
+            at.duration_since(mark.at)
+                .is_ok_and(|age| age > GROWTH_WINDOW)
+        }) {
+            self.marks.pop_front();
+        }
+    }
+
+    /// Lowest non-zero GPU memory seen in the trail window.
+    pub(crate) fn min_gpu(&self) -> Option<u64> {
+        self.marks
+            .iter()
+            .filter_map(|mark| mark.gpu.filter(|gpu| *gpu > 0))
+            .min()
+    }
+
+    /// What grew since the trail began, where it is worth naming: GPU
+    /// memory first (the model and its KV cache), else the runtime's own.
+    pub(crate) fn growth(&self, at: SystemTime) -> Option<String> {
+        let now = self.marks.back()?;
+        let since = |mark: &Mark| {
+            at.duration_since(mark.at)
+                .map_or(0.0, |gap| gap.as_secs_f64())
+        };
+        let grew = |value: fn(&Mark) -> Option<u64>| {
+            let current = value(now)?;
+            let (low, mark) = self
+                .marks
+                .iter()
+                .filter_map(|mark| Some((value(mark)?, mark)))
+                .min_by_key(|(value, _)| *value)?;
+            (current.saturating_sub(low) >= GROWTH_LEAST)
+                .then(|| (current, current - low, since(mark)))
+        };
+        if let Some((current, growth, seconds)) = grew(|mark| mark.gpu) {
+            return Some(format!(
+                "GPU memory {}, +{} in {}",
+                bytes(current),
+                bytes(growth),
+                ago(seconds)
+            ));
+        }
+        let (current, growth, seconds) = grew(|mark| Some(mark.runtime))?;
+        Some(format!(
+            "runtime memory {}, +{} in {}",
+            bytes(current),
+            bytes(growth),
+            ago(seconds)
+        ))
+    }
+}
+
 /// A `MEMORY` row for the Journal.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Row {
@@ -106,15 +174,18 @@ pub(crate) struct Row {
 pub(crate) struct Episodes {
     episode: Option<Episode>,
     /// The last five minutes of what holds the model, oldest first.
-    trail: VecDeque<Mark>,
+    trail: GpuTrail,
     last_at: Option<SystemTime>,
     /// When the rows kept out of the preview were recorded.
     hidden: VecDeque<SystemTime>,
 }
 
-/// GPU memory in use where the machine reports it: a card's own, or the
-/// GPU's part of RAM.
-fn gpu_memory(sample: &Sample) -> Option<u64> {
+/// GPU memory in use where the machine reports it: a card's own (including
+/// discrete-GPU recordings replayed on macOS), or the GPU's part of RAM.
+pub(crate) fn gpu_memory(sample: &Sample) -> Option<u64> {
+    if let crate::gpu::Memory::Dedicated { used, .. } = crate::gpu::memory(&sample.gpus) {
+        return Some(used);
+    }
     match sample.gpu_memory() {
         crate::gpu::Memory::Dedicated { used, .. } => Some(used),
         crate::gpu::Memory::Shared => sample.gpu_in_use,
@@ -160,41 +231,6 @@ impl Episodes {
         self.hidden.contains(&recorded_at)
     }
 
-    /// What grew since the trail began, where it is worth naming: GPU
-    /// memory first (the model and its KV cache), else the runtime's own.
-    fn growth(&self, at: SystemTime) -> Option<String> {
-        let now = self.trail.back()?;
-        let since = |mark: &Mark| {
-            at.duration_since(mark.at)
-                .map_or(0.0, |gap| gap.as_secs_f64())
-        };
-        let grew = |value: fn(&Mark) -> Option<u64>| {
-            let current = value(now)?;
-            let (low, mark) = self
-                .trail
-                .iter()
-                .filter_map(|mark| Some((value(mark)?, mark)))
-                .min_by_key(|(value, _)| *value)?;
-            (current.saturating_sub(low) >= GROWTH_LEAST)
-                .then(|| (current, current - low, since(mark)))
-        };
-        if let Some((current, growth, seconds)) = grew(|mark| mark.gpu) {
-            return Some(format!(
-                "GPU memory {}, +{} in {}",
-                bytes(current),
-                bytes(growth),
-                ago(seconds)
-            ));
-        }
-        let (current, growth, seconds) = grew(|mark| Some(mark.runtime))?;
-        Some(format!(
-            "runtime memory {}, +{} in {}",
-            bytes(current),
-            bytes(growth),
-            ago(seconds)
-        ))
-    }
-
     /// Follow one sample taken at `at`. Returns the `MEMORY` row to write,
     /// if this sample begins an episode or ends one. `heavy_spike` is the
     /// compressor spike being followed where it counts as heavy: when it
@@ -214,17 +250,7 @@ impl Episodes {
             .map_or(1.0, |gap| gap.as_secs_f64())
             .clamp(0.0, LONGEST_GAP);
         self.last_at = Some(at);
-        self.trail.push_back(Mark {
-            at,
-            gpu: gpu_memory(sample),
-            runtime: sample.runtime_memory(),
-        });
-        while self.trail.front().is_some_and(|mark| {
-            at.duration_since(mark.at)
-                .is_ok_and(|age| age > GROWTH_WINDOW)
-        }) {
-            self.trail.pop_front();
-        }
+        self.trail.record(sample, at);
 
         let measured = sample.rate_ready;
         let swap = if measured {
@@ -273,7 +299,7 @@ impl Episodes {
                     Some(left) => parts.push(format!("{} left for models", bytes(left.bytes()))),
                     None => {}
                 }
-                parts.extend(self.growth(at));
+                parts.extend(self.trail.growth(at));
                 let reading = sample
                     .llm_requests
                     .iter()

@@ -208,6 +208,8 @@ pub(crate) struct App {
     pub(crate) baselines: bool,
     /// The colour scheme every frame is drawn in (`theme` in the config).
     pub(crate) theme: crate::theme::Theme,
+    /// Detected terminal capabilities (local enhanced visuals vs standard/SSH).
+    pub(crate) terminal_caps: crate::terminal_caps::TerminalCaps,
     pub(crate) sampler_disconnected: bool,
     /// When the last sample arrived from the sampler.
     pub(crate) last_view_at: Instant,
@@ -224,6 +226,10 @@ pub(crate) struct App {
     pub(crate) thresholds: Thresholds,
     pub(crate) settings: Settings,
     pub(crate) advisor: crate::advisor::AdvisorState,
+    /// Whether terminal mouse capture is enabled (`false` = terminal native
+    /// text selection & copy; press `m` anywhere to toggle live).
+    pub(crate) mouse_capture: bool,
+    pub(crate) mouse_capture_sent: std::cell::Cell<bool>,
     /// The last left click on a chart, to recognise a double click.
     pub(crate) last_click: Option<(Instant, Chart)>,
 }
@@ -278,6 +284,7 @@ impl App {
             reset_prompt: false,
             baselines: config.baselines.unwrap_or(true),
             theme: theme_of(&config),
+            terminal_caps: crate::terminal_caps::TerminalCaps::detect(),
             sampler_disconnected: false,
             last_view_at: Instant::now(),
             alert: None,
@@ -289,6 +296,8 @@ impl App {
             thresholds,
             settings: Settings::new(config_path()),
             advisor: crate::advisor::AdvisorState::default(),
+            mouse_capture: config.mouse.unwrap_or(false),
+            mouse_capture_sent: std::cell::Cell::new(config.mouse.unwrap_or(false)),
             last_click: None,
         }
     }
@@ -552,7 +561,7 @@ impl App {
                 }
                 KeyCode::Home => self.diagnostics_scroll = 0,
                 KeyCode::End => self.diagnostics_scroll = self.diagnostics_max_scroll.get(),
-                KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('1' | '2' | '3' | '4') => {
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('1' | '2' | '3' | '4' | '5') => {
                     self.diagnostics_open = false;
                     self.charts.expanded = false;
                     self.handle_global_key(key);
@@ -561,7 +570,7 @@ impl App {
                     self.diagnostics_open = false;
                     self.help = true;
                 }
-                KeyCode::Char('q' | 'a' | 'p' | ' ') => self.handle_global_key(key),
+                KeyCode::Char('q' | 'a' | 'p' | ' ' | 'm') => self.handle_global_key(key),
                 _ => {}
             }
             return;
@@ -572,6 +581,10 @@ impl App {
                 || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
             {
                 self.quit = true;
+                return;
+            }
+            if key.code == KeyCode::Char('m') {
+                self.mouse_capture = !self.mouse_capture;
                 return;
             }
             if matches!(
@@ -588,6 +601,7 @@ impl App {
                     self.quit = true
                 }
                 KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('m') => self.mouse_capture = !self.mouse_capture,
                 _ => self.summary_open = false,
             }
             return;
@@ -600,6 +614,7 @@ impl App {
                     self.quit = true
                 }
                 KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('m') => self.mouse_capture = !self.mouse_capture,
                 KeyCode::Up => self.limits_scroll = self.limits_scroll.saturating_sub(1),
                 KeyCode::Down => self.limits_scroll = self.limits_scroll.saturating_add(1),
                 KeyCode::PageUp => self.limits_scroll = self.limits_scroll.saturating_sub(10),
@@ -1097,13 +1112,22 @@ impl App {
             || self.diagnostics_open
     }
 
+    /// Returns `Some(enabled)` whenever live mouse capture changed (`m` key or
+    /// Settings) and needs to be synced with the terminal.
+    pub(crate) fn mouse_capture_update(&self) -> Option<bool> {
+        (self.mouse_capture != self.mouse_capture_sent.get()).then(|| {
+            self.mouse_capture_sent.set(self.mouse_capture);
+            self.mouse_capture
+        })
+    }
+
     /// The OSC 22 request that sets the mouse pointer's shape for what it
     /// is over (a drag keeps its resize shape), when that differs from the
     /// last one asked; `None` when nothing changes. With `pointer_shapes`
     /// off, at most one request back to the default.
     pub(crate) fn pointer_update(&self) -> Option<String> {
         use crate::overview_layout::Target;
-        let wanted = if !self.charts.pointer_shapes.get() {
+        let wanted = if !self.mouse_capture || !self.charts.pointer_shapes.get() {
             "default"
         } else if let Some(drag) = self.charts.drag.borrow().as_ref() {
             match drag.splits().as_slice() {
@@ -1310,6 +1334,7 @@ impl App {
             "history" => self
                 .sampler
                 .send(SamplerCommand::SetHistory(config_history(config).0)),
+            "mouse" => self.mouse_capture = config.mouse.unwrap_or(false),
             "pointer_shapes" => self
                 .charts
                 .pointer_shapes
@@ -1359,6 +1384,7 @@ impl App {
                 self.paused = !self.paused;
                 self.sampler.send(SamplerCommand::SetPaused(self.paused));
             }
+            KeyCode::Char('m') => self.mouse_capture = !self.mouse_capture,
             // Clearing the run cannot be undone: it asks first (F-069).
             KeyCode::Char('r') => self.reset_prompt = true,
             KeyCode::Char('t') | KeyCode::Char('2') => {

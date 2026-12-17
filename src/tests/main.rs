@@ -73,6 +73,7 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "alarms": false,
     "baselines": false,
     "theme": "light",
+    "mouse": true,
     "pointer_shapes": false,
     "compressed_processes": false,
     "journal": {
@@ -132,6 +133,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         reset_prompt: false,
         baselines: true,
         theme: crate::theme::Theme::Dark,
+        terminal_caps: crate::terminal_caps::TerminalCaps::standard(),
         sampler_disconnected: false,
         last_view_at: Instant::now(),
         alert: None,
@@ -145,6 +147,8 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
             "/nonexistent/mlxtop-test/config.json",
         )),
         advisor: crate::advisor::AdvisorState::default(),
+        mouse_capture: true,
+        mouse_capture_sent: std::cell::Cell::new(true),
         last_click: None,
     };
     (app, view_sender)

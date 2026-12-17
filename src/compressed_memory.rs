@@ -260,8 +260,8 @@ impl Report {
         (others, own)
     }
 
-    /// Whose memory it was, as the paging panel's edge says it:
-    /// `WindowServer read back 140.0 MiB`, `Safari, Notes squeezed for
+    /// Whose memory it was, as the compression panel's edge says it:
+    /// `decompressed 140.0 MiB · WindowServer`, `Safari, Notes squeezed for
     /// splash`, `splash grew 553.8 MiB, 324.0 MiB of it compressed`, `no
     /// single process`. `None` where no readings could be compared.
     pub(crate) fn who(&self) -> Option<String> {
@@ -269,9 +269,9 @@ impl Report {
             (Attribution::Unread, _) => None,
             (Attribution::NoSingleProcess, _) => Some("no single process".into()),
             (Attribution::Named { movers, .. }, Kind::Decompression) => Some(format!(
-                "{} read back {}",
+                "decompressed {} · {}",
+                bytes(moved(movers)),
                 names(movers),
-                bytes(moved(movers))
             )),
             (Attribution::Named { grower, .. }, Kind::Compression) => {
                 let (others, own) = self.squeezed();

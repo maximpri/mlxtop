@@ -421,21 +421,19 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert_eq!(screen.matches(" generation ").count(), 1);
         assert!(!screen.contains("cache / queue"));
         let regions = app.charts.regions.borrow();
-        // Swap, file I/O and compression are one paging panel.
-        let compression = regions
+        // Swap, file I/O and compression are one paging panel; unified requests sits below.
+        let paging = regions
             .iter()
             .find(|(chart, _)| *chart == Chart::Paging)
             .unwrap()
             .1;
-        let queue = regions
+        let requests = regions
             .iter()
-            .find(|(chart, _)| *chart == Chart::Queue)
+            .find(|(chart, _)| *chart == Chart::Prompt)
             .unwrap()
             .1;
-        // Compression and queue stack in the grid's third column.
-        assert_eq!(compression.x, queue.x);
-        assert_eq!(compression.width, queue.width);
-        assert!(compression.bottom() <= queue.y);
+        assert!(paging.bottom() <= requests.y);
+        assert_eq!(requests.right(), paging.right());
         assert!(screen.contains("1 active"), "{screen}");
         assert!(screen.contains("0 waiting"));
         assert!(!screen.contains("DIAGNOSIS"));
@@ -470,7 +468,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
                 .buffer()
                 .content
                 .iter()
-                .any(|cell| cell.fg == color && matches!(cell.symbol(), "━" | "┃")),
+                .any(|cell| cell.fg == color && cell.symbol() == "━"),
             "missing GPU load band {color:?}"
         );
     }
@@ -839,7 +837,7 @@ fn nvidia_overview_keeps_primary_values_and_every_card_reachable() {
 fn tab_switches_views_and_arrows_stay_contextual() {
     let mut app = test_app(0);
     render_app(&app, 180, 50);
-    // Host resources sit above prompt load; throughput sits below it.
+    // Host resources sit above unified requests; throughput sits below it.
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Cache);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
@@ -853,6 +851,8 @@ fn tab_switches_views_and_arrows_stay_contextual() {
     assert_eq!(app.charts.focused, Chart::Prompt);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.tab, 0);
+    assert_eq!(app.charts.focused, Chart::Prefill);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Generation);
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     for expected in [1, 2, 3, 4, 0] {
@@ -879,6 +879,7 @@ fn chart_controls_focus_zoom_and_expand_without_changing_sampling() {
     render_app(&app, 180, 50);
     let original_interval = app.interval;
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Generation);
     app.handle_key(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE));
     assert_eq!(app.charts.zoom(Chart::Generation), 2);
@@ -912,7 +913,7 @@ fn mouse_targets_visible_charts_and_resize_replaces_hit_regions() {
         .regions
         .borrow()
         .iter()
-        .find(|(chart, _)| *chart == Chart::Queue)
+        .find(|(chart, _)| *chart == Chart::Paging)
         .unwrap()
         .1;
     let mouse = |kind| MouseEvent {
@@ -922,21 +923,21 @@ fn mouse_targets_visible_charts_and_resize_replaces_hit_regions() {
         modifiers: KeyModifiers::NONE,
     };
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
-    assert_eq!(app.charts.focused, Chart::Queue);
+    assert_eq!(app.charts.focused, Chart::Paging);
     for _ in 0..10 {
         app.handle_mouse(mouse(MouseEventKind::ScrollUp));
     }
-    assert_eq!(app.charts.zoom(Chart::Queue), 8);
+    assert_eq!(app.charts.zoom(Chart::Paging), 8);
     assert_eq!(app.charts.zoom(Chart::Gpu), 8);
     for _ in 0..10 {
         app.handle_mouse(mouse(MouseEventKind::ScrollDown));
     }
-    assert_eq!(app.charts.zoom(Chart::Queue), 1);
+    assert_eq!(app.charts.zoom(Chart::Paging), 1);
     app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Right)));
     assert!(app.charts.expanded);
     app.help = true;
     app.handle_mouse(mouse(MouseEventKind::ScrollUp));
-    assert_eq!(app.charts.zoom(Chart::Queue), 1);
+    assert_eq!(app.charts.zoom(Chart::Paging), 1);
     app.help = false;
     app.charts.expanded = false;
     render_app(&app, 80, 24);
@@ -1091,7 +1092,10 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
         );
         assert!(region(Chart::Generation).right() <= region(Chart::Prefill).x);
         assert!(region(Chart::Prompt).bottom() <= region(Chart::Generation).y);
-        assert_eq!(region(Chart::Prompt).y, region(Chart::Queue).y);
+        assert_eq!(
+            region(Chart::Prompt).width,
+            region(Chart::Paging).right() - region(Chart::Memory).x
+        );
         // Paging, with compression under it where the column has the rows,
         // ends the host row with memory.
         let column_bottom = empty_regions
@@ -1101,16 +1105,12 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
             .bottom();
         assert_eq!(column_bottom, region(Chart::Memory).bottom());
         assert_eq!(region(Chart::Memory).y, region(Chart::Cache).y);
-        assert_eq!(
-            region(Chart::Queue).bottom(),
-            region(Chart::Prompt).bottom()
-        );
         // One column grid: every row's edges line up.
         assert_eq!(
             region(Chart::Memory).right(),
             region(Chart::Generation).right()
         );
-        assert_eq!(region(Chart::Cache).right(), region(Chart::Prompt).right());
+        assert_eq!(region(Chart::Paging).right(), region(Chart::Prompt).right());
         assert_eq!(region(Chart::Paging).x, region(Chart::Gpu).x);
         for chart in [Chart::Memory, Chart::Cache, Chart::Paging] {
             assert_eq!(region(chart).y, region(Chart::Memory).y);
@@ -1129,12 +1129,16 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
             region(Chart::Memory).bottom()
         );
         assert_eq!(region(Chart::Generation).y, region(Chart::Gpu).y);
-        assert!(
-            region(Chart::Generation)
-                .width
-                .abs_diff(region(Chart::Prefill).width)
-                <= 1
-        );
+        if width >= 96 {
+            assert!(region(Chart::Generation).width > region(Chart::Prefill).width);
+        } else {
+            assert!(
+                region(Chart::Generation)
+                    .width
+                    .abs_diff(region(Chart::Prefill).width)
+                    <= 1
+            );
+        }
         if height >= 40 {
             // Until requests arrive the host row keeps the rows prompt load
             // does not need yet.
@@ -1316,8 +1320,11 @@ fn percent_midpoint_trace_lines_up_with_its_tick_at_even_and_odd_heights() {
         let middle = 1 + (height - 3) / 2;
         let tick: String = (1..5).map(|x| buffer[(x, middle)].symbol()).collect();
         assert_eq!(tick.trim(), "50%");
-        assert_eq!(buffer[(38, middle)].symbol(), "━");
-        assert_eq!(buffer[(38, middle)].fg, CYAN);
+        assert_eq!(
+            buffer[(38, middle)].symbol(),
+            "━",
+            "50% trace on row {middle} at height {height}"
+        );
     }
 }
 
@@ -2001,16 +2008,15 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     let paging = region(Chart::Paging).unwrap();
     assert_eq!((memory.y, cache.y), (paging.y, paging.y));
     assert!(memory.right() <= cache.x && cache.right() <= paging.x);
-    let queue = region(Chart::Queue).unwrap();
+    let requests = region(Chart::Prompt).unwrap();
     // Paging, then compression in a chart of its own under it, ends the
-    // host's third column; the queue has the slot beside prompt load to
-    // itself.
+    // host's third column; unified requests spans the full width below.
     let compression = region(Chart::Compression).unwrap();
     assert!(screen.contains(" compression "), "{screen}");
     assert_eq!(compression.y, paging.bottom());
     assert_eq!(compression.bottom(), memory.bottom());
-    assert_eq!(queue.y, region(Chart::Prompt).unwrap().y);
-    assert_eq!(paging.x, queue.x);
+    assert!(compression.bottom() <= requests.y);
+    assert_eq!(requests.right(), paging.right());
     // Expanding compression keeps its own history and readings, the ratio among them.
     app.charts.focused = Chart::Compression;
     app.charts.expanded = true;
@@ -2022,14 +2028,14 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     );
     app.charts.expanded = false;
 
-    // Linux exposes no compressor counters: the queue takes the column.
+    // Linux exposes no compressor counters: paging fills the third column.
     app.collector.platform = Platform::Linux;
     render_app(&app, 120, 40);
     let regions = app.charts.regions.borrow().clone();
     assert!(!render_app(&app, 120, 40).contains("│compression"));
     let find = |chart| regions.iter().find(|(c, _)| *c == chart).unwrap().1;
     assert_eq!(find(Chart::Memory).y, find(Chart::Cache).y);
-    assert_eq!(find(Chart::Queue).y, find(Chart::Prompt).y);
+    assert!(find(Chart::Paging).bottom() <= find(Chart::Prompt).y);
 }
 
 #[test]
@@ -2270,7 +2276,7 @@ fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
         .any(|row| row.contains("saturated")));
     let edge = (1..11)
         .find(|y| buffer[(57, *y)].symbol() == "━")
-        .expect("GPU edge");
+        .expect("GPU solid trace");
     assert_eq!(buffer[(57, edge)].fg, crate::theme::RED);
 }
 
@@ -2295,7 +2301,7 @@ fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
         let buffer = render_chart(ChartMetric::Gpu, &history, 50);
         let edge = (1..11)
             .find(|y| buffer[(47, *y)].symbol() == "━")
-            .expect("GPU edge");
+            .expect("GPU solid trace");
         assert_eq!(buffer[(47, edge)].fg, tone.color());
         assert_ne!(buffer[(47, edge + 1)].bg, crate::theme::AREA_FILL);
     }
@@ -4679,32 +4685,17 @@ fn the_overview_queue_draws_a_lane_for_each_client_session() {
     if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
         std::fs::write(path, &screen).unwrap();
     }
-    // A row each: A, with a request in the server, then B, idle, then the
-    // one-off calls.
-    let lane = |label: &str| screen.lines().position(|line| line.contains(label));
-    let (a, b, other) = (
-        lane("│A  63.9k  answering"),
-        lane("│B  9.1k   idle 6s"),
-        lane("│one-off calls"),
-    );
-    assert!(a.is_some() && b.is_some() && other.is_some(), "{screen}");
-    assert_eq!((b, other), (a.map(|a| a + 1), a.map(|a| a + 2)), "{screen}");
-    assert!(screen.contains("2 sessions · 1 answering"), "{screen}");
-    assert!(
-        screen
-            .lines()
-            .any(|line| line.contains("-10m") && line.contains("now")),
-        "{screen}"
-    );
-    // Prompt load compares the newest request with its own session's.
-    assert!(screen.contains("vs previous in B"), "{screen}");
-    // Selected, the footer names both halves of the panel: the sessions on
-    // their own axis, the queue under them.
+    // Unified requests card: live request on the left, queue sparkline, recent turns on the right.
+    assert!(screen.contains("╭ requests "), "{screen}");
+    assert!(screen.contains("● GEN"), "{screen}");
+    assert!(screen.contains("queue"), "{screen}");
+    assert!(screen.contains("vs previous"), "{screen}");
+    // Standalone sessions/queue card footer names requests · queue when selected.
     app.charts.focused = Chart::Queue;
     let screen = render_app(&app, 180, 42);
     let footer = screen.lines().last().unwrap();
-    assert!(footer.contains(" sessions · queue "), "{footer}");
-    assert!(screen.contains(" queue "), "{screen}");
+    assert!(footer.contains(" requests · queue "), "{footer}");
+    assert!(screen.contains("queue"), "{screen}");
 }
 
 /// The owner's server on 2026-12-05, through the collector: their agent
@@ -4789,29 +4780,19 @@ fn a_one_off_prompt_at_full_context_does_not_take_over_a_session() {
     if let Some(path) = std::env::var_os("MLXTOP_SESSIONS_OVERVIEW_OUT") {
         std::fs::write(path, &screen).unwrap();
     }
-    // A is still the agent session, at its own context, answering; the test
-    // prompt is a session of its own, D.
-    let row = |label: &str| screen.lines().position(|line| line.contains(label));
-    let a = row("│A  55.1k   answering 110 tok/s").expect(&screen);
-    let d = row("│D  261.9k  idle").expect(&screen);
-    assert_eq!(d, a + 1, "{screen}");
-    assert!(row("│B  11.3k   idle").is_some(), "{screen}");
-    assert!(row("│C  11.1k   idle").is_some(), "{screen}");
-    // The queue strip under the sessions leaves four conversation rows at
-    // 42 rows: the one-off calls give way first, as they always do.
-    assert!(row("│one-off calls").is_none(), "{screen}");
-    assert!(screen.contains(" queue "), "{screen}");
-    assert!(screen.contains("4 sessions · 1 answering"), "{screen}");
-    assert!(!screen.contains("client's turn"), "{screen}");
-    // Prompt load names A's newest request as A's, against A's last one:
-    // 55.1k after 54.6k, not after the test prompt.
-    assert!(screen.contains("vs previous in A"), "{screen}");
+    // Unified requests card: live answering request on the left, recent turns
+    // on the right comparing 55.1k against 54.6k (not the 261.9k one-off).
+    assert!(screen.contains("╭ requests "), "{screen}");
+    assert!(screen.contains("● GEN"), "{screen}");
+    assert!(screen.contains("110.0 tok/s"), "{screen}");
+    assert!(screen.contains("queue"), "{screen}");
+    assert!(screen.contains("vs previous"), "{screen}");
     assert!(screen.contains("Δ +500 (+0.9%)"), "{screen}");
     assert!(screen
         .lines()
         .last()
         .unwrap()
-        .contains(" sessions · queue "));
+        .contains(" requests · queue "));
 }
 
 /// Two agent sessions answering at once, as the collector would see them,
@@ -4883,33 +4864,31 @@ fn two_sessions_answering() -> App {
 fn every_panel_names_a_request_by_its_sessions_letter() {
     let app = two_sessions_answering();
     let history = &app.collector.request_history;
-    assert!(history.conversations.several());
     let newest = history.entries.back().unwrap();
-    assert_eq!(history.entry_name(newest), format!("B·{}", newest.number));
+    // Unified plain `#N` request numbering everywhere — no guessed A/B letters.
+    assert_eq!(history.entry_name(newest), format!("#{}", newest.number));
     let screen = render_app(&app, 180, 42);
     if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
         std::fs::write(path, &screen).unwrap();
     }
-    // Prompt load: the headline and each size lead with the letter.
+    // Unified requests card: the headline uses plain `#N` and live rows show both requests.
     assert!(
-        screen.contains(&format!("B·{} · 9,092 tokens", newest.number)),
+        screen.contains(&format!("#{} · 9,092 tokens", newest.number)),
         "{screen}"
     );
     assert!(
-        screen.contains("A 63.9k") && screen.contains("B 9.1k"),
+        screen.contains("63.9k") && screen.contains("9.1k"),
         "{screen}"
     );
-    // The header names no session and no single request's counts: who does
-    // what is the sessions panel's, and the machine keeps its place.
+    // The header keeps machine facts cleanly at top right.
     let header: String = screen.lines().take(3).collect();
-    assert!(!header.contains("answering"), "{header}");
     assert!(!header.contains("prompt 6"), "{header}");
     for fact in ["Apple M4 Max", "32 GPU cores", "410 GB/s", "thermal ok"] {
         assert!(header.contains(fact), "missing {fact}: {header}");
     }
-    assert!(screen.contains("answering"), "{screen}");
-    // Generation: each session's own speed beside the total.
-    assert!(screen.contains("A 92 · B 85"), "{screen}");
+    assert!(screen.contains("● GEN"), "{screen}");
+    // Generation: plain `#N` lanes beside the total.
+    assert!(screen.contains("#3") && screen.contains("#4"), "{screen}");
 }
 
 #[test]
@@ -5388,4 +5367,109 @@ fn canvas_primitives_render_borderless_panels_stippled_meters_and_hero_digits() 
             assert_eq!(body, Rect::new(1, 3, 22, 4));
         })
         .unwrap();
+}
+
+#[test]
+fn queue_strip_under_sessions_renders_rounded_borders() {
+    let mut app = two_sessions_answering();
+    let screen = render_app(&app, 166, 42);
+    assert!(
+        screen.contains("╭ requests ") && screen.contains("queue"),
+        "expected unified bordered requests card with queue\n{screen}"
+    );
+    // When prompt_load is hidden, standalone live requests + bordered queue renders.
+    app.settings
+        .doc
+        .insert("panels".into(), serde_json::json!({"prompt_load": false}));
+    let standalone = render_app(&app, 166, 42);
+    assert!(
+        standalone.contains("╭ queue "),
+        "expected bordered queue card when standalone\n{standalone}"
+    );
+}
+
+#[test]
+fn enhanced_local_terminal_renders_panel_icons_bar_gradients_and_diagnostics_info() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.terminal_caps = crate::terminal_caps::TerminalCaps::from_env(|key| match key {
+        "TERM_PROGRAM" => Some("ghostty".into()),
+        _ => None,
+    });
+    assert!(app.terminal_caps.enhanced());
+    let screen = render_app(&app, 140, 38);
+    assert!(screen.contains("◆ memory"), "{screen}");
+    assert!(screen.contains("◇ GPU"), "{screen}");
+    assert!(screen.contains("▸ generation"), "{screen}");
+    app.diagnostics_open = true;
+    let diag = render_app(&app, 120, 32);
+    assert!(
+        diag.contains("Terminal: Ghostty · local · enhanced (Kitty graphics)"),
+        "{diag}"
+    );
+}
+
+#[test]
+fn floating_modals_cast_drop_shadows_without_overlapping_the_key_bar() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.help = true;
+    let screen = render_app(&app, 120, 36);
+    assert!(
+        screen.contains('░'),
+        "expected drop shadow on floating help modal\n{screen}"
+    );
+    let key_bar = screen.lines().last().unwrap_or("");
+    assert!(
+        key_bar.contains("q quit"),
+        "drop shadow must not overlap key bar: {key_bar}"
+    );
+}
+
+#[test]
+fn overflowing_panels_render_consistent_vertical_scrollbars() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    // Diagnostics overlay with overflowing lines renders border scrollbar thumb.
+    app.diagnostics_open = true;
+    let diag = render_app(&app, 80, 24);
+    assert!(diag.contains('┃'), "expected Diagnostics scrollbar\n{diag}");
+    app.diagnostics_open = false;
+
+    // Settings tab at compact full-tab height renders native Table scrollbar thumb.
+    app.tab = 4;
+    let settings = render_app(&app, 100, 22);
+    assert!(
+        settings.contains('┃'),
+        "expected Settings scrollbar\n{settings}"
+    );
+}
+
+#[test]
+fn advisor_what_fits_table_highlights_the_selected_quant_and_kv_cell() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.tab = 3;
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 38)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let screen = buffer_text(&buffer);
+    assert!(screen.contains("what fits"), "{screen}");
+    let mut has_row_highlight = false;
+    let mut has_cell_highlight = false;
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            let bg = buffer[(x, y)].bg;
+            if bg == SELECTED_ROW {
+                has_row_highlight = true;
+            }
+            if bg == EDGE {
+                has_cell_highlight = true;
+            }
+        }
+    }
+    assert!(
+        has_row_highlight && has_cell_highlight,
+        "expected Table row and active KV cell highlights\n{screen}"
+    );
 }

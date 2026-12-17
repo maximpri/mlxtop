@@ -1652,7 +1652,12 @@ fn requests_sharing_the_model_get_a_lane_each() {
     let rows = buffer_rows(&buffer);
     let text = rows.join("\n");
     // Two lanes, each named by its latest request's number: c took a's.
-    let named = |name: &str| rows.iter().position(|row| row.contains(name));
+    let named = |name: &str| {
+        rows.iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(idx, row)| row.contains(name).then_some(idx))
+    };
     let (first, second) = (named("#3 "), named("#2 "));
     assert!(first.is_some() && second.is_some(), "{text}");
     assert!(first < second, "{text}");
@@ -2658,4 +2663,255 @@ fn a_slowdown_put_on_compression_tags_the_paging_panel_that_draws_it() {
     assert_eq!(panel_of(Chart::FileIo), Chart::Paging);
     assert_eq!(panel_of(Chart::Memory), Chart::Memory);
     assert_eq!(panel_of(Chart::Paging), Chart::Paging);
+}
+
+/// A brief 1–2s compression spike that starts a slowdown and finishes before
+/// the third slow sample confirms the episode is still attributed to
+/// compression and painted yellow on both generation and compression bars.
+#[test]
+fn an_opening_compression_burst_is_attributed_and_highlighted_across_correlated_charts() {
+    let thresholds = defaults();
+    let mut engine = CorrelationEngine::default();
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let mut samples = Vec::new();
+    for second in 0..25u64 {
+        let slow = second >= 20;
+        let tps = if slow {
+            15.0
+        } else {
+            CAPTURED_SPEEDS[second as usize % 17]
+        };
+        let mut sample = decoding(second, tps, 1_000 + second * 40, 0.05, 99);
+        sample.rate_ready = true;
+        // Compression spikes above warning on ticks 20 and 21, then returns to 0
+        // before tick 22 confirms the 3-sample slowdown.
+        sample.compress = if (20..22).contains(&second) {
+            100 * 1024 * 1024
+        } else {
+            0
+        };
+        sample.correlation = engine.observe(&sample, thresholds);
+        collector
+            .generation_history
+            .push_back(ChartPoint::new(Some((tps * 10.0) as u64), Tone::Green));
+        crate::history::push_split_history(
+            &mut collector.compression_history,
+            Some(sample.compress),
+            Tone::Green,
+            crate::domain::Split {
+                lower: sample.compress,
+                lower_tone: Tone::Green,
+                upper_tone: Tone::Green,
+                table: 0,
+            },
+            60,
+        );
+        collector.mark_unusual(&sample);
+        samples.push(sample);
+    }
+    let confirmed = &samples[22].correlation;
+    assert!(confirmed.is_material_drop(), "{}", confirmed.summary);
+    assert_eq!(
+        confirmed.cause,
+        CorrelationCause::Compression,
+        "{}",
+        confirmed.summary
+    );
+    assert!(
+        confirmed.unusual.contains(&CorrelationCause::Compression),
+        "{:?}",
+        confirmed.unusual
+    );
+    // Both generation and compression bars on the opening ticks (20, 21, 22)
+    // are painted in the anomaly colour, including split bar tones.
+    for index in 20..=22 {
+        assert_eq!(collector.generation_history[index].tone, Tone::Unusual);
+        assert_eq!(collector.compression_history[index].tone, Tone::Unusual);
+        let split = collector.compression_history[index].split.unwrap();
+        assert_eq!(split.lower_tone, Tone::Unusual);
+        assert_eq!(split.upper_tone, Tone::Unusual);
+    }
+    // Earlier healthy ticks remain green.
+    assert_eq!(collector.compression_history[19].tone, Tone::Green);
+    // Following ticks keep compression as the earlier reason.
+    assert_eq!(samples[24].correlation.cause, CorrelationCause::Compression);
+    assert!(
+        samples[24].correlation.lead.ends_with(" earlier"),
+        "{}",
+        samples[24].correlation.lead
+    );
+}
+
+/// On 30+ row macOS terminals where compression has its own panel under paging,
+/// a compression-attributed slowdown tags the compression panel itself rather
+/// than the paging panel above it.
+#[test]
+fn standalone_compression_panel_receives_the_slowdown_tag() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.platform = Platform::MacOs;
+    app.collector.current.correlation = CorrelationInsight {
+        phase: Phase::Generation,
+        direction: ThroughputDirection::Down,
+        cause: CorrelationCause::Compression,
+        lead: "compression 100.0 MiB/s (usual 0 B/s)".into(),
+        delta_percent: Some(-35.0),
+        episode: Some(DropEpisode {
+            reference: 170.0,
+            low: 110.0,
+            seconds: 4.0,
+            samples: 4,
+        }),
+        slow: true,
+        unusual: vec![CorrelationCause::Compression],
+        ..CorrelationInsight::default()
+    };
+    let screen = render_app(&app, 160, 42);
+    assert!(app.charts.compression_split.get());
+    let regions = app.charts.regions.borrow().clone();
+    let paging = regions.iter().find(|(c, _)| *c == Chart::Paging).unwrap().1;
+    let compression = regions
+        .iter()
+        .find(|(c, _)| *c == Chart::Compression)
+        .unwrap()
+        .1;
+    let lines: Vec<&str> = screen.lines().collect();
+    let slice = |rect: Rect| -> String {
+        (rect.y..rect.bottom())
+            .map(|y| {
+                lines[y as usize]
+                    .chars()
+                    .skip(rect.x as usize)
+                    .take(rect.width as usize)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let paging_text = slice(paging);
+    let comp_text = slice(compression);
+    assert!(
+        comp_text.contains('▲'),
+        "compression panel must carry slowdown marker:\n{comp_text}"
+    );
+    assert!(
+        !paging_text.contains('▲'),
+        "paging panel should not steal compression's marker:\n{paging_text}"
+    );
+}
+
+/// Within resource-contention signals (tier 3), a much stronger surge wins
+/// over an earlier array entry that barely crossed its threshold.
+#[test]
+fn evidence_strength_ranks_strong_compression_above_mild_disk_read() {
+    let mut samples: Vec<Sample> = (0..12)
+        .map(|second| {
+            let mut s = paging(second, 80.0, 0);
+            s.disk.read = Some(0);
+            s.compress = 0;
+            s
+        })
+        .collect();
+    // Both Disk (barely above 16 MiB/s -> ~1.1x) and Compression (500 MiB/s
+    // against 80 MiB/s warning -> ~6.25x) start with the drop.
+    for second in 12..16 {
+        let mut s = paging(second, 40.0, 0);
+        s.disk.read = Some(18 * MIB);
+        s.compress = 500 * MIB;
+        samples.push(s);
+    }
+    observe_all(&mut CorrelationEngine::default(), &mut samples);
+    let drop = &samples[14].correlation;
+    assert!(drop.is_material_drop());
+    assert_eq!(drop.cause, CorrelationCause::Compression);
+    assert_eq!(
+        drop.unusual,
+        vec![CorrelationCause::Compression, CorrelationCause::DiskIo]
+    );
+    assert!(
+        drop.evidence_strength
+            .is_some_and(|strength| strength > 5.0),
+        "expected strong evidence score, got {:?}",
+        drop.evidence_strength
+    );
+}
+
+/// A signal that was already elevated during fast samples before the drop
+/// (`onset_aligned = false`) loses to a signal that spiked when speed dropped.
+#[test]
+fn onset_aligned_signal_beats_pre_existing_elevated_noise() {
+    let mut samples: Vec<Sample> = (0..12)
+        .map(|second| {
+            let mut s = paging(second, 80.0, 0);
+            s.disk.read = Some(0);
+            s.compress = 0;
+            s
+        })
+        .collect();
+    // Disk jumps to 400 MiB/s while speed is STILL 80 tok/s (2 fast samples
+    // held elevated before the drop).
+    for second in 12..14 {
+        let mut s = paging(second, 80.0, 0);
+        s.disk.read = Some(400 * MIB);
+        s.compress = 0;
+        samples.push(s);
+    }
+    // Speed drops to 40 tok/s when compression kicks in at 120 MiB/s while
+    // disk stays at 400 MiB/s. Compression aligned with onset, so it leads.
+    for second in 14..18 {
+        let mut s = paging(second, 40.0, 0);
+        s.disk.read = Some(400 * MIB);
+        s.compress = 120 * MIB;
+        samples.push(s);
+    }
+    observe_all(&mut CorrelationEngine::default(), &mut samples);
+    let drop = &samples[16].correlation;
+    assert!(drop.is_material_drop());
+    assert_eq!(drop.cause, CorrelationCause::Compression);
+    assert_eq!(
+        drop.unusual,
+        vec![CorrelationCause::Compression, CorrelationCause::DiskIo]
+    );
+}
+
+/// Aggregate-only engines that emit live tok/s without `llm_requests` or
+/// `llm_active_requests` still learn their baseline, report progress, and
+/// detect slowdowns.
+#[test]
+fn aggregate_only_engine_without_active_count_learns_and_detects_drops() {
+    let mut engine = CorrelationEngine::default();
+    let thresholds = defaults();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+    let make = |second: u64, tps: f64| Sample {
+        llm_provider: "Ollama".into(),
+        llm_model: "qwen3:32b".into(),
+        llm_status: "running".into(),
+        llm_source: TelemetrySource::Live,
+        llm_generation_tps: Some(tps),
+        llm_generation_tps_live: true,
+        llm_observed_at: Some(base + Duration::from_secs(second)),
+        llm_active_requests: None,
+        rate_ready: true,
+        ..Sample::default()
+    };
+    let mut learned = CorrelationInsight::default();
+    for second in 0..12 {
+        learned = engine.observe(&make(second, 70.0), thresholds);
+        if second == 3 {
+            assert_eq!(learned.baseline_progress, Some((3, 8)));
+        }
+    }
+    assert_eq!(learned.usual_speed.map(|(u, _)| u), Some(70.0));
+    assert_eq!(learned.baseline_progress, None);
+    let mut drop = CorrelationInsight::default();
+    for second in 12..16 {
+        drop = engine.observe(&make(second, 35.0), thresholds);
+    }
+    assert!(drop.is_material_drop());
 }

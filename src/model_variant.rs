@@ -462,6 +462,94 @@ pub(crate) fn model_file(command: &str) -> Option<PathBuf> {
     })
 }
 
+/// The model directory a local MLX or Splash server was started with:
+/// `server.server PATH`, `serve-native PATH`, `--model-dir PATH` or an
+/// absolute `--model PATH` that is not a `.gguf`.
+pub(crate) fn model_dir(command: &str) -> Option<PathBuf> {
+    if let Some((_, rest)) = command.split_once(" -m server.server ") {
+        let value = rest.split(" --").next()?.trim();
+        if value.starts_with('/') && !value.ends_with(".gguf") {
+            return Some(PathBuf::from(value));
+        }
+    }
+    if let Some((_, rest)) = command.split_once(" serve-native ") {
+        let value = rest.split(" --").next()?.split(" auto").next()?.trim();
+        if value.starts_with('/') && !value.ends_with(".gguf") {
+            return Some(PathBuf::from(value));
+        }
+    }
+    [" --model-dir ", " --model-dir=", " --model ", " --model="]
+        .iter()
+        .find_map(|flag| {
+            let (_, rest) = command.split_once(flag)?;
+            let value = rest.split(" -").next()?.trim();
+            (value.starts_with('/') && !value.ends_with(".gguf")).then(|| PathBuf::from(value))
+        })
+}
+
+/// The Engram n-gram table's quantization from an MLX / Splash `config.json`:
+/// reads per-layer `quantization` overrides whose keys mention `ngram`,
+/// `engram` or `per_layer_token_embd`, falling back to the top-level
+/// `quantization` default or unquantized dtype (`BF16`/`FP16`).
+pub(crate) fn config_engram_type(host: &dyn Host, dir: &Path) -> Option<String> {
+    let text = host.read_file(&dir.join("config.json"))?;
+    let config: Value = serde_json::from_str(&text).ok()?;
+    let quant = config
+        .get("quantization")
+        .or_else(|| config.get("quantization_config"))
+        .and_then(Value::as_object);
+    if let Some(quant) = quant {
+        let default_bits = quant.get("bits").and_then(Value::as_u64);
+        let default_group = quant.get("group_size").and_then(Value::as_u64);
+        let mut overrides: Vec<(u64, Option<u64>)> = quant
+            .iter()
+            .filter(|(key, value)| {
+                value.is_object() && {
+                    let lower = key.to_ascii_lowercase();
+                    lower.contains("ngram")
+                        || lower.contains("engram")
+                        || lower.contains("per_layer_token_embd")
+                }
+            })
+            .filter_map(|(_, value)| {
+                let bits = value.get("bits").and_then(Value::as_u64).or(default_bits)?;
+                let group = value
+                    .get("group_size")
+                    .and_then(Value::as_u64)
+                    .or(default_group);
+                Some((bits, group))
+            })
+            .collect();
+        overrides.sort_unstable();
+        overrides.dedup();
+        let format_bits = |bits: u64, group: Option<u64>| match group {
+            Some(group) if group > 0 => format!("{bits}-bit g{group}"),
+            _ => format!("{bits}-bit"),
+        };
+        if let [(bits, group)] = overrides.as_slice() {
+            return Some(format_bits(*bits, *group));
+        }
+        if !overrides.is_empty() {
+            let bits: Vec<u64> = overrides.iter().map(|(b, _)| *b).collect();
+            if bits.iter().all(|b| *b == bits[0]) {
+                return Some(format!("{}-bit", bits[0]));
+            }
+        }
+        if let Some(bits) = default_bits {
+            return Some(format_bits(bits, default_group));
+        }
+    }
+    let dtype = config
+        .get("torch_dtype")
+        .or_else(|| config.get("dtype"))
+        .and_then(Value::as_str)?;
+    match dtype.to_ascii_lowercase().as_str() {
+        "bfloat16" | "bf16" => Some("BF16".into()),
+        "float16" | "fp16" | "f16" => Some("FP16".into()),
+        _ => None,
+    }
+}
+
 /// The directory a process was given with `--loop-adapter`: what follows
 /// the flag up to the next option, so a path with spaces is whole.
 pub(crate) fn loop_adapter_dir(command: &str) -> Option<PathBuf> {
@@ -499,6 +587,7 @@ type Read<K, T> = (K, Vec<Option<SystemTime>>, Option<T>);
 #[derive(Debug, Default)]
 pub(crate) struct Variants {
     tables: Vec<Read<(PathBuf, String), GgufTensor>>,
+    config_tables: Vec<Read<PathBuf, String>>,
     adapters: Vec<Read<PathBuf, LoopAdapter>>,
     headers: Vec<Read<PathBuf, ModelFacts>>,
 }
@@ -567,6 +656,23 @@ impl Variants {
                 if let (Some(found), Some(engram)) = (found, facts.engram.as_mut()) {
                     engram.table_type = Some(found.type_name);
                     engram.bytes = engram.bytes.or(found.bytes);
+                }
+            }
+        }
+        if facts
+            .engram
+            .as_ref()
+            .is_some_and(|engram| engram.table_type.is_none())
+        {
+            for dir in commands.iter().filter_map(|command| model_dir(command)) {
+                let stamp = vec![host.modified(&dir.join("config.json"))];
+                if let Some(kind) = remember(&mut self.config_tables, &dir, stamp, || {
+                    config_engram_type(host, &dir)
+                }) {
+                    if let Some(engram) = facts.engram.as_mut() {
+                        engram.table_type = Some(kind);
+                    }
+                    break;
                 }
             }
         }

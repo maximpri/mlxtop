@@ -88,11 +88,17 @@ fn the_config_keeps_shares_and_ignores_what_is_malformed() {
 
 #[test]
 fn default_columns_and_stacks_are_unchanged() {
+    // Wide terminals use weighted columns (wider memory/generation, leaner KV/prefill,
+    // generous sessions/GPU); narrow terminals (< 96) fall back to equal thirds.
     let area = Rect::new(0, 0, 180, 40);
+    let wide = columns(area, None);
+    assert_eq!(wide.iter().map(|c| c.width).sum::<u16>(), 180);
+    assert!(wide[0].width > wide[1].width && wide[2].width > wide[1].width);
+    let compact = Rect::new(0, 0, 80, 24);
     let thirds: [Rect; 3] =
         ratatui::layout::Layout::horizontal([ratatui::layout::Constraint::Ratio(1, 3); 3])
-            .areas(area);
-    assert_eq!(columns(area, None), thirds);
+            .areas(compact);
+    assert_eq!(columns(compact, None), thirds);
     let [top, bottom] = stacked(Rect::new(0, 0, 60, 11), None);
     assert_eq!((top.height, bottom.height), (6, 5));
     // Arranged: every column at least twenty wide.

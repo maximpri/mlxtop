@@ -10,13 +10,13 @@ use crate::advisor::{
 use crate::app::App;
 use crate::formatting::{bytes, compact_tokens};
 use crate::theme::{
-    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, GREEN, MUTED, PANEL, RED,
-    SELECTED_ROW, YELLOW,
+    draw_canvas_panel, heading_span, render_scrollbar, stipple_meter, BLUE, CYAN, DIM, EDGE, GREEN,
+    MUTED, PANEL, RED, SELECTED_ROW, YELLOW,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
 use ratatui::Frame;
 
 impl App {
@@ -373,10 +373,10 @@ fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let show_verdict = width >= 68;
     let show_speed = width >= 58;
     let roomy = width >= 76;
-    let name_w: usize = 13;
-    let weight_w: usize = if roomy { 10 } else { 9 };
-    let kv_w: usize = if roomy { 10 } else { 9 };
-    let speed_w: usize = if roomy { 9 } else { 8 };
+    let name_w: u16 = 13;
+    let weight_w: u16 = if roomy { 9 } else { 8 };
+    let kv_w: u16 = if roomy { 9 } else { 8 };
+    let speed_w: u16 = if roomy { 8 } else { 7 };
 
     let fp16_hdr = format!("{} KV", KvPrecision::Fp16.label(report.engine));
     let int8_hdr = format!("{} KV", KvPrecision::Int8.label(report.engine));
@@ -390,82 +390,65 @@ fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         }
     };
 
-    let mut header = vec![
-        Span::styled(format!("{:<name_w$}", "QUANT"), Style::default().fg(MUTED)),
-        Span::styled(
-            format!("{:<weight_w$}", "WEIGHTS"),
-            Style::default().fg(MUTED),
-        ),
-        Span::styled(
-            format!("{fp16_hdr:<kv_w$}"),
-            kv_hdr_style(KvPrecision::Fp16),
-        ),
-        Span::styled(
-            format!("{int8_hdr:<kv_w$}"),
-            kv_hdr_style(KvPrecision::Int8),
-        ),
-        Span::styled(
-            format!("{int4_hdr:<kv_w$}"),
-            kv_hdr_style(KvPrecision::Int4),
-        ),
+    let mut header_cells = vec![
+        Cell::from("QUANT").style(Style::default().fg(MUTED)),
+        Cell::from("WEIGHTS").style(Style::default().fg(MUTED)),
+        Cell::from(fp16_hdr).style(kv_hdr_style(KvPrecision::Fp16)),
+        Cell::from(int8_hdr).style(kv_hdr_style(KvPrecision::Int8)),
+        Cell::from(int4_hdr).style(kv_hdr_style(KvPrecision::Int4)),
+    ];
+    let mut widths = vec![
+        Constraint::Length(name_w),
+        Constraint::Length(weight_w),
+        Constraint::Length(kv_w),
+        Constraint::Length(kv_w),
+        Constraint::Length(kv_w),
     ];
     if show_speed {
-        header.push(Span::styled(
-            format!("{:<speed_w$}", "SPEED"),
-            Style::default().fg(MUTED),
-        ));
+        header_cells.push(Cell::from("SPEED").style(Style::default().fg(MUTED)));
+        widths.push(Constraint::Length(speed_w));
     }
     if show_verdict {
-        header.push(Span::styled("VERDICT", Style::default().fg(MUTED)));
+        header_cells.push(Cell::from("VERDICT").style(Style::default().fg(MUTED)));
+        widths.push(Constraint::Min(10));
     }
 
-    let mut lines = vec![
-        Line::from(header),
-        Line::from(Span::styled(
-            "─".repeat(width.min(104)),
-            Style::default().fg(DIM),
-        )),
-    ];
+    let selected_row = report.quant_impact.iter().position(|r| r.selected);
+    let active_kv_col = match report.kv_precision {
+        KvPrecision::Fp16 => 2,
+        KvPrecision::Int8 => 3,
+        KvPrecision::Int4 => 4,
+    };
 
-    let used_before_verdict = name_w + weight_w + kv_w * 3 + if show_speed { speed_w } else { 0 };
-    let verdict_w = width.saturating_sub(used_before_verdict);
+    let rows: Vec<Row> = report
+        .quant_impact
+        .iter()
+        .map(|row| render_what_fits_row(row, show_speed, show_verdict))
+        .collect();
 
-    for row in &report.quant_impact {
-        if lines.len() >= usize::from(inner.height) {
-            break;
-        }
-        lines.push(render_what_fits_row(
-            row,
-            report.kv_precision,
-            name_w,
-            weight_w,
-            kv_w,
-            speed_w,
-            show_speed,
-            show_verdict,
-            verdict_w,
-        ));
+    let table = Table::new(rows, widths)
+        .header(Row::new(header_cells).bottom_margin(0))
+        .column_spacing(1)
+        .style(Style::default().bg(PANEL))
+        .row_highlight_style(Style::default().bg(SELECTED_ROW))
+        .cell_highlight_style(
+            Style::default()
+                .bg(EDGE)
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        );
+    let mut state = TableState::default().with_selected(selected_row);
+    if selected_row.is_some() {
+        state.select_column(Some(active_kv_col));
     }
-
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(PANEL)),
-        inner,
-    );
+    frame.render_stateful_widget(table, inner, &mut state);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_what_fits_row(
     row: &QuantImpactRow,
-    active_kv: KvPrecision,
-    name_w: usize,
-    weight_w: usize,
-    kv_w: usize,
-    speed_w: usize,
     show_speed: bool,
     show_verdict: bool,
-    verdict_w: usize,
-) -> Line<'static> {
-    let bg = if row.selected { SELECTED_ROW } else { PANEL };
+) -> Row<'static> {
     let prefix = if row.selected {
         "★ "
     } else if row.is_live {
@@ -473,36 +456,27 @@ fn render_what_fits_row(
     } else {
         "  "
     };
-    let label = truncate_cell(&format!("{prefix}{}", row.label), name_w.saturating_sub(1));
     let name_style = if row.selected {
-        Style::default()
-            .fg(CYAN)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(CYAN).add_modifier(Modifier::BOLD)
     } else if row.max_ctx_by_kv[2] == 0 {
-        Style::default().fg(MUTED).bg(bg)
+        Style::default().fg(MUTED)
     } else {
-        Style::default().fg(Color::White).bg(bg)
+        Style::default().fg(Color::White)
     };
-
-    let mut spans = vec![
-        Span::styled(format!("{label:<name_w$}"), name_style),
-        Span::styled(
-            format!("{:<weight_w$}", compact_gib(row.eval.weights_bytes)),
-            Style::default()
-                .fg(if row.max_ctx_by_kv[2] == 0 {
-                    RED
-                } else {
-                    MUTED
-                })
-                .bg(bg),
-        ),
+    let mut cells = vec![
+        Cell::from(format!("{prefix}{}", row.label)).style(name_style),
+        Cell::from(compact_gib(row.eval.weights_bytes)).style(Style::default().fg(
+            if row.max_ctx_by_kv[2] == 0 {
+                RED
+            } else {
+                MUTED
+            },
+        )),
     ];
 
-    for (i, prec) in KvPrecision::ALL.iter().enumerate() {
+    for i in 0..KvPrecision::ALL.len() {
         let max_ctx = row.max_ctx_by_kv[i];
         let grade = row.grade_by_kv[i];
-        let is_active_cell = row.selected && *prec == active_kv;
         let (glyph, color, text) = if max_ctx == 0 {
             ("✕", RED, "no fit".to_owned())
         } else {
@@ -513,24 +487,11 @@ fn render_what_fits_row(
             };
             (g, c, compact_tokens(max_ctx))
         };
-        let combined = truncate_cell(&format!("{glyph} {text}"), kv_w.saturating_sub(1));
-        let padded = format!("{combined:<kv_w$}");
-        let rest = padded.strip_prefix(glyph).unwrap_or(&padded).to_owned();
-        spans.push(Span::styled(
-            glyph.to_owned(),
-            Style::default().fg(color).bg(bg),
-        ));
-        let text_style = if is_active_cell {
-            Style::default()
-                .fg(Color::White)
-                .bg(bg)
-                .add_modifier(Modifier::BOLD)
-        } else if max_ctx == 0 {
-            Style::default().fg(DIM).bg(bg)
-        } else {
-            Style::default().fg(Color::White).bg(bg)
-        };
-        spans.push(Span::styled(rest, text_style));
+        let text_color = if max_ctx == 0 { DIM } else { Color::White };
+        cells.push(Cell::from(Line::from(vec![
+            Span::styled(glyph, Style::default().fg(color)),
+            Span::styled(format!(" {text}"), Style::default().fg(text_color)),
+        ])));
     }
 
     if show_speed {
@@ -541,19 +502,16 @@ fn render_what_fits_row(
                 .est_tps
                 .map_or_else(|| "—".into(), |tps| format!("~{tps:.0} t/s"))
         };
-        spans.push(Span::styled(
-            format!("{speed_text:<speed_w$}"),
-            Style::default()
-                .fg(if row.eval.grade == FitGrade::Overflow {
-                    DIM
-                } else {
-                    Color::White
-                })
-                .bg(bg),
-        ));
+        cells.push(Cell::from(speed_text).style(Style::default().fg(
+            if row.eval.grade == FitGrade::Overflow {
+                DIM
+            } else {
+                Color::White
+            },
+        )));
     }
 
-    if show_verdict && verdict_w > 0 {
+    if show_verdict {
         let verdict_color = if row.max_ctx_by_kv[2] == 0 {
             RED
         } else if row.eval.grade == FitGrade::Tight || row.grade_by_kv[0] != FitGrade::Comfortable {
@@ -561,14 +519,10 @@ fn render_what_fits_row(
         } else {
             GREEN
         };
-        let text = truncate_cell(&row.verdict, verdict_w);
-        spans.push(Span::styled(
-            text,
-            Style::default().fg(verdict_color).bg(bg),
-        ));
+        cells.push(Cell::from(row.verdict.clone()).style(Style::default().fg(verdict_color)));
     }
 
-    Line::from(spans)
+    Row::new(cells)
 }
 
 /// Interactive 5-knob tuning console: `↑↓` picks a parameter, `←→` adjusts it.
@@ -1058,15 +1012,22 @@ fn draw_advice_column(
     }
 
     let visible = usize::from(inner.height);
-    let max = lines.len().saturating_sub(visible);
+    let total = lines.len();
+    let max = total.saturating_sub(visible);
     max_scroll.set(max);
     let offset = scroll.min(max);
+    let content_area = if total > visible && inner.width > 2 {
+        Rect::new(inner.x, inner.y, inner.width - 1, inner.height)
+    } else {
+        inner
+    };
     let slice: Vec<Line> = lines.into_iter().skip(offset).take(visible).collect();
 
     frame.render_widget(
         Paragraph::new(slice).style(Style::default().bg(PANEL)),
-        inner,
+        content_area,
     );
+    render_scrollbar(frame, inner, total, visible, offset);
 }
 
 fn render_advice_item(out: &mut Vec<Line<'static>>, item: &AdviceItem, width: usize) {

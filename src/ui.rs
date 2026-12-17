@@ -33,7 +33,7 @@ const RATES_COMPACT_HEIGHT: u16 = 4;
 /// Columns the swap held line's scale takes (`100%` and a space).
 const SWAP_AXIS: u16 = 5;
 /// Prompt bars and Journal stop growing once more rows add no information.
-const REQUEST_MAX_HEIGHT: u16 = 16;
+const REQUEST_MAX_HEIGHT: u16 = 12;
 const JOURNAL_MAX_HEIGHT: u16 = 14;
 /// The host row: never less than this, on short terminals the floor it
 /// borrows throughput's rows for.
@@ -119,6 +119,9 @@ pub(crate) fn default_rows(
     }
     [host, request, rates, journal]
 }
+
+/// The subtle close glyph drawn on a dashboard's top-right border when hovered.
+pub(crate) const CLOSE_MARK: &str = "×";
 
 /// The cell a dashboard's close mark is drawn in: the top border's last
 /// cell before the corner, where a panel is wide enough to have one.
@@ -293,7 +296,9 @@ impl PagingVerdict {
 impl App {
     /// Draws a frame, then recolours it in the chosen theme.
     pub(crate) fn draw(&self, frame: &mut Frame) {
+        crate::terminal_caps::set_enhanced_active(self.terminal_caps.enhanced());
         self.draw_frame(frame);
+        crate::terminal_caps::set_enhanced_active(false);
         self.theme.apply(frame.buffer_mut());
     }
 
@@ -709,12 +714,38 @@ impl App {
         self.mark_if_linked(frame, area, Chart::Prompt);
     }
 
+    /// Unified Row 2 `requests` card combining live in-flight requests, queue
+    /// depth, and recent prompt load bars into one coherent story.
+    pub(crate) fn draw_unified_requests_chart(&self, frame: &mut Frame, area: Rect) {
+        self.charts.register(Chart::Prompt, area);
+        request_dashboard::draw_unified(
+            frame,
+            area,
+            &self.collector.request_history,
+            &self.collector.operator_history,
+            &self.collector.current,
+            self.request_scroll,
+            self.charts.zoom(Chart::Prompt),
+        );
+        self.mark_if_linked(frame, area, Chart::Prompt);
+        self.mark_if_linked(frame, area, Chart::Queue);
+    }
+
     /// Tags the panel a slowdown is attributed to, in the slowdown's colour.
     pub(crate) fn mark_if_linked(&self, frame: &mut Frame, area: Rect, chart: Chart) {
         let insight = &self.collector.current.correlation;
-        // The panel that draws the linked chart is tagged: compression is a
-        // lane of the paging panel.
-        if drop_marks::linked(insight).map(drop_marks::panel_of) == Some(chart) {
+        // Tag the panel that actually draws the linked chart: on 30+ row macOS
+        // terminals compression has its own panel under paging, while on
+        // compact terminals it is drawn as a lane inside paging.
+        let target = match drop_marks::linked(insight) {
+            Some(Chart::Compression)
+                if self.charts.compression_split.get() || self.charts.expanded =>
+            {
+                Some(Chart::Compression)
+            }
+            other => other.map(drop_marks::panel_of),
+        };
+        if target == Some(chart) {
             drop_marks::mark(frame, area, insight);
         }
     }
@@ -741,6 +772,15 @@ impl App {
 
     pub(crate) fn draw_selected_chart(&self, frame: &mut Frame, area: Rect) {
         match self.charts.focused {
+            Chart::Prompt
+                if area.width >= 76
+                    && self
+                        .panels()
+                        .row(1)
+                        .contains(&crate::panels::Dashboard::Sessions) =>
+            {
+                self.draw_unified_requests_chart(frame, area)
+            }
             Chart::Prompt => self.draw_request_chart(frame, area),
             chart @ (Chart::Queue | Chart::Latency) => self.draw_operator_chart(frame, area, chart),
             chart => {
@@ -977,13 +1017,14 @@ impl App {
         *self.charts.close.borrow_mut() = close;
     }
 
-    /// The close mark in a dashboard's top-right corner: an `X` that hides
-    /// the dashboard when pressed. Drawn while the pointer is over that
-    /// dashboard, and not before.
+    /// The close mark in a dashboard's top-right border corner: a small `×`
+    /// that hides the dashboard when pressed. Drawn subtly in `MUTED` while the
+    /// pointer is over that dashboard, highlighting in `RED` when directly over
+    /// the mark itself.
     ///
     /// Only under the pointer, because a mark always there would sit against
-    /// the titles that run to the corner — `memory not tight ┐` — and read as
-    /// part of them. Point at a dashboard and its `X` appears; press it and
+    /// the titles that run to the corner — `memory not tight ╮` — and read as
+    /// part of them. Point at a dashboard and its `×` appears; press it and
     /// the dashboard goes, its row laying out without it.
     fn draw_close_marks(&self, frame: &mut Frame) {
         if self.charts.expanded {
@@ -1008,12 +1049,17 @@ impl App {
             if !matches!(symbol.as_str(), "─" | " ") {
                 continue;
             }
+            let hovered = pointer == Some((x, y));
             let cell = &mut frame.buffer_mut()[(x, y)];
             let mut style = cell.style();
-            style.fg = Some(Color::White);
-            style.add_modifier = Modifier::BOLD;
+            style.fg = Some(if hovered { RED } else { MUTED });
+            if hovered {
+                style.add_modifier |= Modifier::BOLD;
+            } else {
+                style.add_modifier.remove(Modifier::BOLD);
+            }
             cell.set_style(style);
-            cell.set_symbol("X");
+            cell.set_symbol(CLOSE_MARK);
         }
     }
 
@@ -1303,7 +1349,9 @@ impl App {
     /// one panel with a lane each. The terminal decides, not the requests:
     /// the host row shrinks as they arrive, and the charts must not move.
     pub(crate) fn draw_paging_charts(&self, frame: &mut Frame, area: Rect) {
-        if self.shows_compression() && frame.area().height >= 30 && area.height >= 8 {
+        let split = self.shows_compression() && frame.area().height >= 30 && area.height >= 8;
+        self.charts.compression_split.set(split);
+        if split {
             let [paging, compression] = crate::overview_layout::stacked(area, None);
             self.draw_paging_panel(frame, paging, false);
             self.render_indicator_chart(
@@ -1313,6 +1361,25 @@ impl App {
                 &self.collector.compression_history,
                 ChartMetric::Compression,
             );
+            // Place compression-spike attribution on the compression panel's
+            // own bottom border right beneath the bar it explains.
+            if let Some((who, spike_tone)) = self.paging_verdict().who {
+                if compression.height >= 3
+                    && who.chars().count() + 4 <= usize::from(compression.width)
+                {
+                    let text = format!(" {who} ");
+                    let width = (text.chars().count() as u16).min(compression.width - 2);
+                    frame.render_widget(
+                        Paragraph::new(Span::styled(
+                            text,
+                            Style::default()
+                                .fg(spike_tone.color())
+                                .bg(crate::theme::PANEL),
+                        )),
+                        Rect::new(compression.x + 1, compression.bottom() - 1, width, 1),
+                    );
+                }
+            }
         } else {
             self.draw_paging_panel(frame, area, self.shows_compression());
         }
@@ -1382,12 +1449,19 @@ impl App {
             format!("{title_text}{pad}"),
             Style::default().fg(tone.color()),
         ));
-        let footer = verdict
-            .who
-            .filter(|(who, _)| who.chars().count() + 4 <= usize::from(area.width))
-            .map(|(who, spike_tone)| {
-                Line::from(Span::styled(who, Style::default().fg(spike_tone.color())))
-            });
+        // When compression is a lane inside paging (compact terminals), show
+        // its spike attribution on paging's bottom edge; when split out, the
+        // compression card renders it on its own bottom edge.
+        let footer = if compression {
+            verdict
+                .who
+                .filter(|(who, _)| who.chars().count() + 4 <= usize::from(area.width))
+                .map(|(who, spike_tone)| {
+                    Line::from(Span::styled(who, Style::default().fg(spike_tone.color())))
+                })
+        } else {
+            None
+        };
         let inner = draw_canvas_panel(frame, area, header_left, Some(header_right), footer);
         self.mark_if_linked(frame, area, Chart::Paging);
         if inner.height == 0 || inner.width <= GUTTER {
@@ -1570,15 +1644,21 @@ impl App {
         true
     }
 
-    /// Prompt load spans two grid columns for its bars; the queue takes the
-    /// third, with room to list each running request. Compression is with
-    /// the host's memory charts above.
+    /// Unified `requests` card when both prompt load and queue/sessions are
+    /// enabled (the default Overview), or individual panels when one is hidden.
     pub(crate) fn draw_supporting_charts(
         &self,
         frame: &mut Frame,
         area: Rect,
         shown: &[crate::panels::Dashboard],
     ) {
+        if area.width >= 76
+            && shown.contains(&crate::panels::Dashboard::PromptLoad)
+            && shown.contains(&crate::panels::Dashboard::Sessions)
+        {
+            self.draw_unified_requests_chart(frame, area);
+            return;
+        }
         let columns = crate::panels::row_columns(self.grid(area), shown);
         for (column, dashboard) in columns.iter().zip(shown) {
             match dashboard {
@@ -1764,48 +1844,17 @@ impl App {
         window_columns(&self.collector.gpu_memory_history, visible, width)
     }
 
-    /// Each sample's answer speeds for the generation lanes, keyed by what a
-    /// lane is: with several conversations a conversation
-    /// (`conversation:A`, speeds of its requests at once added up), so its
-    /// lane keeps its letter from one request to the next; otherwise the
-    /// request's id.
+    /// Each sample's answer speeds for the generation lanes, keyed by request id
+    /// so every chart names requests consistently as `#1`, `#2`, ….
     pub(crate) fn generation_lane_speeds(
         &self,
     ) -> std::borrow::Cow<'_, VecDeque<Vec<(String, u64)>>> {
-        let history = &self.collector.request_history;
-        if !history.conversations.several() {
-            return std::borrow::Cow::Borrowed(&self.collector.generation_requests);
-        }
-        let key = |id: &str| match history.conversations.named(history.conversation_of_id(id)) {
-            Some(letter) => format!("{}{letter}", crate::lane_chart::CONVERSATION_KEY),
-            None => id.to_owned(),
-        };
-        std::borrow::Cow::Owned(
-            self.collector
-                .generation_requests
-                .iter()
-                .map(|speeds| {
-                    let mut keyed: Vec<(String, u64)> = Vec::new();
-                    for (id, speed) in speeds {
-                        let key = key(id);
-                        match keyed.iter_mut().find(|(k, _)| *k == key) {
-                            Some((_, total)) => *total += speed,
-                            None => keyed.push((key, *speed)),
-                        }
-                    }
-                    keyed
-                })
-                .collect(),
-        )
+        std::borrow::Cow::Borrowed(&self.collector.generation_requests)
     }
 
-    /// A generation lane's label and colour: a conversation's letter in its
-    /// colour, or a request's name.
+    /// A generation lane's label and colour: the request's plain `#N` name.
     pub(crate) fn generation_lane_name(&self, key: &str) -> (String, Color) {
-        match key.strip_prefix(crate::lane_chart::CONVERSATION_KEY) {
-            Some(letter) => (letter.to_owned(), crate::conversations::color(letter)),
-            None => (self.collector.request_history.name_of_id(key), MUTED),
-        }
+        (self.collector.request_history.name_of_id(key), MUTED)
     }
 
     pub(crate) fn gpu_chart_title(&self) -> &'static str {
@@ -2572,10 +2621,17 @@ impl App {
             // between rows of glyphs, but not of backgrounds. Quiet guide rules
             // stay in DIM so colored data floats above the baseline.
             let style = |(tone, filled, fill, quiet_guide): (Tone, bool, bool, bool)| {
-                let fg = if quiet_guide { DIM } else { tone.color() };
-                let style = Style::default().fg(fg);
+                let color = if quiet_guide {
+                    DIM
+                } else if bars && self.terminal_caps.enhanced() {
+                    self.terminal_caps
+                        .gradient_bar_color(tone.color(), row, plot_height)
+                } else {
+                    tone.color()
+                };
+                let style = Style::default().fg(color);
                 match (filled, fill) {
-                    (true, _) => style.bg(tone.color()),
+                    (true, _) => style.bg(color),
                     (false, true) => style.bg(AREA_FILL),
                     (false, false) => style,
                 }

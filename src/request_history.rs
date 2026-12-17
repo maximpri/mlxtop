@@ -348,12 +348,10 @@ impl History {
             .map_or_else(|| "#?".into(), |entry| self.entry_name(entry))
     }
 
-    /// `name` for an entry of this history.
+    /// `name` for an entry of this history: plain `#1`, `#2`, … without
+    /// guessed cross-panel session letters.
     pub(crate) fn entry_name(&self, entry: &Entry) -> String {
-        match self.conversations.named(entry.conversation) {
-            Some(letter) => format!("{letter}·{}", entry.number),
-            None => format!("#{}", entry.number),
-        }
+        format!("#{}", entry.number)
     }
 
     /// The letter of the conversation `request` was inferred to belong

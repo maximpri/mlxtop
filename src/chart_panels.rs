@@ -22,29 +22,24 @@ use std::collections::VecDeque;
 
 impl App {
     /// The reading in a panel's title: what its newest sample says.
-    /// The latest sample's answer speed of each conversation writing, `A 92 · B
-    /// 85`, while two conversations or more write and the runtime gives every
-    /// answer's own speed; otherwise nothing rather than a guess.
+    /// The latest sample's answer speed of each request writing (`#8 56 · #9 57`),
+    /// while two or more requests write and the runtime gives every answer's own
+    /// speed; otherwise nothing rather than a guess.
     pub(crate) fn conversation_speeds(&self) -> Option<String> {
         let speeds = self.generation_lane_speeds();
         let latest = speeds.back()?;
-        let mut conversations: Vec<(&str, u64)> = latest
-            .iter()
-            .filter_map(|(key, speed)| {
-                Some((
-                    key.strip_prefix(crate::lane_chart::CONVERSATION_KEY)?,
-                    *speed,
-                ))
-            })
-            .collect();
-        conversations.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
-        if conversations.len() < 2 || conversations.len() != latest.len() {
+        if latest.len() < 2 {
             return None;
         }
+        let mut items: Vec<(String, u64)> = latest
+            .iter()
+            .map(|(key, speed)| (self.generation_lane_name(key).0, *speed))
+            .collect();
+        items.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
         Some(
-            conversations
+            items
                 .iter()
-                .map(|(letter, speed)| format!("{letter} {:.0}", *speed as f64 / 10.0))
+                .map(|(name, speed)| format!("{name} {:.0}", *speed as f64 / 10.0))
                 .collect::<Vec<_>>()
                 .join(" · "),
         )

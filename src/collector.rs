@@ -1214,6 +1214,10 @@ impl Collector {
                 .filter(|point| point.split.is_some_and(|split| split.lower >= exit))
             {
                 point.tone = Tone::Yellow;
+                if let Some(split) = &mut point.split {
+                    split.lower_tone = Tone::Yellow;
+                    split.upper_tone = Tone::Yellow;
+                }
             }
         }
         push_split_history(

@@ -228,11 +228,17 @@ pub(crate) fn apportion<const N: usize>(total: u16, shares: [f64; N], mins: [u16
     cells
 }
 
-/// The grid's three columns across `area`: equal thirds by default, else
-/// the arranged shares, each column at least `COLUMN_MIN` wide.
+/// Default three-column grid shares on wide terminals (`width >= 96`):
+/// wider col 0 (`memory` / `generation`), leaner col 1 (`KV cache` / `prefill`),
+/// and generous col 2 (`sessions` / `GPU` / `paging`).
+pub(crate) const DEFAULT_WIDE_COLUMNS: [f64; 3] = [0.37, 0.27, 0.36];
+
+/// The grid's three columns across `area`: weighted default on wide terminals
+/// (`>= 96` cols), equal thirds on compact ones, or the user's arranged shares.
 pub(crate) fn columns(area: Rect, arranged: Option<[f64; 3]>) -> [Rect; 3] {
     let widths = match arranged {
         Some(shares) => apportion(area.width, shares, [COLUMN_MIN; 3]),
+        None if area.width >= 96 => apportion(area.width, DEFAULT_WIDE_COLUMNS, [COLUMN_MIN; 3]),
         None => {
             return ratatui::layout::Layout::horizontal(
                 [ratatui::layout::Constraint::Ratio(1, 3); 3],

@@ -80,6 +80,10 @@ pub(crate) struct Config {
     pub(crate) baselines: Option<bool>,
     /// The colour scheme: dark, light, contrast, colorblind or terminal.
     pub(crate) theme: Option<String>,
+    /// `true` captures mouse clicks, scrolling and border drags in the TUI.
+    /// Off (default) leaves mouse selection to the terminal so any text can
+    /// be highlighted and copied freely; press `m` anytime to toggle live.
+    pub(crate) mouse: Option<bool>,
     /// `false` never asks the terminal to change the mouse pointer's shape
     /// (OSC 22) over the Overview's borders and charts. Unset changes it.
     pub(crate) pointer_shapes: Option<bool>,

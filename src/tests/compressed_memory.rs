@@ -260,7 +260,7 @@ fn a_spike_is_told_in_the_journals_and_the_titles_words() {
     );
     assert_eq!(
         read_back.who().as_deref(),
-        Some("WindowServer read back 140.0 MiB")
+        Some("decompressed 140.0 MiB · WindowServer")
     );
     // A reading, not a shortage: never a warning colour.
     assert_eq!(read_back.tone(), Tone::Blue);
@@ -347,7 +347,7 @@ fn a_spike_is_told_in_the_journals_and_the_titles_words() {
     );
     assert_eq!(
         long.who().as_deref(),
-        Some("Google Chrome Helper (R… read back 140.0 MiB")
+        Some("decompressed 140.0 MiB · Google Chrome Helper (R…")
     );
 }
 
@@ -1076,7 +1076,7 @@ fn the_paging_title_says_memory_is_read_back_now_and_the_edge_names_who() {
     let screen = rows.join("\n");
     assert!(screen.contains("decompressing 67.0 MiB/s"), "{screen}");
     assert!(
-        screen.contains("WindowServer read back 140.0 MiB"),
+        screen.contains("decompressed 140.0 MiB · WindowServer"),
         "{screen}"
     );
     assert!(!screen.contains("memory is tight"), "{screen}");
@@ -1087,13 +1087,18 @@ fn the_paging_title_says_memory_is_read_back_now_and_the_edge_names_who() {
         Tone::Blue.color()
     );
     assert_eq!(
-        colour_of(&rows, &buffer, "WindowServer read back"),
+        colour_of(&rows, &buffer, "decompressed 140.0 MiB"),
         Tone::Blue.color()
     );
     // With more room the process still has the edge, once.
     let wide = overview(&app, 260).0.join("\n");
     assert!(wide.contains("decompressing 67.0 MiB/s"), "{wide}");
-    assert_eq!(wide.matches("WindowServer read back").count(), 1, "{wide}");
+    assert_eq!(
+        wide.matches("decompressed 140.0 MiB · WindowServer")
+            .count(),
+        1,
+        "{wide}"
+    );
     // For a look at it: MLXTOP_SPIKE_RENDER_OUT=FILE writes this screen.
     if let Some(path) = std::env::var_os("MLXTOP_SPIKE_RENDER_OUT") {
         std::fs::write(path, crate::tests::render_app(&app, 180, 43)).unwrap();
@@ -1127,7 +1132,10 @@ fn the_paging_title_says_memory_is_read_back_now_and_the_edge_names_who() {
     app.collector.compressed.spike = Some(old);
     let screen = overview(&app, 180).0.join("\n");
     assert!(screen.contains("memory not tight"), "{screen}");
-    assert!(!screen.contains("WindowServer read back"), "{screen}");
+    assert!(
+        !screen.contains("decompressed 140.0 MiB · WindowServer"),
+        "{screen}"
+    );
 }
 
 #[test]

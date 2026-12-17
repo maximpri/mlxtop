@@ -306,7 +306,7 @@ fn judge_screen(case: &Case, buffer: &Buffer, width: u16, height: u16) -> Vec<St
             "memory",
             "KV cache",
             "paging",
-            "prompt load",
+            "requests",
             "generation",
             "prefill",
             "GPU",
