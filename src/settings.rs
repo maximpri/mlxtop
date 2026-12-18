@@ -126,8 +126,8 @@ pub(crate) const FIELDS: &[Field] = &[
         key: "mouse",
         section: "General",
         label: "Mouse capture",
-        help: "Capture mouse clicks, scrolling and border drags inside mlxtop. Off (default) lets your terminal natively select and copy any text on screen. Press m anywhere to toggle live.",
-        kind: Kind::Toggle { default: false },
+        help: "On by default for clicks, scrolling and dragging panel borders. Turn off to select and copy text in the terminal. Press m to switch for this session.",
+        kind: Kind::Toggle { default: Config::MOUSE_DEFAULT },
     },
     Field {
         key: "pointer_shapes",

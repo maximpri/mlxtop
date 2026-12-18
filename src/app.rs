@@ -296,8 +296,8 @@ impl App {
             thresholds,
             settings: Settings::new(config_path()),
             advisor: crate::advisor::AdvisorState::default(),
-            mouse_capture: config.mouse.unwrap_or(false),
-            mouse_capture_sent: std::cell::Cell::new(config.mouse.unwrap_or(false)),
+            mouse_capture: config.mouse_capture(),
+            mouse_capture_sent: std::cell::Cell::new(config.mouse_capture()),
             last_click: None,
         }
     }
@@ -584,7 +584,7 @@ impl App {
                 return;
             }
             if key.code == KeyCode::Char('m') {
-                self.mouse_capture = !self.mouse_capture;
+                self.set_mouse_capture(!self.mouse_capture);
                 return;
             }
             if matches!(
@@ -601,7 +601,7 @@ impl App {
                     self.quit = true
                 }
                 KeyCode::Char('q') => self.quit = true,
-                KeyCode::Char('m') => self.mouse_capture = !self.mouse_capture,
+                KeyCode::Char('m') => self.set_mouse_capture(!self.mouse_capture),
                 _ => self.summary_open = false,
             }
             return;
@@ -614,7 +614,7 @@ impl App {
                     self.quit = true
                 }
                 KeyCode::Char('q') => self.quit = true,
-                KeyCode::Char('m') => self.mouse_capture = !self.mouse_capture,
+                KeyCode::Char('m') => self.set_mouse_capture(!self.mouse_capture),
                 KeyCode::Up => self.limits_scroll = self.limits_scroll.saturating_sub(1),
                 KeyCode::Down => self.limits_scroll = self.limits_scroll.saturating_add(1),
                 KeyCode::PageUp => self.limits_scroll = self.limits_scroll.saturating_sub(10),
@@ -899,7 +899,24 @@ impl App {
         self.handle_global_key(key);
     }
 
+    fn set_mouse_capture(&mut self, enabled: bool) {
+        self.mouse_capture = enabled;
+        if !enabled {
+            // The terminal will take the button release and any further moves.
+            self.end_drag();
+            self.charts.border_click.set(None);
+            self.last_click = None;
+            self.charts.pointer.set(None);
+            self.charts
+                .hover
+                .set(crate::overview_layout::Target::Elsewhere);
+        }
+    }
+
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if !self.mouse_capture {
+            return;
+        }
         // The digest has no charts to select, zoom or resize.
         if self.compact.get() {
             self.charts
@@ -1334,7 +1351,7 @@ impl App {
             "history" => self
                 .sampler
                 .send(SamplerCommand::SetHistory(config_history(config).0)),
-            "mouse" => self.mouse_capture = config.mouse.unwrap_or(false),
+            "mouse" => self.set_mouse_capture(config.mouse_capture()),
             "pointer_shapes" => self
                 .charts
                 .pointer_shapes
@@ -1384,7 +1401,7 @@ impl App {
                 self.paused = !self.paused;
                 self.sampler.send(SamplerCommand::SetPaused(self.paused));
             }
-            KeyCode::Char('m') => self.mouse_capture = !self.mouse_capture,
+            KeyCode::Char('m') => self.set_mouse_capture(!self.mouse_capture),
             // Clearing the run cannot be undone: it asks first (F-069).
             KeyCode::Char('r') => self.reset_prompt = true,
             KeyCode::Char('t') | KeyCode::Char('2') => {

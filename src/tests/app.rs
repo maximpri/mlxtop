@@ -1728,7 +1728,7 @@ fn help_text_names_every_view_and_the_runtime_variables() {
 }
 
 #[test]
-fn mouse_capture_defaults_off_for_text_selection_and_m_toggles_live() {
+fn mouse_capture_defaults_on_for_resizing_and_m_toggles_live() {
     let (_commands, views) = mpsc::channel();
     let (cmd_tx, _cmd_rx) = mpsc::channel();
     let mut app = App::with_sampler(
@@ -1742,11 +1742,13 @@ fn mouse_capture_defaults_off_for_text_selection_and_m_toggles_live() {
             progress: Default::default(),
         },
     );
-    // Default off so terminal click-drag select & copy works out of the box.
-    assert!(!app.mouse_capture);
+    assert!(app.mouse_capture);
     assert_eq!(app.mouse_capture_update(), None);
 
-    // Pressing `m` enables mouse capture live.
+    // Hand drags to the terminal for selection, then back to the charts.
+    press(&mut app, &[KeyCode::Char('m')]);
+    assert!(!app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), Some(false));
     press(&mut app, &[KeyCode::Char('m')]);
     assert!(app.mouse_capture);
     assert_eq!(app.mouse_capture_update(), Some(true));
@@ -1787,4 +1789,7 @@ fn mouse_capture_defaults_off_for_text_selection_and_m_toggles_live() {
     app.apply_setting("mouse", &cfg);
     assert!(!app.mouse_capture);
     assert_eq!(app.mouse_capture_update(), Some(false));
+    app.apply_setting("mouse", &Config::default());
+    assert!(app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), Some(true));
 }

@@ -1452,6 +1452,7 @@ space. The complete Journal remains accessible with `3`.
 | Control | Action |
 | --- | --- |
 | Arrow keys | Select a neighboring chart |
+| `m` | Switch between dashboard mouse controls and terminal text selection for this session |
 | Mouse click | Select the chart under the pointer |
 | `+` / `-` or mouse wheel | Zoom time series together, or selected request bars, from 1× to 8× |
 | `0` | Reset time-series zoom, or selected request bars, to 1× |
@@ -1469,6 +1470,10 @@ space. The complete Journal remains accessible with `3`.
 | Point at a dashboard, press its `X` | Hide that dashboard; the `X` is in the panel's top-right corner while the pointer is over it |
 
 #### Arrange the Overview
+
+Mouse controls are on by default. If the footer says `m enable mouse`,
+press `m` to restore dragging. To start in text selection mode, turn off
+**Mouse capture** in Settings.
 
 Every border between two Overview panels can be dragged: between the host
 row, prompt load, throughput and the recent Journal; between the grid's
@@ -1965,6 +1970,9 @@ saved is dropped.
 **Overview** lists the nine dashboards, each on or off (see
 [Show or hide a dashboard](#show-or-hide-a-dashboard)); turning one off
 takes its panel off the Overview at once and writes `panels` to the file.
+
+**Mouse capture** (`mouse`) enables clicks, scrolling and border drags.
+Press `m` to switch temporarily to text selection and again to resume dragging.
 
 **Pointer shapes** (`pointer_shapes`) asks the terminal to change the mouse
 pointer over the Overview's borders and charts (see
@@ -2627,6 +2635,7 @@ you leave out keeps its built-in default.
 | `compression_warn_exit` | integer | 32 MiB/s | Compression below which it clears |
 | `compressed_processes` | boolean | true | macOS: read each process's compressed memory from `top` (every 5 s, and about once a second while the compressor moves) to [name the processes a compressor spike moved](#paging) and fill Processes' COMPRESSED column; `false` never runs `top`, and a spike is told with its size alone |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
+| `mouse` | boolean | true | Capture clicks, scrolling and border drags. Set to `false` for native text selection at startup |
 | `pointer_shapes` | boolean | true | Ask the terminal to change the mouse pointer's shape over the Overview's borders and charts (OSC 22); `false` never asks. See [Arrange the Overview](#arrange-the-overview) |
 | `layout` | object | unset | The Overview's arrangement, written when you drag a border and removed by `L`: `rows` (four shares: host, requests, throughput, Journal), `columns` (three shares), `gpu_split` and `cache_split` (the upper chart's share, 0–1). Shares need not sum to 1; a malformed part is ignored. Not shown in Settings |
 | `baselines` | boolean | true | `false` keeps no [usual speeds across sessions](#usual-speeds-across-sessions): the file is neither read nor written |

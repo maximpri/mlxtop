@@ -132,6 +132,23 @@ fn dragging_a_column_border_moves_it_in_every_row_that_shares_it() {
 }
 
 #[test]
+fn text_selection_releases_the_border_and_ignores_queued_mouse_events() {
+    let dir = TempDir::new("layout-selection");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 166, 42);
+    let edge = rows(&app)[0].bottom() - 1;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 10, edge);
+    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(app.resizing().is_empty());
+    drag(&mut app, (10, edge), (10, edge + 2));
+    assert!(app.charts.arrangement.get().is_default());
+    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    drag(&mut app, (10, edge), (10, edge + 2));
+    render_app(&app, 166, 42);
+    assert_eq!(rows(&app)[0].bottom() - 1, edge + 2);
+}
+
+#[test]
 fn the_stacked_charts_split_where_they_are_dragged() {
     let dir = TempDir::new("layout-stacks");
     let mut app = arranged_app(&dir);

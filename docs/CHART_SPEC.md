@@ -346,6 +346,10 @@ throughput warnings retain their captured severity colors.
 
 ## Navigation
 
+Mouse capture defaults to on. Press `m` to switch to terminal text selection.
+This ends any active drag and clears its highlight. The footer prioritizes
+`m enable mouse` while capture is off. The `mouse` setting controls startup.
+
 Tab/Shift-Tab always switch views; 1/2/3 open a view directly. Arrows and mouse
 clicks select charts in Overview; Up and Down pick the panel in the adjacent
 row that overlaps most, then the nearest edge, so a short panel is never

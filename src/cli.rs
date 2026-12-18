@@ -613,7 +613,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         crate::terminal_background::detect();
     }
     let mut out = stdout();
-    if config.mouse == Some(true) {
+    if config.mouse_capture() {
         execute!(
             out,
             EnterAlternateScreen,

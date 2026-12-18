@@ -133,20 +133,21 @@ impl App {
             },
             Style::default().fg(CYAN),
         ));
-        let hints = if self.diagnostics_open {
+        let mouse_hint = (
+            "m",
+            if self.mouse_capture {
+                "select"
+            } else {
+                "enable mouse"
+            },
+        );
+        let mut hints = if self.diagnostics_open {
             vec![
                 ("↑↓", "scroll"),
                 ("PgUp/Dn", "page"),
                 ("Tab", "view"),
                 ("Space", if self.paused { "resume" } else { "pause" }),
-                (
-                    "m",
-                    if self.mouse_capture {
-                        "select"
-                    } else {
-                        "mouse"
-                    },
-                ),
+                mouse_hint,
             ]
         } else {
             let resizing = self.resizing();
@@ -188,14 +189,7 @@ impl App {
                     ("+/−", "zoom"),
                     ("Tab", "view"),
                     ("Space", if self.paused { "resume" } else { "pause" }),
-                    (
-                        "m",
-                        if self.mouse_capture {
-                            "select"
-                        } else {
-                            "mouse"
-                        },
-                    ),
+                    mouse_hint,
                     ("Shift+↑↓", "requests"),
                     ("{ / }", "interval"),
                 ],
@@ -231,6 +225,10 @@ impl App {
                 ],
             }
         };
+        // Even a narrow footer needs to show how to get border drags back.
+        if !self.mouse_capture {
+            hints.sort_by_key(|(key, _)| *key != "m");
+        }
         for (key, label) in hints.into_iter().filter(|(key, _)| !key.is_empty()) {
             let divider = sep();
             let key = Span::styled(key, key_style);
