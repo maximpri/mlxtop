@@ -1,5 +1,35 @@
 # Changelog
 
+## 3.9.2-rc.10 — 2026-12-17
+
+You can drag Overview borders again as soon as mlxtop opens.
+The requests card now summarizes the work behind a shorter history.
+
+### Highlights
+
+- **Resize the requests card.** Drag the divider between live requests and
+  prompt history. The cards above and below keep their widths. Double-click
+  the divider to reset it.
+- **See the last eight requests at a glance.** At 1×, the Overview shows
+  up to eight bars ending at your selection. On wide screens you can see
+  token totals, cache reuse and median generation speed beside them.
+  Press `Enter` for a longer history.
+
+### Also improved
+
+- On macOS you can drag the border between paging and compression.
+  mlxtop saves both new divider positions for your next session.
+- Short terminals now let you resize columns. Narrow cards use shorter
+  headings to keep paging, generation and prefill readings legible.
+
+### Fixed
+
+- **Mouse controls work by default again.** In rc.9 the terminal handled
+  drags as text selection. Press `m` to select text and again to resume
+  dragging. Your saved **Mouse capture** setting still applies.
+- Dragging inside prompt history no longer moves an unrelated column.
+  The old column border stayed active after the cards merged.
+
 ## 3.9.1 — 2026-12-17
 
 mlxtop 3.9.1 redesigns the compact KV cache panel and adds per-request live
