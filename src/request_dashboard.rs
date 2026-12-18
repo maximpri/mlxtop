@@ -102,6 +102,13 @@ fn comparable(a: &domain::RequestUsage, b: &domain::RequestUsage) -> bool {
     a.provider == b.provider && a.model == b.model
 }
 
+/// Keep the Overview bars and the recent prompt median on the same horizon.
+const RECENT_REQUESTS: usize = 8;
+/// A label and its value, plus a gap before the bar labels.
+const TOTALS_MIN_WIDTH: u16 = 21;
+const TOTALS_GAP: u16 = 3;
+pub(crate) const UNIFIED_MIN_WIDTH: u16 = 76;
+
 fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
     let current = &history.entries[index].usage;
     let mut sizes: Vec<_> = history
@@ -111,7 +118,7 @@ fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
         .rev()
         .take_while(|entry| comparable(current, &entry.usage))
         .filter(|entry| !pending_size(&entry.usage))
-        .take(8)
+        .take(RECENT_REQUESTS)
         .map(|entry| entry.usage.prompt)
         .collect();
     sizes.sort_unstable();
@@ -167,8 +174,6 @@ pub(crate) fn scale_peak(prompts: impl Iterator<Item = u64>) -> u64 {
         .find(|size| *size <= limit)
         .unwrap_or(0)
 }
-
-pub(crate) const UNIFIED_MIN_WIDTH: u16 = 76;
 
 /// The inside width from which the change against the previous request and
 /// the output (or prefill progress) share one row, leaving the plot a row
@@ -683,6 +688,54 @@ fn draw_bar(
     }
 }
 
+/// Totals for exactly the bars on screen. A partial count would understate
+/// the work, so a missing observation leaves that total unknown.
+fn draw_request_totals(frame: &mut Frame, area: Rect, shown: &[(usize, &Entry)]) {
+    let prompt = shown.iter().try_fold(0u64, |sum, (_, entry)| {
+        let size = (!pending_size(&entry.usage)).then_some(entry.usage.prompt)?;
+        sum.checked_add(size)
+    });
+    let cached = shown.iter().try_fold(0u64, |sum, (_, entry)| {
+        let usage = &entry.usage;
+        sum.checked_add(usage.cached.filter(|n| *n <= usage.prompt)?)
+    });
+    let output = shown
+        .iter()
+        .try_fold(0u64, |sum, (_, entry)| sum.checked_add(entry.usage.output?));
+    let computed = prompt.zip(cached).map(|(p, c)| p - c);
+    let share = prompt
+        .zip(cached)
+        .filter(|(p, _)| *p > 0)
+        .map(|(p, c)| format!("{:.0}%", 100.0 * c as f64 / p as f64));
+    let speeds: Vec<_> = shown
+        .iter()
+        .filter_map(|(_, entry)| entry.output_speed.map(|speed| speed.tps))
+        .filter(|speed| speed.is_finite() && *speed > 0.0)
+        .collect();
+    let median = crate::conversations::median(&speeds).map(|value| format!("{value:.1}"));
+    let mut lines = vec![Line::from(Span::styled(
+        format!("{} requests shown", shown.len()),
+        Style::default().fg(MUTED),
+    ))];
+    for (label, value, color) in [
+        ("prompt tokens", prompt.map(compact_tokens), Color::White),
+        ("cached", share, GREEN),
+        ("output tokens", output.map(compact_tokens), Color::White),
+        ("median tok/s", median, CYAN),
+        ("computed", computed.map(compact_tokens), BLUE),
+    ] {
+        let value = value.filter(|s| label.len() + 1 + s.len() <= usize::from(area.width));
+        let style = Style::default().fg(if value.is_some() { color } else { DIM });
+        let value = value.as_deref().unwrap_or("—");
+        let pad = usize::from(area.width) - value.chars().count();
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label:<pad$}"), Style::default().fg(MUTED)),
+            Span::styled(value.to_owned(), style),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
 /// Unified Row 2 `requests` card: live in-flight requests + queue depth on the
 /// left, recent prompt load bars (cached vs computed + tok/s) on the right —
 /// one card telling the full request story without cross-chart letter matching.
@@ -696,6 +749,7 @@ pub(super) fn draw_unified(
     scroll: usize,
     zoom: u16,
     live_share: Option<f64>,
+    expanded: bool,
 ) -> Option<[Rect; 2]> {
     use crate::overview_layout::{apportion, REQUEST_MINS};
     let inner_w = area.width.saturating_sub(2);
@@ -721,6 +775,27 @@ pub(super) fn draw_unified(
             whole
         }
     });
+    // Cap the Overview before calculating the scale and legend so an older
+    // request cannot flatten the visible bars. Enter restores the full window.
+    let compact_history = !expanded && zoom == 1;
+    let window = window.map(|(start, count, slot)| {
+        let visible = if compact_history {
+            count.min(RECENT_REQUESTS)
+        } else {
+            count
+        };
+        (start + count - visible, visible, slot)
+    });
+    let summarize = compact_history
+        && area.height >= 9
+        && window.is_some_and(|(_, count, slot)| {
+            count >= 2
+                && right_w
+                    >= ROW_LABEL_GUTTER
+                        + RECENT_REQUESTS as u16 * slot
+                        + TOTALS_MIN_WIDTH
+                        + TOTALS_GAP
+        });
     let shown_prompts = || {
         window.into_iter().flat_map(|(start, visible, _)| {
             history
@@ -822,7 +897,7 @@ pub(super) fn draw_unified(
     }
     let right = Rect::new(divider_x + 2, inner.y, right_w, inner.height);
     draw_prompt_body(
-        frame, right, history, sample, selected, window, ceiling, live, cached, zoom,
+        frame, right, history, sample, selected, window, ceiling, live, cached, zoom, summarize,
     );
     Some([left, right])
 }
@@ -926,7 +1001,7 @@ pub(super) fn draw(
         return;
     }
     draw_prompt_body(
-        frame, inner, history, sample, selected, window, ceiling, live, cached, zoom,
+        frame, inner, history, sample, selected, window, ceiling, live, cached, zoom, false,
     );
 }
 
@@ -942,6 +1017,7 @@ fn draw_prompt_body(
     live: bool,
     cached: Option<u64>,
     zoom: u16,
+    summarize: bool,
 ) {
     let Some(index) = selected else {
         // Nothing to chart yet: one line says why, and the Overview gives
@@ -1103,7 +1179,7 @@ fn draw_prompt_body(
     // is depends on the width alone, so the bars never move while a request
     // goes from its prompt to its answer.
     let tall = inner.height >= 5;
-    let one_row = tall && inner.width >= ONE_ROW_DETAILS_WIDTH;
+    let one_row = tall && (summarize || inner.width >= ONE_ROW_DETAILS_WIDTH);
     let details_room = if one_row {
         inner.width - SHARED_ROW_OUTPUT - 3
     } else {
@@ -1222,6 +1298,21 @@ fn draw_prompt_body(
         .skip(start)
         .take(visible)
         .collect();
+    let first_x = inner.right() - visible as u16 * slot_width;
+    let label_x = if summarize {
+        let label_x = first_x - ROW_LABEL_GUTTER;
+        let width = (label_x - inner.x - TOTALS_GAP).min(32);
+        let area = Rect::new(
+            inner.x,
+            inner.y + metadata_height,
+            width,
+            inner.height - metadata_height,
+        );
+        draw_request_totals(frame, area, &shown);
+        label_x
+    } else {
+        inner.x
+    };
     // Requests whose prompt size the runtime has not said yet have nothing
     // to draw: several of them are one count at the right, not a row of
     // empty slots.
@@ -1256,8 +1347,12 @@ fn draw_prompt_body(
         .count();
     let speeds_sparse = !finished.is_empty() && with_speed * 2 < finished.len();
     let show_speeds = !speeds_sparse && inner.height >= metadata_height + 2 + SPEED_ROW_MIN_PLOT;
-    let show_outputs =
-        inner.height >= metadata_height + 2 + u16::from(show_speeds) + OUTPUT_ROW_MIN_PLOT;
+    let min_plot = if summarize { 3 } else { OUTPUT_ROW_MIN_PLOT };
+    let show_outputs = inner.height >= metadata_height + 2 + u16::from(show_speeds) + min_plot
+        && (!summarize
+            || sized
+                .iter()
+                .any(|(_, entry)| entry.usage.output.is_some_and(|n| n > 0)));
     let footer = 1 + u16::from(show_speeds) + u16::from(show_outputs);
     if inner.height < metadata_height + footer + 1 {
         return;
@@ -1273,7 +1368,6 @@ fn draw_prompt_body(
     // The rows under the size labels, in order: speeds, then tokens out.
     let speed_row = plot.bottom() + 1;
     let output_row = plot.bottom() + 1 + u16::from(show_speeds);
-    let first_x = plot.right() - visible as u16 * slot_width;
     // What the rows under the bars are, at the plot's left edge, where the
     // bars leave it clear: the prompt's size, the speed its answer was
     // written at, the tokens out. A row with nothing in it has no name.
@@ -1299,7 +1393,7 @@ fn draw_prompt_body(
         for (name, (_, y)) in ROW_LABELS.iter().zip(rows).filter(|(_, (shown, _))| *shown) {
             frame.render_widget(
                 Paragraph::new(*name).style(Style::default().fg(DIM)),
-                Rect::new(inner.x, y, ROW_LABEL_GUTTER - 1, 1),
+                Rect::new(label_x, y, ROW_LABEL_GUTTER - 1, 1),
             );
         }
     }
@@ -1373,8 +1467,12 @@ fn draw_prompt_body(
             Rect::new(x, plot.bottom(), slot_width, 1),
         );
         if show_speeds {
+            let mut speed = speed_label(old, slot_width, labelled);
+            if speed.is_empty() && with_speed > 0 {
+                speed = "—".into();
+            }
             frame.render_widget(
-                Paragraph::new(speed_label(old, slot_width, labelled))
+                Paragraph::new(speed)
                     .alignment(Alignment::Center)
                     .style(if selected {
                         Style::default().fg(color)

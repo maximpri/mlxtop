@@ -727,6 +727,7 @@ impl App {
             self.request_scroll,
             self.charts.zoom(Chart::Prompt),
             self.charts.arrangement.get().requests_split,
+            self.charts.expanded,
         );
         if !self.charts.expanded {
             let mut geometry = self.charts.geometry.get();

@@ -260,7 +260,17 @@ queue on the left and prompt history on the right. Drag the divider to give
 either side more room. The other rows keep their widths. On narrower screens
 the two dashboards have separate frames.
 
-For details about prompt sizes and cache reuse, see
+At 1× the card shows up to eight requests ending at the selection. Each bar
+shows the prompt size in tokens, with cached tokens in green and computed
+tokens in blue. An arrow marks a bar that exceeds the scale. The selected
+request's exact size, change from its previous prompt and output or prefill
+progress appear above the bars. Press `Enter` to see a longer history.
+
+When space allows, a summary beside the bars shows total prompt and output
+tokens, the share of prompt tokens served from cache, computed tokens and
+the median of the measured positive generation speeds. A dash marks a
+missing speed or an incomplete total. Use `Shift-↑` and `Shift-↓` to move
+through history. The summary follows the bars. See
 [Request-token telemetry](#request-token-telemetry).
 
 **How a session is found.** A request continues the session whose last
