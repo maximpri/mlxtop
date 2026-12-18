@@ -303,6 +303,8 @@ request.
 **Generation** and **prefill** are the runtime's own tokens per second, bars
 from zero on independent axes. The title gives the reading (`live 104.4
 tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
+On narrow cards, `gen` and `pref` stand for generation and prefill.
+A prefill rate of `650.2/s` means 650.2 tokens per second.
 Generation's bottom edge says the usual speed it is judged against, for the
 work being done (`tok/s · ┄ usual 152.4 for 1 request · 44.1k context`), and
 a grey dashed line marks it on the chart (see [Slowdowns](#slowdowns)).

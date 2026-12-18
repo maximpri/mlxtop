@@ -1983,11 +1983,21 @@ impl App {
         );
         // The name gives way to the reading: " name " and " reading "
         // inside the corners, with a dash between.
+        // Compact prefill rates keep their precision and the per-second unit.
+        let current_label = if metric == ChartMetric::Prefill
+            && name.len() + current_label.chars().count() + 7 > usize::from(area.width)
+        {
+            current_label.replace(" tok/s", "/s")
+        } else {
+            current_label
+        };
         let crowded = |name: &str| {
             name.chars().count() + current_label.chars().count() + 7 > usize::from(area.width)
         };
         let name = if metric == ChartMetric::Generation && crowded(name) {
             "gen"
+        } else if metric == ChartMetric::Prefill && crowded(name) {
+            "pref"
         } else if metric == ChartMetric::Disk && crowded(name) {
             "KV cache"
         } else if metric == ChartMetric::Memory && area.width < 20 {

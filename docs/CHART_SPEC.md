@@ -367,6 +367,9 @@ and while the panels are arranged by hand it shows `L reset layout`.
 
 ## History, labels and review
 
+A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then
+`prefill` to `pref` to keep the number and its unit together.
+
 - Overview time-series panels share the same trailing sample window and zoom.
   Size the window to fit the narrowest plot, then widen the same samples across
   larger plots without dropping spikes or averaging observations. Missing data

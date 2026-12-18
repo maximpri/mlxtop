@@ -819,3 +819,28 @@ fn short_terminals_keep_column_drags_and_show_how_to_restore_mouse_capture() {
     app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
     assert!(render_app(&app, 80, 24).contains("m enable mouse"));
 }
+
+#[test]
+fn narrow_prefill_cards_keep_the_rate_and_unit_together() {
+    let dir = TempDir::new("layout-prefill");
+    let mut app = arranged_app(&dir);
+    for (width, rate, label) in [
+        (23, 6502, "650.2/s"),
+        (20, 16502, "1650.2/s"),
+        (32, 6502, "650.2 tok/s"),
+    ] {
+        app.collector
+            .prefill_history
+            .push_back(ChartPoint::new(Some(rate), Tone::Green));
+        let screen = render_view(width, 5, |frame| {
+            app.render_indicator_chart(
+                frame,
+                frame.area(),
+                "prefill",
+                &app.collector.prefill_history,
+                ChartMetric::Prefill,
+            );
+        });
+        assert!(screen.lines().next().unwrap().contains(label), "{screen}");
+    }
+}
