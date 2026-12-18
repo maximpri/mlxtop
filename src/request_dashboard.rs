@@ -168,6 +168,8 @@ pub(crate) fn scale_peak(prompts: impl Iterator<Item = u64>) -> u64 {
         .unwrap_or(0)
 }
 
+pub(crate) const UNIFIED_MIN_WIDTH: u16 = 76;
+
 /// The inside width from which the change against the previous request and
 /// the output (or prefill progress) share one row, leaving the plot a row
 /// more. Decided by the width alone, so the bars never move as a request
@@ -693,12 +695,20 @@ pub(super) fn draw_unified(
     sample: &Sample,
     scroll: usize,
     zoom: u16,
-) {
+    live_share: Option<f64>,
+) -> Option<[Rect; 2]> {
+    use crate::overview_layout::{apportion, REQUEST_MINS};
     let inner_w = area.width.saturating_sub(2);
-    let left_w = ((u32::from(inner_w) * 36 / 100) as u16)
-        .clamp(28, 54)
-        .min(inner_w.saturating_sub(20));
-    let right_w = inner_w.saturating_sub(left_w + 2);
+    // Exclude the divider and its padding from both pane shares.
+    let available = inner_w.saturating_sub(2);
+    let [left_w, right_w] = if let Some(share) = live_share {
+        apportion(available, [share, 1.0 - share], REQUEST_MINS)
+    } else {
+        let left = ((u32::from(inner_w) * 36 / 100) as u16)
+            .clamp(REQUEST_MINS[0], 54)
+            .min(available.saturating_sub(REQUEST_MINS[1]));
+        [left, available - left]
+    };
     let selected = history
         .len()
         .checked_sub(1)
@@ -792,7 +802,7 @@ pub(super) fn draw_unified(
     let footer_opt = (!footer.spans.is_empty()).then_some(footer);
     let inner = draw_canvas_panel(frame, area, title, Some(status_right), footer_opt);
     if inner.is_empty() {
-        return;
+        return None;
     }
     let left = Rect::new(inner.x, inner.y, left_w, inner.height);
     crate::operator_charts::draw_live_and_queue_pane(
@@ -810,13 +820,11 @@ pub(super) fn draw_unified(
             buffer[(divider_x, y)].set_symbol("│").set_fg(EDGE);
         }
     }
-    let right_x = divider_x.saturating_add(2);
-    if right_x < inner.right() {
-        let right = Rect::new(right_x, inner.y, inner.right() - right_x, inner.height);
-        draw_prompt_body(
-            frame, right, history, sample, selected, window, ceiling, live, cached, zoom,
-        );
-    }
+    let right = Rect::new(divider_x + 2, inner.y, right_w, inner.height);
+    draw_prompt_body(
+        frame, right, history, sample, selected, window, ceiling, live, cached, zoom,
+    );
+    Some([left, right])
 }
 
 pub(super) fn draw(

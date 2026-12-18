@@ -132,6 +132,57 @@ fn dragging_a_column_border_moves_it_in_every_row_that_shares_it() {
 }
 
 #[test]
+fn requests_divider_moves_and_saves_without_resizing_the_grid() {
+    let dir = TempDir::new("layout-requests");
+    let mut app = arranged_app(&dir);
+    let screen = render_app(&app, 166, 42);
+    let y = rows(&app)[1].y + 2;
+    let divider = |screen: &str| {
+        screen
+            .lines()
+            .nth(usize::from(y))
+            .unwrap()
+            .chars()
+            .enumerate()
+            .find(|(x, c)| *x > 0 && *x < 165 && *c == '│')
+            .expect("live/history divider")
+            .0 as u16
+    };
+    let x = divider(&screen);
+    let grid = app.charts.geometry.get().columns.unwrap();
+    let old_edge = grid[2].x;
+    assert_eq!(
+        app.target_at(old_edge, y),
+        crate::overview_layout::Target::Chart
+    );
+    mouse(&mut app, MouseEventKind::Moved, x, y);
+    assert!(render_app(&app, 166, 42).contains("drag ◀▶"));
+    drag(&mut app, (x, y), (x + 9, y));
+    mouse(&mut app, MouseEventKind::Moved, 10, y);
+    assert_eq!(divider(&render_app(&app, 166, 42)), x + 9);
+    assert_eq!(app.charts.geometry.get().columns.unwrap(), grid);
+
+    let mut again = arranged_app(&dir);
+    again.load_layout();
+    assert_eq!(divider(&render_app(&again, 166, 42)), x + 9);
+    again.charts.focused = Chart::Prompt;
+    again.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+    assert_eq!(divider(&render_app(&again, 166, 42)), x + 8);
+    for _ in 0..2 {
+        mouse(
+            &mut again,
+            MouseEventKind::Down(MouseButton::Left),
+            x + 8,
+            y,
+        );
+        mouse(&mut again, MouseEventKind::Up(MouseButton::Left), x + 8, y);
+    }
+    mouse(&mut again, MouseEventKind::Moved, 10, y);
+    assert_eq!(divider(&render_app(&again, 166, 42)), x);
+    assert!(saved(&dir).get("layout").is_none());
+}
+
+#[test]
 fn text_selection_releases_the_border_and_ignores_queued_mouse_events() {
     let dir = TempDir::new("layout-selection");
     let mut app = arranged_app(&dir);
@@ -478,12 +529,17 @@ fn the_overview_fits_every_terminal_size_arranged_or_not() {
         columns: Some([0.9, 0.05, 0.05]),
         gpu_split: Some(0.99),
         cache_split: Some(0.01),
+        paging_split: Some(0.99),
+        requests_split: Some(0.99),
     };
     for arrangement in [Arrangement::default(), extreme] {
         for (width, height) in [
+            (72, 32),
+            (76, 32),
             (80, 24),
             (100, 30),
             (120, 40),
+            (166, 42),
             (150, 45),
             (180, 50),
             (250, 70),
@@ -722,4 +778,44 @@ fn a_hidden_dashboard_leaves_the_rest_of_its_row_to_fill_the_columns() {
         screen.contains("queue") || screen.contains("now"),
         "{screen}"
     );
+}
+
+#[test]
+fn paging_and_compression_resize_without_moving_the_host_row() {
+    let dir = TempDir::new("layout-paging");
+    let mut app = arranged_app(&dir);
+    render_app(&app, 166, 42);
+    let paging = region(&app, Chart::Paging);
+    let before = rows(&app);
+    let x = paging.x + 4;
+    drag(&mut app, (x, paging.bottom() - 1), (x, paging.bottom() - 2));
+    render_app(&app, 166, 42);
+    assert_eq!(region(&app, Chart::Paging).height, paging.height - 1);
+    assert_eq!(region(&app, Chart::Compression).y, paging.bottom() - 1);
+    assert_eq!(rows(&app), before);
+    assert!(saved(&dir)["layout"]["paging_split"].is_number());
+}
+
+#[test]
+fn short_terminals_keep_column_drags_and_show_how_to_restore_mouse_capture() {
+    let dir = TempDir::new("layout-compact");
+    let mut app = arranged_app(&dir);
+    let screen = render_app(&app, 80, 24);
+    assert!(!screen.contains("memory not tigh╮"), "{screen}");
+    let memory = region(&app, Chart::Memory);
+    let x = memory.right();
+    let y = memory.y + 2;
+    drag(&mut app, (x, y), (x - 3, y));
+    let screen = render_app(&app, 80, 24);
+    assert_eq!(region(&app, Chart::Memory).right(), x - 3);
+    assert!(
+        screen
+            .lines()
+            .nth(region(&app, Chart::Generation).y as usize)
+            .unwrap()
+            .contains("35.5 tok/s"),
+        "{screen}"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(render_app(&app, 80, 24).contains("m enable mouse"));
 }

@@ -18,24 +18,26 @@ tall card.
 | Row | Space allocation |
 | --- | --- |
 | Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), then the compact table of GPU cards when present |
-| Grid | Three equal columns shared by every row, so panel edges align (or the dragged shares, each at least twenty columns) |
+| Grid | The host and throughput rows share three columns. At 96 columns or more the default shares are 37%, 27% and 36%. Narrower terminals use thirds. Each column keeps at least 20 cells. |
 | Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, six to sixteen rows, plus the rows prompt load does not need until the first request; process footprint stays in Processes and the static report |
-| Requests | Prompt load spans two columns; the sessions panel (the queue chart, with a runtime that lists no requests) in the third; about 28% of the chart height, nine to sixteen rows (seven compact); until the first request the row scales with the terminal, five to twelve rows (six compact), when prompt load is one line. A dashboard turned off in `panels` leaves its row to the ones left, and a row with none left takes no rows |
+| Requests | At 76 columns or more, live requests and queue on the left share one card with prompt history on the right. Below 76 columns, prompt load takes two columns and the queue takes one. The row uses about 28% of the chart height, nine to twelve rows with history and five to twelve before the first request. Compact views use six or seven rows. |
 | Throughput | Generation, prefill and GPU one column each, the GPU power chart under the GPU load while there is a power reading and four rows for each; every row the others leave (at least four), sized as if requests had arrived so their arrival never moves it |
 | Recent events | About 18% of the chart height, four to fourteen rows including borders; omitted on compact terminals |
 
-A user arrangement overrides these shares: rows, grid columns and the two
-stacked splits dragged by their borders (or nudged with Ctrl/Alt+arrows) are
-kept in `config.json`'s `layout` as shares, applied at every size with each
-part at its minimum (rows 6/5/4/3, columns 20, stacked charts 4 each);
-compact terminals (under 30 Overview rows) keep their own rows. On compact
+Drag a border or use Ctrl/Alt+arrows to adjust the layout. Only visible
+borders respond. The `layout` setting saves row heights, grid widths and
+independent splits as shares. Stacked pairs include KV cache and runtime
+disk, paging and compression, and GPU load and power. Row minima are 6/5/4/3
+and each stacked chart keeps at least four rows. The requests divider leaves
+at least 28 columns for live requests and 36 for history. Compact terminals
+keep their own row heights and allow column resizing. On compact
 terminals the host row takes about two fifths and throughput the rest,
 sized as if requests had arrived.
 
 Keep a stable layout across workload changes. At 170×42 with requests, the
 host row uses eleven rows, requests ten, throughput ten and Journal six; before
 the first request the host row has fourteen and requests seven. At 250×80 the
-host row stops at sixteen and requests at sixteen; throughput takes the rest.
+host row stops at sixteen and requests at twelve; throughput takes the rest.
 From 35 chart rows (a 40-row terminal) the host row holds eleven rows, so the
 KV cache and runtime disk charts keep five rows each and the memory history
 its own: 30% gives ten at 40 and 41 terminal rows, and the eleventh comes

@@ -288,7 +288,7 @@ impl PagingVerdict {
         match (self.level, &self.moving) {
             (Some(level), _) => level.to_owned(),
             (None, Some(moving)) => moving.clone(),
-            (None, None) => "memory not tight".into(),
+            (None, None) => "normal".into(),
         }
     }
 }
@@ -718,7 +718,7 @@ impl App {
     /// depth, and recent prompt load bars into one coherent story.
     pub(crate) fn draw_unified_requests_chart(&self, frame: &mut Frame, area: Rect) {
         self.charts.register(Chart::Prompt, area);
-        request_dashboard::draw_unified(
+        let panes = request_dashboard::draw_unified(
             frame,
             area,
             &self.collector.request_history,
@@ -726,7 +726,13 @@ impl App {
             &self.collector.current,
             self.request_scroll,
             self.charts.zoom(Chart::Prompt),
+            self.charts.arrangement.get().requests_split,
         );
+        if !self.charts.expanded {
+            let mut geometry = self.charts.geometry.get();
+            geometry.requests = panes;
+            self.charts.geometry.set(geometry);
+        }
         self.mark_if_linked(frame, area, Chart::Prompt);
         self.mark_if_linked(frame, area, Chart::Queue);
     }
@@ -773,7 +779,7 @@ impl App {
     pub(crate) fn draw_selected_chart(&self, frame: &mut Frame, area: Rect) {
         match self.charts.focused {
             Chart::Prompt
-                if area.width >= 76
+                if area.width >= request_dashboard::UNIFIED_MIN_WIDTH
                     && self
                         .panels()
                         .row(1)
@@ -968,16 +974,32 @@ impl App {
                 self.thresholds,
             );
         }
-        let mut geometry = self.charts.geometry.get();
-        geometry.rows = (!compact).then_some([rows[3], rows[4], rows[5], rows[6]]);
-        geometry.columns = Some(self.grid(area));
-        self.charts.geometry.set(geometry);
         let host_row = panels.row(0);
         let request_row = panels.row(1);
         let workload_row = panels.row(2);
         self.draw_resource_charts(frame, rows[3], &host_row);
         self.draw_supporting_charts(frame, rows[4], &request_row);
         self.draw_workload_charts(frame, rows[5], &workload_row);
+        // Only register column edges that survived panel merging and hiding.
+        let mut geometry = self.charts.geometry.get();
+        geometry.rows = (!compact).then_some([rows[3], rows[4], rows[5], rows[6]]);
+        geometry.columns = Some(grid);
+        geometry.grid_borders = [grid[1].x, grid[2].x].map(|edge| {
+            [rows[3], rows[4], rows[5]].map(|row| {
+                let visible = self
+                    .charts
+                    .regions
+                    .borrow()
+                    .iter()
+                    .any(|(_, panel)| panel.y == row.y && panel.x == edge);
+                if visible {
+                    Rect::new(edge.saturating_sub(1), row.y, 2, row.height)
+                } else {
+                    Rect::default()
+                }
+            })
+        });
+        self.charts.geometry.set(geometry);
         let journal = rows[6].height > 0 && shown[3];
         let latency = self.collector.operator_history.has_latency() && area.width >= 120;
         if journal {
@@ -1069,7 +1091,7 @@ impl App {
         self.collector.platform == Platform::MacOs
     }
 
-    /// The shared Overview column grid: three equal columns, or the shares
+    /// The shared Overview column grid: default widths, or the shares
     /// the user dragged them to.
     pub(crate) fn grid(&self, area: Rect) -> [Rect; 3] {
         crate::overview_layout::columns(area, self.charts.arrangement.get().columns)
@@ -1090,7 +1112,6 @@ impl App {
     /// is cyan, so the line to drag is told from both, in every terminal,
     /// pointer shapes or not.
     fn highlight_dragged_border(&self, frame: &mut Frame) {
-        use crate::overview_layout::Split;
         let area = frame.area();
         let geometry = self.charts.geometry.get();
         let pointer = self.charts.pointer.get();
@@ -1103,9 +1124,10 @@ impl App {
                 .into_iter()
                 .filter(|(x, y)| *x < area.right() && *y < area.bottom())
                 .collect();
-            let line_glyph = match split {
-                Split::Column(_) => "┃",
-                _ => "━",
+            let line_glyph = if split.moves_horizontally() {
+                "┃"
+            } else {
+                "━"
             };
             for (x, y) in &cells {
                 let cell = &mut frame.buffer_mut()[(*x, *y)];
@@ -1127,7 +1149,7 @@ impl App {
             };
             match split {
                 // The two edge columns at the pointer's row: left and right.
-                Split::Column(_) => {
+                split if split.moves_horizontally() => {
                     let mut edges: Vec<u16> = cells
                         .iter()
                         .filter(|(_, y)| *y == py)
@@ -1352,7 +1374,11 @@ impl App {
         let split = self.shows_compression() && frame.area().height >= 30 && area.height >= 8;
         self.charts.compression_split.set(split);
         if split {
-            let [paging, compression] = crate::overview_layout::stacked(area, None);
+            let [paging, compression] =
+                crate::overview_layout::stacked(area, self.charts.arrangement.get().paging_split);
+            let mut geometry = self.charts.geometry.get();
+            geometry.paging = Some([paging, compression]);
+            self.charts.geometry.set(geometry);
             self.draw_paging_panel(frame, paging, false);
             self.render_indicator_chart(
                 frame,
@@ -1652,7 +1678,7 @@ impl App {
         area: Rect,
         shown: &[crate::panels::Dashboard],
     ) {
-        if area.width >= 76
+        if area.width >= request_dashboard::UNIFIED_MIN_WIDTH
             && shown.contains(&crate::panels::Dashboard::PromptLoad)
             && shown.contains(&crate::panels::Dashboard::Sessions)
         {
@@ -1959,7 +1985,9 @@ impl App {
         let crowded = |name: &str| {
             name.chars().count() + current_label.chars().count() + 7 > usize::from(area.width)
         };
-        let name = if metric == ChartMetric::Disk && crowded(name) {
+        let name = if metric == ChartMetric::Generation && crowded(name) {
+            "gen"
+        } else if metric == ChartMetric::Disk && crowded(name) {
             "KV cache"
         } else if metric == ChartMetric::Memory && area.width < 20 {
             "RAM"

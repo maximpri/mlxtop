@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The Overview rows a user can resize: the host row (memory, KV cache,
-/// paging), prompt load and sessions, throughput (generation, prefill,
+/// paging), requests, throughput (generation, prefill,
 /// GPU), and the recent Journal.
 pub(crate) const ROWS: usize = 4;
 /// Fewest rows each of those keeps once the user has arranged them.
@@ -21,6 +21,8 @@ pub(crate) const ROW_MIN: [u16; ROWS] = [6, 5, 4, 3];
 pub(crate) const COLUMN_MIN: u16 = 20;
 /// Fewest rows each of two stacked charts keeps.
 pub(crate) const STACK_MIN: u16 = 4;
+/// Keep a request ID and rate on the left and room for recent bars on the right.
+pub(crate) const REQUEST_MINS: [u16; 2] = [28, 36];
 
 /// The user's arrangement, as shares; `None` is the built-in default for
 /// that part.
@@ -40,6 +42,12 @@ pub(crate) struct Arrangement {
     /// The KV cache chart's share of its column, over runtime disk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cache_split: Option<f64>,
+    /// Paging's share of its column, over compression.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) paging_split: Option<f64>,
+    /// The live pane's share of the requests card, beside prompt history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) requests_split: Option<f64>,
 }
 
 /// One border the user can move.
@@ -53,6 +61,16 @@ pub(crate) enum Split {
     Gpu,
     /// Between the KV cache and runtime disk charts.
     Cache,
+    /// Between paging and compression.
+    Paging,
+    /// Between live requests and recent prompts.
+    Requests,
+}
+
+impl Split {
+    pub(crate) fn moves_horizontally(self) -> bool {
+        matches!(self, Self::Column(_) | Self::Requests)
+    }
 }
 
 fn shares<const N: usize>(values: Option<[f64; N]>) -> Option<[f64; N]> {
@@ -76,6 +94,8 @@ impl Arrangement {
             columns: shares(part(value, "columns")),
             gpu_split: share(part(value, "gpu_split")),
             cache_split: share(part(value, "cache_split")),
+            paging_split: share(part(value, "paging_split")),
+            requests_split: share(part(value, "requests_split")),
         }
     }
 
@@ -97,6 +117,8 @@ impl Arrangement {
             Split::Column(_) => self.columns = None,
             Split::Gpu => self.gpu_split = None,
             Split::Cache => self.cache_split = None,
+            Split::Paging => self.paging_split = None,
+            Split::Requests => self.requests_split = None,
         }
         self
     }
@@ -106,6 +128,12 @@ impl Arrangement {
     /// two stacked charts), each part kept at its minimum.
     pub(crate) fn moved(mut self, split: Split, sizes: &[u16], delta: i32) -> Self {
         let resized = |index: usize, mins: &[u16]| resize(sizes, index, delta, mins);
+        let move_divider = |slot: &mut Option<f64>, mins: [u16; 2]| {
+            if let Some(parts) = resized(0, &mins) {
+                let total = f64::from(parts[0]) + f64::from(parts[1]);
+                *slot = share((total > 0.0).then(|| f64::from(parts[0]) / total));
+            }
+        };
         match split {
             Split::Row(index) => {
                 if let Some(rows) = resized(index, &ROW_MIN) {
@@ -117,17 +145,10 @@ impl Arrangement {
                     self.columns = to_shares::<3>(&columns);
                 }
             }
-            Split::Gpu | Split::Cache => {
-                if let Some(parts) = resized(0, &[STACK_MIN; 2]) {
-                    let total = f64::from(parts[0]) + f64::from(parts[1]);
-                    let top = (total > 0.0).then(|| f64::from(parts[0]) / total);
-                    if split == Split::Gpu {
-                        self.gpu_split = share(top);
-                    } else {
-                        self.cache_split = share(top);
-                    }
-                }
-            }
+            Split::Gpu => move_divider(&mut self.gpu_split, [STACK_MIN; 2]),
+            Split::Cache => move_divider(&mut self.cache_split, [STACK_MIN; 2]),
+            Split::Paging => move_divider(&mut self.paging_split, [STACK_MIN; 2]),
+            Split::Requests => move_divider(&mut self.requests_split, REQUEST_MINS),
         }
         self
     }
@@ -230,7 +251,7 @@ pub(crate) fn apportion<const N: usize>(total: u16, shares: [f64; N], mins: [u16
 
 /// Default three-column grid shares on wide terminals (`width >= 96`):
 /// wider col 0 (`memory` / `generation`), leaner col 1 (`KV cache` / `prefill`),
-/// and generous col 2 (`sessions` / `GPU` / `paging`).
+/// and generous col 2 (`GPU` / `paging`).
 pub(crate) const DEFAULT_WIDE_COLUMNS: [f64; 3] = [0.37, 0.27, 0.36];
 
 /// The grid's three columns across `area`: weighted default on wide terminals
@@ -303,6 +324,13 @@ pub(crate) struct Geometry {
     pub(crate) rows: Option<[Rect; ROWS]>,
     /// The grid's columns, spanning the rows that line up on them.
     pub(crate) columns: Option<[Rect; 3]>,
+    /// Each grid border's two-cell-wide strip in each chart row. Merged
+    /// panels leave an empty strip. Compact rows still have column borders.
+    pub(crate) grid_borders: [[Rect; 3]; 2],
+    /// Inner panes on the two sides of the requests divider.
+    pub(crate) requests: Option<[Rect; 2]>,
+    /// Paging over compression, while both are drawn.
+    pub(crate) paging: Option<[Rect; 2]>,
     /// GPU load over GPU power, while both are drawn.
     pub(crate) gpu: Option<[Rect; 2]>,
     /// KV cache over runtime disk, while both are drawn.
@@ -310,6 +338,14 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
+    fn stacks(&self) -> [(Split, Option<[Rect; 2]>); 3] {
+        [
+            (Split::Gpu, self.gpu),
+            (Split::Cache, self.cache),
+            (Split::Paging, self.paging),
+        ]
+    }
+
     /// The border a press at (`x`, `y`) grabs: the lower edge of the part
     /// above a horizontal border (a panel's title row stays a click), or
     /// either edge of a vertical one.
@@ -317,7 +353,7 @@ impl Geometry {
         let on_bottom = |rect: Rect| {
             rect.height > 0 && y == rect.bottom() - 1 && x >= rect.x && x < rect.right()
         };
-        for (split, stack) in [(Split::Gpu, self.gpu), (Split::Cache, self.cache)] {
+        for (split, stack) in self.stacks() {
             if let Some([top, bottom]) = stack {
                 if bottom.height > 0 && on_bottom(top) {
                     return Some(split);
@@ -331,26 +367,19 @@ impl Geometry {
                 }
             }
         }
-        let columns = self.columns?;
-        for index in 0..2 {
-            let (left, right) = (columns[index], columns[index + 1]);
-            let edge = left.width > 0 && (x + 1 == left.right() || x == right.x);
-            if edge && self.column_border_spans(index, y) {
-                return Some(Split::Column(index));
+        if let Some([live, history]) = self.requests {
+            if (live.right()..history.x).contains(&x) && (live.y..live.bottom()).contains(&y) {
+                return Some(Split::Requests);
             }
         }
-        None
+        self.column_at(x, y)
     }
 
-    /// Whether the border between columns `index` and `index + 1` is drawn
-    /// at row `y`: in the host and throughput rows, and between prompt load
-    /// and sessions for the second border.
-    fn column_border_spans(&self, index: usize, y: u16) -> bool {
-        let Some(rows) = self.rows else {
-            return false;
-        };
-        let within = |rect: Rect| rect.height > 0 && y >= rect.y && y < rect.bottom();
-        within(rows[0]) || within(rows[2]) || (index == 1 && within(rows[1]))
+    fn column_at(&self, x: u16, y: u16) -> Option<Split> {
+        self.grid_borders
+            .iter()
+            .position(|strips| strips.iter().any(|rect| rect.contains((x, y).into())))
+            .map(Split::Column)
     }
 
     /// The sizes the parts on either side of `split` share, in the order
@@ -361,6 +390,8 @@ impl Geometry {
             Split::Column(_) => Some(self.columns?.iter().map(|r| r.width).collect()),
             Split::Gpu => self.gpu.map(|[a, b]| vec![a.height, b.height]),
             Split::Cache => self.cache.map(|[a, b]| vec![a.height, b.height]),
+            Split::Paging => self.paging.map(|[a, b]| vec![a.height, b.height]),
+            Split::Requests => self.requests.map(|[a, b]| vec![a.width, b.width]),
         }
     }
 
@@ -385,16 +416,24 @@ impl Geometry {
                 .cache
                 .map(|[a, b]| horizontal(a, b))
                 .unwrap_or_default(),
-            Split::Column(index) => {
-                let (Some(columns), Some(rows)) = (self.columns, self.rows) else {
+            Split::Paging => self
+                .paging
+                .map(|[a, b]| horizontal(a, b))
+                .unwrap_or_default(),
+            Split::Requests => {
+                let Some([live, history]) = self.requests else {
                     return Vec::new();
                 };
-                let (left, right) = (columns[index], columns[index + 1]);
-                (rows[0].y..rows[2].bottom())
-                    .filter(|y| self.column_border_spans(index, *y))
-                    .flat_map(|y| [(left.right().saturating_sub(1), y), (right.x, y)])
+                (live.y..live.bottom())
+                    .flat_map(|y| (live.right()..history.x).map(move |x| (x, y)))
                     .collect()
             }
+            Split::Column(index) => self.grid_borders[index]
+                .iter()
+                .flat_map(|rect| {
+                    (rect.y..rect.bottom()).flat_map(move |y| [(rect.x, y), (rect.x + 1, y)])
+                })
+                .collect(),
         }
     }
 
@@ -405,6 +444,12 @@ impl Geometry {
     pub(crate) fn nudge(&self, region: Rect, horizontal: bool, grow: bool) -> Option<(Split, i32)> {
         let step = if grow { 1 } else { -1 };
         if horizontal {
+            if self
+                .requests
+                .is_some_and(|[live, _]| region.contains((live.x, live.y).into()))
+            {
+                return Some((Split::Requests, step));
+            }
             let columns = self.columns?;
             // Its right edge where a column follows; else its left edge.
             let right = columns[..2]
@@ -417,7 +462,7 @@ impl Geometry {
                 .map(|index| (Split::Column(index), -step));
             return right.or(left);
         }
-        for (split, stack) in [(Split::Gpu, self.gpu), (Split::Cache, self.cache)] {
+        for (split, stack) in self.stacks() {
             if let Some([top, bottom]) = stack {
                 if region == top {
                     return Some((split, step));
@@ -467,7 +512,7 @@ impl Target {
     /// The pointer shape for it, as OSC 22 names them (CSS cursor names).
     pub(crate) fn shape(self) -> &'static str {
         match self {
-            Self::Border(Split::Column(_)) => "ew-resize",
+            Self::Border(split) if split.moves_horizontally() => "ew-resize",
             Self::Border(_) => "ns-resize",
             Self::Corner(..) => "move",
             Self::Chart => "pointer",
@@ -480,24 +525,13 @@ impl Geometry {
     /// The border or corner under (`x`, `y`), if any: a corner where a row
     /// border's line crosses a column border's edge.
     pub(crate) fn grab_at(&self, x: u16, y: u16) -> Option<Target> {
-        if let (Some(rows), Some(columns)) = (self.rows, self.columns) {
-            for row in 0..ROWS - 1 {
-                let line = rows[row];
-                if rows[row + 1].height == 0 || line.height == 0 || y + 1 != line.bottom() {
-                    continue;
-                }
-                for column in 0..2 {
-                    let (left, right) = (columns[column], columns[column + 1]);
-                    let edge = left.width > 0 && (x + 1 == left.right() || x == right.x);
-                    let crosses = self.column_border_spans(column, y)
-                        || self.column_border_spans(column, y + 1);
-                    if edge && crosses {
-                        return Some(Target::Corner(Split::Row(row), Split::Column(column)));
-                    }
-                }
+        let split = self.border_at(x, y)?;
+        if matches!(split, Split::Row(_)) {
+            if let Some(column) = self.column_at(x, y).or_else(|| self.column_at(x, y + 1)) {
+                return Some(Target::Corner(split, column));
             }
         }
-        self.border_at(x, y).map(Target::Border)
+        Some(Target::Border(split))
     }
 }
 
@@ -553,9 +587,10 @@ impl Drag {
 
     /// The pointer's position along the axis `split` moves on.
     pub(crate) fn axis(split: Split, x: u16, y: u16) -> u16 {
-        match split {
-            Split::Column(_) => x,
-            _ => y,
+        if split.moves_horizontally() {
+            x
+        } else {
+            y
         }
     }
 

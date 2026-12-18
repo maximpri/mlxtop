@@ -117,7 +117,19 @@ fn geometry() -> Geometry {
         rows: Some([row(5, 11), row(16, 10), row(26, 10), row(36, 6)]),
         columns: Some([column(0), column(60), column(120)]),
         gpu: Some([Rect::new(120, 26, 60, 5), Rect::new(120, 31, 60, 5)]),
-        cache: None,
+        grid_borders: [
+            [
+                Rect::new(59, 5, 2, 11),
+                Rect::default(),
+                Rect::new(59, 26, 2, 10),
+            ],
+            [
+                Rect::new(119, 5, 2, 11),
+                Rect::new(119, 16, 2, 10),
+                Rect::new(119, 26, 2, 10),
+            ],
+        ],
+        ..Default::default()
     }
 }
 

@@ -255,26 +255,13 @@ run no `top`. Its cost is under [Overhead](#overhead).
 
 ### Prompt load and sessions
 
-**Prompt load** spans two columns: one bar per request, its height the
-prompt's size in tokens, the cached part in green where the runtime reports
-it, the selected request's exact count, change against the previous request
-of its session and output above the bars. While the selected request is
-still being read, a progress bar replaces its output line. One huge prompt
-does not set the scale: a prompt above three times the median of those shown
-is drawn to the top with `↑` (`prompt load · 0–60,000 tokens · ↑ above
-scale`). The details are under
-[Request-token telemetry](#request-token-telemetry).
+At 76 columns and wider, the **requests** card shows live requests and the
+queue on the left and prompt history on the right. Drag the divider to give
+either side more room. The other rows keep their widths. On narrower screens
+the two dashboards have separate frames.
 
-The third column is **sessions** while the runtime lists its requests: a row
-per client session of the last ten minutes, saying what it is doing now
-(`answering 110 tok/s`, `reading prompt 86%`, `waiting 36s`, `idle 4m`;
-`reading prompt 45% · 31s` once a prompt read beside others has held its
-first token up) and
-its last ten minutes on a timeline beside it, with the first-token wait on
-the bottom edge. Runtimes report requests, never the conversation they
-belong to, so sessions are inferred. With a runtime that lists no requests
-the column is the **queue**: active and waiting counts over time. Both are
-under [Operator charts](#operator-charts).
+For details about prompt sizes and cache reuse, see
+[Request-token telemetry](#request-token-telemetry).
 
 **How a session is found.** A request continues the session whose last
 prompt is the largest one not above it, if it is at most twice that prompt
@@ -347,8 +334,8 @@ The bottom edge counts the events and the rows left to the full Journal
 (`6 events · 14 requests in full journal`); `3` opens it. The rules are under
 [Journal](#journal).
 
-The **footer** names the selected chart and its zoom (`prompt load · 1×`,
-`sessions · 10m`) and the keys that act on it. Over a border it says what a
+The **footer** names the selected chart and its zoom (`prompt load · 1×`)
+and the keys that act on it. Over a border it says what a
 drag does there (`drag ↕ to resize rows · double-click resets`); while the
 layout differs from the default it shows `L reset layout`.
 
@@ -1475,12 +1462,15 @@ Mouse controls are on by default. If the footer says `m enable mouse`,
 press `m` to restore dragging. To start in text selection mode, turn off
 **Mouse capture** in Settings.
 
-Every border between two Overview panels can be dragged: between the host
-row, prompt load, throughput and the recent Journal; between the grid's
-columns (the column borders line up through every row that shares them, so
-memory, generation and the panels in between move together); and between
-two stacked charts, the KV cache over runtime disk and GPU load over GPU
-power. Grab a horizontal border by the lower panel edge above it (a panel's
+Drag between the host, requests, throughput and recent Journal rows to
+change their heights. Memory and generation share a column, as do KV cache
+and prefill, and paging and GPU. Drag a column edge to resize the cards
+that share it. The divider inside **requests** moves independently. With
+that card selected, `Ctrl` or `Alt` with `←` or `→` moves its divider one cell.
+You can also resize stacked pairs such as KV cache and runtime disk, paging
+and compression, or GPU load and GPU power.
+
+Grab a horizontal border by the lower panel edge above it (a panel's
 title row stays a click that selects it) and a vertical one by either edge.
 Where a row border meets a column border, dragging moves both. While the
 pointer is over a border, the line to grab is drawn heavy and white (`━`,
@@ -1493,7 +1483,8 @@ double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
 corner). It stays marked while dragged. No panel
 goes below its minimum: six rows for the host row, five for prompt load,
 four for throughput, three for the Journal, twenty columns for a grid column
-and four rows for each stacked chart.
+and four rows for each stacked chart. The live and history panes keep at
+least 28 and 36 columns respectively.
 
 Where the terminal supports it, the mouse pointer also changes shape (OSC 22):
 an up-down arrow over a row border, a left-right arrow over a column border,
@@ -2637,7 +2628,7 @@ you leave out keeps its built-in default.
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
 | `mouse` | boolean | true | Capture clicks, scrolling and border drags. Set to `false` for native text selection at startup |
 | `pointer_shapes` | boolean | true | Ask the terminal to change the mouse pointer's shape over the Overview's borders and charts (OSC 22); `false` never asks. See [Arrange the Overview](#arrange-the-overview) |
-| `layout` | object | unset | The Overview's arrangement, written when you drag a border and removed by `L`: `rows` (four shares: host, requests, throughput, Journal), `columns` (three shares), `gpu_split` and `cache_split` (the upper chart's share, 0–1). Shares need not sum to 1; a malformed part is ignored. Not shown in Settings |
+| `layout` | object | unset | The Overview's arrangement, written when you drag a border and removed by `L`: `rows` (four shares: host, requests, throughput, Journal), `columns` (three shares), `gpu_split`, `cache_split` and `paging_split` (upper chart share), and `requests_split` (live pane share). Shares need not sum to 1; a malformed part is ignored. Not shown in Settings |
 | `baselines` | boolean | true | `false` keeps no [usual speeds across sessions](#usual-speeds-across-sessions): the file is neither read nor written |
 | `journal.prompts` | boolean | true | Record a row for each finished request: prompt, cached share, output and where its time went |
 | `journal.llm` | boolean | true | Record model, status, telemetry and request start/finish changes |
@@ -2722,9 +2713,9 @@ observed request, and selecting an older request updates the headline to that
 request's size.
 
 The summary also shows the change from the previous observed request, for
-example `Δ +12,768 (+63.8%) vs previous`, when there is one. Prompt load spans
-two of the three columns, beside the sessions panel. Its row is about 28% of
-the chart height, nine to sixteen rows (seven on terminals under 32 rows, six
+example `Δ +12,768 (+63.8%) vs previous`, when there is one. The requests card
+shares its row between live activity and prompt history. By default the row
+uses about 28% of the chart height, nine to twelve rows (seven on terminals under 32 rows, six
 with a compact table of GPU cards); with no requests yet the panel is a single
 line (`No requests yet`, `waiting for the prompt size`, or `busy outside
 oMLX`) and the row keeps fewer. Enter expands it for a larger view.

@@ -153,12 +153,8 @@ impl App {
             let resizing = self.resizing();
             let on_border = !resizing.is_empty();
             // What a drag does there, with the arrows drawn on the border.
-            let columns = resizing
-                .iter()
-                .any(|split| matches!(split, crate::overview_layout::Split::Column(_)));
-            let rows = resizing
-                .iter()
-                .any(|split| !matches!(split, crate::overview_layout::Split::Column(_)));
+            let columns = resizing.iter().any(|split| split.moves_horizontally());
+            let rows = resizing.iter().any(|split| !split.moves_horizontally());
             let resize_hint = match (rows, columns) {
                 (true, true) => ("drag", "to resize rows and columns · double-click resets"),
                 (false, true) => ("drag ◀▶", "to resize columns · double-click resets"),
