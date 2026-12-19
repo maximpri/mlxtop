@@ -688,6 +688,8 @@ impl FilePaging {
 pub(crate) struct Compression {
     pub(crate) compress_bytes_per_s: Option<u64>,
     pub(crate) decompress_bytes_per_s: Option<u64>,
+    /// Uncompressed bytes held inside the compressor (ratio = logical / compressed).
+    pub(crate) logical_bytes: Option<u64>,
 }
 
 impl Compression {
@@ -696,6 +698,10 @@ impl Compression {
         Self {
             compress_bytes_per_s: measured.then_some(sample.compress),
             decompress_bytes_per_s: measured.then_some(sample.decompress),
+            logical_bytes: (platform == Platform::MacOs
+                && sample.vm_available
+                && sample.compressor > 0)
+                .then_some(sample.compressed_logical),
         }
     }
 }
@@ -718,6 +724,10 @@ pub(crate) struct Gpu {
     /// What the GPU draws: the Apple GPU's own power since the last sample,
     /// or a card's board power.
     pub(crate) power_w: Option<f64>,
+    /// Configured power cap, in watts (discrete GPUs).
+    pub(crate) power_cap_w: Option<f64>,
+    /// Share of time the GPU's memory controller was busy (0 to 1).
+    pub(crate) memory_busy_ratio: Option<f64>,
     /// The GPU's clock and its highest: the Apple GPU's average while busy,
     /// or a card's graphics clock now.
     pub(crate) clock_mhz: Option<u32>,
@@ -744,6 +754,8 @@ impl Gpu {
             memory_total_bytes: None,
             temperature_celsius: None,
             power_w: sample.soc.and_then(|soc| soc.gpu_mw).map(watts),
+            power_cap_w: None,
+            memory_busy_ratio: None,
             clock_mhz: clock.map(|(mhz, _)| mhz),
             clock_max_mhz: clock.and_then(|(_, max)| max),
             throttle: None,
@@ -766,6 +778,8 @@ impl Gpu {
             memory_total_bytes: card.total,
             temperature_celsius: card.temperature,
             power_w: card.limits.power_mw.map(watts),
+            power_cap_w: card.limits.power_cap_mw.map(watts),
+            memory_busy_ratio: card.limits.memory_busy.map(percent_ratio),
             clock_mhz: card.limits.clock_mhz,
             clock_max_mhz: card.limits.clock_max_mhz,
             throttle: card.throttle_reasons.map(|_| match card.throttle() {
@@ -892,6 +906,16 @@ pub(crate) struct Runtime {
     /// Requests it preempted, retracted or suspended for want of KV cache,
     /// by its own count since it started.
     pub(crate) preemptions_total: Option<u64>,
+    /// KV-cache occupancy share, from 0 to 1.
+    pub(crate) kv_occupancy_ratio: Option<f64>,
+    /// Active or running-average decode batch width.
+    pub(crate) decode_batch_width: Option<f64>,
+    /// GPU execution time as a share of wall time, from 0 to 1.
+    pub(crate) gpu_time_ratio: Option<f64>,
+    /// Server-reported tail latency percentiles and queue wait.
+    pub(crate) latency: Option<RuntimeLatency>,
+    /// Structured error, rejection, abort, truncation and restart counters.
+    pub(crate) outcomes: Option<RuntimeOutcomes>,
     /// What the model costs a pass, a token and a sequence, as mlxtop
     /// works it out from the model's own files; `null` when nothing is known.
     pub(crate) model_facts: Option<ModelFacts>,
@@ -947,6 +971,11 @@ impl Runtime {
             kv_free_tokens: sample.llm_kv_free_tokens,
             kv_free_bytes: sample.llm_kv_free_bytes,
             preemptions_total: sample.llm_preemptions_total,
+            kv_occupancy_ratio: sample.llm_extras.kv_occupancy_ratio,
+            decode_batch_width: sample.llm_extras.decode_batch_width,
+            gpu_time_ratio: sample.llm_extras.gpu_time_ratio,
+            latency: RuntimeLatency::of(sample),
+            outcomes: RuntimeOutcomes::of(sample),
             model_facts: ModelFacts::of(&sample.model),
             mlx: Mlx::of(sample),
             generation: Generation::of(sample),
@@ -955,6 +984,62 @@ impl Runtime {
             cache: Cache::of(sample),
             draft: Draft::of(sample),
         }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct RuntimeLatency {
+    pub(crate) ttft_p50_ms: Option<f64>,
+    pub(crate) ttft_p95_ms: Option<f64>,
+    pub(crate) itl_p50_ms: Option<f64>,
+    pub(crate) itl_p95_ms: Option<f64>,
+    pub(crate) queue_wait_ms: Option<f64>,
+}
+
+impl RuntimeLatency {
+    fn of(sample: &Sample) -> Option<Self> {
+        let lat = sample.llm_latency;
+        let q = sample.llm_extras.queue_wait_ms;
+        if lat.is_none() && q.is_none() {
+            return None;
+        }
+        Some(Self {
+            ttft_p50_ms: lat.and_then(|l| l.first_token.map(|(p50, _)| p50)),
+            ttft_p95_ms: lat.and_then(|l| l.first_token.and_then(|(_, p95)| p95)),
+            itl_p50_ms: lat.and_then(|l| l.inter_token.map(|(p50, _)| p50)),
+            itl_p95_ms: lat.and_then(|l| l.inter_token.and_then(|(_, p95)| p95)),
+            queue_wait_ms: q,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct RuntimeOutcomes {
+    pub(crate) errors_total: Option<u64>,
+    pub(crate) rejections_total: Option<u64>,
+    pub(crate) aborts_total: Option<u64>,
+    pub(crate) truncated_total: Option<u64>,
+    pub(crate) restarts_total: Option<u64>,
+}
+
+impl RuntimeOutcomes {
+    fn of(sample: &Sample) -> Option<Self> {
+        let e = &sample.llm_extras;
+        if e.errors_total.is_none()
+            && e.rejections_total.is_none()
+            && e.aborts_total.is_none()
+            && e.truncated_total.is_none()
+            && e.restarts_total.is_none()
+        {
+            return None;
+        }
+        Some(Self {
+            errors_total: e.errors_total,
+            rejections_total: e.rejections_total,
+            aborts_total: e.aborts_total,
+            truncated_total: e.truncated_total,
+            restarts_total: e.restarts_total,
+        })
     }
 }
 
@@ -1227,9 +1312,12 @@ pub(crate) struct Cache {
     /// Its own totals: prompt tokens sent, and those served from cache.
     pub(crate) prompt_tokens_total: Option<u64>,
     pub(crate) cached_tokens_total: Option<u64>,
-    /// Its prompt cache on disk (oMLX).
+    /// Its prompt cache on disk (oMLX, Splash).
     pub(crate) ssd_used_bytes: Option<u64>,
     pub(crate) ssd_capacity_bytes: Option<u64>,
+    pub(crate) ssd_loads: Option<u64>,
+    pub(crate) ssd_saves: Option<u64>,
+    pub(crate) ssd_evictions: Option<u64>,
 }
 
 impl Cache {
@@ -1243,6 +1331,9 @@ impl Cache {
             cached_tokens_total: sample.llm_total_cached_tokens,
             ssd_used_bytes: sample.ssd_cache.map(|cache| cache.used),
             ssd_capacity_bytes: sample.ssd_cache.map(|cache| cache.capacity),
+            ssd_loads: sample.ssd_cache.map(|cache| cache.loads),
+            ssd_saves: sample.ssd_cache.map(|cache| cache.saves),
+            ssd_evictions: sample.ssd_cache.map(|cache| cache.evictions),
         }
     }
 }

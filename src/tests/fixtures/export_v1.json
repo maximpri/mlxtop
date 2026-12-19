@@ -56,7 +56,8 @@
       },
       "compression": {
         "compress_bytes_per_s": 3145728,
-        "decompress_bytes_per_s": 1048576
+        "decompress_bytes_per_s": 1048576,
+        "logical_bytes": 2684354560
       }
     },
     "gpus": [
@@ -71,6 +72,8 @@
         "memory_total_bytes": null,
         "temperature_celsius": null,
         "power_w": 21.4,
+        "power_cap_w": null,
+        "memory_busy_ratio": null,
         "clock_mhz": 1578,
         "clock_max_mhz": 1578,
         "throttle": null
@@ -129,6 +132,11 @@
     "kv_free_tokens": 110528,
     "kv_free_bytes": 3678371840,
     "preemptions_total": 2,
+    "kv_occupancy_ratio": null,
+    "decode_batch_width": null,
+    "gpu_time_ratio": null,
+    "latency": null,
+    "outcomes": null,
     "model_facts": {
       "source": "estimate",
       "weight_bytes_per_pass": 15020479488,
@@ -185,7 +193,10 @@
       "prompt_tokens_total": 195000000,
       "cached_tokens_total": 178425000,
       "ssd_used_bytes": 42949672960,
-      "ssd_capacity_bytes": 107374182400
+      "ssd_capacity_bytes": 107374182400,
+      "ssd_loads": 0,
+      "ssd_saves": 0,
+      "ssd_evictions": 0
     },
     "draft": {
       "acceptance_ratio": 0.78,

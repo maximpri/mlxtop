@@ -150,14 +150,19 @@ impl App {
             })
             .unwrap_or_default();
         // The line of readings, without those the ranges show.
-        let details = details.map(|text| {
-            readings
-                .iter()
-                .filter(|_| !ranges.is_empty())
-                .fold(text.to_owned(), |text, (_, _, words)| {
-                    without_reading(&text, words)
-                })
-        });
+        let details = details
+            .map(|text| {
+                readings
+                    .iter()
+                    .filter(|_| !ranges.is_empty())
+                    .fold(text.to_owned(), |text, (_, _, words)| {
+                        without_reading(&text, words)
+                    })
+            })
+            .or_else(|| {
+                let parts = sample.llm_extras.summary_parts();
+                (!parts.is_empty()).then(|| parts.join(" · "))
+            });
         let strip = match &details {
             Some(text) => {
                 // Top border/header + detail/range rows + bottom border/footer.

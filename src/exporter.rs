@@ -733,6 +733,15 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         |s| whole(s.host.memory.compression.decompress_bytes_per_s),
     ),
     gauge(
+        "mlxtop_memory_compression_ratio",
+        "Uncompressed bytes stored per byte occupied in the memory compressor (macOS)",
+        |s| {
+            let logical = s.host.memory.compression.logical_bytes?;
+            let physical = s.host.memory.ram.compressed_bytes?;
+            (physical > 0).then(|| logical as f64 / physical as f64)
+        },
+    ),
+    gauge(
         "mlxtop_published_bandwidth_bytes_per_second",
         "Estimate: the peak memory bandwidth the maker publishes for this chip (the Mac's, or the one card)",
         |s| whole(s.host.published_bandwidth_bytes_per_s),
@@ -799,6 +808,16 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         "mlxtop_runtime_process_disk_write_bytes_per_second",
         "The runtime's storage writes (macOS)",
         |s| whole(s.host.runtime_process.disk_write_bytes_per_s),
+    ),
+    gauge(
+        "mlxtop_runtime_process_disk_weights_bytes_per_second",
+        "The part of the runtime's storage reads attributed to model weights",
+        |s| whole(s.host.runtime_process.disk_weights_bytes_per_s),
+    ),
+    gauge(
+        "mlxtop_runtime_process_disk_table_bytes_per_second",
+        "The part of the runtime's storage reads from a streamed lookup table",
+        |s| whole(s.host.runtime_process.disk_table_bytes_per_s),
     ),
     gauge(
         "mlxtop_llm_up",
@@ -949,6 +968,71 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         |s| whole(s.runtime.preemptions_total),
     ),
     gauge(
+        "mlxtop_llm_kv_occupancy_ratio",
+        "KV-cache occupancy share reported by the runtime (0 to 1)",
+        |s| s.runtime.kv_occupancy_ratio,
+    ),
+    gauge(
+        "mlxtop_llm_decode_batch_width",
+        "Active or running-average decode batch width",
+        |s| s.runtime.decode_batch_width,
+    ),
+    gauge(
+        "mlxtop_llm_gpu_time_ratio",
+        "GPU execution time as a share of wall time (0 to 1)",
+        |s| s.runtime.gpu_time_ratio,
+    ),
+    gauge(
+        "mlxtop_llm_ttft_p50_seconds",
+        "Median time to first token reported by the runtime or proxy",
+        |s| s.runtime.latency.as_ref()?.ttft_p50_ms.map(|ms| ms / 1000.0),
+    ),
+    gauge(
+        "mlxtop_llm_ttft_p95_seconds",
+        "95th percentile time to first token reported by the runtime or proxy",
+        |s| s.runtime.latency.as_ref()?.ttft_p95_ms.map(|ms| ms / 1000.0),
+    ),
+    gauge(
+        "mlxtop_llm_itl_p50_seconds",
+        "Median inter-token latency reported by the runtime or proxy",
+        |s| s.runtime.latency.as_ref()?.itl_p50_ms.map(|ms| ms / 1000.0),
+    ),
+    gauge(
+        "mlxtop_llm_itl_p95_seconds",
+        "95th percentile inter-token latency reported by the runtime or proxy",
+        |s| s.runtime.latency.as_ref()?.itl_p95_ms.map(|ms| ms / 1000.0),
+    ),
+    gauge(
+        "mlxtop_llm_queue_wait_seconds",
+        "Mean request queue wait over the last interval",
+        |s| s.runtime.latency.as_ref()?.queue_wait_ms.map(|ms| ms / 1000.0),
+    ),
+    counter(
+        "mlxtop_llm_requests_errors_total",
+        "Failed requests reported by the runtime or proxy",
+        |s| whole(s.runtime.outcomes.as_ref()?.errors_total),
+    ),
+    counter(
+        "mlxtop_llm_requests_rejected_total",
+        "Requests refused admission by the runtime",
+        |s| whole(s.runtime.outcomes.as_ref()?.rejections_total),
+    ),
+    counter(
+        "mlxtop_llm_requests_aborted_total",
+        "Requests cancelled or disconnected before completion",
+        |s| whole(s.runtime.outcomes.as_ref()?.aborts_total),
+    ),
+    counter(
+        "mlxtop_llm_requests_truncated_total",
+        "Requests stopped at the token limit (finish_reason length)",
+        |s| whole(s.runtime.outcomes.as_ref()?.truncated_total),
+    ),
+    counter(
+        "mlxtop_llm_restarts_total",
+        "Engine restarts reported by the runtime",
+        |s| whole(s.runtime.outcomes.as_ref()?.restarts_total),
+    ),
+    gauge(
         "mlxtop_llm_weight_bytes_per_pass",
         "Estimate: weight bytes one forward pass reads for a token",
         |s| whole(s.runtime.model_facts.as_ref()?.weight_bytes_per_pass),
@@ -1028,6 +1112,21 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         "mlxtop_llm_ssd_cache_capacity_bytes",
         "The size of that cache",
         |s| whole(s.runtime.cache.ssd_capacity_bytes),
+    ),
+    counter(
+        "mlxtop_llm_ssd_cache_loads_total",
+        "Blocks restored from the runtime's disk cache",
+        |s| whole(s.runtime.cache.ssd_loads),
+    ),
+    counter(
+        "mlxtop_llm_ssd_cache_saves_total",
+        "Blocks written to the runtime's disk cache",
+        |s| whole(s.runtime.cache.ssd_saves),
+    ),
+    counter(
+        "mlxtop_llm_ssd_cache_evictions_total",
+        "Blocks evicted from the runtime's disk cache",
+        |s| whole(s.runtime.cache.ssd_evictions),
     ),
     gauge(
         "mlxtop_llm_draft_acceptance_ratio",
@@ -1178,6 +1277,12 @@ pub(crate) const GPU_READINGS: &[Metric<Gpu>] = &[
         |g| whole(g.temperature_celsius),
     ),
     gauge("mlxtop_gpu_power_watts", "What a GPU draws", |g| g.power_w),
+    gauge("mlxtop_gpu_power_cap_watts", "A discrete GPU's enforced power cap", |g| g.power_cap_w),
+    gauge(
+        "mlxtop_gpu_memory_busy_ratio",
+        "The share of time a discrete GPU's memory controller was busy (0 to 1)",
+        |g| g.memory_busy_ratio,
+    ),
     gauge(
         "mlxtop_gpu_clock_hertz",
         "A GPU's clock: the Apple GPU's average while busy, a card's now",

@@ -676,7 +676,7 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     let idle = line(&mac_studio_idle(), Platform::MacOs).len();
     let quiet = line(&mac_no_runtime(), Platform::MacOs).len();
     assert!(
-        (2_500..=3_800).contains(&idle) && busy <= 4_400 && quiet < idle && idle < busy,
+        (2_500..=4_100).contains(&idle) && busy <= 4_750 && quiet < idle && idle < busy,
         "busy {busy}, idle {idle}, quiet {quiet} bytes"
     );
     // The fullest line has its own bound, about 5 KB: on top of the busy
@@ -691,7 +691,7 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     )
     .unwrap();
     assert!(
-        busy < full.len() && full.len() <= 5_100,
+        busy < full.len() && full.len() <= 5_400,
         "busy {busy}, full {} bytes",
         full.len()
     );
