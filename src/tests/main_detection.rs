@@ -2961,3 +2961,32 @@ fn disk_signal_excludes_streamed_table_reads_and_compression_excludes_decompress
     let obs2 = CorrelationObservation::from_sample(&disk_sample);
     assert_eq!(obs2.compression_rate, 64 * MIB);
 }
+
+#[test]
+fn apple_silicon_held_clock_triggers_thermal_signal_while_os_nominal() {
+    let sample = Sample {
+        llm_provider: "Splash".into(),
+        llm_model: "qwen4".into(),
+        llm_source: TelemetrySource::Live,
+        llm_generation_tps: Some(50.0),
+        llm_generation_tps_live: true,
+        thermal_state: ThermalState {
+            level: Some(ThermalLevel::Nominal),
+            cpu_speed_limit: None,
+        },
+        soc: Some(crate::ioreport::SocReading {
+            gpu_mw: Some(45_000),
+            gpu: Some(crate::ioreport::Activity {
+                busy: 98,
+                mhz: Some(900),
+                max_mhz: Some(1578),
+            }),
+            efficiency: None,
+            performance: None,
+        }),
+        ..Sample::default()
+    };
+    let obs = CorrelationObservation::from_sample(&sample);
+    assert_eq!(obs.clock_held, Some((900, 1578)));
+    assert_eq!(Signal::Thermal.value(&obs), Some(2.0));
+}

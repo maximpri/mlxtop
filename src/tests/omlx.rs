@@ -364,7 +364,7 @@ fn the_client_reads_the_served_models_facts_once_and_checks_them_each_minute() {
     let requests = server.join().unwrap();
     // The status endpoints take oMLX's key as a bearer token.
     assert!(requests[5].to_ascii_lowercase().contains("authorization: bearer facts-key\r\n"));
-    assert!(requests[6].contains("Authorization: Bearer facts-key\r\n"));
+    assert!(requests[6].to_ascii_lowercase().contains("authorization: bearer facts-key\r\n"));
     assert!(!requests[0].contains("Authorization"));
 }
 
