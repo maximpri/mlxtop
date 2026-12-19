@@ -157,7 +157,8 @@ row first while decoding reads the model's weights from disk (`43% · 124 vs
 166 tok/s`: the share of decoding samples that read weights, and the median
 speed with and without those reads), then the runtime's reads above its
 writes, each a lane on its own baseline with its scale. The title gives the
-read rate (`read 37.4 MiB/s`), the bottom edge what the disk is doing
+read rate (`read 37.4 MiB/s`). On narrow cards the title shortens to
+`disk`. The bottom edge shows what the disk is doing
 (`streaming weights from disk`, `reading its n-gram table`, `disk busy`,
 `disk idle`). A model with an n-gram table it streams by design (Qwen4's
 Engram, `per_layer_token_embd`) has its reads in an `n-gram table` lane above

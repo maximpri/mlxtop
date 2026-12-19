@@ -4592,6 +4592,21 @@ fn the_kv_cache_and_the_runtimes_disk_are_charts_of_their_own() {
     assert_eq!(disk.bottom(), region(Chart::Memory).bottom(), "{screen}");
     assert!(screen.contains(" runtime disk"), "{screen}");
     assert!(screen.contains("read 40.0 MiB/s"), "{screen}");
+    // A narrow disk card must not repeat the cache title directly above it.
+    let compact = chart_buffer(
+        &app,
+        26,
+        5,
+        "runtime disk",
+        &app.collector.disk_history,
+        ChartMetric::Disk,
+    );
+    let title = &buffer_rows(&compact)[0];
+    assert!(
+        title.contains(" disk ") && title.contains("40.0 MiB/s"),
+        "{title}"
+    );
+    assert!(!title.contains("KV cache"), "{title}");
     let cache_rows: Vec<String> = screen
         .lines()
         .skip(usize::from(cache.y))

@@ -1998,7 +1998,7 @@ impl App {
         } else if metric == ChartMetric::Prefill && crowded(name) {
             "pref"
         } else if metric == ChartMetric::Disk && crowded(name) {
-            "KV cache"
+            "disk"
         } else if metric == ChartMetric::Memory && area.width < 20 {
             "RAM"
         } else {
