@@ -25,6 +25,14 @@ TARGETS = (
 PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT")
 SKIP_DIRS = {".git", "target"}
 
+# These crates omit their workspace license from the crate archive.
+# Copies are pinned to the exact upstream revisions in THIRD_PARTY_NOTICES.md.
+WORKSPACE_LICENSES = {
+    ("ratatui-termina", "0.1.0", "MIT"): "ratatui",
+    ("vtparse", "0.6.2", "MIT"): "wezterm",
+    ("wezterm-input-types", "0.1.0", "MIT"): "wezterm",
+}
+
 
 def metadata(manifest, target):
     output = subprocess.check_output(
@@ -78,6 +86,13 @@ def collect(manifest, output):
     for package in release_packages(manifest):
         source = Path(package["manifest_path"]).parent
         files = license_files(source)
+        if not files:
+            workspace = WORKSPACE_LICENSES.get(
+                (package["name"], package["version"], package["license"])
+            )
+            if workspace:
+                source = Path(__file__).resolve().parent / "licenses" / workspace
+                files = license_files(source)
         if not files:
             raise SystemExit("no license file found for {} {}".format(package["name"], package["version"]))
         destination = output / "{}-{}".format(package["name"], package["version"])
