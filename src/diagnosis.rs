@@ -454,7 +454,6 @@ pub(crate) fn first_token_wait(
     // Prompts read slowly beside each other: they wait for each other.
     let shared = waits.iter().any(|wait| wait.alone.is_some());
     let before_first = reading + waiting;
-    let waiting = waiting.max(1);
     finding.evidence = if shared && waiting == 0 {
         format!(
             "{} read at once{}",
@@ -466,6 +465,7 @@ pub(crate) fn first_token_wait(
             }
         )
     } else if answering > 0 {
+        let waiting = waiting.max(1);
         format!(
             "{} waiting while {} {} written",
             counted(waiting, "prompt"),
@@ -473,6 +473,7 @@ pub(crate) fn first_token_wait(
             if answering == 1 { "is" } else { "are" }
         )
     } else if reading > 0 {
+        let waiting = waiting.max(1);
         format!(
             "{} waiting while {} {} read",
             counted(waiting, "prompt"),
@@ -480,11 +481,12 @@ pub(crate) fn first_token_wait(
             if reading == 1 { "is" } else { "are" }
         )
     } else {
+        let waiting = waiting.max(1);
         format!("{} waiting · none being read", counted(waiting, "prompt"))
     };
     // With nothing read and nothing written, what the machine shows: an
     // idle GPU, and the runtime's own disk reads.
-    let idle_gpu = sample.gpu_util.is_some_and(|gpu| gpu <= 10);
+    let idle_gpu = sample.gpu_util.is_some_and(|gpu| gpu < 10);
     let reads = sample
         .disk
         .read

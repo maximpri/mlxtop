@@ -1068,6 +1068,19 @@ impl Sample {
         }
     }
 
+    /// When the runtime was observed, falling back to the sample's wall clock.
+    pub(crate) fn observed_at(&self) -> Option<SystemTime> {
+        self.llm_observed_at.or_else(|| self.wall_at())
+    }
+
+    /// When the sample was taken by this machine's clock (`ts`), falling back
+    /// to `llm_observed_at`.
+    pub(crate) fn wall_at(&self) -> Option<SystemTime> {
+        self.ts
+            .and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+            .or(self.llm_observed_at)
+    }
+
     /// Whether the runtime's readings in this sample are current. Decided
     /// once, when the sample is taken (telemetry older than a few seconds is
     /// marked `stale` then), so a verdict holds until the next sample at any

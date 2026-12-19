@@ -2935,3 +2935,29 @@ fn aggregate_only_engine_without_active_count_learns_and_detects_drops() {
     }
     assert!(drop.is_material_drop());
 }
+
+#[test]
+fn disk_signal_excludes_streamed_table_reads_and_compression_excludes_decompress() {
+    let mut disk_sample = Sample {
+        llm_provider: "Splash".into(),
+        llm_model: "qwen4".into(),
+        llm_source: TelemetrySource::Live,
+        llm_generation_tps: Some(80.0),
+        llm_generation_tps_live: true,
+        compress: 0,
+        decompress: 200 * MIB,
+        disk: DiskActivity {
+            read: Some(120 * MIB),
+            write: Some(0),
+            table: 115 * MIB,
+            ..DiskActivity::default()
+        },
+        ..Sample::default()
+    };
+    let obs = CorrelationObservation::from_sample(&disk_sample);
+    assert_eq!(obs.compression_rate, 0);
+    assert_eq!(Signal::Disk.value(&obs), Some((5 * MIB) as f64));
+    disk_sample.compress = 64 * MIB;
+    let obs2 = CorrelationObservation::from_sample(&disk_sample);
+    assert_eq!(obs2.compression_rate, 64 * MIB);
+}

@@ -722,12 +722,17 @@ impl Collector {
         if let Some(elapsed) = process_elapsed {
             annotate_process_pagein_rates(&mut llm_processes, &self.current.llm_processes, elapsed);
         }
-        // Each process's footprint, read from the OS per process. Tests
-        // name process ids that are not theirs to read.
+        // Each process's footprint, read from the OS per process, reusing the
+        // top process reading we already fetched above. Tests name process ids
+        // that are not theirs to read.
         if !cfg!(test) {
             for process in &mut llm_processes {
-                process.footprint =
-                    process_memory::read(process.pid).map(|reading| reading.footprint);
+                process.footprint = sample
+                    .process_memory
+                    .as_ref()
+                    .filter(|reading| reading.pid == process.pid)
+                    .map(|reading| reading.footprint)
+                    .or_else(|| self.host.footprint(process.pid));
             }
         }
         sample.llm_processes = llm_processes;
@@ -1072,7 +1077,7 @@ impl Collector {
         if let Some(speed) = sample
             .llm_generation_tps
             .filter(|speed| speed.is_finite() && *speed > 0.0)
-            .filter(|_| sample.disk.read.is_some())
+            .filter(|_| sample.llm_generation_tps_live && sample.disk.read.is_some())
         {
             while self.view.decode_reads.len() >= self.history_limit.max(1) {
                 self.view.decode_reads.pop_front();

@@ -57,7 +57,7 @@ impl Run {
     pub(crate) fn observe(&mut self, sample: &Sample) {
         self.decode.observe(sample);
         self.loads.observe(sample);
-        let now = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
+        let now = sample.observed_at().unwrap_or_else(SystemTime::now);
         self.started.get_or_insert(now);
         let seconds = self
             .last

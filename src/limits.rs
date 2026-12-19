@@ -188,7 +188,7 @@ pub(crate) struct Tally {
 impl Tally {
     /// Count one sample, with the request history as of it.
     pub(crate) fn observe(&mut self, sample: &Sample, requests: &History) {
-        let now = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
+        let now = sample.observed_at().unwrap_or_else(SystemTime::now);
         let seconds = self
             .last
             .replace(now)
@@ -749,8 +749,11 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
             duration_label(shared)
         ));
     }
-    let mut step = "Fewer requests at once shortens the wait.".to_owned();
-    let _ = crowd;
+    let mut step = if crowd.is_some() || shared >= 1.0 {
+        "Fewer requests at once shortens the wait.".to_owned()
+    } else {
+        "Check prompt length, cache reuse and model loads before the first token.".to_owned()
+    };
     if reads_disk {
         step.push_str(
             " The runtime reads from disk while they wait: a faster disk for its cache shortens it too.",

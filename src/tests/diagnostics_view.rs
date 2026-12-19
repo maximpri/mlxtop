@@ -595,3 +595,40 @@ fn a_memory_verdict_names_the_room_left_and_the_prompt_being_read() {
         finding.next
     );
 }
+
+#[test]
+fn shared_prompts_with_zero_waiting_report_read_at_once() {
+    use crate::diagnosis::{assess_overview, Verdict};
+    use crate::domain::{RequestUsage, TelemetrySource};
+    use crate::tests::{populate_dashboard_fixture, test_app};
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let request = |id: &str| RequestUsage {
+        provider: "oMLX".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt: 50_000,
+        cached: Some(0),
+        prefilled: Some(4_000),
+        ..RequestUsage::default()
+    };
+    let sample = &mut app.collector.current;
+    sample.correlation = Default::default();
+    sample.llm_source = TelemetrySource::Live;
+    sample.llm_status = "prefilling".into();
+    sample.llm_provider = "oMLX".into();
+    sample.llm_model = "m".into();
+    sample.llm_requests = vec![request("1"), request("2")];
+    app.collector.request_history = Default::default();
+    app.collector.request_history.observe(&sample.llm_requests);
+    // Mark both entries as sharing the model with slow first-token estimates,
+    // without being queued or stalled.
+    for entry in &mut app.collector.request_history.entries {
+        entry.timing.prefill = 12.0;
+        entry.alone = Some(4.0);
+        entry.still = 0.0;
+    }
+    let finding = assess_overview(&app.collector);
+    assert_eq!(finding.verdict, Verdict::FirstTokenWait);
+    assert_eq!(finding.evidence, "2 prompts read at once");
+}

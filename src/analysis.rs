@@ -289,7 +289,7 @@ impl Signal {
         }
     }
 
-    fn value(self, o: &CorrelationObservation) -> Option<f64> {
+    pub(crate) fn value(self, o: &CorrelationObservation) -> Option<f64> {
         match self {
             // Judged in the pressure level's steps, so heat that rises from
             // a level held while speed was usual counts too.
@@ -303,6 +303,8 @@ impl Signal {
             Self::Paging => Some(o.paging_rate as f64),
             Self::KvPreemption => o.preempted,
             // Cache blocks moved count as disk work whatever the byte rate.
+            // Streamed lookup tables (Engram n-gram rows) are read by design
+            // and excluded so they are never blamed as a disk slowdown.
             Self::Disk => {
                 if !o.disk_counters_available
                     && o.disk.read.is_none()
@@ -312,7 +314,8 @@ impl Signal {
                 {
                     return None;
                 }
-                let traffic = o.disk.read.unwrap_or(0).max(o.disk.write.unwrap_or(0));
+                let read = o.disk.read.unwrap_or(0).saturating_sub(o.disk.table);
+                let traffic = read.max(o.disk.write.unwrap_or(0));
                 Some(if o.disk.loads.saturating_add(o.disk.saves) > 0 {
                     traffic.max(DISK_ACTIVE_RATE) as f64
                 } else {
@@ -1975,7 +1978,8 @@ impl CorrelationObservation {
             renderer_util: sample.metal.renderer_util,
             tiler_util: sample.metal.tiler_util,
             paging_rate: sample.paging_churn(),
-            compression_rate: sample.compress.saturating_add(sample.decompress),
+            // Decompression neither raises memory pressure nor holds a slowdown.
+            compression_rate: sample.compress,
             pressure: pressure_rank(&sample.pressure),
             thermal: sample.thermal_state,
             // A card holding its clocks down for heat, where the cards say
