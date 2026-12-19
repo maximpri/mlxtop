@@ -770,6 +770,116 @@ impl Latency {
     }
 }
 
+/// Structured engine telemetry carried alongside `Sample` and `LlmTelemetry`
+/// so analytics, diagnostics, UI views, JSON, and Prometheus never have to
+/// reverse-parse `llm_details`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct EngineExtras {
+    /// KV-cache occupancy share, 0.0..=1.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_occupancy_ratio: Option<f64>,
+    /// KV tokens evicted since the previous poll (or cumulative delta).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_evicted_tokens_delta: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_compactions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_compact_max_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_reclaimable_bytes: Option<u64>,
+    /// Current or running average decode/prefill batch width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) decode_batch_width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prefill_batch_width: Option<f64>,
+    /// GPU execution time as a share of wall time (0.0..=1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_time_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduler_idle_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduler_cpu_ratio: Option<f64>,
+    /// Structured outcome counters (cumulative where reported by engine/proxy).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) errors_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rejections_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) aborts_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) truncated_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) restarts_total: Option<u64>,
+    /// Mean queue wait / TTFT / ITL in milliseconds where histograms or sums exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) queue_wait_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mean_ttft_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mean_itl_ms: Option<f64>,
+    /// Countdown until idle model unload (seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) engine_ttl_remaining_s: Option<u64>,
+    /// Estimated remaining model-load time (seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) loading_remaining_s: Option<f64>,
+    /// Share of FFN work executed on the Apple Neural Engine (0.0..=1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ane_ffn_share: Option<f64>,
+    /// Experts spilled outside GPU memory (Basalt).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) experts_spilled: Option<u64>,
+    /// Human-readable engine notes that are not structured numeric metrics.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notes: Vec<String>,
+}
+
+impl EngineExtras {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Render a concise ` · `-separated summary line for diagnostics/details.
+    pub(crate) fn summary_parts(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        if let Some(occ) = self.kv_occupancy_ratio {
+            parts.push(format!("KV occupancy {:.1}%", occ * 100.0));
+        }
+        if let Some(width) = self.decode_batch_width {
+            parts.push(format!("batch {width:.1}"));
+        }
+        if let Some(ratio) = self.gpu_time_ratio {
+            parts.push(format!("GPU time {:.0}%", ratio * 100.0));
+        }
+        if let Some(err) = self.errors_total.filter(|n| *n > 0) {
+            parts.push(format!("{err} errors"));
+        }
+        if let Some(rej) = self.rejections_total.filter(|n| *n > 0) {
+            parts.push(format!("{rej} refused"));
+        }
+        if let Some(abt) = self.aborts_total.filter(|n| *n > 0) {
+            parts.push(format!("{abt} aborted"));
+        }
+        if let Some(trunc) = self.truncated_total.filter(|n| *n > 0) {
+            parts.push(format!("{trunc} truncated"));
+        }
+        if let Some(ttl) = self.engine_ttl_remaining_s {
+            parts.push(format!("unload in {}", crate::formatting::duration_label(ttl as f64)));
+        }
+        if let Some(load) = self.loading_remaining_s.filter(|s| *s > 0.0) {
+            parts.push(format!("loading ~{}", crate::formatting::duration_label(load)));
+        }
+        if let Some(ane) = self.ane_ffn_share.filter(|s| *s > 0.0) {
+            parts.push(format!("ANE {:.0}%", ane * 100.0));
+        }
+        if let Some(spilled) = self.experts_spilled.filter(|n| *n > 0) {
+            parts.push(format!("{spilled} experts spilled"));
+        }
+        parts
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct LlmTelemetry {
     /// The runtime's own latency percentiles, where it reports them.
@@ -829,6 +939,8 @@ pub(crate) struct LlmTelemetry {
     pub(crate) llama: crate::providers::llama::LlamaReadings,
     /// Timings finished requests reported beside their counts.
     pub(crate) request_timings: Vec<RequestTiming>,
+    /// Structured engine telemetry beyond the shared top-level fields.
+    pub(crate) extras: EngineExtras,
 }
 
 /// The recording format samples are written in. 1: each sample carries `ts`
@@ -991,6 +1103,9 @@ pub(crate) struct Sample {
     /// speed and model load, matched to `llm_requests` by request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) llm_request_timings: Vec<RequestTiming>,
+    /// Structured engine telemetry beyond the shared top-level fields.
+    #[serde(default, skip_serializing_if = "EngineExtras::is_empty")]
+    pub(crate) llm_extras: EngineExtras,
     pub(crate) llm_active_requests: Option<u64>,
     pub(crate) llm_waiting_requests: Option<u64>,
     pub(crate) llm_model_memory: Option<u64>,
@@ -1262,6 +1377,7 @@ impl Default for Sample {
             llm_max_concurrent: None,
             llama: Default::default(),
             llm_request_timings: Vec::new(),
+            llm_extras: EngineExtras::default(),
             llm_active_requests: None,
             llm_waiting_requests: None,
             llm_model_memory: None,

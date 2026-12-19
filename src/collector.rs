@@ -957,6 +957,8 @@ impl Collector {
         sample.llama = prefill_progress.map_or_else(Default::default, |stats| stats.llama.clone());
         sample.llm_request_timings =
             llm_stats.map_or_else(Vec::new, |stats| stats.request_timings.clone());
+        sample.llm_extras = llm_stats
+            .map_or_else(Default::default, |stats| stats.extras.clone());
         if process_snapshot.hosted_splash_cpu.is_some() {
             apply_hosted_splash(&mut sample, self.thresholds);
         }
