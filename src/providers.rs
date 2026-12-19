@@ -1392,6 +1392,21 @@ pub(crate) fn proxied(
         result.output_tokens = (only.pieces > 0).then_some(only.pieces);
         result.prompt_tokens = only.prompt.or(result.prompt_tokens);
     }
+    if state.truncated_total > 0 {
+        result.extras.truncated_total = Some(state.truncated_total);
+    }
+    if state.errors_total > 0 {
+        result.extras.errors_total = Some(state.errors_total);
+    }
+    // Surface live streaming ITL percentiles from active proxy requests.
+    let itl_p50: Vec<f64> = running.iter().filter_map(|r| r.itl_p50_ms).collect();
+    let itl_p95: Vec<f64> = running.iter().filter_map(|r| r.itl_p95_ms).collect();
+    if let Some(p50) = crate::stats::median(itl_p50) {
+        let p95 = crate::stats::median(itl_p95);
+        let mut lat = result.latency.unwrap_or_default();
+        lat.inter_token = Some((p50, p95));
+        result.latency = Some(lat);
+    }
     result
         .requests
         .extend(running.iter().map(|request| RequestUsage {

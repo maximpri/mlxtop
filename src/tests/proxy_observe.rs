@@ -47,6 +47,7 @@ fn a_chat_stream_is_counted_a_piece_a_token_and_ends_with_the_engines_counts() {
                 prompt: Some(900),
                 cached: Some(800),
                 output: Some(3),
+                finish_reason: Some("stop".into()),
                 model: Some("qwen".into()),
                 ..Counts::default()
             }
@@ -121,6 +122,7 @@ fn ollamas_lines_give_tokens_then_counts_and_durations() {
             prompt_tps: Some(200.0),
             load_ms: Some(3500),
             model: Some("llama3".into()),
+            ..Counts::default()
         }
     );
     // `/api/generate` puts the text in `response`; a last line without a
@@ -304,4 +306,24 @@ fn completions_are_measured_and_everything_else_passes() {
     assert_eq!(Format::of("Application/JSON"), Format::Document);
     assert_eq!(Format::of("text/html"), Format::Opaque);
     assert_eq!(Format::of(""), Format::Opaque);
+}
+
+#[test]
+fn extracts_reasoning_tokens_visible_flag_and_finish_reason() {
+    let mut counts = Counts::default();
+    assert!(counts.note(&serde_json::json!({
+        "choices": [{"delta": {"reasoning_content": "hmm"}, "finish_reason": null}]
+    })));
+    assert!(!counts.last_chunk_visible);
+    assert!(counts.note(&serde_json::json!({
+        "choices": [{"delta": {"content": "42"}, "finish_reason": "length"}],
+        "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "completion_tokens_details": {"reasoning_tokens": 35}
+        }
+    })));
+    assert!(counts.last_chunk_visible);
+    assert_eq!(counts.reasoning_tokens, Some(35));
+    assert_eq!(counts.finish_reason.as_deref(), Some("length"));
 }

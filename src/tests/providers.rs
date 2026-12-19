@@ -1830,6 +1830,7 @@ fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
         per_second: Some(21.5),
         quiet_ms: Some(30),
         prompt: None,
+        ..Active::default()
     };
     let waiting = Active {
         id: "proxy-1-3".into(),

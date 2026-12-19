@@ -700,15 +700,18 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     assert_eq!((state.written_ms, state.active.len()), (1500, 0));
     // A cached count above the prompt is no count.
     assert_eq!(state.prompt_tokens_total, None);
-    assert_eq!(
-        state.finished,
-        [
-            json!({"provider":"Ollama","request_id":"proxy-77-1","observed_at":1_700_000_000u64,
-            "finished_ms":1_700_000_000_250u64,
-            "model":"m","usage":{"prompt_tokens":640,"completion_tokens":121},
-            "timings":{"output_tokens_per_second":120.0 / 10.1,"time_to_first_token_ms":1000}})
-        ]
-    );
+    assert_eq!(state.finished.len(), 1);
+    let rec = &state.finished[0];
+    assert_eq!(rec["provider"], "Ollama");
+    assert_eq!(rec["request_id"], "proxy-77-1");
+    assert_eq!(rec["observed_at"], 1_700_000_000u64);
+    assert_eq!(rec["finished_ms"], 1_700_000_000_250u64);
+    assert_eq!(rec["model"], "m");
+    assert_eq!(rec["usage"], json!({"prompt_tokens":640,"completion_tokens":121}));
+    assert_eq!(rec["timings"]["time_to_first_token_ms"], 1000);
+    assert!((rec["timings"]["output_tokens_per_second"].as_f64().unwrap() - 120.0 / 10.1).abs() < 1e-9);
+    assert!((rec["timings"]["itl_p50_ms"].as_f64().unwrap() - 500.0).abs() < 1e-6);
+    assert!((rec["timings"]["itl_p95_ms"].as_f64().unwrap() - 505.0).abs() < 1e-6);
     // A request that failed leaves nothing, and only the last are kept.
     let failed = ledger.begin(None, at(0));
     ledger.end(failed, None, UNIX_EPOCH);

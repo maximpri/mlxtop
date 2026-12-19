@@ -132,6 +132,14 @@ pub(crate) struct Active {
     pub(crate) quiet_ms: Option<u64>,
     /// Prompt tokens, where the engine says before it answers.
     pub(crate) prompt: Option<u64>,
+    /// Milliseconds to first visible (non-reasoning) output chunk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) first_visible_token_ms: Option<u64>,
+    /// Streaming inter-chunk latency p50 / p95 in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) itl_p50_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) itl_p95_ms: Option<f64>,
 }
 
 /// What a proxy tells the dashboard: written whole, read whole.
@@ -150,6 +158,10 @@ pub(crate) struct State {
     /// whose engine said both; `None` until one has.
     pub(crate) prompt_tokens_total: Option<u64>,
     pub(crate) cached_tokens_total: Option<u64>,
+    /// Requests ending with `finish_reason == "length"`.
+    pub(crate) truncated_total: u64,
+    /// Requests that failed or were dropped before completion.
+    pub(crate) errors_total: u64,
     /// The proxy wrote this as it stopped.
     pub(crate) stopped: bool,
     /// When the file was last written or touched, in Unix milliseconds:
@@ -253,6 +265,8 @@ struct Flight {
     pieces: u64,
     prompt: Option<u64>,
     marks: VecDeque<(Instant, u64)>,
+    first_visible: Option<Instant>,
+    itl_ms: VecDeque<f64>,
 }
 
 /// The requests passing through, and the last that finished.
@@ -264,6 +278,8 @@ pub(crate) struct Ledger {
     finished: VecDeque<Value>,
     /// Prompt and cached tokens of the requests that reported both.
     cache_totals: Option<(u64, u64)>,
+    truncated_total: u64,
+    errors_total: u64,
     changed: bool,
 }
 
@@ -276,6 +292,8 @@ impl Ledger {
             flights: BTreeMap::new(),
             finished: VecDeque::new(),
             cache_totals: None,
+            truncated_total: 0,
+            errors_total: 0,
             changed: true,
         }
     }
@@ -293,6 +311,8 @@ impl Ledger {
                 pieces: 0,
                 prompt: None,
                 marks: VecDeque::new(),
+                first_visible: None,
+                itl_ms: VecDeque::new(),
             },
         );
         self.changed = true;
@@ -310,9 +330,21 @@ impl Ledger {
             flight.model = counts.model.clone();
         }
         if pieces > flight.pieces {
+            if let Some(prev) = flight.last {
+                let gap_ms = now.saturating_duration_since(prev).as_secs_f64() * 1000.0;
+                if gap_ms.is_finite() && gap_ms >= 0.0 {
+                    flight.itl_ms.push_back(gap_ms);
+                    while flight.itl_ms.len() > 256 {
+                        flight.itl_ms.pop_front();
+                    }
+                }
+            }
             if flight.first.is_none() {
                 flight.first = Some(now);
                 self.changed = true;
+            }
+            if counts.last_chunk_visible && flight.first_visible.is_none() {
+                flight.first_visible = Some(now);
             }
             flight.last = Some(now);
             flight.pieces = pieces;
@@ -326,6 +358,11 @@ impl Ledger {
             return;
         };
         self.changed = true;
+        if counts.is_none() {
+            self.errors_total = self.errors_total.saturating_add(1);
+        } else if counts.and_then(|c| c.finish_reason.as_deref()) == Some("length") {
+            self.truncated_total = self.truncated_total.saturating_add(1);
+        }
         if let Some((prompt, cached)) = counts
             .and_then(|counts| counts.prompt.zip(counts.cached))
             .filter(|(prompt, cached)| cached <= prompt)
@@ -369,6 +406,15 @@ impl Ledger {
                     per_second,
                     quiet_ms: flight.last.map(|last| millis(last, now)),
                     prompt: flight.prompt,
+                    first_visible_token_ms: flight
+                        .first_visible
+                        .map(|first| millis(flight.began, first)),
+                    itl_p50_ms: (flight.itl_ms.len() >= 3)
+                        .then(|| crate::stats::percentile(flight.itl_ms.iter().copied(), 0.50))
+                        .flatten(),
+                    itl_p95_ms: (flight.itl_ms.len() >= 3)
+                        .then(|| crate::stats::percentile(flight.itl_ms.iter().copied(), 0.95))
+                        .flatten(),
                 }
             })
             .collect()
@@ -385,6 +431,8 @@ impl Ledger {
             finished: self.finished.iter().cloned().collect(),
             prompt_tokens_total: self.cache_totals.map(|(prompt, _)| prompt),
             cached_tokens_total: self.cache_totals.map(|(_, cached)| cached),
+            truncated_total: self.truncated_total,
+            errors_total: self.errors_total,
             stopped: false,
             seen_ms: 0,
         }
@@ -405,6 +453,9 @@ fn record(provider: &str, flight: &Flight, counts: &Counts, at: SystemTime) -> O
     if let Some(cached) = counts.cached.filter(|cached| *cached <= prompt) {
         usage["prompt_tokens_details"] = json!({ "cached_tokens": cached });
     }
+    if let Some(reasoning) = counts.reasoning_tokens {
+        usage["completion_tokens_details"] = json!({ "reasoning_tokens": reasoning });
+    }
     // The engine's own speed, else the stream's: tokens after the first
     // over the time they took.
     let streamed = flight.first.zip(flight.last).and_then(|(first, last)| {
@@ -421,6 +472,21 @@ fn record(provider: &str, flight: &Flight, counts: &Counts, at: SystemTime) -> O
     }
     if let Some(load) = counts.load_ms {
         timings["model_load_ms"] = json!(load);
+    }
+    if let Some(first_vis) = flight.first_visible {
+        timings["first_visible_token_ms"] =
+            json!(first_vis.saturating_duration_since(flight.began).as_millis() as u64);
+    }
+    if let Some(reason) = &counts.finish_reason {
+        timings["finish_reason"] = json!(reason);
+    }
+    if flight.itl_ms.len() >= 3 {
+        if let Some(p50) = crate::stats::percentile(flight.itl_ms.iter().copied(), 0.50) {
+            timings["itl_p50_ms"] = json!(p50);
+        }
+        if let Some(p95) = crate::stats::percentile(flight.itl_ms.iter().copied(), 0.95) {
+            timings["itl_p95_ms"] = json!(p95);
+        }
     }
     if let Some(first) = flight.first {
         timings["time_to_first_token_ms"] =

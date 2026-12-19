@@ -59,6 +59,12 @@ pub(crate) struct Counts {
     pub(crate) prompt_tps: Option<f64>,
     /// Milliseconds the request waited for the model to load.
     pub(crate) load_ms: Option<u64>,
+    /// Reasoning/thinking tokens inside `output`, when reported by the engine.
+    pub(crate) reasoning_tokens: Option<u64>,
+    /// Whether this chunk carried visible (non-reasoning) output to the client.
+    pub(crate) last_chunk_visible: bool,
+    /// Why generation stopped (`"stop"`, `"length"`, `"tool_calls"`, etc.).
+    pub(crate) finish_reason: Option<String>,
     pub(crate) model: Option<String>,
 }
 
@@ -125,19 +131,47 @@ impl Counts {
         }
         let choice = value.get("choices").and_then(|choices| choices.get(0));
         let delta = choice.and_then(|choice| choice.get("delta"));
-        let openai = ["content", "reasoning_content", "reasoning", "tool_calls"]
+        let finish = choice
+            .and_then(|c| c.get("finish_reason"))
+            .or_else(|| value.get("delta").and_then(|d| d.get("stop_reason")))
+            .or_else(|| value.get("done_reason"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        if let Some(reason) = finish {
+            self.finish_reason = Some(
+                reason
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(32)
+                    .collect(),
+            );
+        }
+        let openai_visible = ["content", "tool_calls"]
             .iter()
             .any(|key| has_text(delta.and_then(|delta| delta.get(key))))
             || has_text(choice.and_then(|choice| choice.get("text")));
+        let openai_reasoning = ["reasoning_content", "reasoning"]
+            .iter()
+            .any(|key| has_text(delta.and_then(|delta| delta.get(key))));
+        let openai = openai_visible || openai_reasoning;
         let message = value.get("message");
-        let ollama = value.get("done").is_some()
-            && (["content", "thinking"]
-                .iter()
-                .any(|key| has_text(message.and_then(|message| message.get(key))))
-                || has_text(value.get("response"))
+        let ollama_visible = value.get("done").is_some()
+            && (has_text(message.and_then(|m| m.get("content")))
+                || has_text(value.get("response")));
+        let ollama_reasoning = value.get("done").is_some()
+            && (has_text(message.and_then(|m| m.get("thinking")))
                 || has_text(value.get("thinking")));
+        let ollama = ollama_visible || ollama_reasoning;
         let event = kind == "content_block_delta"
             || (kind.starts_with("response.") && kind.ends_with(".delta"));
+        let event_visible = event
+            && !value
+                .get("delta")
+                .and_then(|d| d.get("type"))
+                .and_then(Value::as_str)
+                .is_some_and(|t| t == "thinking_delta")
+            && !kind.contains("reasoning");
+        self.last_chunk_visible = openai_visible || ollama_visible || event_visible;
         openai || ollama || event
     }
 
@@ -158,6 +192,9 @@ impl Counts {
         self.output = count(usage, &["completion_tokens"])
             .or_else(|| count(usage, &["output_tokens"]))
             .or(self.output);
+        self.reasoning_tokens = count(usage, &["completion_tokens_details", "reasoning_tokens"])
+            .or_else(|| count(usage, &["output_tokens_details", "reasoning_tokens"]))
+            .or(self.reasoning_tokens);
         self.output_tps = rate(usage, "tokens_per_second").or(self.output_tps);
     }
 
