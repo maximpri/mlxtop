@@ -110,9 +110,6 @@ pub(crate) fn modal_block<'a>(title: Line<'a>, border: Color) -> Block<'a> {
         .shadow(Shadow::light_shade().style(Style::default().fg(EDGE).bg(PANEL)))
 }
 
-/// The body of an area beneath its line: one quiet dark veil for every chart.
-pub(crate) const AREA_FILL: Color = Color::Rgb(20, 24, 30);
-
 pub(crate) fn llm_status_tone(status: &str) -> Tone {
     match status.to_ascii_lowercase().as_str() {
         "ready" | "idle" => Tone::Green,
@@ -506,11 +503,10 @@ pub(crate) const OTHER_WIRED: Color = Color::Rgb(78, 108, 184);
 pub(crate) const COMPRESSED: Color = Color::Rgb(128, 138, 152);
 pub(crate) const CACHED: Color = Color::Rgb(84, 94, 110);
 
-const LIGHT: [(Color, Color); 19] = [
+const LIGHT: [(Color, Color); 18] = [
     (BACKGROUND, Color::Rgb(255, 255, 255)),
     (PANEL_RAISED, Color::Rgb(242, 244, 248)),
     (EDGE, Color::Rgb(210, 216, 226)),
-    (AREA_FILL, Color::Rgb(230, 236, 244)),
     (DIM, Color::Rgb(165, 174, 188)),
     (MUTED, Color::Rgb(92, 102, 118)),
     (Color::White, Color::Rgb(18, 22, 30)),
@@ -528,10 +524,9 @@ const LIGHT: [(Color, Color); 19] = [
     (SELECTED_ROW, Color::Rgb(224, 232, 244)),
 ];
 
-const CONTRAST: [(Color, Color); 12] = [
+const CONTRAST: [(Color, Color); 11] = [
     (PANEL_RAISED, Color::Rgb(20, 20, 20)),
     (EDGE, Color::Rgb(140, 140, 140)),
-    (AREA_FILL, Color::Rgb(40, 40, 40)),
     (DIM, Color::Rgb(165, 165, 165)),
     (MUTED, Color::Rgb(220, 220, 220)),
     (GREEN, Color::Rgb(0, 255, 120)),
@@ -554,10 +549,9 @@ const COLORBLIND: [(Color, Color); 6] = [
     (UNUSUAL, Color::Rgb(240, 228, 66)),
 ];
 
-const TERMINAL: [(Color, Color); 19] = [
+const TERMINAL: [(Color, Color); 18] = [
     (BACKGROUND, Color::Reset),
     (PANEL_RAISED, Color::Reset),
-    (AREA_FILL, Color::Reset),
     (EDGE, Color::DarkGray),
     (DIM, Color::DarkGray),
     (MUTED, Color::Gray),

@@ -10,7 +10,7 @@
 //! an axis from zero would draw a flat block. The axis spans what the
 //! window holds, rounded outward, and both its ends are labelled; it starts
 //! at zero only when the window includes a load from near nothing.
-use crate::chart_render::{axis_percent, memory_trace, trace_point, ChartForm};
+use crate::chart_render::{axis_percent, memory_trace, trace_point};
 use crate::domain::Tone;
 use crate::formatting::bytes;
 use crate::theme::MUTED;
@@ -104,7 +104,6 @@ pub(crate) fn draw(
                 .map(|value| value.map(|bytes| (bytes, Tone::Cyan))),
         ),
         (bottom, top),
-        ChartForm::Line,
     );
     guide.is_some()
 }

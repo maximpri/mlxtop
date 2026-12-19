@@ -12,8 +12,8 @@ use crate::domain::{ChartMetric, ChartPoint, Tone};
 use crate::formatting::{activity_frame, spinner_frame, telemetry_age};
 use crate::host::Platform;
 use crate::theme::{
-    draw_canvas_panel, heading_span, modal_block, stipple_meter, AREA_FILL, BLUE, CYAN, DIM, GREEN,
-    MUTED, PANEL_RAISED, RED, UNUSUAL, YELLOW,
+    draw_canvas_panel, heading_span, modal_block, stipple_meter, BLUE, CYAN, DIM, GREEN, MUTED,
+    PANEL_RAISED, RED, UNUSUAL, YELLOW,
 };
 use crate::{drop_marks, gpu_dashboard, model_dashboard, operator_charts, request_dashboard};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -1820,7 +1820,7 @@ impl App {
                 chart_scale(history, metric, visible),
                 self.thresholds,
             );
-            crate::chart_render::paint_trace(frame, area, &cells, ChartForm::Line);
+            crate::chart_render::paint_trace(frame, area, &cells);
             return;
         }
         let percent = matches!(
@@ -2497,11 +2497,7 @@ impl App {
                 None
             };
             if let Some((glyph, tone)) = guide {
-                row_cells.fill(TraceCell {
-                    glyph,
-                    tone,
-                    fill: false,
-                });
+                row_cells.fill(TraceCell { glyph, tone });
             }
         }
 
@@ -2544,11 +2540,7 @@ impl App {
                         (Some(split), None) => (glyph, split.upper_tone),
                         _ => (glyph, point.tone),
                     };
-                    cells[plot_height - 1 - height][column] = TraceCell {
-                        glyph,
-                        tone,
-                        fill: false,
-                    };
+                    cells[plot_height - 1 - height][column] = TraceCell { glyph, tone };
                 }
             }
         } else {
@@ -2591,8 +2583,6 @@ impl App {
                     // Filled backgrounds avoid seams between terminal rows.
                     style = style.bg(color);
                     glyph = ' ';
-                } else if cell.fill {
-                    style = style.bg(AREA_FILL);
                 } else if metric == ChartMetric::Cache
                     && matches!(glyph, '▁' | '▂' | '▃' | '▄' | '▅' | '▆' | '▇')
                 {

@@ -331,10 +331,9 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
                 screen.contains("0% cached") && screen.contains("hits") && screen.contains('●'),
                 "{screen}"
             );
-        } else if chart_form(metric) == ChartForm::Bars {
-            assert!(!screen.contains('●'), "bars, not points\n{screen}");
         } else {
-            assert_eq!(screen.contains('●'), last.is_some(), "{screen}");
+            assert!(!screen.contains('●'), "{screen}");
+            assert_eq!(screen.contains('━'), last.is_some(), "{screen}");
         }
         if last.is_none() {
             assert!(!screen.contains("window avg"));
@@ -1336,7 +1335,6 @@ fn stepped_chart_connectors_follow_the_level_being_crossed() {
                 TraceCell {
                     glyph: ' ',
                     tone: Tone::Muted,
-                    fill: false,
                 };
                 3
             ];
@@ -2170,8 +2168,8 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 }
 
 #[test]
-fn token_rates_and_gpu_load_are_lines_while_memory_keeps_its_fill() {
-    assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Area);
+fn memory_token_rates_and_gpu_load_are_lines() {
+    assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Line);
     // A busy GPU's fill would read as a grey background.
     assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
     assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Line);
@@ -2198,6 +2196,8 @@ fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
             None,
             Some(0),
             None,
+            Some(200),
+            None,
             Some(400),
             Some(400),
         ] {
@@ -2212,6 +2212,7 @@ fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
                     let cell = &buffer[(x, y)];
                     assert_ne!(cell.bg, color);
                     if cell.fg == color {
+                        assert_eq!(cell.symbol(), "━", "rate at {zoom}×, column {x}");
                         assert!(mark.is_none(), "a flat trace only needs one cell");
                         mark = Some(y);
                     }
@@ -2222,10 +2223,11 @@ fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
                 .split(Option::is_none)
                 .filter(|run| !run.is_empty())
                 .collect();
-            assert_eq!(runs.len(), 3, "{marks:?}");
-            assert!(runs[0][0] > runs[2][0]);
+            assert_eq!(runs.len(), 4, "{marks:?}");
+            assert!(runs[0][0] > runs[3][0]);
+            assert!(runs[2][0] > runs[0][0]);
             assert_eq!(runs[1][0], Some(10), "a measured zero sits on the axis");
-            assert_eq!(marks.last().copied(), Some(runs[2][0]));
+            assert_eq!(marks.last().copied(), Some(runs[3][0]));
         }
     }
 }
@@ -2348,7 +2350,7 @@ fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
             .find(|y| buffer[(47, *y)].symbol() == "━")
             .expect("GPU solid trace");
         assert_eq!(buffer[(47, edge)].fg, tone.color());
-        assert_ne!(buffer[(47, edge + 1)].bg, crate::theme::AREA_FILL);
+        assert_eq!(buffer[(47, edge + 1)].bg, crate::theme::PANEL);
     }
 }
 
@@ -2536,12 +2538,20 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     // The GPU's share of its limit is the header's; the panel says what
     // is left.
     assert!(!text.contains("GPU at "), "{text}");
-    // Only the edge carries pressure. The area below it stays quiet.
+    // The pressure line leaves the panel background unchanged.
     let edge = |x: u16| (3..19).find(|y| buffer[(x, *y)].symbol() == "━").unwrap();
     assert!(edge(57) > edge(30) + 2, "{text}");
     assert_eq!(buffer[(30, edge(30))].fg, GREEN);
     assert_eq!(buffer[(57, edge(57))].fg, YELLOW);
-    assert_eq!(buffer[(57, 18)].bg, crate::theme::AREA_FILL);
+    for x in [30, 57] {
+        for y in edge(x)..=18 {
+            assert_eq!(
+                buffer[(x, y)].bg,
+                crate::theme::PANEL,
+                "background at {x},{y}"
+            );
+        }
+    }
 
     // With Metal's count and the model's size, wired RAM splits into the
     // model, the rest of what the GPU holds, and wired RAM that is not its.
@@ -2679,11 +2689,12 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         .collect();
     assert!(text.contains("RAM") && !text.contains("GPU"), "{text}");
 
-    // Without composition counters (Linux), memory stays an area chart.
+    // Without composition counters, the occupancy line also stays unfilled.
     app.collector.current.vm_available = false;
     app.collector.composition_history = std::iter::repeat_n(None, 40).collect();
     let buffer = draw(&app, 60, 20);
     assert!((0..20).any(|y| buffer[(57, y)].symbol() == "━"));
+    assert!((1..19).all(|y| buffer[(57, y)].bg == crate::theme::PANEL));
 }
 
 #[test]

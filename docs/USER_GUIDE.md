@@ -111,9 +111,9 @@ bar:
   in muted text, never a warning colour, and the first row to go: it is
   drawn only where every other row keeps its own. Diagnostics (`d`) gives
   the arithmetic.
-- **Room before swapping** is a stepped line over a muted fill. The axis
+- **Room before swapping** appears as a stepped line. The axis
   runs from zero to a rounded size in MiB or GiB. A falling line means
-  less room for the model. The edge shows memory pressure at each sample
+  less room for the model. The line colour shows memory pressure at each sample
   and highlights intervals linked to a slowdown.
 - Each part's size, with its unit, is on the panel's bottom edge, the most
   detailed split that fits (`█GPU 23.8 GiB █wired 2.1 GiB █app 4.4 GiB …`). A
@@ -124,7 +124,7 @@ bar:
 
 Where cards have memory of their own there are two pools, so **VRAM** and
 **RAM** each get a meter with what is left, and the chart is what the card
-has left. Without composition counters the history is an area of occupancy.
+has left. Without composition counters the line shows memory occupancy.
 
 Linux derives pressure from unavailable memory (`MemTotal - MemAvailable`)
 and full PSI stalls; `memory_warn_load` and `memory_critical_load` configure
@@ -374,10 +374,9 @@ the history recalculates these ranges. An axis's limits are display ranges,
 not hardware or model limits. See the [chart specification](CHART_SPEC.md)
 for the rules every chart shares.
 
-Each chart's form follows its data. Memory without composition is an area: a
-graded line over a neutral fill. GPU busy is the graded line alone, since a
-busy GPU's fill would read as a grey background. Generation and prefill use
-stepped lines. Gaps separate missing readings and dots mark isolated samples.
+Memory, GPU load, generation and prefill use stepped lines on the panel
+background. A single speed reading appears as a short horizontal stroke.
+Missing readings leave gaps.
 Paging lanes, GPU power and the cache interval are bars
 from zero, one per sample as measured; a measured zero is a coloured tick on
 the baseline, while a missing sample leaves the column empty. Rate panels too
@@ -423,8 +422,8 @@ between polls without producing a live rate sample; its server average
 remains available in the enlarged chart.
 
 Each sample keeps the colour recorded with it, so a later refresh cannot
-recolor history. An area's line uses a causal deadband derived from the
-chart's row resolution: movement of at most a quarter-row is held at the
+recolor history. Memory occupancy and GPU load use a deadband based on
+the chart's row resolution. Movement of at most a quarter-row is held at the
 prior plotted level, while larger changes pass through immediately, using
 only earlier samples. Bars show raw values. Headlines and statistics always
 use raw values. Colour is a secondary cue: labels use states such as
@@ -2922,7 +2921,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 
 | Chart | Form | Reading |
 | --- | --- | --- |
-| memory | headroom area with a pressure-coloured edge (occupancy without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
+| memory | headroom line coloured by memory pressure (occupancy without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
 | KV cache | compact average meter and hit markers, or stacked 0–100% bars | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; what the disk is doing |
 | paging | swap (and file paging while it counts), bars from zero with room for the warning rate; compression (macOS) in its own chart under it from 30 rows | what memory is doing now: the pressure level and what moves |

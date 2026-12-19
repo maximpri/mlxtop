@@ -170,11 +170,7 @@ fn bar(
     tone: Tone,
 ) {
     if filled == 0 {
-        cells[bottom][column] = TraceCell {
-            glyph: '▁',
-            tone,
-            fill: false,
-        };
+        cells[bottom][column] = TraceCell { glyph: '▁', tone };
         return;
     }
     for row in 0..rows {
@@ -183,11 +179,7 @@ fn bar(
             break;
         }
         let glyph = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][part];
-        cells[bottom - row][column] = TraceCell {
-            glyph,
-            tone,
-            fill: false,
-        };
+        cells[bottom - row][column] = TraceCell { glyph, tone };
     }
 }
 
@@ -207,7 +199,7 @@ fn paint(
                 format!("{label:>label_width$}"),
                 Style::default().fg(color),
             )];
-            for &TraceCell { glyph, tone, .. } in row_cells {
+            for &TraceCell { glyph, tone } in row_cells {
                 // Full cells are backgrounds: terminals leave gaps between
                 // rows of block glyphs.
                 let style = Style::default().fg(if glyph == '─' { DIM } else { tone.color() });

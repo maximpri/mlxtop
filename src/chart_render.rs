@@ -11,15 +11,12 @@ pub(crate) const CHART_VISUAL_DEADBAND_FRACTION: f64 = 0.25;
 pub(crate) struct TraceCell {
     pub(crate) glyph: char,
     pub(crate) tone: Tone,
-    /// An area's body beneath its line, drawn as a quiet background.
-    pub(crate) fill: bool,
 }
 
 impl TraceCell {
     pub(crate) const EMPTY: Self = Self {
         glyph: ' ',
         tone: Tone::Muted,
-        fill: false,
     };
 }
 
@@ -46,14 +43,16 @@ pub(crate) fn draw_trace(
         else {
             return;
         };
-        let isolated = previous.is_none()
+        // A rate starts with the same stroke it will keep when another
+        // sample arrives. Missing readings still break the line.
+        let isolated = !matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
+            && previous.is_none()
             && points
                 .get(column + 1)
                 .is_none_or(|next| next.value.is_none() || next.break_before);
         cells[row][column] = TraceCell {
             glyph: if isolated { '●' } else { glyph },
             tone: point.tone,
-            fill: false,
         };
         if let Some((previous_row, previous_tone)) = previous {
             trace_connector(
@@ -70,24 +69,17 @@ pub(crate) fn draw_trace(
                 },
             );
         }
-        if chart_form(metric) == ChartForm::Area {
-            for below in cells.iter_mut().skip(row) {
-                below[column].fill = true;
-            }
-        }
         previous = Some((row, point.tone));
     }
 }
 
-/// A memory series with a byte axis. Headroom starts at zero and can
-/// carry a quiet fill. A footprint can have a cropped axis, so only its
-/// outline represents the reading. A missing reading leaves a gap.
+/// Draw memory readings as a line on the panel background. Headroom starts
+/// at zero, while a footprint can use a cropped byte axis.
 pub(crate) fn memory_trace(
     frame: &mut ratatui::Frame,
     plot: ratatui::layout::Rect,
     samples: impl Iterator<Item = Option<(u64, Tone)>>,
     axis: (u64, u64),
-    form: ChartForm,
 ) {
     let points: Vec<_> = samples
         .map(|sample| RenderPoint {
@@ -106,7 +98,7 @@ pub(crate) fn memory_trace(
         (0, 100),
         Thresholds::default(),
     );
-    paint_trace(frame, plot, &cells, form);
+    paint_trace(frame, plot, &cells);
 }
 
 /// Leave pre-drawn guides visible outside the trace.
@@ -114,7 +106,6 @@ pub(crate) fn paint_trace(
     frame: &mut ratatui::Frame,
     plot: ratatui::layout::Rect,
     cells: &[Vec<TraceCell>],
-    form: ChartForm,
 ) {
     let buffer = frame.buffer_mut();
     for (row, line) in cells.iter().enumerate() {
@@ -123,9 +114,6 @@ pub(crate) fn paint_trace(
             if point.glyph != ' ' {
                 cell.set_symbol(point.glyph.encode_utf8(&mut [0; 4]))
                     .set_fg(point.tone.color());
-            }
-            if form == ChartForm::Area && point.fill {
-                cell.set_bg(crate::theme::AREA_FILL);
             }
         }
     }
@@ -139,11 +127,7 @@ pub(crate) fn axis_percent(value: u64, (low, high): (u64, u64)) -> u64 {
 /// How a chart draws its samples, by what the data is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChartForm {
-    /// A level that persists between samples (RAM occupied): a line with the
-    /// area beneath it filled, so it reads as how full.
-    Area,
-    /// A reading followed over time (GPU busy or token rates). A fill
-    /// obscures changes near the top of the plot during sustained work.
+    /// A reading followed over time, drawn without shading beneath it.
     Line,
     /// A per-interval rate or ratio that comes and goes in bursts: one bar per
     /// sample standing on zero, with idle samples left empty.
@@ -152,8 +136,9 @@ pub(crate) enum ChartForm {
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory => ChartForm::Area,
-        ChartMetric::Gpu | ChartMetric::Generation | ChartMetric::Prefill => ChartForm::Line,
+        ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Generation | ChartMetric::Prefill => {
+            ChartForm::Line
+        }
         ChartMetric::Compression
         | ChartMetric::Swap
         | ChartMetric::FileIo
@@ -565,7 +550,6 @@ pub(crate) fn trace_connector(
         row_cells[column] = TraceCell {
             glyph: '┃',
             tone: chart_transition_tone(metric, display_value, previous_tone, tone, thresholds),
-            fill: false,
         };
     }
     cells[upper][column] = TraceCell {
@@ -575,7 +559,6 @@ pub(crate) fn trace_connector(
         } else {
             tone
         },
-        fill: false,
     };
     cells[lower][column] = TraceCell {
         glyph: if row > previous_row { '┗' } else { '┛' },
@@ -584,7 +567,6 @@ pub(crate) fn trace_connector(
         } else {
             tone
         },
-        fill: false,
     };
 }
 

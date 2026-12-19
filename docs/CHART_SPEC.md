@@ -79,7 +79,7 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 | runtime strip and assessment | The strip: provider, engine and model; state with a dot in its colour (spinner while working; a filled badge only when unreachable); source age once 3 s old; one request's prompt, output and context only while exactly one is in the server; at the right the device, GPU cores, the chip's peak memory bandwidth (muted), the thermal state and the machine's watts (a normal thermal state first to drop, then the bandwidth). The assessment's first row: icon and verdict, evidence when something is wrong, and at the right a GPU memory meter (orange from 90%, red from 97%), the runtime's memory (`LLM`) and CPU; its second row: the step, a missing reading, or under a healthy verdict the biggest limit (`Biggest limit this session: … · b for all`) |
 | generation / prefill | Separate tok/s traces with independent axes, no outer throughput box. With nothing in the window while a prompt is in hand, generation says `no answer yet · first token in about 30s` (the prefill's time left; `no answer yet · a prompt is being read` without one; its own idle words while another request answers) and prefill `a 261.9k prompt is being read · the runtime reports no speed for it`; a prompt that waits for the model `is waiting to be read` |
 | prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; each request's generation speed under the sizes when the panel keeps two bar rows and at least half of the finished requests shown have one (a row of mostly blanks gives its row to the bars; a running request counts neither way), generated tokens under that when it keeps four bar rows (three beside the Overview totals). The scale covers the prompts shown up to three times their median, rounded up: a larger prompt is drawn to the top with one `↑` cut out of the middle of its top cells and its own size under it, and the title adds `· ↑ above scale` to the range, so one huge prompt does not flatten the rest; only two, or a quarter of the prompts shown, are cut: more set the scale themselves. Beside the Overview totals or from 96 inside columns the change against the previous request shares the output's (or prefill progress's) row, the output first; narrower, each has its row; the width alone decides. `cached unknown this request` only where the runtime lists running requests with their cached counts, never where a count is known only once a request has ended (settled from the runtime's totals). The rows are named at the plot's left edge (`prompt`, `tok/s`, `out`; a row with nothing in it has no name): a plot with room for five slots keeps a seven-column gutter clear for them (and each speed is the number alone), a narrower one names them only while its bars leave the room (each speed then carries its unit, `24.5/s`). Two or more requests whose prompt size is not known yet are one count at the right (`+3 awaiting size`, `▲` while the selected request is among them), not a slot each; one keeps its slot (`…`) |
-| memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it the room models have before macOS pages or swaps (free plus file cache: `3.8 GiB for models before swapping`; or the room under the GPU limit where that is less: `2.0 GiB for models · GPU limit`; `over GPU limit by 1.0 GiB` in red past it), where RAM is the cap and a limit is known a muted `GPU limit allows 6.2 GiB` (growth past free and cache costs other apps compression and swap), and how much more context that room holds (`≈95k more tokens of context`, muted, the first row to drop); then that room over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom), a pressure-coloured edge over a neutral fill; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
+| memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it the room models have before macOS pages or swaps (free plus file cache: `3.8 GiB for models before swapping`; or the room under the GPU limit where that is less: `2.0 GiB for models · GPU limit`; `over GPU limit by 1.0 GiB` in red past it), where RAM is the cap and a limit is known a muted `GPU limit allows 6.2 GiB` (growth past free and cache costs other apps compression and swap), and how much more context that room holds (`≈95k more tokens of context`, muted, the first row to drop); then that room over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom), an unfilled line coloured by memory pressure; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
 | compression lane | In the paging panel (macOS): compress plus decompress traffic as bars with a scale covering the warning rate; orange only while compression is heavy (`compression_warn_rate` for 3 s, or 1 GiB in one spike; it stays heavy down to `compression_warn_exit`), never red; blue where pages were read back at the warning rate with no heavy compression: decompression alone is not a shortage; the lane's own green otherwise, blips included |
 | GPU | Utilization line in the load's grade (no load word: the colour says it); on the bottom edge, while it has room, a lone card's memory activity (the cards' power against their caps when there is no GPU power chart); hardware belongs in the runtime strip |
 | GPU power | Under the GPU chart while there is a power reading (the Apple GPU's own, or the cards' board power summed) and four rows for each: bars in one colour on a watts axis from 0 to a round number at or above the window's peak, at least 5 W; the newest reading (`45 W`) in the title; the cards' cap on the bottom edge. The clock is not drawn: while the Apple GPU is at least 90% busy below 90% of its highest clock, the edge says `clock held 1204/1578 MHz` in red and those bars are red |
@@ -153,11 +153,10 @@ gaps must explain the missing samples, even if older off-screen data exists.
 
 | Data | Form | Panels |
 | --- | --- | --- |
-| A level that persists between samples | Area: a graded line over one neutral fill (`AREA_FILL`); the line carries the grade | memory headroom, VRAM left, occupancy without composition counters |
-| A level whose height is the reading | Line: the graded line alone, no fill | GPU busy |
+| A level over time | Unfilled stepped line in the colour of each reading | memory headroom, VRAM left, occupancy without composition counters, GPU busy |
 | A current composition | Horizontal segmented meter with a colour key and amounts | RAM |
 | A composition over time | Stacked columns with eighth-cell boundaries | KV cache shares in tall or expanded panels, compact queue counts |
-| A token rate | Stepped line from zero using raw samples. Leave gaps between requests. Use eighth-block sparklines for lanes under three rows | generation, prefill |
+| A token rate | Stepped line from zero using raw samples. Draw one short stroke for an isolated rate. Leave gaps between requests. Use eighth-block sparklines for lanes under three rows | generation, prefill |
 | A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick, a missing sample an empty column | paging lanes, runtime disk lanes, GPU power |
 | One value per request | Bars with eighth-block tops, ordinal spacing | prompt load, first token |
 | A request's time, in a row of text | `phase_bar::phase_spans`: the sessions marks `·` waiting, `▂` prompt, `▄` answer in their colours, cells by largest remainder, one at least for a part that took time; 16 cells (8 on a narrower row), the length the request's time against the slowest on the page | Journal request rows |
@@ -174,7 +173,7 @@ Full cells are background fills, never `█` glyphs: many terminals draw block
 glyphs with a gap between rows, which stripes bars. Fills are solid; do not
 use `▓`/`░` textures to tell series apart, except the hatching that marks a
 queued request. Saturated colours are for small marks and lines; large areas
-use the neutral fill or softened colours, so no panel outshouts the rest.
+use softened colours, so no panel outshouts the rest.
 
 ## Units and automatic ranges
 
@@ -277,7 +276,7 @@ the total, each with what is left. The history is the room before
 swapping (free plus file cache, or the room under the GPU limit where that
 is less), and each sample keeps the pressure severity captured with it,
 so a full but healthy RAM stays green. Without composition counters the
-history is an occupancy area graded the same way. Short panels keep the
+history is an occupancy line graded the same way. Short panels keep the
 meters and drop the history. How much more context fits (`≈37k more tokens of
 context each · 2 requests`) is an estimate in plain muted text, never graded: it takes a row
 only where every other row keeps its own.
@@ -422,7 +421,7 @@ A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then
   `server avg` in expanded views; keep Overview focused on `live` and `last`. Explain trailing gaps with the last sample
   and age, and mark isolated observations with a visible dot. Counter resets,
   stale intervals and inconsistent cache deltas leave gaps, never false zeros.
-- Round area lines to the nearest terminal row; bars use eighth-cell tops.
+- Round lines to the nearest terminal row. Bars use eighth-cell tops.
   Short queue charts without at least three plot rows show exact counts and
   request marks; they must not draw one request on a two-request tick.
 - Preserve unknown counters as missing and keep provider/process boundaries

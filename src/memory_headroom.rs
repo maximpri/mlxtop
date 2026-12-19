@@ -11,7 +11,7 @@
 //! other apps, so that room is said apart (`GPU limit allows 6.2 GiB`). A
 //! share of RAM "resident" reads as an alarm on a machine whose cache is
 //! full and whose pressure is normal; the room before swapping does not.
-use crate::chart_render::{memory_trace, ChartForm};
+use crate::chart_render::memory_trace;
 use crate::domain::{Sample, Tone};
 use crate::formatting::bytes;
 use crate::memory_composition::{draw_composition, gpu_limit, kind_colors, segments};
@@ -627,7 +627,6 @@ pub(crate) fn draw_for(
                 .and_then(|column| left_at(column).map(|room| (room, column.tone)))
         }),
         (0, top),
-        ChartForm::Area,
     );
     true
 }
