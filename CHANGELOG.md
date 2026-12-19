@@ -1,5 +1,32 @@
 # Changelog
 
+## 3.10.0-rc.1 — 2026-12-19
+
+mlxtop 3.10.0-rc.1 adds tail latency percentiles, reasoning and outcome tracking, Linux process I/O readings, and faster polling with cleaner slowdown detection. JSON snapshots and Prometheus metrics now carry these readings alongside full cache and GPU limit parity.
+
+### Highlights
+
+- **Tail latency percentiles across engines and proxy.** mlxtop now reads `p50` and `p95` first-token and inter-token latencies from vLLM, SGLang, Strata, and Basalt histograms. `mlxtop proxy` also reports live streaming inter-chunk jitter.
+- **Reasoning, truncation, and failure counts.** `mlxtop proxy` now separates thinking chunks from visible output and tracks `finish_reason`, truncated answers, and dropped requests. Splash, TensorFold, and Basalt also expose failure, refusal, abort, and restart counts.
+- **KV cache, batching, and scheduler depth.** mlxtop now surfaces KV occupancy, disk-cache block activity on standalone Splash, compaction counts, decode batch width, GPU execution share, and spilled experts. SGLang also reports live prefill speed and draft acceptance.
+- **Linux process disk I/O and file paging.** mlxtop now reads `/proc/<pid>/io`, peak memory, and Linux file paging rates without privileges. Linux hosts can now detect weights streamed from disk during generation.
+- **Richer JSON and Prometheus exports.** Snapshots and `/metrics` now include tail latencies, outcome counters, KV occupancy, batch width, GPU power caps, GPU memory busy share, compression ratio, disk-cache counters, and disk read splits.
+
+### Also improved
+
+- Polling reuses HTTP keep-alive connections across engines and oMLX and reads the local clock without spawning `/bin/date`.
+- llama.cpp parses `/metrics` once per sample instead of repeatedly, and Advisor caches its report between redraws.
+- Apple Silicon held GPU clocks and discrete GPU throttling now count as thermal limits in slowdown detection.
+- Slowdown detection no longer absorbs sustained pressure, thermal, paging, or KV-full signals into the healthy baseline after 30 seconds.
+
+### Fixed
+
+- Slow prompts read side by side with an empty queue now say `read at once` instead of `1 prompt waiting`.
+- Streamed n-gram table reads and benign decompression are no longer blamed as disk or compression slowdowns.
+- Stale non-live generation speeds no longer leak into disk-weight speed comparisons.
+- Busy screens always receive the newest sample instead of keeping a stale queued frame.
+- Replays now use each sample's recorded timestamp when runtime observation time is missing.
+
 ## 3.9.2 — 2026-12-19
 
 mlxtop now shows live requests, the queue and recent prompts together.
