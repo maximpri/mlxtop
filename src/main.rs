@@ -65,6 +65,7 @@ mod platform;
 mod process_memory;
 mod processes;
 mod progress;
+mod prometheus;
 mod providers;
 mod proxy;
 mod proxy_observe;
