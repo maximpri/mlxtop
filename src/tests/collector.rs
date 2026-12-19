@@ -872,8 +872,8 @@ fn omlx_client_logs_in_polls_stats_and_caches_metadata() {
     let telemetry = client.poll(None).expect("live telemetry");
     let requests = server.join().unwrap();
     assert!(requests[1].contains(r#""api_key":"secret-key""#));
-    assert!(requests[1].contains("Content-Length: "));
-    assert!(requests[2].contains("Cookie: session=abc\r\n"));
+    assert!(requests[1].to_ascii_lowercase().contains("content-length: "));
+    assert!(requests[2].to_ascii_lowercase().contains("cookie: session=abc\r\n"));
     assert_eq!(telemetry.source, TelemetrySource::Live);
     assert_eq!(telemetry.provider.as_deref(), Some("oMLX"));
     assert_eq!(telemetry.model.as_deref(), Some("qwen"));
@@ -911,8 +911,8 @@ fn omlx_client_retries_an_expired_session_once() {
     client.next_metadata_poll = Instant::now() + Duration::from_secs(3600);
     let telemetry = client.poll_once().expect("telemetry after re-login");
     let requests = server.join().unwrap();
-    assert!(requests[1].contains("Cookie: session=old"));
-    assert!(requests[3].contains("Cookie: session=new"));
+    assert!(requests[1].to_ascii_lowercase().contains("cookie: session=old"));
+    assert!(requests[3].to_ascii_lowercase().contains("cookie: session=new"));
     assert_eq!(telemetry.generation_tps, Some(31.5));
 }
 

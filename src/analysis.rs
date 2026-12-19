@@ -55,6 +55,10 @@ pub(crate) struct CorrelationObservation {
     /// A GPU card is held back for heat (NVIDIA clock-limit reasons);
     /// `None` when no card reports why its clocks are held.
     pub(crate) gpu_heat: Option<bool>,
+    /// Apple Silicon GPU clock held below 90% of max while >= 90% busy, or
+    /// discrete GPU power/hardware/clock throttling while busy.
+    pub(crate) clock_held: Option<(u32, u32)>,
+    pub(crate) gpu_throttled: bool,
     pub(crate) model_memory: Option<u64>,
     pub(crate) model_memory_max: Option<u64>,
     pub(crate) metal_in_use: Option<u64>,
@@ -293,12 +297,16 @@ impl Signal {
         match self {
             // Judged in the pressure level's steps, so heat that rises from
             // a level held while speed was usual counts too.
-            // A card held back for heat counts as heavy pressure.
-            Self::Thermal => o
-                .thermal
-                .rank()
-                .max(o.gpu_heat.map(|hot| if hot { 2 } else { 0 }))
-                .map(f64::from),
+            // A card held back for heat or a busy GPU whose clock is held back
+            // counts as heavy pressure (even before OSThermalNotification fires).
+            Self::Thermal => {
+                let held = (o.clock_held.is_some() || o.gpu_throttled).then_some(2);
+                o.thermal
+                    .rank()
+                    .max(o.gpu_heat.map(|hot| if hot { 2 } else { 0 }))
+                    .max(held)
+                    .map(f64::from)
+            }
             Self::Pressure => Some(f64::from(o.pressure)),
             Self::Paging => Some(o.paging_rate as f64),
             Self::KvPreemption => o.preempted,
@@ -364,7 +372,17 @@ impl Signal {
     /// The signal now, beside its usual value.
     fn describe(self, o: &CorrelationObservation, usual: f64) -> String {
         match self {
-            Self::Thermal => o.thermal.reason(),
+            Self::Thermal => {
+                if o.thermal.limited() || o.gpu_heat == Some(true) {
+                    o.thermal.reason()
+                } else if let Some((mhz, max)) = o.clock_held {
+                    format!("GPU clock held at {mhz}/{max} MHz")
+                } else if o.gpu_throttled {
+                    "GPU throttled".into()
+                } else {
+                    o.thermal.reason()
+                }
+            }
             Self::Pressure => format!(
                 "memory pressure {}",
                 if o.pressure >= 4 { "critical" } else { "watch" }
@@ -429,10 +447,10 @@ struct Finding {
     onset_aligned: bool,
 }
 
-/// Rank unusual signals: physical causal tier first, then signals whose onset
-/// aligned with the slowdown (not already elevated while speed was normal),
-/// then normalized excess strength descending, with `SIGNALS` order as
-/// deterministic tie-breaker.
+/// Rank unusual signals: physical causal tier first (`Thermal`/`Pressure`/
+/// `Paging` > `KvPreemption` > `Prefill` > contention > symptom-only
+/// `GpuIdle`), then onset alignment, then normalized excess strength
+/// descending, with `SIGNALS` order as deterministic tie-breaker.
 fn rank_findings(findings: &mut [Finding]) {
     let fallback = |signal: Signal| {
         SIGNALS
@@ -1436,15 +1454,10 @@ impl CorrelationEngine {
             self.speed.settle(&quiet);
             // Settled below earlier runs' usual: this run differs from
             // them, and is judged against itself from now on.
+            // Keep host baselines intact: an unexplained speed change must not
+            // erase what healthy pressure, thermal, or paging looked like.
             if open.earlier {
                 self.speed.forget_earlier();
-            }
-            for usual in &mut self.host {
-                usual.relearn(std::iter::empty());
-            }
-            self.held = Default::default();
-            for observation in &open.quiet {
-                self.learn_host(observation, thresholds);
             }
             let settled_usual = slow_range(&self.speed.usual(work));
             let settled_progress = settled_usual.is_none().then(|| self.speed.progress(work));
@@ -1695,7 +1708,14 @@ impl CorrelationEngine {
                 *began = observation.at;
             }
             held.push(value);
-            if seconds_between(*began, observation.at) >= SETTLE_SECONDS {
+            // Hard stress signals (thermal, memory pressure, paging, KV
+            // preemption) must never be normalized into the healthy baseline
+            // after 30s — gradual ramps would otherwise hide their slowdown.
+            let never_normalize = matches!(
+                signal,
+                Signal::Thermal | Signal::Pressure | Signal::Paging | Signal::KvPreemption
+            );
+            if !never_normalize && seconds_between(*began, observation.at) >= SETTLE_SECONDS {
                 usual.relearn(held.drain(..));
             }
         }
@@ -1989,6 +2009,11 @@ impl CorrelationObservation {
                 .iter()
                 .any(|gpu| gpu.throttle_reasons.is_some())
                 .then(|| crate::gpu::heat_limited(&sample.gpus)),
+            clock_held: sample.soc.and_then(|soc| soc.held_clock()),
+            gpu_throttled: sample
+                .gpus
+                .iter()
+                .any(|gpu| gpu.throttle().is_some_and(crate::gpu::Throttle::is_fault) || gpu.clock_held().is_some()),
             model_memory: sample.llm_model_memory,
             model_memory_max: sample.llm_model_memory_max,
             metal_in_use: sample.gpu_in_use,
@@ -1998,7 +2023,7 @@ impl CorrelationObservation {
             prefilling: prefilling.len() as u64,
             generating: (running.len() - prefilling.len()) as u64,
             prefill_prompt: prefilling.iter().map(|r| r.prompt).max(),
-            at: sample.llm_observed_at.or_else(|| Some(SystemTime::now())),
+            at: sample.observed_at().or_else(|| Some(SystemTime::now())),
             stalled_for: generating
                 .iter()
                 .map(|r| r.idle_for)

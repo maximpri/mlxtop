@@ -363,7 +363,7 @@ fn the_client_reads_the_served_models_facts_once_and_checks_them_each_minute() {
     assert_eq!(reads(), first, "nothing changed, nothing read again");
     let requests = server.join().unwrap();
     // The status endpoints take oMLX's key as a bearer token.
-    assert!(requests[5].contains("Authorization: Bearer facts-key\r\n"));
+    assert!(requests[5].to_ascii_lowercase().contains("authorization: bearer facts-key\r\n"));
     assert!(requests[6].contains("Authorization: Bearer facts-key\r\n"));
     assert!(!requests[0].contains("Authorization"));
 }
@@ -533,8 +533,8 @@ fn the_client_says_what_slows_omlxs_own_engine() {
     );
     let requests = server.join().unwrap();
     // The API key alone, as a bearer token: no admin session.
-    assert!(requests[6].contains("Authorization: Bearer slow-key\r\n"));
-    assert!(!requests[6].contains("Cookie"));
+    assert!(requests[6].to_ascii_lowercase().contains("authorization: bearer slow-key\r\n"));
+    assert!(!requests[6].to_ascii_lowercase().contains("cookie"));
 }
 
 #[test]

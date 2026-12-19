@@ -382,9 +382,28 @@ pub(crate) fn serve(script: Vec<Exchange>) -> (u16, thread::JoinHandle<Vec<Strin
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
-            let mut bytes = [0; 8192];
-            let n = stream.read(&mut bytes).unwrap();
-            let request = String::from_utf8_lossy(&bytes[..n]).into_owned();
+            let mut raw = Vec::new();
+            let mut chunk = [0; 8192];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();
+                    let content_len = head
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(k, _)| k.trim() == "content-length")
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if raw.len() >= pos + 4 + content_len {
+                        break;
+                    }
+                }
+            }
+            let request = String::from_utf8_lossy(&raw).into_owned();
             assert!(
                 request.starts_with(exchange.request),
                 "expected {:?}, got {request:?}",
