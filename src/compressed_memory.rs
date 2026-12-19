@@ -146,19 +146,21 @@ pub(crate) fn parse_top(text: &str) -> Vec<Holder> {
         .collect()
 }
 
-/// One reading of the machine: `top`'s rows, each named in full from the
-/// process `listing` where it has the pid, and with the footprint the OS
+/// One reading of the machine: `top`'s rows, each named in full from a
+/// pre-parsed `pid -> executable name` map, and with the footprint the OS
 /// gives exactly where this user may read it (`top` rounds 27 GiB to a
 /// whole number). Largest compressed first. `None` when `top` gave nothing.
-pub(crate) fn read(host: &dyn Host, listing: Option<&str>) -> Option<Vec<Holder>> {
+pub(crate) fn read_with_names(
+    host: &dyn Host,
+    names: Option<&std::collections::HashMap<u32, String>>,
+) -> Option<Vec<Holder>> {
     let text = host.command(TOP, &TOP_ARGS)?;
-    let names = listing
-        .map(crate::processes::process_names)
-        .unwrap_or_default();
     let mut holders = parse_top(&text);
-    for holder in &mut holders {
-        if let Some(name) = names.get(&holder.pid) {
-            holder.name.clone_from(name);
+    if let Some(names) = names {
+        for holder in &mut holders {
+            if let Some(name) = names.get(&holder.pid) {
+                holder.name.clone_from(name);
+            }
         }
     }
     holders.sort_by(|a, b| b.compressed.cmp(&a.compressed).then(a.pid.cmp(&b.pid)));
@@ -639,12 +641,12 @@ impl Tracker {
     /// compressor is quiet, about every second while it is `moving` or a
     /// spike is open, and never sooner than a multiple of what the last
     /// reading took. Call it once a sample, before [`Tracker::follow`].
-    pub(crate) fn read(
+    pub(crate) fn read_with_names(
         &mut self,
         host: &dyn Host,
         now: Instant,
         moving: bool,
-        listing: Option<&str>,
+        names: Option<&std::collections::HashMap<u32, String>>,
     ) {
         if !self.enabled || !self.shown {
             return;
@@ -665,7 +667,7 @@ impl Tracker {
             return;
         }
         let started = Instant::now();
-        let reading = read(host, listing);
+        let reading = read_with_names(host, names);
         let took = started.elapsed();
         self.read_at = Some(now);
         self.read_took = took;

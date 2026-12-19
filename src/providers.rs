@@ -1357,6 +1357,12 @@ pub(crate) fn proxied(
         .map(str::to_owned)
         .or_else(|| result.model.clone())
         .unwrap_or_else(|| "unknown".into());
+    if state.truncated_total > 0 {
+        result.extras.truncated_total = Some(state.truncated_total);
+    }
+    if state.errors_total > 0 {
+        result.extras.errors_total = Some(state.errors_total);
+    }
     if running.is_empty() {
         // A proxy that is there and has nothing passing: the engine is
         // idle, as far as its clients go through the proxy. One that
@@ -1391,12 +1397,6 @@ pub(crate) fn proxied(
     if let [only] = running {
         result.output_tokens = (only.pieces > 0).then_some(only.pieces);
         result.prompt_tokens = only.prompt.or(result.prompt_tokens);
-    }
-    if state.truncated_total > 0 {
-        result.extras.truncated_total = Some(state.truncated_total);
-    }
-    if state.errors_total > 0 {
-        result.extras.errors_total = Some(state.errors_total);
     }
     // Surface live streaming ITL percentiles from active proxy requests.
     let itl_p50: Vec<f64> = running.iter().filter_map(|r| r.itl_p50_ms).collect();

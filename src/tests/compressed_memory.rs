@@ -8,6 +8,22 @@ use crate::test_support::{offline_config, FakeHost};
 const TOP_KEY: &str = "/usr/bin/top -l 1 -stats pid,command,cmprs,mem";
 const GIB: u64 = 1 << 30;
 
+fn read(host: &dyn Host, listing: Option<&str>) -> Option<Vec<Holder>> {
+    let names = listing.map(|text| crate::processes::parse_processes_with_names(text).1);
+    read_with_names(host, names.as_ref())
+}
+
+trait TrackerReadExt {
+    fn read(&mut self, host: &dyn Host, now: Instant, moving: bool, listing: Option<&str>);
+}
+
+impl TrackerReadExt for Tracker {
+    fn read(&mut self, host: &dyn Host, now: Instant, moving: bool, listing: Option<&str>) {
+        let names = listing.map(|text| crate::processes::parse_processes_with_names(text).1);
+        self.read_with_names(host, now, moving, names.as_ref());
+    }
+}
+
 /// What `top -l 1 -stats pid,command,cmprs,mem` prints (macOS 27): its
 /// summary lines, a blank one, the header, then a row a process.
 fn top(rows: &[(u32, &str, &str, &str)]) -> String {

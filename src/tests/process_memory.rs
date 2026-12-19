@@ -10,8 +10,8 @@ fn growth_tracks_same_process_and_preserves_decreases() {
         resident: 100,
         footprint: 100,
         peak: 200,
-        disk_read: 0,
-        disk_written: 0,
+        disk_read: Some(0),
+        disk_written: Some(0),
         at: Instant::now(),
     };
     let mut next = first.clone();
@@ -55,6 +55,15 @@ fn parses_linux_proc_status_io_and_stat_fields() {
     assert_eq!(reading.resident, 16384 * 1024);
     assert_eq!(reading.peak, 20480 * 1024);
     assert_eq!(reading.footprint, 20480 * 1024);
-    assert_eq!(reading.disk_read, 524288);
-    assert_eq!(reading.disk_written, 4096);
+    assert_eq!(reading.disk_read, Some(524288));
+    assert_eq!(reading.disk_written, Some(4096));
+
+    // Unreadable /proc/<pid>/io must yield None disk counters, never 0 B/s.
+    let no_io = parse_linux_proc(1234, status, None, Some(stat), Instant::now()).unwrap();
+    assert_eq!(no_io.disk_read, None);
+    assert_eq!(no_io.disk_written, None);
+    let mut later = no_io.clone();
+    later.at += Duration::from_secs(2);
+    assert_eq!(disk_rates(&later, Some(&no_io)), None);
+    assert!(read_linux(&FakeHost::default(), 0).is_none());
 }

@@ -2990,3 +2990,39 @@ fn apple_silicon_held_clock_triggers_thermal_signal_while_os_nominal() {
     assert_eq!(obs.clock_held, Some((900, 1578)));
     assert_eq!(Signal::Thermal.value(&obs), Some(2.0));
 }
+
+#[test]
+fn sustained_hard_stress_neither_grows_unboundedly_nor_poisons_baseline_on_recovery() {
+    let mut engine = CorrelationEngine::default();
+    let thresholds = Thresholds::default();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let make = |sec: u64, tps: f64, pressure: &str| Sample {
+        llm_generation_tps: Some(tps),
+        llm_generation_tps_live: true,
+        pressure: pressure.into(),
+        llm_observed_at: Some(base + Duration::from_secs(sec)),
+        ..Sample::default()
+    };
+    // Learn healthy normal pressure ("GREEN") and 100 tok/s.
+    for sec in 0..12 {
+        engine.observe(&make(sec, 100.0, "GREEN"), thresholds);
+    }
+    // Sustain critical pressure ("RED") for 120 seconds at steady speed: must not
+    // normalize pressure into healthy baseline or accumulate 120 held items.
+    for sec in 12..132 {
+        engine.observe(&make(sec, 100.0, "RED"), thresholds);
+    }
+    // Recover to GREEN: recovery must NOT drain elevated pressure into usual!
+    engine.observe(&make(132, 100.0, "GREEN"), thresholds);
+    // Now drop speed alongside RED pressure: pressure must STILL be detected as unusual.
+    let mut found = CorrelationInsight::default();
+    for sec in 133..140 {
+        found = engine.observe(&make(sec, 50.0, "RED"), thresholds);
+    }
+    assert_eq!(
+        found.cause,
+        CorrelationCause::MemoryPressure,
+        "recovered baseline was poisoned: {:?}",
+        found.summary
+    );
+}

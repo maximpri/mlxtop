@@ -876,6 +876,7 @@ impl LlamaRate {
                 })
                 .flatten()
         };
+        result.extras.decode_batch_width = counters.busy_per_decode;
         result.llama = LlamaReadings {
             asleep,
             slots: self

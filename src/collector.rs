@@ -30,7 +30,8 @@ use crate::platform::{
     sample_windows_memory,
 };
 use crate::processes::{
-    annotate_process_gpu_rates, annotate_process_pagein_rates, parse_processes, snapshot,
+    annotate_process_gpu_rates, annotate_process_pagein_rates, parse_processes,
+    parse_processes_with_names, snapshot,
 };
 use crate::{host, operator_history, process_memory, providers, request_history};
 use std::collections::VecDeque;
@@ -553,7 +554,7 @@ impl Collector {
         let counters = match self.platform {
             // The memory reading already ran vm_stat: one call serves both.
             Platform::MacOs => sample.vm_counters.take().filter(|_| sample.vm_available),
-            Platform::Linux => linux_counters_for_rates(host),
+            Platform::Linux => linux_counters_for_rates(host, self.page_size),
             Platform::Windows => Some(VmCounters::default()),
         };
         let process_elapsed = self
@@ -673,6 +674,31 @@ impl Collector {
         }
         // `ps` always lists itself: empty output is a failed read too.
         .filter(|text| !text.trim().is_empty());
+        // Parse `ps` once so both process detection and `compressed_memory`
+        // share the same PID -> executable name map.
+        let (process_snapshot, pid_names) = match (self.platform, listing) {
+            (Platform::Windows, _) => (
+                snapshot(windows.map(|reading| reading.processes).unwrap_or_default()),
+                None,
+            ),
+            (_, Some(text)) => {
+                let (fresh, names) = parse_processes_with_names(&text);
+                self.last_processes = Some((fresh.clone(), 0));
+                (fresh, Some(names))
+            }
+            // A failed listing is not an empty machine: keep the last one for
+            // a few samples so the runtime and its charts do not "vanish".
+            (_, None) => (
+                match self.last_processes.as_mut() {
+                    Some((last, failures)) if *failures < PROCESS_READ_RETRIES => {
+                        *failures += 1;
+                        last.clone()
+                    }
+                    _ => parse_processes(""),
+                },
+                None,
+            ),
+        };
         // Who holds compressed memory: read every few seconds, and at once
         // while the compressor moves, so a spike can be put on the processes
         // whose memory it moved. The listing names them in full.
@@ -680,27 +706,9 @@ impl Collector {
             let trigger = crate::compressed_memory::trigger(self.thresholds);
             let moving =
                 sample.rate_ready && (sample.compress >= trigger || sample.decompress >= trigger);
-            self.compressed.read(host, now, moving, listing.as_deref());
+            self.compressed
+                .read_with_names(host, now, moving, pid_names.as_ref());
         }
-        let process_snapshot = match (self.platform, listing) {
-            (Platform::Windows, _) => {
-                snapshot(windows.map(|reading| reading.processes).unwrap_or_default())
-            }
-            (_, Some(text)) => {
-                let fresh = parse_processes(&text);
-                self.last_processes = Some((fresh.clone(), 0));
-                fresh
-            }
-            // A failed listing is not an empty machine: keep the last one for
-            // a few samples so the runtime and its charts do not "vanish".
-            (_, None) => match self.last_processes.as_mut() {
-                Some((last, failures)) if *failures < PROCESS_READ_RETRIES => {
-                    *failures += 1;
-                    last.clone()
-                }
-                _ => parse_processes(""),
-            },
-        };
         sample.llm_count = process_snapshot.llm_count;
         sample.llm_rss = process_snapshot.llm_rss;
         sample.llm_cpu = process_snapshot.llm_cpu;
@@ -710,7 +718,7 @@ impl Collector {
             .as_ref()
             .map(|process| process.pid)
             .unwrap_or_default();
-        sample.process_memory = process_memory::read(sample.llm_pid);
+        sample.process_memory = process_memory::read_for(self.platform, host, sample.llm_pid);
         sample.process_memory_growth = sample.process_memory.as_ref().and_then(|reading| {
             process_memory::growth(reading, self.current.process_memory.as_ref())
         });

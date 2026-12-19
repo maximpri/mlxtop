@@ -129,15 +129,23 @@ impl Sampler {
                     match &output {
                         Output::Views(view_tx) => {
                             let view = collector.view();
+                            // Hold `writer_slot` across try_send + park so
+                            // `try_recv_latest` drains both atomically and can
+                            // never rewind from a newer parked frame to an older
+                            // queued one.
+                            let mut slot =
+                                writer_slot.lock().unwrap_or_else(PoisonError::into_inner);
                             match view_tx.try_send(view) {
-                                Ok(()) => {}
+                                Ok(()) => {
+                                    *slot = None;
+                                }
                                 // Channel is full: overwrite the latest slot so the UI
                                 // consumes the newest frame instead of a stale one.
                                 Err(mpsc::TrySendError::Full(newest)) => {
-                                    *writer_slot.lock().unwrap_or_else(PoisonError::into_inner) =
-                                        Some(newest);
+                                    *slot = Some(newest);
                                 }
                                 Err(mpsc::TrySendError::Disconnected(_)) => {
+                                    drop(slot);
                                     diagnostics_log(
                                         "INFO",
                                         "sampler_stop",
@@ -234,15 +242,15 @@ impl Sampler {
         }
     }
 
-    /// Take the newest unread view, preferring any newer frame parked in
-    /// `latest_view` over the older one waiting in `views`.
+    /// Take the newest unread view atomically, preferring any newer frame
+    /// parked in `latest_view` over the older one waiting in `views`.
     pub(crate) fn try_recv_latest(&self) -> Result<CollectorView, mpsc::TryRecvError> {
-        let queued = self.views.try_recv();
-        let parked = self
+        let mut slot = self
             .latest_view
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .unwrap_or_else(PoisonError::into_inner);
+        let parked = slot.take();
+        let queued = self.views.try_recv();
         match (parked, queued) {
             (Some(newest), _) => Ok(newest),
             (None, other) => other,

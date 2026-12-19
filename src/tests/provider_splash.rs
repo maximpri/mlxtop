@@ -1044,3 +1044,39 @@ fn a_streamed_engram_table_and_the_gguf_it_is_read_from_come_from_status() {
         .model_facts;
     assert_eq!((facts.engram, facts.weights_file), (None, None));
 }
+
+#[test]
+fn splash_extras_and_ssd_cache_read_live_status_schema_paths() {
+    let mut value = owner_status();
+    value["kv"]["pages_active"] = json!(1_184);
+    value["memory_plan"]["budget"]["kv_capacity_pages"] = json!(4_736);
+    value["model_timing"] = json!({
+        "decode": {
+            "last_gpu_ms": 6.0,
+            "last_wall_ms": 8.0,
+            "total_gpu_ms": 1000.0,
+            "total_wall_ms": 1000.0
+        }
+    });
+    value["requests"]["timed_out"] = json!(2);
+    value["disk"] = json!({
+        "used_bytes": 1024,
+        "capacity_bytes": 4096,
+        "kv_restores": 5,
+        "kv_demotions": 7,
+        "taken_back": 1
+    });
+    value["cache"]["kv_hit_tokens"] = json!(900);
+    value["cache"]["kv_disk_hit_tokens"] = json!(300);
+
+    let result = SplashHistory::default()
+        .observe(&value, Instant::now())
+        .unwrap();
+    assert!((result.extras.kv_occupancy_ratio.unwrap() - 0.25).abs() < 1e-6);
+    // Uses per-step last_gpu_ms/last_wall_ms (0.75) rather than cumulative 1.0.
+    assert!((result.extras.gpu_time_ratio.unwrap() - 0.75).abs() < 1e-6);
+    assert_eq!(result.extras.errors_total, Some(2));
+    let ssd = result.ssd_cache.unwrap();
+    assert_eq!(ssd.hit_tokens, Some(900));
+    assert_eq!(ssd.disk_hit_tokens, Some(300));
+}

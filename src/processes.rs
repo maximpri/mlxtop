@@ -41,16 +41,17 @@ pub(crate) fn executable_name(command: &str) -> String {
 }
 
 pub(crate) fn parse_processes(text: &str) -> ProcessSnapshot {
-    snapshot(text.lines().filter_map(parse_ps_line).collect())
+    parse_processes_with_names(text).0
 }
 
-/// Each listed process's executable name by its pid: in full, where other
-/// tools cut it (`top` to 16 characters).
-pub(crate) fn process_names(text: &str) -> std::collections::HashMap<u32, String> {
-    text.lines()
-        .filter_map(parse_ps_line)
-        .map(|row| (row.pid, row.name))
-        .collect()
+/// Parse `ps` output once into both the `ProcessSnapshot` and a full
+/// `pid -> executable name` map for reuse by `compressed_memory`.
+pub(crate) fn parse_processes_with_names(
+    text: &str,
+) -> (ProcessSnapshot, std::collections::HashMap<u32, String>) {
+    let rows: Vec<ProcessRow> = text.lines().filter_map(parse_ps_line).collect();
+    let names = rows.iter().map(|row| (row.pid, row.name.clone())).collect();
+    (snapshot(rows), names)
 }
 
 fn parse_ps_line(line: &str) -> Option<ProcessRow> {

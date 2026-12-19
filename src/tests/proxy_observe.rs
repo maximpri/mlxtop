@@ -47,6 +47,7 @@ fn a_chat_stream_is_counted_a_piece_a_token_and_ends_with_the_engines_counts() {
                 prompt: Some(900),
                 cached: Some(800),
                 output: Some(3),
+                seen_visible: true,
                 finish_reason: Some("stop".into()),
                 model: Some("qwen".into()),
                 ..Counts::default()
@@ -121,6 +122,7 @@ fn ollamas_lines_give_tokens_then_counts_and_durations() {
             // 400 tokens computed in 2 s.
             prompt_tps: Some(200.0),
             load_ms: Some(3500),
+            seen_visible: true,
             model: Some("llama3".into()),
             ..Counts::default()
         }
@@ -314,16 +316,21 @@ fn extracts_reasoning_tokens_visible_flag_and_finish_reason() {
     assert!(counts.note(&serde_json::json!({
         "choices": [{"delta": {"reasoning_content": "hmm"}, "finish_reason": null}]
     })));
-    assert!(!counts.last_chunk_visible);
+    assert!(!counts.seen_visible);
     assert!(counts.note(&serde_json::json!({
-        "choices": [{"delta": {"content": "42"}, "finish_reason": "length"}],
+        "choices": [{"delta": {"content": "42"}, "finish_reason": null}]
+    })));
+    assert!(counts.seen_visible);
+    // A trailing empty/finish_reason chunk must not clear `seen_visible`.
+    assert!(!counts.note(&serde_json::json!({
+        "choices": [{"delta": {}, "finish_reason": "length"}],
         "usage": {
             "prompt_tokens": 100,
             "completion_tokens": 50,
             "completion_tokens_details": {"reasoning_tokens": 35}
         }
     })));
-    assert!(counts.last_chunk_visible);
+    assert!(counts.seen_visible);
     assert_eq!(counts.reasoning_tokens, Some(35));
     assert_eq!(counts.finish_reason.as_deref(), Some("length"));
 }

@@ -917,8 +917,9 @@ fn splash_ssd_cache(status: &Value) -> Option<crate::domain::SsdCache> {
         loads: counter(status, &["disk", "kv_restores"]).unwrap_or(0),
         saves: counter(status, &["disk", "kv_demotions"]).unwrap_or(0),
         evictions: counter(status, &["disk", "taken_back"]).unwrap_or(0),
-        hit_tokens: None,
-        disk_hit_tokens: None,
+        hit_tokens: counter(status, &["cache", "kv_hit_tokens"]),
+        disk_hit_tokens: counter(status, &["cache", "kv_disk_hit_tokens"])
+            .or_else(|| counter(status, &["cache", "reused_disk_tokens"])),
     })
 }
 
@@ -928,21 +929,32 @@ fn splash_extras(status: &Value) -> crate::domain::EngineExtras {
             .and_then(Value::as_f64)
             .filter(|v| v.is_finite() && *v >= 0.0)
     };
-    let kv_occ = counter(status, &["kv", "pages_allocated"])
+    let kv_occ = counter(status, &["kv", "pages_active"])
+        .or_else(|| counter(status, &["kv", "pages_allocated"]))
         .zip(
-            counter(status, &["kv", "pages_total"])
+            counter(status, &["memory_plan", "budget", "kv_capacity_pages"])
+                .or_else(|| counter(status, &["kv", "pages_total"]))
                 .or_else(|| counter(status, &["memory_plan", "kv_capacity_pages"])),
         )
         .filter(|(_, total)| *total > 0)
         .map(|(used, total)| (used as f64 / total as f64).clamp(0.0, 1.0));
-    let gpu_time_ratio = f64_at(&["model_timing", "decode", "total_gpu_ms"])
-        .zip(f64_at(&["model_timing", "decode", "total_wall_ms"]))
+    let gpu_time_ratio = f64_at(&["model_timing", "decode", "last_gpu_ms"])
+        .zip(f64_at(&["model_timing", "decode", "last_wall_ms"]))
         .filter(|(_, wall)| *wall > 0.0)
+        .or_else(|| {
+            f64_at(&["model_timing", "decode", "total_gpu_ms"])
+                .zip(f64_at(&["model_timing", "decode", "total_wall_ms"]))
+                .filter(|(_, wall)| *wall > 0.0)
+        })
         .map(|(gpu, wall)| (gpu / wall).clamp(0.0, 1.0));
     let failed = counter(status, &["requests", "failed"]).unwrap_or(0);
+    let timed_out = counter(status, &["requests", "timed_out"]).unwrap_or(0);
     let metal_fail = counter(status, &["metrics", "metal_failures"]).unwrap_or(0);
     let cap_fail = counter(status, &["metrics", "capacity_failures"]).unwrap_or(0);
-    let total_err = failed.saturating_add(metal_fail).saturating_add(cap_fail);
+    let total_err = failed
+        .saturating_add(timed_out)
+        .saturating_add(metal_fail)
+        .saturating_add(cap_fail);
     crate::domain::EngineExtras {
         kv_occupancy_ratio: kv_occ,
         kv_compactions: counter(status, &["kv", "extent_compactions"]),

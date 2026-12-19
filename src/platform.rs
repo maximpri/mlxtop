@@ -256,11 +256,11 @@ pub(crate) fn linux_thermal_label(hottest: Option<u64>) -> String {
 
 /// Paging counters from `/proc/vmstat`, or `None` when it could not be read:
 /// an unread counter must never become a zero baseline for the next rate.
-pub(crate) fn linux_counters_for_rates(host: &dyn Host) -> Option<VmCounters> {
+pub(crate) fn linux_counters_for_rates(host: &dyn Host, page_size: u64) -> Option<VmCounters> {
     let text = host.read_file(Path::new("/proc/vmstat"))?;
     let (swapins, swapouts) = parse_linux_paging(&text);
-    // `pgpgin`/`pgpgout` are in KiB on Linux; convert to pages (4 KiB baseline
-    // scaled later by page_size) and subtract swap to isolate file paging.
+    // `pgpgin`/`pgpgout` are in KiB on Linux; convert to pages using the
+    // cached page size and subtract swap to isolate non-swap file paging.
     let kb_field = |key: &str| -> u64 {
         text.lines()
             .find_map(|line| {
@@ -271,7 +271,7 @@ pub(crate) fn linux_counters_for_rates(host: &dyn Host) -> Option<VmCounters> {
             })
             .unwrap_or(0)
     };
-    let page_kb = (linux_page_size(host) / 1024).max(1);
+    let page_kb = (page_size / 1024).max(1);
     let pageins = (kb_field("pgpgin") / page_kb).saturating_sub(swapins);
     let pageouts = (kb_field("pgpgout") / page_kb).saturating_sub(swapouts);
     Some(VmCounters {

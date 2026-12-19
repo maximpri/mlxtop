@@ -1695,19 +1695,6 @@ impl CorrelationEngine {
                 continue;
             };
             let limits = signal.limits(thresholds);
-            let unusual =
-                value >= limits.from && usual.above(value, limits.share, limits.least).is_some();
-            if !unusual {
-                for value in held.drain(..) {
-                    usual.learn(value);
-                }
-                usual.learn(value);
-                continue;
-            }
-            if held.is_empty() {
-                *began = observation.at;
-            }
-            held.push(value);
             // Hard stress signals (thermal, memory pressure, paging, KV
             // preemption) must never be normalized into the healthy baseline
             // after 30s — gradual ramps would otherwise hide their slowdown.
@@ -1715,8 +1702,33 @@ impl CorrelationEngine {
                 signal,
                 Signal::Thermal | Signal::Pressure | Signal::Paging | Signal::KvPreemption
             );
-            if !never_normalize && seconds_between(*began, observation.at) >= SETTLE_SECONDS {
-                usual.relearn(held.drain(..));
+            let unusual =
+                value >= limits.from && usual.above(value, limits.share, limits.least).is_some();
+            if !unusual {
+                if never_normalize {
+                    held.clear();
+                } else {
+                    for value in held.drain(..) {
+                        usual.learn(value);
+                    }
+                }
+                usual.learn(value);
+                continue;
+            }
+            if held.is_empty() {
+                *began = observation.at;
+            }
+            if never_normalize {
+                // Only two samples are needed for onset_aligned; cap `held` so
+                // sustained stress never grows unboundedly or poisons `usual`.
+                if held.len() < 2 {
+                    held.push(value);
+                }
+            } else {
+                held.push(value);
+                if seconds_between(*began, observation.at) >= SETTLE_SECONDS {
+                    usual.relearn(held.drain(..));
+                }
             }
         }
     }

@@ -343,7 +343,7 @@ impl Ledger {
                 flight.first = Some(now);
                 self.changed = true;
             }
-            if counts.last_chunk_visible && flight.first_visible.is_none() {
+            if counts.seen_visible && flight.first_visible.is_none() {
                 flight.first_visible = Some(now);
             }
             flight.last = Some(now);

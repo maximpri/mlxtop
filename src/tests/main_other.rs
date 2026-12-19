@@ -87,8 +87,8 @@ fn operator_grid_shows_available_metrics_and_conditionally_shows_latency() {
             resident: 16 * 1024 * 1024 * 1024,
             footprint: (12 + i / 10) * 1024 * 1024 * 1024,
             peak: 29 * 1024 * 1024 * 1024,
-            disk_read: 0,
-            disk_written: 0,
+            disk_read: Some(0),
+            disk_written: Some(0),
             at: Instant::now(),
         });
         app.collector

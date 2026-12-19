@@ -61,8 +61,10 @@ pub(crate) struct Counts {
     pub(crate) load_ms: Option<u64>,
     /// Reasoning/thinking tokens inside `output`, when reported by the engine.
     pub(crate) reasoning_tokens: Option<u64>,
-    /// Whether this chunk carried visible (non-reasoning) output to the client.
-    pub(crate) last_chunk_visible: bool,
+    /// Monotonic latch: true once any visible (non-reasoning) output chunk has
+    /// arrived for this request, so trailing empty/`finish_reason` chunks in the
+    /// same TCP read can never clear it.
+    pub(crate) seen_visible: bool,
     /// Why generation stopped (`"stop"`, `"length"`, `"tool_calls"`, etc.).
     pub(crate) finish_reason: Option<String>,
     pub(crate) model: Option<String>,
@@ -171,7 +173,7 @@ impl Counts {
                 .and_then(Value::as_str)
                 .is_some_and(|t| t == "thinking_delta")
             && !kind.contains("reasoning");
-        self.last_chunk_visible = openai_visible || ollama_visible || event_visible;
+        self.seen_visible |= openai_visible || ollama_visible || event_visible;
         openai || ollama || event
     }
 

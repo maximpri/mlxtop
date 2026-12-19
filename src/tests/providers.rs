@@ -2168,3 +2168,26 @@ fn strata_keeps_its_newest_128_requests() {
     assert_eq!(kept[0].requests[0].id, "372@1765400372000");
     assert_eq!(kept[127].requests[0].id, "499@1765400499000");
 }
+
+#[test]
+fn idle_proxy_retains_truncated_and_error_outcome_counters() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let state = crate::proxy::State {
+        provider: "mlx-lm".into(),
+        listen: "127.0.0.1:10064".into(),
+        to: "http://127.0.0.1:8080".into(),
+        written_ms: crate::proxy::unix_ms(now),
+        active: Vec::new(),
+        finished: Vec::new(),
+        prompt_tokens_total: None,
+        cached_tokens_total: None,
+        truncated_total: 4,
+        errors_total: 2,
+        stopped: false,
+        seen_ms: 0,
+    };
+    let result = proxied(None, &state, now);
+    assert_eq!(result.status.as_deref(), Some("idle"));
+    assert_eq!(result.extras.truncated_total, Some(4));
+    assert_eq!(result.extras.errors_total, Some(2));
+}
