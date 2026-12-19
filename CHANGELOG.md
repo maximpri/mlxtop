@@ -1,69 +1,48 @@
 # Changelog
 
-## 3.9.2-rc.11 — 2026-12-19
+## 3.9.2 — 2026-12-19
 
-You can now follow generation and prefill speeds on separate lines.
-The requests card also distinguishes time spent in the queue from a wait
-for the first token after work starts.
-
-### Highlights
-
-- **Follow changes in speed.** Cyan tracks generation and blue tracks
-  prefill. Separate lines show concurrent requests or sessions when space allows.
-  Gaps show missing readings.
-- **See how much memory remains.** The line above the shaded area shows
-  room for the model. Its colour shows memory pressure. When space allows,
-  the Processes chart shows small changes in the runtime’s memory footprint.
-- **Read the prompt bars at a glance.** The legend explains the colours
-  of the visible requests, including live prompts and unknown cache shares.
-
-### Also improved
-
-- The compact KV cache meter labels the average for the visible window.
-  Expand it to see small computed shares that used to disappear in rounding.
-- Light paging traffic stays near the baseline on small screens.
-  The scale grows when a burst exceeds the warning rate.
-
-### Fixed
-
-- Narrow runtime disk cards now say `disk`. Previously the title could
-  repeat `KV cache` from the card above.
-- The queue strip keeps short waits visible. An active request waiting for
-  its first token no longer inflates the queued count.
-- Compact generation charts show the total speed without a misleading
-  per-request scale.
-- Zooming keeps compact histories aligned. The first-token chart no longer
-  shows a time from outside the visible window.
-
-## 3.9.2-rc.10 — 2026-12-17
-
-You can drag Overview borders again as soon as mlxtop opens.
-The requests card now summarizes the work behind a shorter history.
+mlxtop now shows live requests, the queue and recent prompts together.
+You can see when the model switches from reading a prompt to writing an answer.
 
 ### Highlights
 
-- **Resize the requests card.** Drag the divider between live requests and
-  prompt history. The cards above and below keep their widths. Double-click
-  the divider to reset it.
-- **See the last eight requests at a glance.** At 1×, the Overview shows
-  up to eight bars ending at your selection. On wide screens you can see
-  token totals, cache reuse and median generation speed beside them.
+- **Follow requests in one place.** The requests card shows up to eight
+  prompts at 1×. Select a bar to check its size, cache reuse and output.
   Press `Enter` for a longer history.
+- **Compare reading and writing speeds.** Blue tracks prefill and cyan
+  tracks generation. A single reading appears as a short stroke.
+  Gaps show when no speed was available.
+- **Resize the requests card.** Drag the divider to give live requests or
+  history more space. The surrounding cards keep their widths.
+  Double-click the divider to reset it.
+- **See how much memory remains.** The memory line shows room for the model
+  on systems with memory breakdowns. Its colour tracks pressure.
+  The Processes chart shows small changes in the runtime's memory footprint.
 
 ### Also improved
 
-- On macOS you can drag the border between paging and compression.
-  mlxtop saves both new divider positions for your next session.
-- Short terminals now let you resize columns. Narrow cards use shorter
-  headings to keep paging, generation and prefill readings legible.
+- Wide request cards show token totals, cache reuse and median generation
+  speed for the visible requests.
+- The compact KV cache meter labels the average for the visible window.
+  Expand it to see how much work the model computed in each interval.
+- Press `b` to compare how much time different slowdowns cost during the session.
 
 ### Fixed
 
-- **Mouse controls work by default again.** In rc.9 the terminal handled
-  drags as text selection. Press `m` to select text and again to resume
-  dragging. Your saved **Mouse capture** setting still applies.
-- Dragging inside prompt history no longer moves an unrelated column.
-  The old column border stayed active after the cards merged.
+- Mouse resizing works by default again. Press `m` to select terminal text
+  and again to resume dragging. Your saved mouse setting still applies.
+- An active prompt waiting for its first token no longer inflates the
+  queued count. Small queues stay visible beside active requests.
+- Compact charts follow the selected time window. The first-token chart
+  no longer shows a time from outside that window.
+- Narrow cards keep disk traffic separate from KV cache readings.
+  The generation scale now matches the total speed on short screens.
+
+### Update
+
+Run `mlxtop update` for a script install or `brew upgrade maximpri/tap/mlxtop`
+for Homebrew.
 
 ## 3.9.1 — 2026-12-17
 
