@@ -547,29 +547,11 @@ pub(crate) fn safe_endpoint(base: &str) -> Option<String> {
 
 /// The ports a runtime listens on by default, most likely first.
 pub(crate) fn default_ports(provider: Option<&str>) -> &'static [u16] {
-    match provider {
-        Some("llama.cpp") => &[9931, 8080],
-        Some("Jan") => &[1337, 6767],
-        Some("Strata") => &[8080, 8095],
-        Some("mlx-serve") => &[11234, 12345],
-        _ => &[],
-    }
+    crate::provider_registry::default_ports(provider)
 }
 
 pub(crate) fn default_port(provider: Option<&str>) -> u16 {
-    if let [port, ..] = default_ports(provider) {
-        return *port;
-    }
-    match provider {
-        Some("Ollama") => 11434,
-        Some("LM Studio") => 1234,
-        Some("KoboldCpp") => 5001,
-        Some("vLLM" | "Splash") => 8000,
-        Some("SGLang") => 30000,
-        Some("GPT4All") => 4891,
-        Some("Magnitude") => 10100,
-        _ => 8080,
-    }
+    crate::provider_registry::default_port(provider)
 }
 
 #[cfg(test)]

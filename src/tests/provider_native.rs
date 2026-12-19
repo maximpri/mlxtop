@@ -1,3 +1,5 @@
+use crate::http_client::{never_asked, NEVER_ASKED};
+use crate::runtime_diagnostics::ProbeIssue;
 use crate::test_support::*;
 // SPDX-License-Identifier: MIT
 use super::*;

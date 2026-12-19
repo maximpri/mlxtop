@@ -4,14 +4,12 @@
 //! once per model.
 use crate::domain::{LlmTelemetry, RequestUsage, Sample, TelemetrySource};
 use crate::formatting::{bytes, compact_tokens};
-pub(crate) use crate::http_client::{never_asked, Endpoint, NEVER_ASKED};
+pub(crate) use crate::http_client::Endpoint;
 use crate::json::json_value;
 use crate::logging::{diagnostics_log, log_field};
 use crate::model_facts::ModelFacts;
-use crate::omlx::{is_local_host, is_loopback_host};
 pub(crate) use crate::prometheus::Metrics;
 use crate::providers::{counter, identifier};
-use crate::runtime_diagnostics::ProbeIssue;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::time::{Duration, Instant, SystemTime};

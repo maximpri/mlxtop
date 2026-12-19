@@ -389,26 +389,7 @@ pub(crate) const PROVIDER_CHOICES: [&str; 18] = [
 ];
 
 pub(crate) fn canonical_provider(name: &str) -> Option<&'static str> {
-    match name.to_ascii_lowercase().as_str() {
-        "omlx" => Some("oMLX"),
-        "tensorfold" => Some("TensorFold"),
-        "strata" => Some("Strata"),
-        "basalt" => Some("Basalt"),
-        "magnitude" => Some("Magnitude"),
-        "mlx-lm" | "mlx_lm.server" | "mlx_lm" => Some("mlx-lm"),
-        "ollama" => Some("Ollama"),
-        "llama.cpp" | "llama-server" => Some("llama.cpp"),
-        "lm studio" | "lmstudio" | "llmster" => Some("LM Studio"),
-        "koboldcpp" => Some("KoboldCpp"),
-        "localai" => Some("LocalAI"),
-        "vllm" => Some("vLLM"),
-        "mlx-serve" | "mlx_serve" | "mlxserve" => Some("mlx-serve"),
-        "sglang" => Some("SGLang"),
-        "splash" => Some("Splash"),
-        "jan" => Some("Jan"),
-        "gpt4all" => Some("GPT4All"),
-        _ => None,
-    }
+    crate::provider_registry::canonical_name(name)
 }
 
 pub(super) struct Adapter {
