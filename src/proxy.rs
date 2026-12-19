@@ -474,8 +474,9 @@ fn record(provider: &str, flight: &Flight, counts: &Counts, at: SystemTime) -> O
         timings["model_load_ms"] = json!(load);
     }
     if let Some(first_vis) = flight.first_visible {
-        timings["first_visible_token_ms"] =
-            json!(first_vis.saturating_duration_since(flight.began).as_millis() as u64);
+        timings["first_visible_token_ms"] = json!(first_vis
+            .saturating_duration_since(flight.began)
+            .as_millis() as u64);
     }
     if let Some(reason) = &counts.finish_reason {
         timings["finish_reason"] = json!(reason);

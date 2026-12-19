@@ -406,10 +406,6 @@ pub(super) fn seconds_to_ms(seconds: f64) -> Option<u64> {
     (millis.is_finite() && millis >= 0.0 && millis < u64::MAX as f64).then_some(millis as u64)
 }
 
-pub(super) fn metric_sum(text: &str, name: &str) -> Option<f64> {
-    Metrics::parse(text).sum(name)
-}
-
 /// The prefill in flight: where its gauge started, where it last advanced, and where it is now.
 struct PrefillRun {
     start: (Instant, f64),
@@ -1077,7 +1073,9 @@ impl MetricsHistory {
                 };
                 result.latency = latency_from_histograms(&metrics, prev, ttft_name, itl_name);
                 if let Some(interval) = interval {
-                    let drafted = metrics.delta(interval.previous, drafted_name).filter(|n| *n >= 1.0);
+                    let drafted = metrics
+                        .delta(interval.previous, drafted_name)
+                        .filter(|n| *n >= 1.0);
                     let accepted = metrics
                         .delta(interval.previous, accepted_name)
                         .filter(|a| drafted.is_some_and(|d| *a <= d));
@@ -1353,8 +1351,7 @@ fn sglang_attribution(
     if result.generation_tps_live && result.generation_tps.is_some_and(|rate| rate > 0.0) {
         result.tokens_per_pass =
             (!lengths.is_empty()).then(|| lengths.iter().sum::<f64>() / lengths.len() as f64);
-        result.draft_acceptance = metrics
-            .max_fraction("sglang:spec_accept_rate");
+        result.draft_acceptance = metrics.max_fraction("sglang:spec_accept_rate");
     }
     result.latency = latency_from_histograms(
         metrics,
@@ -1566,7 +1563,8 @@ fn tensorfold_attribution(
         let grown = |name: &str| metrics.delta(interval.previous, name);
         let rounds = grown("tensorfold:decode_rounds_total").filter(|n| *n >= 1.0);
         let drafted = grown("tensorfold:mtp_drafted_total").filter(|n| *n >= 1.0);
-        let accepted = grown("tensorfold:mtp_accepted_total").filter(|kept| drafted.is_some_and(|d| *kept <= d));
+        let accepted = grown("tensorfold:mtp_accepted_total")
+            .filter(|kept| drafted.is_some_and(|d| *kept <= d));
         result.tokens_per_pass = rounds.zip(accepted).map(|(r, a)| 1.0 + a / r);
         result.draft_acceptance = accepted.zip(drafted).map(|(a, d)| a / d);
     }

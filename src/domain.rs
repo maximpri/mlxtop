@@ -865,10 +865,16 @@ impl EngineExtras {
             parts.push(format!("{trunc} truncated"));
         }
         if let Some(ttl) = self.engine_ttl_remaining_s {
-            parts.push(format!("unload in {}", crate::formatting::duration_label(ttl as f64)));
+            parts.push(format!(
+                "unload in {}",
+                crate::formatting::duration_label(ttl as f64)
+            ));
         }
         if let Some(load) = self.loading_remaining_s.filter(|s| *s > 0.0) {
-            parts.push(format!("loading ~{}", crate::formatting::duration_label(load)));
+            parts.push(format!(
+                "loading ~{}",
+                crate::formatting::duration_label(load)
+            ));
         }
         if let Some(ane) = self.ane_ffn_share.filter(|s| *s > 0.0) {
             parts.push(format!("ANE {:.0}%", ane * 100.0));

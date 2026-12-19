@@ -232,8 +232,7 @@ impl Metrics {
         let (buckets, total) = if let Some((prev, prev_total)) =
             previous.and_then(|p| p.histogram_buckets(base_name))
         {
-            if let Some((delta, delta_total)) =
-                delta_buckets(&curr, curr_total, &prev, prev_total)
+            if let Some((delta, delta_total)) = delta_buckets(&curr, curr_total, &prev, prev_total)
             {
                 if delta_total >= min_observations {
                     (delta, delta_total)

@@ -3,6 +3,7 @@
 use crate::config::{Config, DEFAULT_OMLX_HOST, DEFAULT_OMLX_PORT};
 use crate::domain::{LlmTelemetry, MlxTelemetry, RequestUsage, Sample, SsdCache, TelemetrySource};
 use crate::host::Host;
+use crate::http_client::{http_request_with, pooled_agent, HttpResponse};
 use crate::json::{
     gib_to_bytes, json_f64, json_f64_key, json_string, json_string_paths_or_keys, json_u64,
     json_u64_paths_or_keys,
@@ -11,13 +12,20 @@ use crate::logging::{diagnostics_log, log_field};
 use crate::model_facts::{mlx_facts, Engine, KvFormat, MlxModel, ModelFacts, ModelFiles};
 use crate::providers;
 use crate::runtime_diagnostics::{ProbeIssue, RuntimeReport};
-use crate::http_client::{http_request_with, pooled_agent, HttpResponse};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs};
+type ApiKeyCache = Option<(
+    Option<PathBuf>,
+    Option<String>,
+    Option<SystemTime>,
+    Option<SystemTime>,
+    Option<String>,
+)>;
+
 pub(crate) struct LlmTelemetryClient {
     pub(crate) provider_adapter: providers::Adapter,
     pub(crate) home: Option<PathBuf>,
@@ -61,15 +69,7 @@ pub(crate) struct LlmTelemetryClient {
     /// Reusable HTTP agent for keep-alive connections across polls.
     agent: ureq::Agent,
     /// Cached API key keyed by `(home, configured_key, server_env_mtime, settings_json_mtime)`.
-    api_key_cache: std::cell::RefCell<
-        Option<(
-            Option<PathBuf>,
-            Option<String>,
-            Option<SystemTime>,
-            Option<SystemTime>,
-            Option<String>,
-        )>,
-    >,
+    api_key_cache: std::cell::RefCell<ApiKeyCache>,
 }
 
 impl LlmTelemetryClient {
@@ -304,7 +304,15 @@ impl LlmTelemetryClient {
     ) -> Option<HttpResponse> {
         let response = self.runtime.record(
             path,
-            http_request_with(&self.agent, &self.host, self.port, method, path, headers, body),
+            http_request_with(
+                &self.agent,
+                &self.host,
+                self.port,
+                method,
+                path,
+                headers,
+                body,
+            ),
         )?;
         if response.status != 200 {
             self.runtime

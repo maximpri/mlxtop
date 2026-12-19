@@ -419,11 +419,7 @@ pub(super) struct LlamaRate {
 impl LlamaRate {
     /// The average generation and prefill speeds from the counters' growth,
     /// held while nothing grows. `None` when the server has no counters.
-    pub(super) fn averages(&mut self, metrics: &str) -> Option<(Option<f64>, Option<f64>)> {
-        self.averages_parsed(&crate::prometheus::Metrics::parse(metrics))
-    }
-
-    fn averages_parsed(
+    pub(super) fn averages_parsed(
         &mut self,
         metrics: &crate::prometheus::Metrics,
     ) -> Option<(Option<f64>, Option<f64>)> {
@@ -801,10 +797,8 @@ impl LlamaRate {
             .and_then(|progress| self.growth(progress, now))
             .unwrap_or_default();
         let live = self.observe(progress, now);
-        let mut result = merge_llama_metrics_parsed(
-            reply.as_ref().and_then(parse_llama_slots),
-            parsed.as_ref(),
-        );
+        let mut result =
+            merge_llama_metrics_parsed(reply.as_ref().and_then(parse_llama_slots), parsed.as_ref());
         // The `*_tokens_seconds` gauges average the window since the last
         // scrape, and each scrape empties it: polled every second they read 0.
         // The cumulative counters' growth is the average instead.
@@ -907,15 +901,7 @@ impl LlamaRate {
     }
 }
 
-pub(super) fn merge_llama_metrics(
-    slots: Option<LlmTelemetry>,
-    metrics: Option<&str>,
-) -> Option<LlmTelemetry> {
-    let parsed = metrics.map(crate::prometheus::Metrics::parse);
-    merge_llama_metrics_parsed(slots, parsed.as_ref())
-}
-
-fn merge_llama_metrics_parsed(
+pub(super) fn merge_llama_metrics_parsed(
     slots: Option<LlmTelemetry>,
     metrics: Option<&crate::prometheus::Metrics>,
 ) -> Option<LlmTelemetry> {
@@ -948,16 +934,6 @@ fn merge_llama_metrics_parsed(
         .into(),
     );
     Some(result)
-}
-
-pub(super) fn metric_count(text: &str, name: &str) -> Option<u64> {
-    metric(text, name)
-        .filter(|n| n.fract() == 0.0 && *n < u64::MAX as f64)
-        .map(|n| n as u64)
-}
-
-pub(super) fn metric(text: &str, name: &str) -> Option<f64> {
-    super::native::metric_sum(text, name)
 }
 
 pub(super) fn parse_llama_slots(slots: &Value) -> Option<LlmTelemetry> {

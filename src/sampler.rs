@@ -134,9 +134,8 @@ impl Sampler {
                                 // Channel is full: overwrite the latest slot so the UI
                                 // consumes the newest frame instead of a stale one.
                                 Err(mpsc::TrySendError::Full(newest)) => {
-                                    *writer_slot
-                                        .lock()
-                                        .unwrap_or_else(PoisonError::into_inner) = Some(newest);
+                                    *writer_slot.lock().unwrap_or_else(PoisonError::into_inner) =
+                                        Some(newest);
                                 }
                                 Err(mpsc::TrySendError::Disconnected(_)) => {
                                     diagnostics_log(

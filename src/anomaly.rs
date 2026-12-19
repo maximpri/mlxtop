@@ -44,24 +44,6 @@ impl Usual {
         }
     }
 
-    /// The usual value: the middle of the recent samples, once there are
-    /// enough to say.
-    pub(crate) fn level(&self) -> Option<f64> {
-        (self.values.len() >= LEARN_SAMPLES)
-            .then(|| crate::stats::median(self.values.iter().copied()))
-            .flatten()
-    }
-
-    /// How far the signal ordinarily strays from its usual value: the median
-    /// absolute deviation, scaled to match a standard deviation, so a single
-    /// burst or stall does not widen it.
-    pub(crate) fn spread(&self) -> f64 {
-        (self.values.len() >= LEARN_SAMPLES)
-            .then(|| crate::stats::median_and_scaled_mad(self.values.iter().copied()))
-            .flatten()
-            .map_or(0.0, |(_, spread)| spread)
-    }
-
     /// The usual value and how far from it a sample must be to be unusual:
     /// `DEVIATIONS` spreads, and never less than `share` of the usual value
     /// or `least` outright, so a change too small to matter is not reported

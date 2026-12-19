@@ -73,7 +73,7 @@ pub(super) fn parse_linux_proc(
         status
             .lines()
             .find_map(|line| line.strip_prefix(key))
-            .and_then(|rest| rest.trim().split_whitespace().next())
+            .and_then(|rest| rest.split_whitespace().next())
             .and_then(|n| n.parse::<u64>().ok())
             .map(|kb| kb.saturating_mul(1024))
     };

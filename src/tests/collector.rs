@@ -872,8 +872,12 @@ fn omlx_client_logs_in_polls_stats_and_caches_metadata() {
     let telemetry = client.poll(None).expect("live telemetry");
     let requests = server.join().unwrap();
     assert!(requests[1].contains(r#""api_key":"secret-key""#));
-    assert!(requests[1].to_ascii_lowercase().contains("content-length: "));
-    assert!(requests[2].to_ascii_lowercase().contains("cookie: session=abc\r\n"));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("content-length: "));
+    assert!(requests[2]
+        .to_ascii_lowercase()
+        .contains("cookie: session=abc\r\n"));
     assert_eq!(telemetry.source, TelemetrySource::Live);
     assert_eq!(telemetry.provider.as_deref(), Some("oMLX"));
     assert_eq!(telemetry.model.as_deref(), Some("qwen"));
@@ -911,8 +915,12 @@ fn omlx_client_retries_an_expired_session_once() {
     client.next_metadata_poll = Instant::now() + Duration::from_secs(3600);
     let telemetry = client.poll_once().expect("telemetry after re-login");
     let requests = server.join().unwrap();
-    assert!(requests[1].to_ascii_lowercase().contains("cookie: session=old"));
-    assert!(requests[3].to_ascii_lowercase().contains("cookie: session=new"));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("cookie: session=old"));
+    assert!(requests[3]
+        .to_ascii_lowercase()
+        .contains("cookie: session=new"));
     assert_eq!(telemetry.generation_tps, Some(31.5));
 }
 
@@ -1168,7 +1176,8 @@ fn http_request_rejects_oversized_and_malformed_responses() {
             let _ = stream.write_all(&payload);
         });
         let agent = crate::http_client::pooled_agent();
-        let response = crate::http_client::http_request_with(&agent, "127.0.0.1", port, "GET", "/", &[], None);
+        let response =
+            crate::http_client::http_request_with(&agent, "127.0.0.1", port, "GET", "/", &[], None);
         server.join().unwrap();
         response
     };
@@ -1184,7 +1193,16 @@ fn http_request_rejects_oversized_and_malformed_responses() {
     assert_eq!(response.header("x-test"), Some("yes"));
     assert_eq!(response.header("missing"), None);
     let agent = crate::http_client::pooled_agent();
-    assert!(crate::http_client::http_request_with(&agent, "host.invalid.", 1, "GET", "/", &[], None).is_err());
+    assert!(crate::http_client::http_request_with(
+        &agent,
+        "host.invalid.",
+        1,
+        "GET",
+        "/",
+        &[],
+        None
+    )
+    .is_err());
 }
 
 #[test]
@@ -2027,7 +2045,15 @@ fn slow_responses_time_out_as_a_whole() {
     });
     let started = Instant::now();
     let agent = crate::http_client::pooled_agent();
-    let reply = crate::http_client::http_request_with(&agent, "127.0.0.1", port, "GET", "/health", &[], None);
+    let reply = crate::http_client::http_request_with(
+        &agent,
+        "127.0.0.1",
+        port,
+        "GET",
+        "/health",
+        &[],
+        None,
+    );
     assert!(matches!(
         reply,
         Err(crate::runtime_diagnostics::ProbeIssue::Timeout)
@@ -2057,8 +2083,16 @@ fn a_complete_reply_on_a_kept_open_connection_is_read() {
     });
     let started = Instant::now();
     let agent = crate::http_client::pooled_agent();
-    let reply = crate::http_client::http_request_with(&agent, "localhost", port, "GET", "/health", &[], None)
-        .expect("localhost reaches an IPv4-only server, and the reply ends at its length");
+    let reply = crate::http_client::http_request_with(
+        &agent,
+        "localhost",
+        port,
+        "GET",
+        "/health",
+        &[],
+        None,
+    )
+    .expect("localhost reaches an IPv4-only server, and the reply ends at its length");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.body, r#"{"default_model":"q"}"#);
     assert!(started.elapsed() < Duration::from_millis(1000));

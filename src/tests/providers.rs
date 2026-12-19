@@ -29,10 +29,23 @@ fn llama_sums_active_slots_without_inventing_missing_output() {
     );
 }
 
+fn llama_metric(text: &str, name: &str) -> Option<f64> {
+    crate::prometheus::Metrics::parse(text).sum(name)
+}
+
+fn llama_metric_count(text: &str, name: &str) -> Option<u64> {
+    crate::prometheus::Metrics::parse(text).count(name)
+}
+
+fn merge_llama(slots: Option<LlmTelemetry>, text: Option<&str>) -> Option<LlmTelemetry> {
+    let parsed = text.map(crate::prometheus::Metrics::parse);
+    llama::merge_llama_metrics_parsed(slots, parsed.as_ref())
+}
+
 #[test]
 fn llama_metrics_work_without_slots_and_keep_average_rates() {
     let metrics = "# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing 2\nllamacpp:requests_deferred 3\nllamacpp:predicted_tokens_seconds 24.5\nllamacpp:prompt_tokens_seconds 100\n";
-    let result = llama::merge_llama_metrics(None, Some(metrics)).unwrap();
+    let result = merge_llama(None, Some(metrics)).unwrap();
     assert_eq!(result.active_requests, Some(2));
     assert_eq!(result.waiting_requests, Some(3));
     assert_eq!(result.generation_tps, Some(24.5));
@@ -40,17 +53,12 @@ fn llama_metrics_work_without_slots_and_keep_average_rates() {
     assert!(!result.generation_tps_live);
     assert!(!result.prefill_tps_live);
     assert_eq!(result.prompt_tokens, None);
-    assert!(llama::merge_llama_metrics(None, Some("<html>disabled</html>")).is_none());
-    assert_eq!(llama::metric_count("count 1.5", "count"), None);
-    assert_eq!(llama::metric_count("count -1", "count"), None);
-    assert_eq!(llama::metric_count("count +Inf", "count"), None);
+    assert!(merge_llama(None, Some("<html>disabled</html>")).is_none());
+    assert_eq!(llama_metric_count("count 1.5", "count"), None);
+    assert_eq!(llama_metric_count("count -1", "count"), None);
+    assert_eq!(llama_metric_count("count +Inf", "count"), None);
     let idle = llama::parse_llama_slots(&json!([]));
-    assert_eq!(
-        llama::merge_llama_metrics(idle, None)
-            .unwrap()
-            .active_requests,
-        Some(0)
-    );
+    assert_eq!(merge_llama(idle, None).unwrap().active_requests, Some(0));
 }
 
 #[test]
@@ -568,13 +576,13 @@ fn llama_capacity_and_processed_work_are_not_prompt_length() {
     assert_eq!(idle.active_requests, Some(0));
     assert_eq!(idle.output_tokens, None);
     assert_eq!(
-        llama::metric(
+        llama_metric(
             "llamacpp:predicted_tokens_seconds 25\n",
             "llamacpp:predicted_tokens_seconds"
         ),
         Some(25.0)
     );
-    assert_eq!(llama::metric("rate NaN\n", "rate"), None);
+    assert_eq!(llama_metric("rate NaN\n", "rate"), None);
 }
 
 #[test]
@@ -742,12 +750,7 @@ fn identifiers_accept_numbers_and_reject_structures_or_empty_text() {
 
 #[test]
 fn llama_metrics_status_follows_processing_and_deferred_counters() {
-    let status = |metrics: &str| {
-        llama::merge_llama_metrics(None, Some(metrics))
-            .unwrap()
-            .status
-            .unwrap()
-    };
+    let status = |metrics: &str| merge_llama(None, Some(metrics)).unwrap().status.unwrap();
     assert_eq!(status("llamacpp:requests_processing 0\n"), "idle");
     assert_eq!(
         status("llamacpp:requests_processing 0\nllamacpp:requests_deferred 1\n"),
@@ -759,7 +762,7 @@ fn llama_metrics_status_follows_processing_and_deferred_counters() {
         "running"
     );
     assert_eq!(
-        llama::metric_count(
+        llama_metric_count(
             "llamacpp:requests_processing 1.5\n",
             "llamacpp:requests_processing"
         ),
@@ -1413,19 +1416,24 @@ llamacpp:prompt_tokens_seconds 0\n"
         )
     };
     let mut rate = LlamaRate::default();
-    assert_eq!(rate.averages(&scrape(100, 2, 1000, 1)), Some((None, None)));
     assert_eq!(
-        rate.averages(&scrape(300, 6, 3000, 2)),
+        rate.averages_parsed(&crate::prometheus::Metrics::parse(&scrape(100, 2, 1000, 1))),
+        Some((None, None))
+    );
+    assert_eq!(
+        rate.averages_parsed(&crate::prometheus::Metrics::parse(&scrape(300, 6, 3000, 2))),
         Some((Some(50.0), Some(2000.0)))
     );
     // Nothing grew: the last averages hold.
     assert_eq!(
-        rate.averages(&scrape(300, 6, 3000, 2)),
+        rate.averages_parsed(&crate::prometheus::Metrics::parse(&scrape(300, 6, 3000, 2))),
         Some((Some(50.0), Some(2000.0)))
     );
     // Without the counters, the gauges are left to their own reading.
     assert_eq!(
-        rate.averages("llamacpp:predicted_tokens_seconds 12\n"),
+        rate.averages_parsed(&crate::prometheus::Metrics::parse(
+            "llamacpp:predicted_tokens_seconds 12\n"
+        )),
         None
     );
 }

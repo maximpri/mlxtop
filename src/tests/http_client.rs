@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn serve_once(handle: impl FnOnce(std::net::TcpStream) + Send + 'static) -> (u16, thread::JoinHandle<()>) {
+fn serve_once(
+    handle: impl FnOnce(std::net::TcpStream) + Send + 'static,
+) -> (u16, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let thread = thread::spawn(move || {
@@ -119,7 +121,16 @@ fn non_200_responses_and_headers_are_returned_without_error() {
         );
     });
     let agent = pooled_agent();
-    let resp = http_request_with(&agent, "127.0.0.1", port, "POST", "/admin/api/login", &[("Content-Type", "application/json")], Some("{}")).unwrap();
+    let resp = http_request_with(
+        &agent,
+        "127.0.0.1",
+        port,
+        "POST",
+        "/admin/api/login",
+        &[("Content-Type", "application/json")],
+        Some("{}"),
+    )
+    .unwrap();
     assert_eq!(resp.status, 401);
     assert_eq!(resp.header("set-cookie"), Some("session=abc"));
     assert_eq!(resp.body, r#"{"error":"unauthorized"}"#);

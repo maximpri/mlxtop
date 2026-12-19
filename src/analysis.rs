@@ -2010,10 +2010,10 @@ impl CorrelationObservation {
                 .any(|gpu| gpu.throttle_reasons.is_some())
                 .then(|| crate::gpu::heat_limited(&sample.gpus)),
             clock_held: sample.soc.and_then(|soc| soc.held_clock()),
-            gpu_throttled: sample
-                .gpus
-                .iter()
-                .any(|gpu| gpu.throttle().is_some_and(crate::gpu::Throttle::is_fault) || gpu.clock_held().is_some()),
+            gpu_throttled: sample.gpus.iter().any(|gpu| {
+                gpu.throttle().is_some_and(crate::gpu::Throttle::is_fault)
+                    || gpu.clock_held().is_some()
+            }),
             model_memory: sample.llm_model_memory,
             model_memory_max: sample.llm_model_memory_max,
             metal_in_use: sample.gpu_in_use,

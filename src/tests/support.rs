@@ -12,23 +12,44 @@ pub(crate) use crate::formatting::*;
 pub(crate) use crate::history::*;
 pub(crate) use crate::host::*;
 pub(crate) use crate::host::{Host, Platform};
+pub(crate) use crate::http_client::*;
 pub(crate) use crate::json::*;
 pub(crate) use crate::logging::*;
 pub(crate) use crate::omlx::*;
 pub(crate) use crate::parsing::*;
 pub(crate) use crate::platform::*;
 pub(crate) use crate::processes::*;
+pub(crate) use crate::prometheus::Metrics;
 pub(crate) use crate::report::*;
 pub(crate) use crate::sampler::*;
 pub(crate) use crate::terminal::*;
 pub(crate) use crate::theme::*;
-pub(crate) use crate::http_client::*;
+
+pub(crate) fn metric_sum(text: &str, name: &str) -> Option<f64> {
+    Metrics::parse(text).sum(name)
+}
+
+pub(crate) trait UsualTestExt {
+    fn level(&self) -> Option<f64>;
+    fn spread(&self) -> f64;
+}
+
+impl UsualTestExt for crate::anomaly::Usual {
+    fn level(&self) -> Option<f64> {
+        self.range(0.0, 0.0).map(|(level, _)| level)
+    }
+
+    fn spread(&self) -> f64 {
+        self.range(0.0, 0.0)
+            .map_or(0.0, |(_, margin)| margin / crate::anomaly::DEVIATIONS)
+    }
+}
 pub(crate) use crate::{
     analysis, app, chart_navigation, chart_render, chart_scale, cli, collector, completion_log,
-    config, diagnosis, domain, formatting, gpu, gpu_dashboard, history, host, json, logging,
-    model_dashboard, omlx, operator_charts, operator_history, parsing, platform, process_memory,
-    processes, providers, report, request_dashboard, request_history, sampler, swap_usage,
-    terminal, theme, http_client as transport, ui,
+    config, diagnosis, domain, formatting, gpu, gpu_dashboard, history, host,
+    http_client as transport, json, logging, model_dashboard, omlx, operator_charts,
+    operator_history, parsing, platform, process_memory, processes, providers, report,
+    request_dashboard, request_history, sampler, swap_usage, terminal, theme, ui,
 };
 pub(crate) use crossterm::event;
 pub(crate) use crossterm::event::DisableMouseCapture;

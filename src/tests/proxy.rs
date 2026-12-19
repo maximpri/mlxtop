@@ -707,9 +707,14 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     assert_eq!(rec["observed_at"], 1_700_000_000u64);
     assert_eq!(rec["finished_ms"], 1_700_000_000_250u64);
     assert_eq!(rec["model"], "m");
-    assert_eq!(rec["usage"], json!({"prompt_tokens":640,"completion_tokens":121}));
+    assert_eq!(
+        rec["usage"],
+        json!({"prompt_tokens":640,"completion_tokens":121})
+    );
     assert_eq!(rec["timings"]["time_to_first_token_ms"], 1000);
-    assert!((rec["timings"]["output_tokens_per_second"].as_f64().unwrap() - 120.0 / 10.1).abs() < 1e-9);
+    assert!(
+        (rec["timings"]["output_tokens_per_second"].as_f64().unwrap() - 120.0 / 10.1).abs() < 1e-9
+    );
     assert!((rec["timings"]["itl_p50_ms"].as_f64().unwrap() - 500.0).abs() < 1e-6);
     assert!((rec["timings"]["itl_p95_ms"].as_f64().unwrap() - 505.0).abs() < 1e-6);
     // A request that failed leaves nothing, and only the last are kept.
