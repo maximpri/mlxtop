@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.9.2-rc.11 — 2026-12-19
+
+You can now follow generation and prefill speeds on separate lines.
+The requests card also distinguishes time spent in the queue from a wait
+for the first token after work starts.
+
+### Highlights
+
+- **Follow changes in speed.** Cyan tracks generation and blue tracks
+  prefill. Separate lines show concurrent requests or sessions when space allows.
+  Gaps show missing readings.
+- **See how much memory remains.** The line above the shaded area shows
+  room for the model. Its colour shows memory pressure. When space allows,
+  the Processes chart shows small changes in the runtime’s memory footprint.
+- **Read the prompt bars at a glance.** The legend explains the colours
+  of the visible requests, including live prompts and unknown cache shares.
+
+### Also improved
+
+- The compact KV cache meter labels the average for the visible window.
+  Expand it to see small computed shares that used to disappear in rounding.
+- Light paging traffic stays near the baseline on small screens.
+  The scale grows when a burst exceeds the warning rate.
+
+### Fixed
+
+- Narrow runtime disk cards now say `disk`. Previously the title could
+  repeat `KV cache` from the card above.
+- The queue strip keeps short waits visible. An active request waiting for
+  its first token no longer inflates the queued count.
+- Compact generation charts show the total speed without a misleading
+  per-request scale.
+- Zooming keeps compact histories aligned. The first-token chart no longer
+  shows a time from outside the visible window.
+
 ## 3.9.2-rc.10 — 2026-12-17
 
 You can drag Overview borders again as soon as mlxtop opens.
