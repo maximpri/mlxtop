@@ -435,7 +435,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert!(paging.bottom() <= requests.y);
         assert_eq!(requests.right(), paging.right());
         assert!(screen.contains("1 active"), "{screen}");
-        assert!(screen.contains("0 waiting"));
+        assert!(screen.contains("0 queued"), "{screen}");
         assert!(!screen.contains("DIAGNOSIS"));
         assert!(!screen.contains("GPU / COMPUTE"));
         assert!(!screen.contains("0–100 log"));

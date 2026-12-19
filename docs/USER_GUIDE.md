@@ -260,9 +260,17 @@ queue on the left and prompt history on the right. Drag the divider to give
 either side more room. The other rows keep their widths. On narrower screens
 the two dashboards have separate frames.
 
+The queue strip stacks active requests in cyan and queued requests in
+amber. An active request can still be waiting for its first token. The
+header shows that wait separately when space allows.
+
 At 1× the card shows up to eight requests ending at the selection. Each bar
-shows the prompt size in tokens, with cached tokens in green and computed
-tokens in blue. An arrow marks a bar that exceeds the scale. The selected
+shows the prompt size in tokens. Green marks cached tokens. The rest of a
+live prompt is cyan. For finished prompts, blue marks computed tokens and
+grey means the cache split is unknown. Hatching marks a queued prompt.
+The legend follows the visible requests.
+
+An arrow marks a bar that exceeds the scale. The selected
 request's exact size, change from its previous prompt and output or prefill
 progress appear above the bars. Press `Enter` to see a longer history.
 
@@ -2918,7 +2926,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
 | GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
-| first token | one bar per request | the latest reported first-token time |
+| first token | one bar per request | the latest reported time in the visible window |
 
 All time-series panels share a visible sample window and zoom in Overview;
 an enlarged chart names it (`window 46s · 1×`). The window is the rolling

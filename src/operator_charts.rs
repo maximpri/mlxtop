@@ -538,17 +538,42 @@ pub(crate) const WAITING_MARK: &str = "·";
 pub(crate) const PROMPT_MARK: &str = "▂";
 pub(crate) const ANSWER_MARK: &str = "▄";
 
-/// Top-right status spans for the unified `requests` card: live active /
-/// waiting counts plus median first-token wait when measured.
-pub(crate) fn live_status_summary(history: &History) -> Line<'static> {
-    let live = collect_live_requests(history);
-    let waiting_count = live.iter().filter(|r| r.state.is_waiting()).count();
-    let active_count = live.len().saturating_sub(waiting_count);
+/// The header and the queue use the same population. A prompt can be
+/// waiting for its first token while it already holds an active slot.
+fn queue_counts(history: &History, sample: &crate::domain::Sample) -> (Option<u64>, Option<u64>) {
     let last = history.points.back();
-    let reported_active = last.and_then(|p| p.active).unwrap_or(0) as usize;
-    let reported_waiting = last.and_then(|p| p.waiting).unwrap_or(0) as usize;
-    let active = active_count.max(reported_active);
-    let waiting = waiting_count.max(reported_waiting);
+    let active = last.and_then(|p| p.active).or(sample.llm_active_requests);
+    let waiting = last.and_then(|p| p.waiting).or(sample.llm_waiting_requests);
+    if active.is_some() && waiting.is_some() {
+        return (active, waiting);
+    }
+    let mut live = 0;
+    let mut queued = 0;
+    if let Some(point) = last.filter(|p| !p.requests.is_empty()) {
+        for request in &point.requests {
+            live += 1;
+            queued += u64::from(matches!(request.phase, Phase::Queued));
+        }
+    } else if sample.llm_fresh() {
+        for request in sample.llm_requests.iter().filter(|r| !r.completed) {
+            live += 1;
+            queued += u64::from(request.queued);
+        }
+    }
+    (
+        active.or((live > 0).then_some(live - queued)),
+        waiting.or((live > 0).then_some(queued)),
+    )
+}
+
+/// Top-right status spans for the unified requests card.
+pub(crate) fn live_status_summary(
+    history: &History,
+    sample: &crate::domain::Sample,
+    room: usize,
+) -> Line<'static> {
+    let (active, waiting) = queue_counts(history, sample);
+    let (active, waiting) = (active.unwrap_or_default(), waiting.unwrap_or_default());
 
     let mut spans = Vec::new();
     if active > 0 {
@@ -562,19 +587,34 @@ pub(crate) fn live_status_summary(history: &History) -> Line<'static> {
             spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
         }
         spans.push(Span::styled(
-            format!("{waiting} waiting"),
+            format!("{waiting} queued"),
             Style::default().fg(YELLOW),
         ));
     }
     if spans.is_empty() {
         spans.push(Span::styled("idle", Style::default().fg(MUTED)));
     }
+    // A stalled prefill can still occupy an active slot. It is not queued.
+    let mut append = |label: String, color| {
+        if spans.iter().map(Span::width).sum::<usize>() + 3 + label.len() <= room {
+            spans.push(Span::styled(" · ", Style::default().fg(DIM)));
+            spans.push(Span::styled(label, Style::default().fg(color)));
+        }
+    };
+    if active > 0 && history.stretches.iter().any(|s| s.running && s.waiting_now) {
+        let stalled = collect_live_requests(history)
+            .iter()
+            .filter(|request| matches!(request.state, LiveState::Waiting(_)))
+            .count();
+        if stalled > 0 {
+            append(format!("{stalled} waiting for first token"), YELLOW);
+        }
+    }
     if let Some((median, _)) = first_token_wait(&history.stretches) {
-        spans.push(Span::styled(" · ", Style::default().fg(DIM)));
-        spans.push(Span::styled(
+        append(
             format!("TTFT {}", crate::formatting::phase_seconds(median)),
-            Style::default().fg(MUTED),
-        ));
+            MUTED,
+        );
     }
     Line::from(spans)
 }
@@ -614,6 +654,7 @@ pub(crate) fn draw_live_and_queue_pane(
     history: &History,
     request_history: &crate::request_history::History,
     sample: &crate::domain::Sample,
+    window: Option<usize>,
 ) {
     if area.is_empty() || area.width < 10 {
         return;
@@ -653,15 +694,9 @@ pub(crate) fn draw_live_and_queue_pane(
         area.width,
         area.height.saturating_sub(queue_rows),
     );
-    let last = history.points.back();
-    let reported_active = last
-        .and_then(|p| p.active)
-        .or(sample.llm_active_requests)
-        .unwrap_or(0);
-    let reported_waiting = last
-        .and_then(|p| p.waiting)
-        .or(sample.llm_waiting_requests)
-        .unwrap_or(0);
+    let (active, waiting) = queue_counts(history, sample);
+    let reported_active = active.unwrap_or_default();
+    let reported_waiting = waiting.unwrap_or_default();
     if live_area.height >= 1 {
         let body = if live_area.height >= 2 {
             frame.render_widget(
@@ -695,7 +730,7 @@ pub(crate) fn draw_live_and_queue_pane(
                         spans.push(Span::styled("○ ", Style::default().fg(YELLOW)));
                     }
                     spans.push(Span::styled(
-                        format!("{reported_waiting} waiting"),
+                        format!("{reported_waiting} queued"),
                         Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
                     ));
                 }
@@ -761,8 +796,6 @@ pub(crate) fn draw_live_and_queue_pane(
 
     if show_queue {
         let queue_y = area.bottom() - 2;
-        let active = last.and_then(|p| p.active).or(sample.llm_active_requests);
-        let waiting = last.and_then(|p| p.waiting).or(sample.llm_waiting_requests);
         let active_color = if active.is_some_and(|n| n > 0) {
             CYAN
         } else {
@@ -781,7 +814,7 @@ pub(crate) fn draw_live_and_queue_pane(
             ),
             Span::styled(" · ", Style::default().fg(DIM)),
             Span::styled(
-                format!("{} waiting", count(waiting)),
+                format!("{} queued", count(waiting)),
                 Style::default().fg(wait_color),
             ),
         ]);
@@ -793,6 +826,7 @@ pub(crate) fn draw_live_and_queue_pane(
             frame,
             Rect::new(area.x, queue_y + 1, area.width, 1),
             history,
+            window.unwrap_or(usize::from(area.width)),
         );
     }
 }
@@ -1082,7 +1116,12 @@ fn queue_history(
                 None,
             )
         };
-        stacked_counts(frame, inner, history);
+        let width = usize::from(inner.width);
+        let visible = window
+            .unwrap_or(width)
+            .min(width)
+            .div_ceil(usize::from(zoom.max(1)));
+        stacked_counts(frame, inner, history, visible);
         return;
     }
     let narrow = area.width < 38;
@@ -1281,38 +1320,47 @@ fn queue_history(
 }
 
 pub(super) fn latency(frame: &mut Frame, area: Rect, history: &History, zoom: u16) {
-    let latest = history.timings.iter().rev().find(|p| p.1.is_some());
+    let visible = usize::from(area.width.saturating_sub(2).div_ceil(zoom.max(1)));
+    let shown = history.timings.iter().rev().take(visible);
+    let latest = shown.clone().find(|point| point.1.is_some());
     let caption = latest
-        .map(|p| format!("{} ms · REPORTED ", p.1.unwrap()))
-        .unwrap_or_else(|| "— ".into());
-    let visible = area.width.saturating_sub(2).div_ceil(zoom.max(1)) as usize;
+        .map(|point| format!("{} ms · REPORTED ", point.1.unwrap()))
+        .unwrap_or_default();
     let ceiling = chart_scale::ceiling(
-        history
-            .timings
-            .iter()
-            .rev()
-            .take(visible)
-            .filter_map(|point| point.1)
-            .max()
-            .unwrap_or(0),
+        shown.filter_map(|point| point.1).max().unwrap_or_default(),
         1,
     );
     let subtitle = latest
-        .map(|p| format!("0–{ceiling} ms · {}", telemetry_age(Some(p.2))))
+        .map(|point| format!("0–{ceiling} ms · {}", telemetry_age(Some(point.2))))
         .unwrap_or_default();
     let plot = panel_area(frame, area, "first token", caption, subtitle, None);
-    let values: Vec<_> = history.timings.iter().map(|p| p.1).collect();
+    if plot.is_empty() {
+        return;
+    }
+    if latest.is_none() {
+        let message = if history.has_latency() {
+            "No samples in this window"
+        } else {
+            "No timings yet"
+        };
+        frame.render_widget(
+            Paragraph::new(message).style(Style::default().fg(MUTED)),
+            plot,
+        );
+        return;
+    }
     // Each bar is one observed request; zoom only widens it.
     for column in 0..plot.width {
         let i = usize::from(column / zoom.max(1));
-        if let Some(Some(value)) = values
+        if let Some(value) = history
+            .timings
             .len()
             .checked_sub(i + 1)
-            .and_then(|index| values.get(index))
+            .and_then(|index| history.timings[index].1)
         {
             let x = plot.right() - 1 - column;
-            // Eighth-block tops and filled cells, as the throughput bars.
-            let percent = ((*value).min(ceiling) as u128 * 100 / ceiling.max(1) as u128) as u64;
+            // Eighth-block tops and filled cells, as on the prompt bars.
+            let percent = (value.min(ceiling) as u128 * 100 / ceiling.max(1) as u128) as u64;
             let mut glyphs = bar_cells(percent, usize::from(plot.height));
             if glyphs.is_empty() {
                 glyphs.push('▁');
@@ -1325,7 +1373,7 @@ pub(super) fn latency(frame: &mut Frame, area: Rect, history: &History, zoom: u1
                     cell.set_symbol(&glyph.to_string()).set_fg(BLUE);
                 }
             }
-            if *value > ceiling {
+            if value > ceiling {
                 frame.buffer_mut()[(x, plot.y)]
                     .set_symbol("↑")
                     .set_fg(BLUE)
@@ -1343,47 +1391,68 @@ mod tests;
 /// requests running stacked under those waiting, a row for each request
 /// while they fit, so one request is one row; a queue taller than the
 /// panel is scaled to it.
-fn stacked_counts(frame: &mut Frame, area: Rect, history: &History) {
+fn stacked_counts(frame: &mut Frame, area: Rect, history: &History, visible: usize) {
     if area.is_empty() {
         return;
     }
+    const BLOCKS: [&str; 8] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇"];
     let width = usize::from(area.width);
     let rows = usize::from(area.height);
-    let points: Vec<_> = history.points.iter().rev().take(width).collect();
-    let most = points
+    let visible = visible.clamp(1, width);
+    let counts = |point: &crate::operator_history::Point| {
+        let active = u128::from(point.active.unwrap_or(0));
+        (active, active + u128::from(point.waiting.unwrap_or(0)))
+    };
+    let most = history
+        .points
         .iter()
-        .map(|point| point.active.unwrap_or(0) + point.waiting.unwrap_or(0))
+        .rev()
+        .take(visible)
+        .map(|point| counts(point).1)
         .max()
         .unwrap_or(0)
-        .max(rows as u64);
-    let cells_for = |n: u64| ((n * rows as u64 * 8).div_ceil(most) as usize).min(rows * 8);
+        .max(rows as u128);
+    let cells_for = |n: u128| (n * rows as u128 * 8).div_ceil(most) as usize;
     let buffer = frame.buffer_mut();
-    for (offset, point) in points.iter().enumerate() {
-        let x = area.right() - 1 - offset as u16;
-        let active = point.active.unwrap_or(0);
-        let total = active + point.waiting.unwrap_or(0);
-        let (low, high) = (cells_for(active), cells_for(total));
+    for column in 0..width {
+        let back = visible - column * visible / width;
+        let Some(index) = history.points.len().checked_sub(back) else {
+            continue;
+        };
+        let point = &history.points[index];
+        let x = area.x + column as u16;
+        let (active, total) = counts(point);
+        if total == 0 && point.active.is_some() && point.waiting.is_some() {
+            buffer[(x, area.bottom() - 1)].set_symbol("─").set_fg(DIM);
+        }
+        let high = cells_for(total);
+        // Keep at least one eighth for a non-empty queue, even at high concurrency.
+        let low = cells_for(active).min(high.saturating_sub(usize::from(total > active)));
+        let running = if point.unusual {
+            Tone::Unusual.color()
+        } else {
+            CYAN
+        };
         for row in 0..rows {
-            let y = area.bottom() - 1 - row as u16;
             let from = row * 8;
             let filled = high.saturating_sub(from).min(8);
             if filled == 0 {
                 break;
             }
-            // A sample with unusually many running beside a slowdown takes
-            // the anomaly colour, that sample alone.
-            let color = match (low > from, point.unusual) {
-                (true, true) => Tone::Unusual.color(),
-                (true, false) => CYAN,
-                (false, _) => YELLOW,
-            };
-            // A full cell is its background: terminals leave a gap between
-            // rows of block glyphs.
-            if filled == 8 {
-                buffer[(x, y)].set_symbol(" ").set_fg(color).set_bg(color);
+            let cell = &mut buffer[(x, area.bottom() - 1 - row as u16)];
+            let lower = low.saturating_sub(from).min(8);
+            // In a full mixed cell the lower block is active and the
+            // background is waiting. Partial cells need the background for
+            // empty space, so the waiting colour takes priority.
+            let color = if lower < filled { YELLOW } else { running };
+            if filled < 8 {
+                cell.set_symbol(BLOCKS[filled]).set_fg(color);
+            } else if (1..8).contains(&lower) {
+                cell.set_symbol(BLOCKS[lower])
+                    .set_fg(running)
+                    .set_bg(YELLOW);
             } else {
-                let glyph = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇"][filled];
-                buffer[(x, y)].set_symbol(glyph).set_fg(color);
+                cell.set_symbol(" ").set_fg(color).set_bg(color);
             }
         }
     }

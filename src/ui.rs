@@ -728,6 +728,10 @@ impl App {
             self.charts.zoom(Chart::Prompt),
             self.charts.arrangement.get().requests_split,
             self.charts.expanded,
+            self.charts
+                .overview_samples
+                .get()
+                .map(|width| self.charts.visible_samples(Chart::Queue, width)),
         );
         if !self.charts.expanded {
             let mut geometry = self.charts.geometry.get();

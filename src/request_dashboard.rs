@@ -611,6 +611,63 @@ fn cache_unknown(usage: &domain::RequestUsage) -> bool {
     !usage.queued && usage.prompt > 0 && usage.cached.filter(|n| *n <= usage.prompt).is_none()
 }
 
+/// Keep the key in sync with the visible prompt bars in both layouts.
+/// A live prompt may still lack a cache measurement.
+fn prompt_legend(
+    title: &mut Line<'static>,
+    budget: usize,
+    history: &History,
+    sample: &Sample,
+    window: Option<(usize, usize, u16)>,
+) {
+    let Some((start, visible, _)) = window else {
+        return;
+    };
+    let (mut cached, mut computed, mut live, mut unknown, mut queued) =
+        (false, false, false, false, false);
+    for entry in history.entries.iter().skip(start).take(visible) {
+        let usage = &entry.usage;
+        if usage.prompt == 0 {
+            continue;
+        }
+        if usage.queued {
+            queued = true;
+            continue;
+        }
+        let share = usage.cached.filter(|n| *n <= usage.prompt);
+        cached |= share.is_some_and(|n| n > 0);
+        if share == Some(usage.prompt) {
+            continue;
+        }
+        if is_live(entry, sample) {
+            live = true;
+        } else if share.is_none() {
+            unknown = true;
+        } else {
+            computed = true;
+        }
+    }
+    let mut legend = Vec::new();
+    for (shown, mark, label, color) in [
+        (cached, "▪", "cached", GREEN),
+        (computed, "▪", "computed", BLUE),
+        (live, "▪", "live", CYAN),
+        (unknown, "▪", "unknown", MUTED),
+        (queued, "░", "queued", MUTED),
+    ] {
+        if shown {
+            legend.push(Span::styled(
+                format!("  {mark} "),
+                Style::default().fg(color),
+            ));
+            legend.push(Span::styled(label, Style::default().fg(MUTED)));
+        }
+    }
+    if title.width() + legend.iter().map(Span::width).sum::<usize>() <= budget {
+        title.spans.extend(legend);
+    }
+}
+
 fn load_label(ms: u64) -> String {
     let seconds = ms as f64 / 1000.0;
     if seconds < 10.0 {
@@ -750,6 +807,7 @@ pub(super) fn draw_unified(
     zoom: u16,
     live_share: Option<f64>,
     expanded: bool,
+    queue_window: Option<usize>,
 ) -> Option<[Rect; 2]> {
     use crate::overview_layout::{apportion, REQUEST_MINS};
     let inner_w = area.width.saturating_sub(2);
@@ -815,7 +873,11 @@ pub(super) fn draw_unified(
             .cached
             .filter(|n| !pending_size(usage) && *n <= usage.prompt)
     });
-    let status_right = crate::operator_charts::live_status_summary(operator_history);
+    let status_right = crate::operator_charts::live_status_summary(
+        operator_history,
+        sample,
+        usize::from(inner_w).saturating_sub(38),
+    );
     let title_budget = usize::from(inner_w).saturating_sub(status_right.width() + 4);
     let mut title = Line::from(vec![
         heading_span("requests"),
@@ -835,30 +897,7 @@ pub(super) fn draw_unified(
                 .spans
                 .push(Span::styled(format!(" {note}"), Style::default().fg(MUTED)));
         }
-        let mut legend = vec![
-            Span::raw("  "),
-            Span::styled("▪ ", Style::default().fg(GREEN)),
-            Span::styled("cached  ", Style::default().fg(MUTED)),
-            Span::styled("▪ ", Style::default().fg(BLUE)),
-            Span::styled("computed", Style::default().fg(MUTED)),
-        ];
-        let unknown_shown = window.is_some_and(|(start, visible, _)| {
-            history
-                .entries
-                .iter()
-                .skip(start)
-                .take(visible)
-                .any(|entry| !is_live(entry, sample) && cache_unknown(&entry.usage))
-        });
-        if unknown_shown {
-            legend.push(Span::raw("  "));
-            legend.push(Span::styled("▪ ", Style::default().fg(MUTED)));
-            legend.push(Span::styled("unknown", Style::default().fg(MUTED)));
-        }
-        let legend_width: usize = legend.iter().map(Span::width).sum();
-        if title.width() + legend_width <= title_budget {
-            title.spans.extend(legend);
-        }
+        prompt_legend(&mut title, title_budget, history, sample, window);
     }
     let mut footer = selected
         .map(|index| size_summary(history, index, inner_w))
@@ -886,6 +925,7 @@ pub(super) fn draw_unified(
         operator_history,
         history,
         sample,
+        queue_window,
     );
     // Quiet hairline divider separating LIVE/QUEUE from RECENT TURNS.
     let divider_x = inner.x + left_w;
@@ -968,32 +1008,13 @@ pub(super) fn draw(
                 .spans
                 .push(Span::styled(format!(" {note}"), Style::default().fg(MUTED)));
         }
-        // What a bar's two colours are: the prompt the cache already held,
-        // under what the model had to compute.
-        let mut legend = vec![
-            Span::raw("  "),
-            Span::styled("▪ ", Style::default().fg(GREEN)),
-            Span::styled("cached  ", Style::default().fg(MUTED)),
-            Span::styled("▪ ", Style::default().fg(BLUE)),
-            Span::styled("computed", Style::default().fg(MUTED)),
-        ];
-        let unknown_shown = window.is_some_and(|(start, visible, _)| {
-            history
-                .entries
-                .iter()
-                .skip(start)
-                .take(visible)
-                .any(|entry| !is_live(entry, sample) && cache_unknown(&entry.usage))
-        });
-        if unknown_shown {
-            legend.push(Span::raw("  "));
-            legend.push(Span::styled("▪ ", Style::default().fg(MUTED)));
-            legend.push(Span::styled("unknown", Style::default().fg(MUTED)));
-        }
-        let legend_width: usize = legend.iter().map(Span::width).sum();
-        if title.width() + legend_width + 4 <= usize::from(area.width) {
-            title.spans.extend(legend);
-        }
+        prompt_legend(
+            &mut title,
+            usize::from(area.width).saturating_sub(4),
+            history,
+            sample,
+            window,
+        );
     }
     let footer = selected.map(|index| size_summary(history, index, area.width.saturating_sub(2)));
     let inner = draw_canvas_panel(frame, area, title, None, footer);

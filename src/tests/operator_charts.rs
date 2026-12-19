@@ -1272,3 +1272,47 @@ fn an_agent_is_the_largest_tool_set_and_a_subagent_half_it_or_less() {
     assert_eq!(kind(Some("30·d"), Some(34)), Kind::Agent);
     assert_eq!(kind(None, Some(34)), Kind::Session);
 }
+
+#[test]
+fn compact_queue_keeps_small_waits_visible_and_scales_only_the_selected_window() {
+    let mut history = History::default();
+    for (active, waiting) in [(100, 0), (0, 0), (4, 1)] {
+        let mut sample = live();
+        sample.llm_active_requests = Some(active);
+        sample.llm_waiting_requests = Some(waiting);
+        history.observe(&sample, 80);
+    }
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(8, 1)).unwrap();
+    terminal
+        .draw(|frame| stacked_counts(frame, frame.area(), &history, 2))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    for x in 0..4 {
+        assert_eq!(buffer[(x, 0)].symbol(), "─");
+        let cell = &buffer[(x + 4, 0)];
+        assert_eq!((cell.symbol(), cell.fg, cell.bg), ("▇", CYAN, YELLOW));
+    }
+}
+
+#[test]
+fn latency_caption_never_reports_a_timing_outside_the_window() {
+    let mut history = History::default();
+    let now = SystemTime::now();
+    history.timings.push_back(("old".into(), Some(1234), now));
+    for i in 0..6 {
+        history.timings.push_back((i.to_string(), None, now));
+    }
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 6)).unwrap();
+    terminal
+        .draw(|frame| latency(frame, frame.area(), &history, 8))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("No samples in this window"), "{text}");
+    assert!(!text.contains("1234"), "{text}");
+}

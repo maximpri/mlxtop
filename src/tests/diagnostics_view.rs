@@ -461,7 +461,8 @@ fn the_overview_says_who_waits_for_a_first_token_on_every_panel() {
     );
     // The unified requests panel: live generating + waiting requests, no guessed session letters.
     for words in [
-        "3 active · 2 waiting",
+        "3 active · 2 waiting for first token",
+        "3 active · 0 queued",
         "● GEN",
         "○ WAITING",
         "waiting 1m 10s",

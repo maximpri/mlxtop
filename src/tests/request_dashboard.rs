@@ -783,7 +783,12 @@ fn prompt_sizes_and_cache_render_without_growth_warnings() {
         .draw(|frame| draw(frame, frame.area(), &history, &sample, 0, 1))
         .unwrap();
     let buffer = terminal.backend().buffer();
-    for color in [BLUE, CYAN, GREEN] {
+    let header = &rows_of(buffer)[0];
+    for label in ["▪ cached", "▪ live", "▪ unknown"] {
+        assert!(header.contains(label), "{header}");
+    }
+    assert!(!header.contains("▪ computed"), "{header}");
+    for color in [MUTED, CYAN, GREEN] {
         assert!(
             buffer.content.iter().any(|cell| cell.fg == color),
             "missing semantic color {color:?}"
@@ -1826,6 +1831,7 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
                 1,
                 None,
                 expanded,
+                None,
             );
         })
     };
