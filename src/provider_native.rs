@@ -363,9 +363,11 @@ pub(super) fn lm_studio(value: &Value) -> Option<LlmTelemetry> {
             details.push_str(&format!(" · {}", format.to_uppercase()));
         }
         if let Some(size) = counter(model, &["size_bytes"]).filter(|n| *n > 0) {
+            result.model_size = Some(size);
             details.push_str(&format!(" · weights {}", bytes(size)));
         }
         if let Some(parallel) = counter(instance, &["config", "parallel"]).filter(|n| *n > 0) {
+            result.max_concurrent = Some(parallel);
             details.push_str(&format!(" · up to {parallel} requests at once"));
         }
     }
@@ -934,6 +936,7 @@ impl MetricsHistory {
             .max_fraction(&format!("{prefix}{}", series.kv))
             .or_else(|| metrics.max_fraction(&format!("{prefix}gpu_cache_usage_perc")))
         {
+            result.extras.kv_occupancy_ratio = Some(usage);
             details.push(format!("KV occupancy max {:.1}%", usage * 100.0));
         }
         let hits = metrics.sum(&series.hits);
@@ -956,10 +959,9 @@ impl MetricsHistory {
         let sum = metrics.sum(&format!("{prefix}time_to_first_token_seconds_sum"));
         let count = metrics.sum(&format!("{prefix}time_to_first_token_seconds_count"));
         if let Some((sum, count)) = sum.zip(count).filter(|(_, count)| *count > 0.0) {
-            details.push(format!(
-                "server mean TTFT {:.0} ms (cumulative)",
-                sum / count * 1000.0
-            ));
+            let mean_ms = sum / count * 1000.0;
+            result.extras.mean_ttft_ms = Some(mean_ms);
+            details.push(format!("server mean TTFT {mean_ms:.0} ms (cumulative)"));
         }
         if provider == "mlx-serve" {
             self.native_extras(&metrics, &series, &mut details, &mut result, now);
@@ -1056,6 +1058,37 @@ impl MetricsHistory {
                 &mut details,
             ),
             "TensorFold" => tensorfold_attribution(&metrics, interval, &mut result, &mut details),
+            "Strata" | "Basalt" => {
+                let prev = interval.map(|i| i.previous);
+                let (ttft_name, itl_name, drafted_name, accepted_name) = if provider == "Basalt" {
+                    (
+                        "basalt_time_to_first_token_seconds",
+                        "basalt_time_per_output_token_seconds",
+                        "basalt_draft_tokens_total",
+                        "basalt_draft_tokens_accepted_total",
+                    )
+                } else {
+                    (
+                        "vllm:time_to_first_token_seconds",
+                        "vllm:inter_token_latency_seconds",
+                        "vllm:spec_decode_num_draft_tokens_total",
+                        "vllm:spec_decode_num_accepted_tokens_total",
+                    )
+                };
+                result.latency = latency_from_histograms(&metrics, prev, ttft_name, itl_name);
+                if let Some(interval) = interval {
+                    let drafted = metrics.delta(interval.previous, drafted_name).filter(|n| *n >= 1.0);
+                    let accepted = metrics
+                        .delta(interval.previous, accepted_name)
+                        .filter(|a| drafted.is_some_and(|d| *a <= d));
+                    if let Some((a, d)) = accepted.zip(drafted) {
+                        result.draft_acceptance = Some(a / d);
+                    }
+                }
+                if provider == "Basalt" {
+                    result.extras.experts_spilled = metrics.count("basalt_experts_spilled");
+                }
+            }
             _ => {}
         }
         result.details = Some(details.join(" · "));
@@ -1109,6 +1142,25 @@ fn waits(metrics: &Metrics, interval: Interval, queue: &str, between_tokens: &st
 /// prompt counters move only when a request ends.
 const LIVE_DECODE: &str = "throughput: live decode tokens, prefill at completion";
 
+fn latency_from_histograms(
+    metrics: &Metrics,
+    previous: Option<&Metrics>,
+    ttft_base: &str,
+    itl_base: &str,
+) -> Option<crate::domain::Latency> {
+    let to_ms = |pair: (f64, Option<f64>)| (pair.0 * 1000.0, pair.1.map(|v| v * 1000.0));
+    let first_token = metrics
+        .histogram_percentiles(previous, ttft_base, 1.0)
+        .map(to_ms);
+    let inter_token = metrics
+        .histogram_percentiles(previous, itl_base, 1.0)
+        .map(to_ms);
+    (first_token.is_some() || inter_token.is_some()).then_some(crate::domain::Latency {
+        first_token,
+        inter_token,
+    })
+}
+
 /// What vLLM's own series add: requests preempted for KV room, the KV room
 /// left and the format the cache is stored in, and for the work since the
 /// last poll, the tokens a verify pass emitted with a draft, the share of
@@ -1122,6 +1174,12 @@ fn vllm_attribution(
     result.preemptions_total = metrics.count("vllm:num_preemptions_total");
     result.kv_free_tokens = vllm_kv_free_tokens(metrics);
     result.model_facts.kv_dtype = vllm_kv_dtype(metrics);
+    result.latency = latency_from_histograms(
+        metrics,
+        interval.map(|i| i.previous),
+        "vllm:time_to_first_token_seconds",
+        "vllm:inter_token_latency_seconds",
+    );
     // An engine registers its draft counters at start exactly when it has a
     // draft; one without them that names its usage gauge as vLLM's V1 engine
     // does has none.
@@ -1150,6 +1208,12 @@ fn vllm_attribution(
     result.tokens_per_pass = drafts
         .zip(accepted)
         .map(|(drafts, accepted)| 1.0 + accepted / drafts);
+    if let Some(mean) = metrics.mean_since(interval.previous, "vllm:request_queue_time_seconds") {
+        result.extras.queue_wait_ms = Some(mean * 1000.0);
+    }
+    if let Some(mean) = metrics.mean_since(interval.previous, "vllm:inter_token_latency_seconds") {
+        result.extras.mean_itl_ms = Some(mean * 1000.0);
+    }
     let mut parts = waits(
         metrics,
         interval,
@@ -1157,6 +1221,7 @@ fn vllm_attribution(
         "vllm:inter_token_latency_seconds",
     );
     if let Some((accepted, drafted)) = accepted.zip(drafted) {
+        result.draft_acceptance = Some(accepted / drafted);
         parts.push(format!(
             "{:.0}% of draft tokens accepted",
             accepted / drafted * 100.0
@@ -1288,6 +1353,28 @@ fn sglang_attribution(
     if result.generation_tps_live && result.generation_tps.is_some_and(|rate| rate > 0.0) {
         result.tokens_per_pass =
             (!lengths.is_empty()).then(|| lengths.iter().sum::<f64>() / lengths.len() as f64);
+        result.draft_acceptance = metrics
+            .max_fraction("sglang:spec_accept_rate");
+    }
+    result.latency = latency_from_histograms(
+        metrics,
+        interval.map(|i| i.previous),
+        "sglang:time_to_first_token_seconds",
+        "sglang:inter_token_latency_seconds",
+    );
+    // Live prefill throughput from realtime prefill_compute counter when exposed.
+    let prefilling_mode = |labels: &BTreeMap<String, String>| {
+        labels.get("mode").map(String::as_str) == Some("prefill_compute")
+    };
+    if let Some(interval) = interval {
+        if let Some(prefill_toks) =
+            metrics.delta_by(interval.previous, SGLANG_TOKENS, prefilling_mode)
+        {
+            if prefill_toks > 0.0 && interval.elapsed > 0.0 {
+                result.prefill_tps = Some(prefill_toks / interval.elapsed);
+                result.prefill_tps_live = true;
+            }
+        }
     }
     // SGLang names its active draft's size once it has decoded. Without a
     // draft it reads 0, as a server that has not decoded yet does, so only a
@@ -1300,6 +1387,14 @@ fn sglang_attribution(
         result.model_facts.draft = Some(true);
     }
     if let Some(interval) = interval {
+        if let Some(mean) = metrics.mean_since(interval.previous, "sglang:queue_time_seconds") {
+            result.extras.queue_wait_ms = Some(mean * 1000.0);
+        }
+        if let Some(mean) =
+            metrics.mean_since(interval.previous, "sglang:inter_token_latency_seconds")
+        {
+            result.extras.mean_itl_ms = Some(mean * 1000.0);
+        }
         let mut parts = waits(
             metrics,
             interval,
@@ -1310,13 +1405,18 @@ fn sglang_attribution(
             .delta(interval.previous, "sglang:evicted_tokens_total")
             .filter(|tokens| *tokens >= 1.0)
         {
+            result.extras.kv_evicted_tokens_delta = Some(evicted as u64);
             parts.push(format!(
                 "{} cached tokens evicted",
                 compact_tokens(evicted as u64)
             ));
         }
+        let shares = scheduler_shares(metrics, interval);
+        result.extras.gpu_time_ratio = shares[0].map(|v| v.min(1.0));
+        result.extras.scheduler_idle_ratio = shares[1].map(|v| v.min(1.0));
+        result.extras.scheduler_cpu_ratio = shares[2];
         details.extend(since_last_poll(parts));
-        scheduler.observe(now, interval.elapsed, scheduler_shares(metrics, interval));
+        scheduler.observe(now, interval.elapsed, shares);
     }
     details.extend(scheduler.text(now));
 }
@@ -1462,13 +1562,15 @@ fn tensorfold_attribution(
         _ => None,
     };
     // A round emits the target's own token and the drafted tokens it kept.
-    result.tokens_per_pass = interval.and_then(|interval| {
+    if let Some(interval) = interval {
         let grown = |name: &str| metrics.delta(interval.previous, name);
-        let rounds = grown("tensorfold:decode_rounds_total").filter(|n| *n >= 1.0)?;
-        let drafted = grown("tensorfold:mtp_drafted_total").filter(|n| *n >= 1.0)?;
-        let accepted = grown("tensorfold:mtp_accepted_total").filter(|kept| *kept <= drafted)?;
-        Some(1.0 + accepted / rounds)
-    });
+        let rounds = grown("tensorfold:decode_rounds_total").filter(|n| *n >= 1.0);
+        let drafted = grown("tensorfold:mtp_drafted_total").filter(|n| *n >= 1.0);
+        let accepted = grown("tensorfold:mtp_accepted_total").filter(|kept| drafted.is_some_and(|d| *kept <= d));
+        result.tokens_per_pass = rounds.zip(accepted).map(|(r, a)| 1.0 + a / r);
+        result.draft_acceptance = accepted.zip(drafted).map(|(a, d)| a / d);
+    }
+    result.extras.aborts_total = metrics.count("tensorfold:client_disconnections_total");
     if metrics.values.contains_key(TENSORFOLD_RUNNING) {
         // Running plus finished tokens grow by what was decoded, however
         // many requests end between two polls.
@@ -1490,6 +1592,7 @@ fn tensorfold_attribution(
         .count("tensorfold:admission_rejected_total")
         .filter(|n| *n > 0)
     {
+        result.extras.rejections_total = Some(refused);
         details.push(format!(
             "{} refused admission since the server started",
             requests(refused)
