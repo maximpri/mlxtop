@@ -96,8 +96,10 @@ impl ChartMetric {
 
     pub(crate) fn tone(self, value: u64, thresholds: Thresholds) -> Tone {
         match self {
-            // Throughput is graded against its rolling baseline when captured.
-            Self::Generation | Self::Prefill => Tone::Cyan,
+            // Match the Journal's answer and prompt phases. Slowdowns
+            // override the phase colour once the collector confirms them.
+            Self::Generation => Tone::Cyan,
+            Self::Prefill => Tone::Blue,
             Self::Cache if value >= CACHE_GOOD_PERCENT => Tone::Green,
             Self::Cache if value >= CACHE_LOW_PERCENT => Tone::Yellow,
             Self::Cache => Tone::Red,

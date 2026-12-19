@@ -111,11 +111,10 @@ bar:
   in muted text, never a warning colour, and the first row to go: it is
   drawn only where every other row keeps its own. Diagnostics (`d`) gives
   the arithmetic.
-- Then **the room before swapping over time**, on its own plain scale
-  (`5.0 GiB` at the top, `0` at the bottom), so a margin shrinking shows: a
-  model load or a growing KV cache is the bars falling. Each column is in
-  its sample's pressure grade, and samples marked as part of a slowdown are
-  marked here too.
+- **Room before swapping** is a stepped line over a muted fill. The axis
+  runs from zero to a rounded size in MiB or GiB. A falling line means
+  less room for the model. The edge shows memory pressure at each sample
+  and highlights intervals linked to a slowdown.
 - Each part's size, with its unit, is on the panel's bottom edge, the most
   detailed split that fits (`█GPU 23.8 GiB █wired 2.1 GiB █app 4.4 GiB …`). A
   panel too narrow for the sizes on one row puts them on its last two rows
@@ -135,21 +134,22 @@ application pages in its reported percentage and is not used as RAM usage.
 
 ### KV cache and runtime disk
 
-The **KV cache** chart draws the share of prompt tokens the runtime's cache
-served, as bars on 0–100%, graded green from 50%, orange from 20% and red
-below. A prompt is graded as a whole, not second by second: while the same
-requests run, each bar is the share of everything read since the reading
-began. (Splash counts what it restores from the cache once, when a request
-starts, and what it computes over the seconds after; graded second by second,
-a request 98% cached looked like one hit and a run of misses.) A request that
-starts begins a new reading, so a prompt that misses is a miss for as long as
-it is read. Its title gives the latest interval (`last 96%` or `hit
-64%`). Its bottom edge says, with an SSD tier, where the hits came from, the
-prefill time they saved and the SSD's activity (`RAM 55% · SSD 39% · ≈5m 11s
-saved · disk busy`); without one, reuse since start and the prefix hit rate.
-A conversation's first prompt is new to the cache, so an interval in which
-only such prompts were read is drawn cyan, never graded; prompt load says
-`cached 5% · new conversation` for it.
+The **KV cache** title shows the latest reported cache share. In a compact
+card, the horizontal meter shows the **average** of the measured percentages
+in the visible window. Each measured interval has equal weight. The hits
+row places one mark per measured poll and leaves idle periods blank.
+
+Expand the card with **Enter** to see a stacked bar for each interval.
+Green shows what came from cache and blue shows what the model computed.
+Orange and red flag poor reuse on follow-up prompts. A new conversation
+can start with an empty cache without triggering a warning.
+
+While the same requests run, the share covers all tokens read since the
+reading began. This keeps a cache restore at the start of a request and
+the work that follows it together. A new request starts a new reading.
+The bottom edge shows the cache tiers, time saved and disk activity when
+an SSD tier is available. Otherwise it shows reuse since start and the
+prefix hit rate.
 
 While the runtime reports its own disk traffic, the column holds a second
 chart under it, **runtime disk**, each with five rows at least: a `weights`
@@ -171,9 +171,9 @@ model read from disk while it answers is a verdict of its own (see
 The **paging** panel shows **swap**, and on macOS **compression** is a chart
 of its own under it (on a terminal of 30 rows or more; shorter, compression
 is a second lane in the paging panel). Each lane has its name and reading in
-a 12-column gutter and its history beside them, scaled to its own peak, on
-the time axis every chart shares. With no swap traffic in the window, swap
-draws what it holds over time as a blue line on a 0–100% scale of swap's
+a 12-column gutter and its history beside them on the shared time axis.
+The scale covers at least the warning rate and grows to fit larger bursts.
+With no swap traffic in the window, swap draws what it holds over time as a blue line on a 0–100% scale of swap's
 size, its share in the gutter (`held 16%`) and `163.6 MiB of 1.0 GiB held`
 on the top row where the line leaves it room; with traffic, the bars are the traffic
 and what swap holds stays in the gutter. A lane with nothing in the window
@@ -308,9 +308,10 @@ The JSON's `sessions[]` gives each one's `kind` and `tools`.
 These take the height the other rows leave, since they move with every
 request.
 
-**Generation** and **prefill** are the runtime's own tokens per second, bars
-from zero on independent axes. The title gives the reading (`live 104.4
-tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
+The cyan **Generation** line shows how fast the model writes answers.
+The blue **Prefill** line shows how fast it processes prompt tokens. Each line has its own scale
+in tokens per second starting at zero. Read the value in the title
+(`live 104.4 tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
 On narrow cards, `gen` and `pref` stand for generation and prefill.
 A prefill rate of `650.2/s` means 650.2 tokens per second.
 Generation's bottom edge says the usual speed it is judged against, for the
@@ -322,6 +323,9 @@ accepted, and on a panel 52 columns or wider its trend: `draft 39%
 0–100%. The share moves with the text being written, and speed with it.
 When more than one request writes at once, generation draws a lane per
 request, or per session where sessions are known, all on one scale.
+The title gives the total. Where two rows fit, each lane shows the current
+rate under its name. A finished request keeps its history and loses its
+live reading.
 
 **GPU** is the GPU's busy share as a line on 0–100%, in its load's grade.
 On Apple Silicon it is the share of the poll the GPU spent working, from the
@@ -371,8 +375,9 @@ for the rules every chart shares.
 
 Each chart's form follows its data. Memory without composition is an area: a
 graded line over a neutral fill. GPU busy is the graded line alone, since a
-busy GPU's fill would read as a grey background. Bursty per-sample rates
-(generation, prefill, paging lanes, GPU power) and the cache interval are bars
+busy GPU's fill would read as a grey background. Generation and prefill use
+stepped lines. Gaps separate missing readings and dots mark isolated samples.
+Paging lanes, GPU power and the cache interval are bars
 from zero, one per sample as measured; a measured zero is a coloured tick on
 the baseline, while a missing sample leaves the column empty. Rate panels too
 short for axes draw a sparkline of recent samples. Newest samples are at the
@@ -593,16 +598,15 @@ slowdown it turns solid yellow, so the gap under it is the drop.
 When more than one request writes its answer at once, the generation chart
 gives each its own lane, named by its number (`#14`), or with several
 sessions a lane per session named by its letter in its colour, all on
-one scale: the request getting less of the model is the shorter lane. The
-lanes' gutter holds only their names; the bottom edge gives the scale once,
-`0–400 tok/s per request`. A request that starts after another has ended
-takes its lane. The usual speed is then for all of them together, so the
-edge says it in words, with no line.
+one scale. The bottom edge gives the scale once, for example
+`0–400 tok/s per request`. When another request takes over a lane, its
+line starts a new segment. The usual speed applies to all requests together,
+so it appears only in the footer.
 
-Every lane is the same height, so two bars the same height are the same
-speed in whichever lanes they are; rows left over stay empty above the
-lanes. A session keeps a lane of its own, and the sessions' lanes are in the
-order of their letters, `A` at the top: a session stays in the same place
+Every lane has the same height. A higher line means a faster answer.
+Lanes under three rows tall use a single row of sparkline bars.
+Sessions have their own lanes in alphabetical order with `A` at the top.
+A session stays in the same place
 for as long as the same sessions are in the window. Where the panel has
 fewer rows than lanes, the lanes that wrote most recently are drawn and the
 bottom edge counts the rest, `· +2 more`.
@@ -685,7 +689,7 @@ on their own; they are what you asked the runtime to do.
 
 During a slowdown the same colour ties the panels together:
 
-- the usual-speed line turns yellow and the reason is named under the bars;
+- the usual-speed line turns yellow and the reason appears below the line;
 - the panel that shows the reason turns its border yellow with `▲` and tags its bottom edge `▲ with gen drop ↓50%`;
 - the sessions panel (or the queue chart) is tagged when the reason is how
   many requests waited.
@@ -1689,8 +1693,9 @@ Select a row to see its full command, OS state, CPU, RAM share, RSS and page-ins
 per second. OS footprint/peak/growth appear only for their measured PID.
 
 Where the table leaves six rows or more, a **footprint** chart of the
-runtime's measured process sits between it and the selected process: one bar
-a sample, the newest at the right. A loaded model holds tens of GiB and moves
+runtime's measured process sits between it and the selected process.
+A line tracks the readings, with gaps for missing samples and the newest
+reading on the right. A loaded model holds tens of GiB and moves
 by tens of MiB, so the axis spans what the window holds, rounded outward, and
 both its ends are labelled (`27.5 GiB` above `27.1 GiB`); it starts at zero
 only when the window includes a load from near nothing. The lifetime peak is
@@ -2916,14 +2921,14 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 
 | Chart | Form | Reading |
 | --- | --- | --- |
-| memory | the room models have before swapping, over time, on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
-| KV cache | bars on 0–100% | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
+| memory | headroom area with a pressure-coloured edge (occupancy without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
+| KV cache | compact average meter and hit markers, or stacked 0–100% bars | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; what the disk is doing |
-| paging | swap (and file paging while it counts), bars from zero, each lane on its own peak; compression (macOS) in its own chart under it from 30 rows | what memory is doing now: the pressure level and what moves |
-| prompt load | one bar per request | the selected request |
+| paging | swap (and file paging while it counts), bars from zero with room for the warning rate; compression (macOS) in its own chart under it from 30 rows | what memory is doing now: the pressure level and what moves |
+| requests | stacked active and queued counts over time, plus one size bar per prompt | the selected request and any first-token waits among active requests |
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
-| generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
+| generation, prefill | cyan and blue lines from zero | live tok/s, or a labeled `last` reading |
 | GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | first token | one bar per request | the latest reported time in the visible window |

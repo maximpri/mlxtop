@@ -67,6 +67,17 @@ impl App {
                             _ => false,
                         };
                         if live {
+                            // With room for the individual readings in the lanes,
+                            // the title needs only the aggregate.
+                            if metric == ChartMetric::Generation
+                                && area.height >= 6
+                                && self
+                                    .generation_lane_speeds()
+                                    .back()
+                                    .is_some_and(|speeds| speeds.len() > 1)
+                            {
+                                return format!("total {rate}");
+                            }
                             let total = format!("live {rate}");
                             // Each conversation's own speed beside the total, when
                             // the runtime gives every answer's speed.
@@ -84,7 +95,7 @@ impl App {
                     }
                 })
                 .unwrap_or_else(|| {
-                    // The title reads what the chart's last bar shows. A
+                    // The title reads what the chart's last point shows. A
                     // server average beside a different plotted sample
                     // contradicts it; the average goes to the bottom border.
                     if let Some(point) = history
@@ -230,12 +241,15 @@ impl App {
             ChartMetric::Generation => {
                 // Request lanes share one scale: their names are in the
                 // gutter, and the scale is said here, once.
-                let lanes = crate::lane_chart::shows_requests(
-                    history,
-                    &self.generation_lane_speeds(),
-                    visible,
-                    usize::from(area.height.saturating_sub(2)),
-                );
+                // Below three plot rows the chart uses the aggregate
+                // sparkline. A per-request ceiling would understate it.
+                let lanes = area.height >= 5
+                    && crate::lane_chart::shows_requests(
+                        history,
+                        &self.generation_lane_speeds(),
+                        visible,
+                        usize::from(area.height.saturating_sub(2)),
+                    );
                 let lanes_top = lanes
                     .then(|| {
                         crate::lane_chart::requests_top(

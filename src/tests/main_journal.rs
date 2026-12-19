@@ -603,6 +603,10 @@ fn a_prefill_too_short_for_a_live_rate_is_charted_when_it_ends() {
         collector.view.prefill_history.back().unwrap().value,
         Some(1_820)
     );
+    assert_eq!(
+        collector.view.prefill_history.back().unwrap().tone,
+        Tone::Blue
+    );
     assert!(collector.prefill_starts.is_empty());
 }
 
@@ -1477,7 +1481,7 @@ fn five_sessions_read_cleanly_on_the_overview() {
     let lane = |label: &str| {
         screen
             .lines()
-            .position(|line| line.chars().skip(1).take(7).collect::<String>().trim() == label)
+            .position(|line| line.chars().skip(1).take(6).collect::<String>().trim() == label)
     };
     let rows: Vec<usize> = ["#8", "#9", "#10"]
         .iter()

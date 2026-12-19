@@ -5,8 +5,7 @@ use crate::chart_navigation::Chart;
 use crate::chart_render::{
     bar_cells, chart_axis_label, chart_columns, chart_columns_for_plot, chart_display_value,
     chart_form, chart_scale, chart_stat_label, chart_stats_for_width, chart_window_label,
-    normalize_chart_value, stretch_chart_columns, trace_connector, trace_point, ChartForm,
-    TraceCell, TraceStyle,
+    draw_trace, normalize_chart_value, stretch_chart_columns, trace_point, ChartForm, TraceCell,
 };
 use crate::cli::VERSION;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
@@ -209,13 +208,13 @@ fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
     glyphs
 }
 
-/// `history` as bars across `area`, the newest at the right, `ceiling`
+/// `points` as bars across `area`, the newest at the right, `ceiling`
 /// filling its height: each column in its sample's grade, `scale` mapping a
 /// stored value to the one plotted (a percent metric's normalisation).
 fn draw_bars(
     frame: &mut Frame,
     area: Rect,
-    history: &VecDeque<ChartPoint>,
+    points: &[crate::chart_render::RenderPoint],
     ceiling: u64,
     scale: impl Fn(u64) -> u64,
 ) {
@@ -223,7 +222,6 @@ fn draw_bars(
         return;
     }
     let ceiling = ceiling.max(1);
-    let points = chart_columns(history, usize::from(area.width));
     for (column, point) in points.iter().enumerate() {
         let Some(value) = point.value else {
             continue;
@@ -1538,9 +1536,8 @@ impl App {
                 ),
                 Rect::new(lane.x, lane.y + lane.height.min(2) - 1, GUTTER - 1, 1),
             );
-            // The plot is as many columns as the window has samples, at the
-            // right edge like every chart's.
-            let width = (lane.width - GUTTER).min(visible as u16);
+            // Stretch the common window across the whole lane.
+            let width = lane.width - GUTTER;
             let plot = Rect::new(lane.right() - width, lane.y, width, lane.height);
             let quiet = shown(history).is_empty();
             if quiet {
@@ -1606,7 +1603,7 @@ impl App {
                     );
                 }
             }
-            self.draw_sparkline_scaled(frame, plot, history, metric, false);
+            self.draw_sparkline(frame, plot, history, metric);
         }
     }
 
@@ -1623,8 +1620,8 @@ impl App {
             area.height,
         );
         let width = usize::from(plot.width);
-        let start = history.len().saturating_sub(width);
-        let shown: Vec<Option<(u64, u64)>> = history.iter().skip(start).copied().collect();
+        let visible = self.charts.visible_samples(Chart::Paging, width);
+        let shown = window_columns(history, visible, width);
         if plot.is_empty() || !shown.iter().flatten().any(|(used, _)| *used > 0) {
             return false;
         }
@@ -1639,14 +1636,13 @@ impl App {
             let percent = u128::from(used.min(total)) * 100 / u128::from(total);
             plot.bottom() - 1 - ((percent * rows + 50) / 100) as u16
         };
-        let offset = width - shown.len();
         let mut previous: Option<u16> = None;
         for (index, point) in shown.iter().enumerate() {
             let Some((used, total)) = point.filter(|(_, total)| *total > 0) else {
                 previous = None;
                 continue;
             };
-            let x = plot.x + (offset + index) as u16;
+            let x = plot.x + index as u16;
             let row = row_of(used, total);
             let mut put = |y: u16, glyph: &str| {
                 frame.buffer_mut()[(x, y)]
@@ -1800,9 +1796,8 @@ impl App {
         )))
     }
 
-    /// Recent history as bars across `area`, for panels too short for axes:
-    /// zero at the bottom, the visible peak (or 100%) at the top, one column
-    /// per sample in its grade, the newest at the right.
+    /// Recent history without axes. Keep lines where there are at least
+    /// three rows, and use eighth-block sparklines in shorter plots.
     pub(crate) fn draw_sparkline(
         &self,
         frame: &mut Frame,
@@ -1810,23 +1805,24 @@ impl App {
         history: &VecDeque<ChartPoint>,
         metric: ChartMetric,
     ) {
-        self.draw_sparkline_scaled(frame, area, history, metric, true);
-    }
-
-    /// `draw_sparkline`, on a scale no lower than the metric's warning rate
-    /// (`floored`) or on the visible peak alone, its grade in its colour.
-    pub(crate) fn draw_sparkline_scaled(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        history: &VecDeque<ChartPoint>,
-        metric: ChartMetric,
-        floored: bool,
-    ) {
         if area.is_empty() {
             return;
         }
-        let points = chart_columns(history, usize::from(area.width));
+        let width = usize::from(area.width);
+        let visible = self.charts.visible_samples(Chart::from(metric), width);
+        let points = stretch_chart_columns(&chart_columns(history, visible), width);
+        if area.height >= 3 && chart_form(metric) == ChartForm::Line {
+            let mut cells = vec![vec![TraceCell::EMPTY; width]; usize::from(area.height)];
+            draw_trace(
+                &mut cells,
+                &points,
+                metric,
+                chart_scale(history, metric, visible),
+                self.thresholds,
+            );
+            crate::chart_render::paint_trace(frame, area, &cells, ChartForm::Line);
+            return;
+        }
         let percent = matches!(
             metric,
             ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Cache
@@ -1834,7 +1830,6 @@ impl App {
         // Paging and compression are judged against their warning rates, as
         // on the full chart: a trickle stays a small bar, not a full one.
         let floor = match metric {
-            _ if !floored => 1,
             ChartMetric::Swap | ChartMetric::FileIo => self.thresholds.swap_warn_rate,
             ChartMetric::Compression => self.thresholds.compression_warn_rate,
             _ => 1,
@@ -1850,7 +1845,7 @@ impl App {
                 .max(floor)
                 .max(1)
         };
-        draw_bars(frame, area, history, ceiling, |value| {
+        draw_bars(frame, area, &points, ceiling, |value| {
             if percent {
                 normalize_chart_value(metric, value)
             } else {
@@ -2111,8 +2106,8 @@ impl App {
             } else {
                 summary
             };
-            // While generation is slow, its chart says why under the bars
-            // that show it, in the anomaly colour: ▼ and what else is unusual.
+            // While generation is slow, its chart says why under the trace
+            // that shows it, in the anomaly colour: ▼ and what else is unusual.
             let room = usize::from(area.width.saturating_sub(4));
             let reason =
                 (insight.concerns(metric) && insight.is_material_drop() && !insight.is_sharing())
@@ -2394,13 +2389,14 @@ impl App {
                 history,
                 &self.generation_lane_speeds(),
                 visible_count,
+                self.thresholds,
                 &|key| self.generation_lane_name(key),
             )
         {
             return;
         }
         // On tall rate panels (and expanded charts), anchor the eye with a
-        // three-row hero number above the trend bars.
+        // three-row hero number above the trace.
         if rate_chart
             && (self.charts.expanded || inner.height >= 12)
             && inner.height >= 10
@@ -2466,26 +2462,16 @@ impl App {
         // ordering or colors; there is no future-sample smoothing.
         let form = chart_form(metric);
         let bars = form == ChartForm::Bars;
-        // Bars show each sample as measured; the line's deadband, which keeps a
-        // trace from jittering, would misstate a bar's height.
-        let points = if bars {
+        // Keep the raw token rates. Only memory and GPU load use a
+        // deadband to suppress small fluctuations.
+        let points = if bars || rate_chart {
             chart_columns(history, visible_count)
         } else {
             chart_columns_for_plot(history, visible_count, metric, plot_height, scale)
         };
         let visible_points = stretch_chart_columns(&points, plot_width);
         let axis_rows = plot_height;
-        let mut cells = vec![
-            vec![
-                TraceCell {
-                    glyph: ' ',
-                    tone: Tone::Muted,
-                    fill: false,
-                };
-                plot_width
-            ];
-            plot_height
-        ];
+        let mut cells = vec![vec![TraceCell::EMPTY; plot_width]; plot_height];
         // The reference line: a rate chart's warning threshold where it has
         // one, otherwise the middle of the axis.
         let guide_row = match warning {
@@ -2519,9 +2505,6 @@ impl App {
             }
         }
 
-        let mut point_rows = vec![None; plot_width];
-        let mut connect_before = vec![false; plot_width];
-        let mut previous_point = None;
         if bars {
             // With two or more columns per sample, the last one of each stays
             // empty so neighbouring bars read as separate samples. Not GPU
@@ -2544,22 +2527,22 @@ impl App {
                 };
                 let display_value = chart_display_value(metric, value, scale);
                 let glyphs = baseline_bar(bar_cells(display_value, plot_height), value);
-                // A bar of two sources: the lower one's cells in its colour,
-                // the rest above in the other's.
-                let lower_cells = point.split.map_or(0, |split| {
-                    if split.lower == 0 {
-                        0
-                    } else {
-                        bar_cells(chart_display_value(metric, split.lower, scale), plot_height)
-                            .len()
-                            .max(1)
-                    }
+                // A partial cached cell shares its background with the
+                // computed part. Rounding up to a full row turns 95% into 100%.
+                let lower = point.split.map(|split| {
+                    bar_cells(chart_display_value(metric, split.lower, scale), plot_height)
                 });
                 for (height, glyph) in glyphs.into_iter().enumerate() {
-                    let (glyph, tone) = match point.split {
-                        Some(split) if height < lower_cells => (glyph, split.lower_tone),
-                        Some(split) => (glyph, split.upper_tone),
-                        None => (glyph, point.tone),
+                    let (glyph, tone) = match (
+                        point.split,
+                        lower.as_ref().and_then(|cells| cells.get(height)),
+                    ) {
+                        (Some(split), Some(&part)) if metric == ChartMetric::Cache => {
+                            (part, split.lower_tone)
+                        }
+                        (Some(split), Some(_)) => (glyph, split.lower_tone),
+                        (Some(split), None) => (glyph, split.upper_tone),
+                        _ => (glyph, point.tone),
                     };
                     cells[plot_height - 1 - height][column] = TraceCell {
                         glyph,
@@ -2568,76 +2551,8 @@ impl App {
                     };
                 }
             }
-        }
-        for (column, point) in visible_points.iter().enumerate().filter(|_| !bars) {
-            let Some(value) = point.value else {
-                previous_point = None;
-                continue;
-            };
-            if point.break_before {
-                previous_point = None;
-            }
-            let display_value = chart_display_value(metric, value, scale);
-            let Some((row, glyph)) = trace_point(display_value, plot_height) else {
-                previous_point = None;
-                continue;
-            };
-            if previous_point.is_some() {
-                connect_before[column] = true;
-            }
-            point_rows[column] = Some((row, point.tone));
-            cells[row][column] = TraceCell {
-                fill: false,
-                glyph: if previous_point.is_none()
-                    && visible_points
-                        .get(column + 1)
-                        .is_none_or(|next| next.value.is_none() || next.break_before)
-                {
-                    '●'
-                } else {
-                    glyph
-                },
-                tone: point.tone,
-            };
-            previous_point = Some((row, point.tone));
-        }
-
-        for column in 1..plot_width {
-            if !connect_before[column] {
-                continue;
-            }
-            let (Some((previous_row, previous_tone)), Some((row, tone))) =
-                (point_rows[column - 1], point_rows[column])
-            else {
-                continue;
-            };
-            trace_connector(
-                &mut cells,
-                column,
-                previous_row,
-                row,
-                TraceStyle {
-                    metric,
-                    previous_tone,
-                    tone,
-                    thresholds: self.thresholds,
-                    scale,
-                },
-            );
-        }
-
-        if form == ChartForm::Area {
-            // The level's body beneath its line, quiet so a full chart is not
-            // a solid block; guides stay visible through it.
-            // The line's own cell is filled too, so the line is the area's top
-            // edge rather than floating above it.
-            for (column, point) in point_rows.iter().enumerate() {
-                if let Some((row, _)) = point {
-                    for below in cells.iter_mut().skip(*row) {
-                        below[column].fill = true;
-                    }
-                }
-            }
+        } else {
+            draw_trace(&mut cells, &visible_points, metric, scale, self.thresholds);
         }
 
         let mut lines = Vec::with_capacity(plot_height);
@@ -2659,43 +2574,42 @@ impl App {
                 Style::default().fg(DIM),
             )];
             let mut run = String::new();
-            let mut run_tone = None;
-            // A full block is drawn as a filled cell: terminals leave a gap
-            // between rows of glyphs, but not of backgrounds. Quiet guide rules
-            // stay in DIM so colored data floats above the baseline.
-            let style = |(tone, filled, fill, quiet_guide): (Tone, bool, bool, bool)| {
+            let mut run_style = None;
+            for (column, cell) in row_cells.iter().enumerate() {
+                let quiet_guide = cell.tone == Tone::Muted && matches!(cell.glyph, '─' | '┄');
                 let color = if quiet_guide {
                     DIM
                 } else if bars && self.terminal_caps.enhanced() {
                     self.terminal_caps
-                        .gradient_bar_color(tone.color(), row, plot_height)
+                        .gradient_bar_color(cell.tone.color(), row, plot_height)
                 } else {
-                    tone.color()
+                    cell.tone.color()
                 };
-                let style = Style::default().fg(color);
-                match (filled, fill) {
-                    (true, _) => style.bg(color),
-                    (false, true) => style.bg(AREA_FILL),
-                    (false, false) => style,
-                }
-            };
-            for cell in row_cells.iter().take(plot_width).copied() {
-                let filled = cell.glyph == '█';
-                let quiet_guide = cell.tone == Tone::Muted && matches!(cell.glyph, '─' | '┄');
-                let key = (cell.tone, filled, cell.fill, quiet_guide);
-                if run_tone != Some(key) {
-                    if let Some(key) = run_tone {
-                        spans.push(Span::styled(std::mem::take(&mut run), style(key)));
+                let mut style = Style::default().fg(color);
+                let mut glyph = cell.glyph;
+                if glyph == '█' {
+                    // Filled backgrounds avoid seams between terminal rows.
+                    style = style.bg(color);
+                    glyph = ' ';
+                } else if cell.fill {
+                    style = style.bg(AREA_FILL);
+                } else if metric == ChartMetric::Cache
+                    && matches!(glyph, '▁' | '▂' | '▃' | '▄' | '▅' | '▆' | '▇')
+                {
+                    if let Some(split) = visible_points[column].split {
+                        style = style.bg(split.upper_tone.color());
                     }
-                    run_tone = Some(key);
                 }
-                run.push(match cell.glyph {
-                    '█' => ' ',
-                    glyph => glyph,
-                });
+                if run_style != Some(style) {
+                    if let Some(old) = run_style {
+                        spans.push(Span::styled(std::mem::take(&mut run), old));
+                    }
+                    run_style = Some(style);
+                }
+                run.push(glyph);
             }
-            if let Some(key) = run_tone {
-                spans.push(Span::styled(run, style(key)));
+            if let Some(style) = run_style {
+                spans.push(Span::styled(run, style));
             }
             lines.push(Line::from(spans));
         }
@@ -2736,11 +2650,10 @@ impl App {
         inner: Rect,
         history: &VecDeque<ChartPoint>,
     ) {
-        let prefix = if inner.width >= 18 { "hits  " } else { "" };
+        let prefix = if inner.width >= 18 { "hits " } else { "" };
         let strip_w = usize::from(inner.width).saturating_sub(prefix.len()).max(1);
         let strip_visible = self.charts.visible_samples(Chart::Cache, strip_w);
         let points = chart_columns(history, strip_visible);
-        let visible_points = stretch_chart_columns(&points, strip_w);
 
         // Summarise only measured intervals in the visible window (never
         // substituting the server's lifetime average).
@@ -2801,9 +2714,9 @@ impl App {
 
         // Row 0: horizontal cached vs computed share bar + percentage reading.
         let tail = if inner.width >= 26 {
-            format!("  {avg_hit}% cached")
+            format!("  avg {avg_hit}% cached")
         } else {
-            format!(" {avg_hit}%")
+            format!(" avg {avg_hit}%")
         };
         let bar_w = usize::from(inner.width).saturating_sub(tail.len());
         let mut bar_spans = Vec::new();
@@ -2881,21 +2794,21 @@ impl App {
         }
 
         // Bottom row: time-aligned event strip on the shared Overview window.
-        let mut strip = Vec::with_capacity(visible_points.len() + 1);
+        let mut strip = Vec::with_capacity(strip_w + 1);
         if !prefix.is_empty() {
             strip.push(Span::styled(prefix, Style::default().fg(MUTED)));
         }
-        let samples = points.len().max(1);
-        let gaps = strip_w >= 2 * samples;
-        for (column, point) in visible_points.iter().enumerate() {
+        // One mark per interval even at 8×. Repeating the dot across
+        // stretched columns makes a single miss look like several.
+        for (index, point) in points.iter().enumerate() {
+            let slots = (index + 1) * strip_w / strip_visible - index * strip_w / strip_visible;
+            if slots > 1 {
+                strip.push(Span::raw(" ".repeat(slots - 1)));
+            }
             let Some(raw) = point.value else {
                 strip.push(Span::raw(" "));
                 continue;
             };
-            if gaps && (column + 1) * samples / strip_w != column * samples / strip_w {
-                strip.push(Span::raw(" "));
-                continue;
-            }
             let value = normalize_chart_value(ChartMetric::Cache, raw);
             let (glyph, color) = match point.tone {
                 Tone::Unusual => ("●", UNUSUAL),
@@ -2908,11 +2821,7 @@ impl App {
             };
             strip.push(Span::styled(glyph, Style::default().fg(color)));
         }
-        let strip_y = if inner.height >= 4 {
-            inner.y + 3
-        } else {
-            inner.bottom() - 1
-        };
+        let strip_y = inner.bottom() - 1;
         frame.render_widget(
             Paragraph::new(Line::from(strip)),
             Rect::new(inner.x, strip_y, inner.width, 1),

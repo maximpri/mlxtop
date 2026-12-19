@@ -312,8 +312,6 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
             // Grade exactly as the collector does.
             let tone = match metric {
                 ChartMetric::Memory => app.collector.current.pressure_tone,
-                // Speeds have no grade: usual here, so green.
-                ChartMetric::Generation | ChartMetric::Prefill => Tone::Green,
                 _ => metric.tone(value, defaults()),
             };
             let mut point = ChartPoint::new(Some(value), tone);

@@ -325,11 +325,7 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
             assert!(screen.contains(label), "missing {label}\n{screen}");
         }
         assert!(!screen.contains("avg PREFILL"), "{screen}");
-        if metric == ChartMetric::Generation {
-            // A bar of filled cells (blank in text) cutting the guides, not a point.
-            assert!(screen.contains("┄ ┄") && screen.contains("─ ─"), "{screen}");
-            assert!(!screen.contains('●'), "{screen}");
-        } else if metric == ChartMetric::Cache {
+        if metric == ChartMetric::Cache {
             // Compact KV cache draws the horizontal share gauge and event dot strip.
             assert!(
                 screen.contains("0% cached") && screen.contains("hits") && screen.contains('●'),
@@ -764,6 +760,10 @@ fn chart_stats_use_normalized_values_and_keep_the_window_label_honest() {
     assert_eq!(
         chart_window_label(history.len(), Duration::from_secs(60)),
         "window 3m"
+    );
+    assert_eq!(
+        chart_window_label(119, Duration::from_secs(1)),
+        "window 1m 59s"
     );
 }
 
@@ -1251,7 +1251,7 @@ fn throughput_axes_follow_visible_workload_and_zoom() {
         ChartPoint::new(Some(355), Tone::Yellow),
         ChartPoint::new(Some(360), Tone::Red),
     ]);
-    // Rate bars stand on zero; the top follows the visible peak and zoom.
+    // Rate axes start at zero; the top follows the visible peak and zoom.
     for metric in [ChartMetric::Generation, ChartMetric::Prefill] {
         let wide = chart_scale(&history, metric, 4);
         let zoomed = chart_scale(&history, metric, 3);
@@ -2170,15 +2170,15 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 }
 
 #[test]
-fn levels_are_areas_and_bursty_rates_are_bars() {
+fn token_rates_and_gpu_load_are_lines_while_memory_keeps_its_fill() {
     assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Area);
     // A busy GPU's fill would read as a grey background.
     assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
+    assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Line);
+    assert_eq!(chart_form(ChartMetric::Prefill), ChartForm::Line);
     for metric in [
         ChartMetric::Compression,
         ChartMetric::Swap,
-        ChartMetric::Generation,
-        ChartMetric::Prefill,
         ChartMetric::Cache,
     ] {
         assert_eq!(chart_form(metric), ChartForm::Bars);
@@ -2186,11 +2186,56 @@ fn levels_are_areas_and_bursty_rates_are_bars() {
 }
 
 #[test]
+fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
+    for (metric, color) in [
+        (ChartMetric::Generation, CYAN),
+        (ChartMetric::Prefill, BLUE),
+    ] {
+        let mut history = VecDeque::new();
+        for value in [
+            Some(300),
+            Some(300),
+            None,
+            Some(0),
+            None,
+            Some(400),
+            Some(400),
+        ] {
+            crate::history::push_history(&mut history, value, metric, 60, defaults());
+        }
+        for zoom in [1, 4] {
+            let buffer = render_zoomed_chart(metric, &history, 80, zoom);
+            let mut marks = Vec::new();
+            for x in 1..79 {
+                let mut mark = None;
+                for y in 1..11 {
+                    let cell = &buffer[(x, y)];
+                    assert_ne!(cell.bg, color);
+                    if cell.fg == color {
+                        assert!(mark.is_none(), "a flat trace only needs one cell");
+                        mark = Some(y);
+                    }
+                }
+                marks.push(mark);
+            }
+            let runs: Vec<_> = marks
+                .split(Option::is_none)
+                .filter(|run| !run.is_empty())
+                .collect();
+            assert_eq!(runs.len(), 3, "{marks:?}");
+            assert!(runs[0][0] > runs[2][0]);
+            assert_eq!(runs[1][0], Some(10), "a measured zero sits on the axis");
+            assert_eq!(marks.last().copied(), Some(runs[2][0]));
+        }
+    }
+}
+
+#[test]
 fn bars_keep_a_gap_between_samples_when_there_is_room_and_show_raw_heights() {
     // At 1× each sample has one column; zoomed in, a column between samples
     // stays empty so each bar reads on its own. Solid cells are green backgrounds.
-    let history = VecDeque::from(vec![ChartPoint::new(Some(400), Tone::Green); 8]);
-    let buffer = render_zoomed_chart(ChartMetric::Generation, &history, 90, 4);
+    let history = VecDeque::from(vec![ChartPoint::new(Some(40), Tone::Green); 8]);
+    let buffer = render_zoomed_chart(ChartMetric::Cache, &history, 90, 4);
     let row = (0..12)
         .map(|y| {
             (0..90)
@@ -2204,16 +2249,16 @@ fn bars_keep_a_gap_between_samples_when_there_is_room_and_show_raw_heights() {
         .filter(|run| !run.is_empty())
         .count();
     assert_eq!(runs, 8, "one solid run per sample: {row:?}");
-    let unzoomed = render_chart(ChartMetric::Generation, &history, 90);
+    let unzoomed = render_chart(ChartMetric::Cache, &history, 90);
     let solid = (0..90).filter(|x| (0..12).any(|y| unzoomed[(*x, y)].bg == GREEN));
     assert_eq!(solid.count(), 8, "one column per sample, adjacent");
 
-    // Two close rates a line would hold level at the same height stay distinct.
+    // Two close shares a line would hold level at the same height stay distinct.
     let history = VecDeque::from(vec![
-        ChartPoint::new(Some(400), Tone::Green),
-        ChartPoint::new(Some(430), Tone::Green),
+        ChartPoint::new(Some(40), Tone::Green),
+        ChartPoint::new(Some(43), Tone::Green),
     ]);
-    let buffer = render_chart(ChartMetric::Generation, &history, 40);
+    let buffer = render_chart(ChartMetric::Cache, &history, 40);
     // Height in eighths: full (filled) cells plus the block that tops them.
     let eighths: Vec<usize> = (0..40)
         .map(|x| {
@@ -2491,23 +2536,12 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     // The GPU's share of its limit is the header's; the panel says what
     // is left.
     assert!(!text.contains("GPU at "), "{text}");
-    // The model load shows as what is left falling, in the load's grade.
-    let left = |x: u16| {
-        (3..19)
-            .filter(|y| {
-                let cell = &buffer[(x, *y)];
-                [GREEN, YELLOW].contains(&cell.bg)
-                    || ([GREEN, YELLOW].contains(&cell.fg) && "▁▂▃▄▅▆▇█".contains(cell.symbol()))
-            })
-            .count()
-    };
-    assert!(
-        left(30) > left(57) + 2,
-        "{} vs {}\n{text}",
-        left(30),
-        left(57)
-    );
-    assert_eq!(buffer[(57, 18)].bg, YELLOW, "{text}");
+    // Only the edge carries pressure. The area below it stays quiet.
+    let edge = |x: u16| (3..19).find(|y| buffer[(x, *y)].symbol() == "━").unwrap();
+    assert!(edge(57) > edge(30) + 2, "{text}");
+    assert_eq!(buffer[(30, edge(30))].fg, GREEN);
+    assert_eq!(buffer[(57, edge(57))].fg, YELLOW);
+    assert_eq!(buffer[(57, 18)].bg, crate::theme::AREA_FILL);
 
     // With Metal's count and the model's size, wired RAM splits into the
     // model, the rest of what the GPU holds, and wired RAM that is not its.
@@ -3328,7 +3362,14 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
         } else {
             Tone::Green
         };
-        collector.generation_history.push_back(point(500, tone));
+        let speed_tone = if tone == Tone::Unusual {
+            tone
+        } else {
+            Tone::Cyan
+        };
+        collector
+            .generation_history
+            .push_back(point(500, speed_tone));
         collector.load_history.push_back(point(57, tone));
         collector.composition_history.push_back(sizes);
     }
@@ -3343,7 +3384,7 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
             let area = regions.iter().find(|(key, _)| *key == chart).unwrap().1;
             let painted = |x: u16, y: u16, color| {
                 let cell = &buffer[(x, y)];
-                (cell.fg == color && "▁▂▃▄▅▆▇█".contains(cell.symbol())) || cell.bg == color
+                (cell.fg == color && "━▁▂▃▄▅▆▇█".contains(cell.symbol())) || cell.bg == color
             };
             let (mut first, mut last) = (u16::MAX, 0);
             let (mut marked_first, mut marked_last) = (u16::MAX, 0);
@@ -3351,7 +3392,15 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
                 for x in area.left() + 1..area.right() - 1 {
                     let marked = painted(x, y, UNUSUAL);
                     // Memory plots what is left in each sample's grade.
-                    let plotted = painted(x, y, GREEN);
+                    let plotted = painted(
+                        x,
+                        y,
+                        if chart == Chart::Generation {
+                            CYAN
+                        } else {
+                            GREEN
+                        },
+                    );
                     if marked || plotted {
                         first = first.min(x);
                         last = last.max(x);
@@ -4078,7 +4127,14 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     );
     assert!(rows[swap].contains("100%"), "{screen}");
     let line: Vec<usize> = (swap..paging.bottom() as usize)
-        .filter(|row| rows[*row].contains("━━━━━━━━━━"))
+        .filter(|row| {
+            rows[*row]
+                .chars()
+                .skip(usize::from(paging.x))
+                .take(usize::from(paging.width))
+                .collect::<String>()
+                .contains("━━━━━━━━━━")
+        })
         .collect();
     assert_eq!(line.len(), 1, "{screen}");
     assert!(
@@ -5472,4 +5528,31 @@ fn advisor_what_fits_table_highlights_the_selected_quant_and_kv_cell() {
         has_row_highlight && has_cell_highlight,
         "expected Table row and active KV cell highlights\n{screen}"
     );
+}
+
+#[test]
+fn cache_keeps_a_small_computed_share_and_one_marker_per_poll_when_zoomed() {
+    let mut history = VecDeque::new();
+    let (tone, split) = crate::collector::cache_interval(Some(95), false, defaults());
+    crate::history::push_split_history(&mut history, Some(95), tone, split, 300);
+    let buffer = render_chart(ChartMetric::Cache, &history, 60);
+    let top = &buffer[(58, 1)];
+    assert_eq!(
+        (top.symbol(), top.fg, top.bg),
+        ("▄", GREEN, crate::theme::BLUE)
+    );
+    assert_eq!(buffer[(58, 10)].bg, GREEN);
+    let app = test_app(0);
+    app.charts.overview_samples.set(Some(4));
+    let screen = buffer_rows(&chart_buffer(
+        &app,
+        50,
+        5,
+        "KV cache",
+        &history,
+        ChartMetric::Cache,
+    ))
+    .join("\n");
+    assert_eq!(screen.matches('●').count(), 1, "{screen}");
+    assert!(screen.contains("avg 95% cached"), "{screen}");
 }
