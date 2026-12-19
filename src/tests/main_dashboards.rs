@@ -987,8 +987,8 @@ fn overview_omits_process_memory_chart_even_when_available() {
         resident: 16 * 1024 * MIB,
         footprint: 17 * 1024 * MIB,
         peak: 29 * 1024 * MIB,
-        disk_read: 0,
-        disk_written: 0,
+        disk_read: Some(0),
+        disk_written: Some(0),
         at: Instant::now(),
     });
     let screen = render_app(&app, 180, 50);
@@ -2173,8 +2173,10 @@ fn memory_token_rates_and_gpu_load_are_lines() {
     // A busy GPU's fill would read as a grey background.
     assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
     assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Line);
-    assert_eq!(chart_form(ChartMetric::Prefill), ChartForm::Line);
+    // Prefill arrives in bursts between answers, so standing bars read cleanly
+    // without disconnected floating dashes or vertical step risers.
     for metric in [
+        ChartMetric::Prefill,
         ChartMetric::Compression,
         ChartMetric::Swap,
         ChartMetric::Cache,
@@ -2185,51 +2187,70 @@ fn memory_token_rates_and_gpu_load_are_lines() {
 
 #[test]
 fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
-    for (metric, color) in [
-        (ChartMetric::Generation, CYAN),
-        (ChartMetric::Prefill, BLUE),
+    let metric = ChartMetric::Generation;
+    let color = CYAN;
+    let mut history = VecDeque::new();
+    for value in [
+        Some(300),
+        Some(300),
+        None,
+        Some(0),
+        None,
+        Some(200),
+        None,
+        Some(400),
+        Some(400),
     ] {
-        let mut history = VecDeque::new();
-        for value in [
-            Some(300),
-            Some(300),
-            None,
-            Some(0),
-            None,
-            Some(200),
-            None,
-            Some(400),
-            Some(400),
-        ] {
-            crate::history::push_history(&mut history, value, metric, 60, defaults());
-        }
-        for zoom in [1, 4] {
-            let buffer = render_zoomed_chart(metric, &history, 80, zoom);
-            let mut marks = Vec::new();
-            for x in 1..79 {
-                let mut mark = None;
-                for y in 1..11 {
-                    let cell = &buffer[(x, y)];
-                    assert_ne!(cell.bg, color);
-                    if cell.fg == color {
-                        assert_eq!(cell.symbol(), "━", "rate at {zoom}×, column {x}");
-                        assert!(mark.is_none(), "a flat trace only needs one cell");
-                        mark = Some(y);
-                    }
+        crate::history::push_history(&mut history, value, metric, 60, defaults());
+    }
+    for zoom in [1, 4] {
+        let buffer = render_zoomed_chart(metric, &history, 80, zoom);
+        let mut marks = Vec::new();
+        for x in 1..79 {
+            let mut mark = None;
+            for y in 1..11 {
+                let cell = &buffer[(x, y)];
+                assert_ne!(cell.bg, color);
+                if cell.fg == color {
+                    assert_eq!(cell.symbol(), "━", "rate at {zoom}×, column {x}");
+                    assert!(mark.is_none(), "a flat trace only needs one cell");
+                    mark = Some(y);
                 }
-                marks.push(mark);
             }
-            let runs: Vec<_> = marks
-                .split(Option::is_none)
-                .filter(|run| !run.is_empty())
-                .collect();
-            assert_eq!(runs.len(), 4, "{marks:?}");
-            assert!(runs[0][0] > runs[3][0]);
-            assert!(runs[2][0] > runs[0][0]);
-            assert_eq!(runs[1][0], Some(10), "a measured zero sits on the axis");
-            assert_eq!(marks.last().copied(), Some(runs[3][0]));
+            marks.push(mark);
+        }
+        let runs: Vec<_> = marks
+            .split(Option::is_none)
+            .filter(|run| !run.is_empty())
+            .collect();
+        assert_eq!(runs.len(), 4, "{marks:?}");
+        assert!(runs[0][0] > runs[3][0]);
+        assert!(runs[2][0] > runs[0][0]);
+        assert_eq!(runs[1][0], Some(10), "a measured zero sits on the axis");
+        assert_eq!(marks.last().copied(), Some(runs[3][0]));
+    }
+
+    // Prefill bursts render as grounded blue vertical bars, with absent samples empty.
+    let mut prefill = VecDeque::new();
+    for value in [Some(300), None, Some(0), None, Some(400)] {
+        crate::history::push_history(&mut prefill, value, ChartMetric::Prefill, 60, defaults());
+    }
+    let buffer = render_zoomed_chart(ChartMetric::Prefill, &prefill, 80, 1);
+    let mut active_cols = Vec::new();
+    for x in 1..79 {
+        let has_bar = (1..11).any(|y| {
+            let cell = &buffer[(x, y)];
+            cell.bg == BLUE || (cell.fg == BLUE && !matches!(cell.symbol(), "─" | "┄" | " "))
+        });
+        if has_bar {
+            active_cols.push(x);
         }
     }
+    assert_eq!(
+        active_cols.len(),
+        3,
+        "three measured prefill samples, two empty gaps: {active_cols:?}"
+    );
 }
 
 #[test]
@@ -2413,6 +2434,17 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
     assert!(
         !narrow.contains("GPU%") && narrow.contains("GPU 84.2%"),
         "{narrow}"
+    );
+    // Latency range bars still appear when llm_details is None (e.g. proxy ITL).
+    app.collector.current.llm_details = None;
+    app.collector.current.llm_latency = Some(domain::Latency {
+        first_token: Some((120.0, Some(450.0))),
+        inter_token: Some((12.0, Some(38.0))),
+    });
+    let with_lat = render_app(&app, 180, 40);
+    assert!(
+        with_lat.contains("first token") && with_lat.contains("inter-token"),
+        "{with_lat}"
     );
 }
 
@@ -2800,8 +2832,8 @@ fn disk_activity_is_storage_rates_and_cache_blocks_since_the_last_sample() {
         resident: 1,
         footprint: 1,
         peak: 1,
-        disk_read: read,
-        disk_written: written,
+        disk_read: Some(read),
+        disk_written: Some(written),
         at: at + Duration::from_secs(seconds),
     };
     let cache = |loads, saves, evictions| domain::SsdCache {
@@ -5330,8 +5362,8 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
         resident: 2 * 1024 * MIB,
         footprint: 28_050 * MIB,
         peak: 28_100 * MIB,
-        disk_read: 0,
-        disk_written: 0,
+        disk_read: Some(0),
+        disk_written: Some(0),
         at: Instant::now(),
     });
     app.collector.current.process_memory_growth = Some(-36 * MIB as i64);

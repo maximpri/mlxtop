@@ -45,7 +45,7 @@ pub(crate) fn draw_trace(
         };
         // A rate starts with the same stroke it will keep when another
         // sample arrives. Missing readings still break the line.
-        let isolated = !matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
+        let isolated = metric != ChartMetric::Generation
             && previous.is_none()
             && points
                 .get(column + 1)
@@ -136,10 +136,9 @@ pub(crate) enum ChartForm {
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Generation | ChartMetric::Prefill => {
-            ChartForm::Line
-        }
-        ChartMetric::Compression
+        ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Generation => ChartForm::Line,
+        ChartMetric::Prefill
+        | ChartMetric::Compression
         | ChartMetric::Swap
         | ChartMetric::FileIo
         | ChartMetric::Disk
