@@ -113,11 +113,9 @@ impl App {
             if self.diagnostics_open {
                 " diagnostics".into()
             } else if self.tab == 0 && self.shows_conversations() {
-                // The queue's panel holds the sessions and the queue under
-                // them while the runtime lists its requests. The sessions
-                // are on their own ten-minute axis, which the charts' zoom
-                // does not touch.
-                " sessions · queue".into()
+                // Live requests and queue strip share this panel while the
+                // runtime lists individual requests.
+                " requests · queue".into()
             } else if self.tab == 0 {
                 format!(
                     " {} · {}×",
@@ -135,23 +133,28 @@ impl App {
             },
             Style::default().fg(CYAN),
         ));
-        let hints = if self.diagnostics_open {
+        let mouse_hint = (
+            "m",
+            if self.mouse_capture {
+                "select"
+            } else {
+                "enable mouse"
+            },
+        );
+        let mut hints = if self.diagnostics_open {
             vec![
                 ("↑↓", "scroll"),
                 ("PgUp/Dn", "page"),
                 ("Tab", "view"),
                 ("Space", if self.paused { "resume" } else { "pause" }),
+                mouse_hint,
             ]
         } else {
             let resizing = self.resizing();
             let on_border = !resizing.is_empty();
             // What a drag does there, with the arrows drawn on the border.
-            let columns = resizing
-                .iter()
-                .any(|split| matches!(split, crate::overview_layout::Split::Column(_)));
-            let rows = resizing
-                .iter()
-                .any(|split| !matches!(split, crate::overview_layout::Split::Column(_)));
+            let columns = resizing.iter().any(|split| split.moves_horizontally());
+            let rows = resizing.iter().any(|split| !split.moves_horizontally());
             let resize_hint = match (rows, columns) {
                 (true, true) => ("drag", "to resize rows and columns · double-click resets"),
                 (false, true) => ("drag ◀▶", "to resize columns · double-click resets"),
@@ -182,6 +185,7 @@ impl App {
                     ("+/−", "zoom"),
                     ("Tab", "view"),
                     ("Space", if self.paused { "resume" } else { "pause" }),
+                    mouse_hint,
                     ("Shift+↑↓", "requests"),
                     ("{ / }", "interval"),
                 ],
@@ -217,6 +221,10 @@ impl App {
                 ],
             }
         };
+        // Even a narrow footer needs to show how to get border drags back.
+        if !self.mouse_capture {
+            hints.sort_by_key(|(key, _)| *key != "m");
+        }
         for (key, label) in hints.into_iter().filter(|(key, _)| !key.is_empty()) {
             let divider = sep();
             let key = Span::styled(key, key_style);
@@ -460,7 +468,7 @@ impl App {
             Line::from("d               diagnostics and runtime setup"),
             Line::from("u               session summary · b  what limits this server"),
             Line::from("Tab / Shift-Tab next / previous view"),
-            Line::from("Space / p       pause or resume"),
+            Line::from("Space / p       pause or resume · m  mouse / select text"),
             Line::from("r               reset history, chart zoom and alarm"),
             Line::from("{ / }           change refresh interval (1–60s)"),
             Line::from("a               acknowledge critical system alarm"),

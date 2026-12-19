@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::theme::CYAN;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
@@ -54,10 +55,11 @@ fn the_chart_labels_both_ends_and_marks_the_peak_the_axis_reaches() {
     assert!(drew);
     // The newest reading is the right edge; a sample with none is a gap.
     assert_eq!(rows[0], format!(" 27.5 GiB {}", "┄".repeat(20)));
-    assert_eq!(rows[1], format!("{}▇", " ".repeat(29)));
-    assert_eq!(rows[2], format!("{}▆█", " ".repeat(28)));
-    assert_eq!(rows[3], format!(" 27.1 GiB {}▆ ██", " ".repeat(16)));
-    assert_eq!(buffer[(29, 3)].fg, CYAN);
+    assert_eq!(rows[1], format!("{}┏", " ".repeat(29)));
+    assert_eq!(rows[2], format!("{}● ━┛", " ".repeat(26)));
+    assert_eq!(rows[3], format!(" 27.1 GiB {}", " ".repeat(20)));
+    assert_eq!(buffer[(29, 1)].fg, CYAN);
+    assert!((0..30).all(|x| (0..4).all(|y| buffer[(x, y)].bg != CYAN)));
     assert_eq!(buffer[(10, 0)].fg, MUTED);
     // A peak far above what the window holds is not on this axis.
     let (drew, rows, _) = render(31_000);

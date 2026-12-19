@@ -1,6 +1,6 @@
 [package]
 name = "mlxtop"
-version = "3.9.1"
+version = "3.9.2-rc.11"
 edition = "2021"
 rust-version = "1.88"
 description = "Full-screen memory and local-LLM performance monitor"
@@ -23,8 +23,8 @@ include = [
 ]
 
 [dependencies]
-crossterm = "0.28"
-ratatui = "0.29"
+crossterm = "0.29"
+ratatui = "0.30"
 # SHA-256 for self-update downloads; already in the tree through rustls.
 ring = { version = "0.17.14", default-features = false }
 serde = { version = "1", features = ["derive"] }

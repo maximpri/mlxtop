@@ -22,29 +22,24 @@ use std::collections::VecDeque;
 
 impl App {
     /// The reading in a panel's title: what its newest sample says.
-    /// The latest sample's answer speed of each conversation writing, `A 92 · B
-    /// 85`, while two conversations or more write and the runtime gives every
-    /// answer's own speed; otherwise nothing rather than a guess.
+    /// The latest sample's answer speed of each request writing (`#8 56 · #9 57`),
+    /// while two or more requests write and the runtime gives every answer's own
+    /// speed; otherwise nothing rather than a guess.
     pub(crate) fn conversation_speeds(&self) -> Option<String> {
         let speeds = self.generation_lane_speeds();
         let latest = speeds.back()?;
-        let mut conversations: Vec<(&str, u64)> = latest
-            .iter()
-            .filter_map(|(key, speed)| {
-                Some((
-                    key.strip_prefix(crate::lane_chart::CONVERSATION_KEY)?,
-                    *speed,
-                ))
-            })
-            .collect();
-        conversations.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
-        if conversations.len() < 2 || conversations.len() != latest.len() {
+        if latest.len() < 2 {
             return None;
         }
+        let mut items: Vec<(String, u64)> = latest
+            .iter()
+            .map(|(key, speed)| (self.generation_lane_name(key).0, *speed))
+            .collect();
+        items.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
         Some(
-            conversations
+            items
                 .iter()
-                .map(|(letter, speed)| format!("{letter} {:.0}", *speed as f64 / 10.0))
+                .map(|(name, speed)| format!("{name} {:.0}", *speed as f64 / 10.0))
                 .collect::<Vec<_>>()
                 .join(" · "),
         )
@@ -72,6 +67,17 @@ impl App {
                             _ => false,
                         };
                         if live {
+                            // With room for the individual readings in the lanes,
+                            // the title needs only the aggregate.
+                            if metric == ChartMetric::Generation
+                                && area.height >= 6
+                                && self
+                                    .generation_lane_speeds()
+                                    .back()
+                                    .is_some_and(|speeds| speeds.len() > 1)
+                            {
+                                return format!("total {rate}");
+                            }
                             let total = format!("live {rate}");
                             // Each conversation's own speed beside the total, when
                             // the runtime gives every answer's speed.
@@ -89,7 +95,7 @@ impl App {
                     }
                 })
                 .unwrap_or_else(|| {
-                    // The title reads what the chart's last bar shows. A
+                    // The title reads what the chart's last point shows. A
                     // server average beside a different plotted sample
                     // contradicts it; the average goes to the bottom border.
                     if let Some(point) = history
@@ -235,12 +241,15 @@ impl App {
             ChartMetric::Generation => {
                 // Request lanes share one scale: their names are in the
                 // gutter, and the scale is said here, once.
-                let lanes = crate::lane_chart::shows_requests(
-                    history,
-                    &self.generation_lane_speeds(),
-                    visible,
-                    usize::from(area.height.saturating_sub(2)),
-                );
+                // Below three plot rows the chart uses the aggregate
+                // sparkline. A per-request ceiling would understate it.
+                let lanes = area.height >= 5
+                    && crate::lane_chart::shows_requests(
+                        history,
+                        &self.generation_lane_speeds(),
+                        visible,
+                        usize::from(area.height.saturating_sub(2)),
+                    );
                 let lanes_top = lanes
                     .then(|| {
                         crate::lane_chart::requests_top(

@@ -88,11 +88,17 @@ fn the_config_keeps_shares_and_ignores_what_is_malformed() {
 
 #[test]
 fn default_columns_and_stacks_are_unchanged() {
+    // Wide terminals use weighted columns (wider memory/generation, leaner KV/prefill,
+    // generous sessions/GPU); narrow terminals (< 96) fall back to equal thirds.
     let area = Rect::new(0, 0, 180, 40);
+    let wide = columns(area, None);
+    assert_eq!(wide.iter().map(|c| c.width).sum::<u16>(), 180);
+    assert!(wide[0].width > wide[1].width && wide[2].width > wide[1].width);
+    let compact = Rect::new(0, 0, 80, 24);
     let thirds: [Rect; 3] =
         ratatui::layout::Layout::horizontal([ratatui::layout::Constraint::Ratio(1, 3); 3])
-            .areas(area);
-    assert_eq!(columns(area, None), thirds);
+            .areas(compact);
+    assert_eq!(columns(compact, None), thirds);
     let [top, bottom] = stacked(Rect::new(0, 0, 60, 11), None);
     assert_eq!((top.height, bottom.height), (6, 5));
     // Arranged: every column at least twenty wide.
@@ -111,7 +117,19 @@ fn geometry() -> Geometry {
         rows: Some([row(5, 11), row(16, 10), row(26, 10), row(36, 6)]),
         columns: Some([column(0), column(60), column(120)]),
         gpu: Some([Rect::new(120, 26, 60, 5), Rect::new(120, 31, 60, 5)]),
-        cache: None,
+        grid_borders: [
+            [
+                Rect::new(59, 5, 2, 11),
+                Rect::default(),
+                Rect::new(59, 26, 2, 10),
+            ],
+            [
+                Rect::new(119, 5, 2, 11),
+                Rect::new(119, 16, 2, 10),
+                Rect::new(119, 26, 2, 10),
+            ],
+        ],
+        ..Default::default()
     }
 }
 

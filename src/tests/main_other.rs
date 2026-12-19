@@ -143,9 +143,8 @@ fn operator_grid_shows_available_metrics_and_conditionally_shows_latency() {
     for (width, height) in [(180, 46), (100, 40)] {
         let screen = render_app(&app, width, height);
         for label in [
-            "prompt load",
+            "requests",
             "memory",
-            "sessions",
             "generation",
             "prefill",
             "paging",

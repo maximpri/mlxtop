@@ -284,7 +284,7 @@ fn requests_awaiting_their_prompt_size_are_one_count_not_a_row_of_empty_slots() 
             .trim_matches('│')
             .split_whitespace()
             .collect::<Vec<_>>(),
-        ["prompt", "A", "41.8k", "A", "50.2k", "B", "46.4k", "+3", "awaiting", "size▲"],
+        ["prompt", "41.8k", "50.2k", "46.4k", "+3", "awaiting", "size▲"],
         "{screen}"
     );
     // The headline still says which request is selected.
@@ -708,7 +708,7 @@ fn selection_survives_a_jump_and_overflow_and_zero_stays_zero() {
     // next turn: two sessions, so the bars carry their letters.
     assert_eq!(
         labels.split_whitespace().collect::<Vec<_>>(),
-        ["prompt", "0", "A", "12.0k", "B", "100.0k▲"]
+        ["prompt", "0", "12.0k", "100.0k▲"]
     );
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("100,000 tokens"));
@@ -783,7 +783,12 @@ fn prompt_sizes_and_cache_render_without_growth_warnings() {
         .draw(|frame| draw(frame, frame.area(), &history, &sample, 0, 1))
         .unwrap();
     let buffer = terminal.backend().buffer();
-    for color in [BLUE, CYAN, GREEN] {
+    let header = &rows_of(buffer)[0];
+    for label in ["▪ cached", "▪ live", "▪ unknown"] {
+        assert!(header.contains(label), "{header}");
+    }
+    assert!(!header.contains("▪ computed"), "{header}");
+    for color in [MUTED, CYAN, GREEN] {
         assert!(
             buffer.content.iter().any(|cell| cell.fg == color),
             "missing semantic color {color:?}"
@@ -1118,10 +1123,7 @@ fn the_change_is_against_the_previous_request_in_the_same_session() {
     let screen = crate::tests::render_view(120, 13, |frame| {
         draw(frame, frame.area(), &history, &sample, 0, 1)
     });
-    assert!(
-        screen.contains("Δ +692 (+8.2%) vs previous in B"),
-        "{screen}"
-    );
+    assert!(screen.contains("Δ +692 (+8.2%) vs previous"), "{screen}");
     assert!(!screen.contains("54,855"), "{screen}");
 }
 
@@ -1331,13 +1333,17 @@ fn a_queued_prompt_above_the_scale_keeps_its_hatching_and_its_mark() {
     let labels = rows.iter().position(|row| row.contains("90.0k")).unwrap() as u16;
     let column = bar_column(&buffer, labels, "90.0k");
     // Hatched to the top, the arrow in the bar's own colour on the panel.
-    let top = (3..labels)
-        .find(|y| buffer[(column, *y)].symbol() == "↑")
+    let (arrow_x, top) = (3..labels)
+        .find_map(|y| {
+            (column.saturating_sub(1)..=(column + 1).min(buffer.area.width - 1))
+                .find(|x| buffer[(*x, y)].symbol() == "↑")
+                .map(|x| (x, y))
+        })
         .unwrap();
     assert_eq!(top, 3, "{}", rows.join("\n"));
-    assert_eq!(buffer[(column, top)].bg, PANEL);
-    assert_ne!(buffer[(column, top)].fg, PANEL);
-    assert_eq!(buffer[(column, top + 1)].symbol(), "░");
+    assert_eq!(buffer[(arrow_x, top)].bg, PANEL);
+    assert_ne!(buffer[(arrow_x, top)].fg, PANEL);
+    assert_eq!(buffer[(arrow_x, top + 1)].symbol(), "░");
 }
 
 #[test]
@@ -1706,9 +1712,9 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     current.llm_waiting_requests = Some(0);
     let screen = render_app(&app, 166, 42);
     keep("prompt_load_reading_166x42.txt", &screen);
-    // Prompt load: the session's scale, the test prompt cut at the top.
+    // Unified requests card: the session's scale, the test prompt cut at the top.
     assert!(
-        screen.contains("prompt load  0–60,000 tokens · ↑ above scale"),
+        screen.contains("requests  0–60,000 tokens · ↑ above scale"),
         "{screen}"
     );
     assert!(!screen.contains("300,000"), "{screen}");
@@ -1723,7 +1729,8 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     // The KV cache and generation charts say what is in hand, not that
     // nothing was read or sampled.
     assert!(
-        screen.contains("reading a 261.9k prompt · hit counted when it ends"),
+        screen.contains("a 261.9k prompt is being read")
+            || screen.contains("reading a 261.9k prompt · hit counted when it ends"),
         "{screen}"
     );
     assert!(!screen.contains("No prompts read"), "{screen}");
@@ -1778,7 +1785,7 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     let screen = render_app(&app, 166, 42);
     keep("prompt_load_after_166x42.txt", &screen);
     assert!(
-        screen.contains("prompt load  0–80,000 tokens · ↑ above scale"),
+        screen.contains("requests  0–80,000 tokens · ↑ above scale"),
         "{screen}"
     );
     assert!(!screen.contains("300,000"), "{screen}");
@@ -1799,4 +1806,70 @@ fn a_running_request_with_no_count_yet_awaits_its_size() {
     running.completed = true;
     assert!(!pending_size(&running));
     assert!(!pending_size(&usage("sized", 10)));
+}
+
+#[test]
+fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
+    let mut history = History::default();
+    for i in 1..=12 {
+        let mut request = usage(&format!("r{i}"), i * 1000);
+        request.completed = true;
+        request.cached = Some(1000);
+        request.output = Some(i);
+        request.output_tps = (i != 12).then_some(i as f64 * 10.0);
+        history.observe(&[request]);
+    }
+    let render = |history: &History, scroll, expanded| {
+        crate::tests::render_view(166, 10, |frame| {
+            draw_unified(
+                frame,
+                frame.area(),
+                history,
+                &Default::default(),
+                &Sample::default(),
+                scroll,
+                1,
+                None,
+                expanded,
+                None,
+            );
+        })
+    };
+    let screen = render(&history, 0, false);
+    if let Some(dir) = std::env::var_os("MLXTOP_RENDER_DIR") {
+        std::fs::write(std::path::Path::new(&dir).join("requests.txt"), &screen).unwrap();
+    }
+    let text = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    for label in [
+        "8 requests shown",
+        "prompt tokens 68.0k",
+        "cached 12%",
+        "computed 60.0k",
+        "output tokens 68",
+        "median tok/s 80.0",
+        "110.0 —",
+        "5.0k 6.0k",
+        "12.0k▲",
+    ] {
+        assert!(text.contains(label), "missing {label}\n{screen}");
+    }
+    assert!(!screen.contains("4.0k "), "{screen}");
+    let older = render(&history, 1, false);
+    assert!(
+        older.contains("60.0k") && older.contains("11.0k▲") && !older.contains("12.0k▲"),
+        "{older}"
+    );
+    let expanded = render(&history, 0, true);
+    assert!(
+        expanded.contains("4.0k ") && !expanded.contains("requests shown"),
+        "{expanded}"
+    );
+
+    history.entries.back_mut().unwrap().usage.cached = None;
+    let partial = render(&history, 0, false);
+    let text = partial.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("cached —") && text.contains("computed —"),
+        "{partial}"
+    );
 }

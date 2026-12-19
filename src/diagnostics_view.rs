@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::diagnosis;
 use crate::domain::Tone;
 use crate::report::diagnostic_lines;
-use crate::theme::{modal_block, CYAN, DIM, MUTED};
+use crate::theme::{overlay_block, render_scrollbar, CYAN, DIM, MUTED};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -216,7 +216,7 @@ impl App {
         let reserved = self.alert_rows().min(area.height);
         area.y += reserved;
         area.height -= reserved;
-        let block = modal_block(
+        let block = overlay_block(
             Line::from(Span::styled(
                 " diagnostics ",
                 Style::default()
@@ -227,6 +227,12 @@ impl App {
         );
         let inner = block.inner(area);
         let mut lines = diagnostic_lines(&self.collector.current, Some(&self.collector.run.decode));
+        if let Some(pos) = lines.iter().position(|line| line == "CONNECTION") {
+            lines.insert(
+                pos + 1,
+                format!("Terminal: {}", self.terminal_caps.summary()),
+            );
+        }
         if self.paused {
             lines.insert(
                 0,
@@ -258,11 +264,25 @@ impl App {
             Style::default().fg(MUTED),
         )));
         frame.render_widget(block, area);
+        let total_lines = lines.len();
         frame.render_widget(
             Paragraph::new(lines)
                 .scroll((scroll, 0))
                 .style(Style::default().fg(MUTED)),
             content,
+        );
+        let border_track = Rect::new(
+            area.x,
+            area.y.saturating_add(1),
+            area.width,
+            area.height.saturating_sub(2),
+        );
+        render_scrollbar(
+            frame,
+            border_track,
+            total_lines,
+            usize::from(content.height),
+            usize::from(scroll),
         );
     }
 }

@@ -4,11 +4,11 @@ use crate::app::App;
 use crate::domain::{RequestMarks, SignalEvent};
 use crate::formatting::{compact_label, compact_tokens};
 use crate::phase_bar::{cached_spans, phase_spans};
-use crate::theme::{draw_canvas_panel, heading_span, CYAN, DIM, MUTED};
+use crate::theme::{draw_canvas_panel, heading_span, render_scrollbar, DIM, MUTED};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
 /// Columns the preview keeps for a row's tag: every tag fits, so none is
@@ -339,15 +339,6 @@ impl App {
         ]);
         let content = draw_canvas_panel(frame, area, title, None, None);
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), content);
-        if filtered_events.len() > capacity {
-            let mut scrollbar_state = ScrollbarState::new(filtered_events.len()).position(scroll);
-            frame.render_stateful_widget(
-                Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                    .thumb_style(Style::default().fg(CYAN))
-                    .track_style(Style::default().fg(DIM)),
-                content,
-                &mut scrollbar_state,
-            );
-        }
+        render_scrollbar(frame, content, filtered_events.len(), capacity, scroll);
     }
 }

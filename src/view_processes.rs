@@ -5,7 +5,8 @@ use crate::formatting::{bytes, telemetry_source};
 use crate::process_memory;
 use crate::processes::process_provider;
 use crate::theme::{
-    draw_canvas_panel, heading_span, panel_footer_row, stipple_meter, CYAN, MUTED, SELECTED_ROW,
+    draw_canvas_panel, heading_span, panel_footer_row, render_scrollbar, stipple_meter, CYAN,
+    MUTED, SELECTED_ROW,
 };
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -458,6 +459,7 @@ impl App {
             table_state.select(Some(selected.saturating_sub(start)));
         }
         frame.render_stateful_widget(table, table_inner, &mut table_state);
+        render_scrollbar(frame, table_inner, filtered.len(), visible, start);
 
         let Some(process) = filtered.get(selected) else {
             let message = if self.top_filter.is_empty() {

@@ -2,7 +2,7 @@
 //! Terminal lifecycle, restoration and the interactive event loop.
 use crate::app::App;
 use crate::logging::{diagnostics_log, log_field, panic_payload};
-use crossterm::event::{DisableMouseCapture, Event};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::terminal::{disable_raw_mode, LeaveAlternateScreen};
 use crossterm::{event, execute};
 use ratatui::backend::Backend;
@@ -167,6 +167,17 @@ fn write_pointer_request(request: &str) {
     let _ = out.flush();
 }
 
+/// Enable or disable terminal mouse capture between frames (`m` toggle).
+/// Disabling mouse capture hands drag-selection and copy back to the terminal.
+fn write_mouse_capture(enabled: bool) {
+    let mut out = stdout();
+    if enabled {
+        let _ = execute!(out, EnableMouseCapture);
+    } else {
+        let _ = execute!(out, DisableMouseCapture);
+    }
+}
+
 /// Wait up to `timeout` for one terminal event.
 pub(crate) fn next_terminal_event(timeout: Duration) -> io::Result<Option<Event>> {
     POLLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -201,7 +212,10 @@ pub(crate) fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     next_event: &mut dyn FnMut(Duration) -> io::Result<Option<Event>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    B::Error: 'static,
+{
     diagnostics_log("INFO", "tui_start", "interactive_session_started");
     loop {
         if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| app.tick())) {
@@ -261,6 +275,10 @@ pub(crate) fn run_app<B: Backend>(
             // stays behind.
             Some(Event::Resize(..)) => terminal.clear()?,
             Some(_) | None => {}
+        }
+        // Toggle terminal mouse capture when changed live (`m` or Settings).
+        if let Some(enabled) = app.mouse_capture_update() {
+            write_mouse_capture(enabled);
         }
         // The pointer's shape follows what it is over: a resize arrow on a
         // border, a hand on a chart. Asked only when it changes.

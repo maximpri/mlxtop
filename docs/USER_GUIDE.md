@@ -111,11 +111,10 @@ bar:
   in muted text, never a warning colour, and the first row to go: it is
   drawn only where every other row keeps its own. Diagnostics (`d`) gives
   the arithmetic.
-- Then **the room before swapping over time**, on its own plain scale
-  (`5.0 GiB` at the top, `0` at the bottom), so a margin shrinking shows: a
-  model load or a growing KV cache is the bars falling. Each column is in
-  its sample's pressure grade, and samples marked as part of a slowdown are
-  marked here too.
+- **Room before swapping** is a stepped line over a muted fill. The axis
+  runs from zero to a rounded size in MiB or GiB. A falling line means
+  less room for the model. The edge shows memory pressure at each sample
+  and highlights intervals linked to a slowdown.
 - Each part's size, with its unit, is on the panel's bottom edge, the most
   detailed split that fits (`█GPU 23.8 GiB █wired 2.1 GiB █app 4.4 GiB …`). A
   panel too narrow for the sizes on one row puts them on its last two rows
@@ -135,21 +134,22 @@ application pages in its reported percentage and is not used as RAM usage.
 
 ### KV cache and runtime disk
 
-The **KV cache** chart draws the share of prompt tokens the runtime's cache
-served, as bars on 0–100%, graded green from 50%, orange from 20% and red
-below. A prompt is graded as a whole, not second by second: while the same
-requests run, each bar is the share of everything read since the reading
-began. (Splash counts what it restores from the cache once, when a request
-starts, and what it computes over the seconds after; graded second by second,
-a request 98% cached looked like one hit and a run of misses.) A request that
-starts begins a new reading, so a prompt that misses is a miss for as long as
-it is read. Its title gives the latest interval (`last 96%` or `hit
-64%`). Its bottom edge says, with an SSD tier, where the hits came from, the
-prefill time they saved and the SSD's activity (`RAM 55% · SSD 39% · ≈5m 11s
-saved · disk busy`); without one, reuse since start and the prefix hit rate.
-A conversation's first prompt is new to the cache, so an interval in which
-only such prompts were read is drawn cyan, never graded; prompt load says
-`cached 5% · new conversation` for it.
+The **KV cache** title shows the latest reported cache share. In a compact
+card, the horizontal meter shows the **average** of the measured percentages
+in the visible window. Each measured interval has equal weight. The hits
+row places one mark per measured poll and leaves idle periods blank.
+
+Expand the card with **Enter** to see a stacked bar for each interval.
+Green shows what came from cache and blue shows what the model computed.
+Orange and red flag poor reuse on follow-up prompts. A new conversation
+can start with an empty cache without triggering a warning.
+
+While the same requests run, the share covers all tokens read since the
+reading began. This keeps a cache restore at the start of a request and
+the work that follows it together. A new request starts a new reading.
+The bottom edge shows the cache tiers, time saved and disk activity when
+an SSD tier is available. Otherwise it shows reuse since start and the
+prefix hit rate.
 
 While the runtime reports its own disk traffic, the column holds a second
 chart under it, **runtime disk**, each with five rows at least: a `weights`
@@ -157,7 +157,8 @@ row first while decoding reads the model's weights from disk (`43% · 124 vs
 166 tok/s`: the share of decoding samples that read weights, and the median
 speed with and without those reads), then the runtime's reads above its
 writes, each a lane on its own baseline with its scale. The title gives the
-read rate (`read 37.4 MiB/s`), the bottom edge what the disk is doing
+read rate (`read 37.4 MiB/s`). On narrow cards the title shortens to
+`disk`. The bottom edge shows what the disk is doing
 (`streaming weights from disk`, `reading its n-gram table`, `disk busy`,
 `disk idle`). A model with an n-gram table it streams by design (Qwen4's
 Engram, `per_layer_token_embd`) has its reads in an `n-gram table` lane above
@@ -171,9 +172,9 @@ model read from disk while it answers is a verdict of its own (see
 The **paging** panel shows **swap**, and on macOS **compression** is a chart
 of its own under it (on a terminal of 30 rows or more; shorter, compression
 is a second lane in the paging panel). Each lane has its name and reading in
-a 12-column gutter and its history beside them, scaled to its own peak, on
-the time axis every chart shares. With no swap traffic in the window, swap
-draws what it holds over time as a blue line on a 0–100% scale of swap's
+a 12-column gutter and its history beside them on the shared time axis.
+The scale covers at least the warning rate and grows to fit larger bursts.
+With no swap traffic in the window, swap draws what it holds over time as a blue line on a 0–100% scale of swap's
 size, its share in the gutter (`held 16%`) and `163.6 MiB of 1.0 GiB held`
 on the top row where the line leaves it room; with traffic, the bars are the traffic
 and what swap holds stays in the gutter. A lane with nothing in the window
@@ -255,26 +256,31 @@ run no `top`. Its cost is under [Overhead](#overhead).
 
 ### Prompt load and sessions
 
-**Prompt load** spans two columns: one bar per request, its height the
-prompt's size in tokens, the cached part in green where the runtime reports
-it, the selected request's exact count, change against the previous request
-of its session and output above the bars. While the selected request is
-still being read, a progress bar replaces its output line. One huge prompt
-does not set the scale: a prompt above three times the median of those shown
-is drawn to the top with `↑` (`prompt load · 0–60,000 tokens · ↑ above
-scale`). The details are under
-[Request-token telemetry](#request-token-telemetry).
+At 76 columns and wider, the **requests** card shows live requests and the
+queue on the left and prompt history on the right. Drag the divider to give
+either side more room. The other rows keep their widths. On narrower screens
+the two dashboards have separate frames.
 
-The third column is **sessions** while the runtime lists its requests: a row
-per client session of the last ten minutes, saying what it is doing now
-(`answering 110 tok/s`, `reading prompt 86%`, `waiting 36s`, `idle 4m`;
-`reading prompt 45% · 31s` once a prompt read beside others has held its
-first token up) and
-its last ten minutes on a timeline beside it, with the first-token wait on
-the bottom edge. Runtimes report requests, never the conversation they
-belong to, so sessions are inferred. With a runtime that lists no requests
-the column is the **queue**: active and waiting counts over time. Both are
-under [Operator charts](#operator-charts).
+The queue strip stacks active requests in cyan and queued requests in
+amber. An active request can still be waiting for its first token. The
+header shows that wait separately when space allows.
+
+At 1× the card shows up to eight requests ending at the selection. Each bar
+shows the prompt size in tokens. Green marks cached tokens. The rest of a
+live prompt is cyan. For finished prompts, blue marks computed tokens and
+grey means the cache split is unknown. Hatching marks a queued prompt.
+The legend follows the visible requests.
+
+An arrow marks a bar that exceeds the scale. The selected
+request's exact size, change from its previous prompt and output or prefill
+progress appear above the bars. Press `Enter` to see a longer history.
+
+When space allows, a summary beside the bars shows total prompt and output
+tokens, the share of prompt tokens served from cache, computed tokens and
+the median of the measured positive generation speeds. A dash marks a
+missing speed or an incomplete total. Use `Shift-↑` and `Shift-↓` to move
+through history. The summary follows the bars. See
+[Request-token telemetry](#request-token-telemetry).
 
 **How a session is found.** A request continues the session whose last
 prompt is the largest one not above it, if it is at most twice that prompt
@@ -303,9 +309,12 @@ The JSON's `sessions[]` gives each one's `kind` and `tools`.
 These take the height the other rows leave, since they move with every
 request.
 
-**Generation** and **prefill** are the runtime's own tokens per second, bars
-from zero on independent axes. The title gives the reading (`live 104.4
-tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
+The cyan **Generation** line shows how fast the model writes answers.
+The blue **Prefill** line shows how fast it processes prompt tokens. Each line has its own scale
+in tokens per second starting at zero. Read the value in the title
+(`live 104.4 tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
+On narrow cards, `gen` and `pref` stand for generation and prefill.
+A prefill rate of `650.2/s` means 650.2 tokens per second.
 Generation's bottom edge says the usual speed it is judged against, for the
 work being done (`tok/s · ┄ usual 152.4 for 1 request · 44.1k context`), and
 a grey dashed line marks it on the chart (see [Slowdowns](#slowdowns)).
@@ -315,6 +324,9 @@ accepted, and on a panel 52 columns or wider its trend: `draft 39%
 0–100%. The share moves with the text being written, and speed with it.
 When more than one request writes at once, generation draws a lane per
 request, or per session where sessions are known, all on one scale.
+The title gives the total. Where two rows fit, each lane shows the current
+rate under its name. A finished request keeps its history and loses its
+live reading.
 
 **GPU** is the GPU's busy share as a line on 0–100%, in its load's grade.
 On Apple Silicon it is the share of the poll the GPU spent working, from the
@@ -347,8 +359,8 @@ The bottom edge counts the events and the rows left to the full Journal
 (`6 events · 14 requests in full journal`); `3` opens it. The rules are under
 [Journal](#journal).
 
-The **footer** names the selected chart and its zoom (`prompt load · 1×`,
-`sessions · 10m`) and the keys that act on it. Over a border it says what a
+The **footer** names the selected chart and its zoom (`prompt load · 1×`)
+and the keys that act on it. Over a border it says what a
 drag does there (`drag ↕ to resize rows · double-click resets`); while the
 layout differs from the default it shows `L reset layout`.
 
@@ -364,8 +376,9 @@ for the rules every chart shares.
 
 Each chart's form follows its data. Memory without composition is an area: a
 graded line over a neutral fill. GPU busy is the graded line alone, since a
-busy GPU's fill would read as a grey background. Bursty per-sample rates
-(generation, prefill, paging lanes, GPU power) and the cache interval are bars
+busy GPU's fill would read as a grey background. Generation and prefill use
+stepped lines. Gaps separate missing readings and dots mark isolated samples.
+Paging lanes, GPU power and the cache interval are bars
 from zero, one per sample as measured; a measured zero is a coloured tick on
 the baseline, while a missing sample leaves the column empty. Rate panels too
 short for axes draw a sparkline of recent samples. Newest samples are at the
@@ -586,16 +599,15 @@ slowdown it turns solid yellow, so the gap under it is the drop.
 When more than one request writes its answer at once, the generation chart
 gives each its own lane, named by its number (`#14`), or with several
 sessions a lane per session named by its letter in its colour, all on
-one scale: the request getting less of the model is the shorter lane. The
-lanes' gutter holds only their names; the bottom edge gives the scale once,
-`0–400 tok/s per request`. A request that starts after another has ended
-takes its lane. The usual speed is then for all of them together, so the
-edge says it in words, with no line.
+one scale. The bottom edge gives the scale once, for example
+`0–400 tok/s per request`. When another request takes over a lane, its
+line starts a new segment. The usual speed applies to all requests together,
+so it appears only in the footer.
 
-Every lane is the same height, so two bars the same height are the same
-speed in whichever lanes they are; rows left over stay empty above the
-lanes. A session keeps a lane of its own, and the sessions' lanes are in the
-order of their letters, `A` at the top: a session stays in the same place
+Every lane has the same height. A higher line means a faster answer.
+Lanes under three rows tall use a single row of sparkline bars.
+Sessions have their own lanes in alphabetical order with `A` at the top.
+A session stays in the same place
 for as long as the same sessions are in the window. Where the panel has
 fewer rows than lanes, the lanes that wrote most recently are drawn and the
 bottom edge counts the rest, `· +2 more`.
@@ -678,7 +690,7 @@ on their own; they are what you asked the runtime to do.
 
 During a slowdown the same colour ties the panels together:
 
-- the usual-speed line turns yellow and the reason is named under the bars;
+- the usual-speed line turns yellow and the reason appears below the line;
 - the panel that shows the reason turns its border yellow with `▲` and tags its bottom edge `▲ with gen drop ↓50%`;
 - the sessions panel (or the queue chart) is tagged when the reason is how
   many requests waited.
@@ -1452,6 +1464,7 @@ space. The complete Journal remains accessible with `3`.
 | Control | Action |
 | --- | --- |
 | Arrow keys | Select a neighboring chart |
+| `m` | Switch between dashboard mouse controls and terminal text selection for this session |
 | Mouse click | Select the chart under the pointer |
 | `+` / `-` or mouse wheel | Zoom time series together, or selected request bars, from 1× to 8× |
 | `0` | Reset time-series zoom, or selected request bars, to 1× |
@@ -1470,12 +1483,19 @@ space. The complete Journal remains accessible with `3`.
 
 #### Arrange the Overview
 
-Every border between two Overview panels can be dragged: between the host
-row, prompt load, throughput and the recent Journal; between the grid's
-columns (the column borders line up through every row that shares them, so
-memory, generation and the panels in between move together); and between
-two stacked charts, the KV cache over runtime disk and GPU load over GPU
-power. Grab a horizontal border by the lower panel edge above it (a panel's
+Mouse controls are on by default. If the footer says `m enable mouse`,
+press `m` to restore dragging. To start in text selection mode, turn off
+**Mouse capture** in Settings.
+
+Drag between the host, requests, throughput and recent Journal rows to
+change their heights. Memory and generation share a column, as do KV cache
+and prefill, and paging and GPU. Drag a column edge to resize the cards
+that share it. The divider inside **requests** moves independently. With
+that card selected, `Ctrl` or `Alt` with `←` or `→` moves its divider one cell.
+You can also resize stacked pairs such as KV cache and runtime disk, paging
+and compression, or GPU load and GPU power.
+
+Grab a horizontal border by the lower panel edge above it (a panel's
 title row stays a click that selects it) and a vertical one by either edge.
 Where a row border meets a column border, dragging moves both. While the
 pointer is over a border, the line to grab is drawn heavy and white (`━`,
@@ -1488,7 +1508,8 @@ double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
 corner). It stays marked while dragged. No panel
 goes below its minimum: six rows for the host row, five for prompt load,
 four for throughput, three for the Journal, twenty columns for a grid column
-and four rows for each stacked chart.
+and four rows for each stacked chart. The live and history panes keep at
+least 28 and 36 columns respectively.
 
 Where the terminal supports it, the mouse pointer also changes shape (OSC 22):
 an up-down arrow over a row border, a left-right arrow over a column border,
@@ -1673,8 +1694,9 @@ Select a row to see its full command, OS state, CPU, RAM share, RSS and page-ins
 per second. OS footprint/peak/growth appear only for their measured PID.
 
 Where the table leaves six rows or more, a **footprint** chart of the
-runtime's measured process sits between it and the selected process: one bar
-a sample, the newest at the right. A loaded model holds tens of GiB and moves
+runtime's measured process sits between it and the selected process.
+A line tracks the readings, with gaps for missing samples and the newest
+reading on the right. A loaded model holds tens of GiB and moves
 by tens of MiB, so the axis spans what the window holds, rounded outward, and
 both its ends are labelled (`27.5 GiB` above `27.1 GiB`); it starts at zero
 only when the window includes a load from near nothing. The lifetime peak is
@@ -1965,6 +1987,9 @@ saved is dropped.
 **Overview** lists the nine dashboards, each on or off (see
 [Show or hide a dashboard](#show-or-hide-a-dashboard)); turning one off
 takes its panel off the Overview at once and writes `panels` to the file.
+
+**Mouse capture** (`mouse`) enables clicks, scrolling and border drags.
+Press `m` to switch temporarily to text selection and again to resume dragging.
 
 **Pointer shapes** (`pointer_shapes`) asks the terminal to change the mouse
 pointer over the Overview's borders and charts (see
@@ -2627,8 +2652,9 @@ you leave out keeps its built-in default.
 | `compression_warn_exit` | integer | 32 MiB/s | Compression below which it clears |
 | `compressed_processes` | boolean | true | macOS: read each process's compressed memory from `top` (every 5 s, and about once a second while the compressor moves) to [name the processes a compressor spike moved](#paging) and fill Processes' COMPRESSED column; `false` never runs `top`, and a spike is told with its size alone |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
+| `mouse` | boolean | true | Capture clicks, scrolling and border drags. Set to `false` for native text selection at startup |
 | `pointer_shapes` | boolean | true | Ask the terminal to change the mouse pointer's shape over the Overview's borders and charts (OSC 22); `false` never asks. See [Arrange the Overview](#arrange-the-overview) |
-| `layout` | object | unset | The Overview's arrangement, written when you drag a border and removed by `L`: `rows` (four shares: host, requests, throughput, Journal), `columns` (three shares), `gpu_split` and `cache_split` (the upper chart's share, 0–1). Shares need not sum to 1; a malformed part is ignored. Not shown in Settings |
+| `layout` | object | unset | The Overview's arrangement, written when you drag a border and removed by `L`: `rows` (four shares: host, requests, throughput, Journal), `columns` (three shares), `gpu_split`, `cache_split` and `paging_split` (upper chart share), and `requests_split` (live pane share). Shares need not sum to 1; a malformed part is ignored. Not shown in Settings |
 | `baselines` | boolean | true | `false` keeps no [usual speeds across sessions](#usual-speeds-across-sessions): the file is neither read nor written |
 | `journal.prompts` | boolean | true | Record a row for each finished request: prompt, cached share, output and where its time went |
 | `journal.llm` | boolean | true | Record model, status, telemetry and request start/finish changes |
@@ -2713,9 +2739,9 @@ observed request, and selecting an older request updates the headline to that
 request's size.
 
 The summary also shows the change from the previous observed request, for
-example `Δ +12,768 (+63.8%) vs previous`, when there is one. Prompt load spans
-two of the three columns, beside the sessions panel. Its row is about 28% of
-the chart height, nine to sixteen rows (seven on terminals under 32 rows, six
+example `Δ +12,768 (+63.8%) vs previous`, when there is one. The requests card
+shares its row between live activity and prompt history. By default the row
+uses about 28% of the chart height, nine to twelve rows (seven on terminals under 32 rows, six
 with a compact table of GPU cards); with no requests yet the panel is a single
 line (`No requests yet`, `waiting for the prompt size`, or `busy outside
 oMLX`) and the row keeps fewer. Enter expands it for a larger view.
@@ -2896,17 +2922,17 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 
 | Chart | Form | Reading |
 | --- | --- | --- |
-| memory | the room models have before swapping, over time, on a plain size scale, in each sample's pressure colour (occupancy area without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
-| KV cache | bars on 0–100% | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
+| memory | headroom area with a pressure-coloured edge (occupancy without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
+| KV cache | compact average meter and hit markers, or stacked 0–100% bars | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
 | runtime disk | a `weights` row, then a read lane above a write lane | the read rate; what the disk is doing |
-| paging | swap (and file paging while it counts), bars from zero, each lane on its own peak; compression (macOS) in its own chart under it from 30 rows | what memory is doing now: the pressure level and what moves |
-| prompt load | one bar per request | the selected request |
+| paging | swap (and file paging while it counts), bars from zero with room for the warning rate; compression (macOS) in its own chart under it from 30 rows | what memory is doing now: the pressure level and what moves |
+| requests | stacked active and queued counts over time, plus one size bar per prompt | the selected request and any first-token waits among active requests |
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
-| generation, prefill | bars from zero | live tok/s, or a labeled `last` reading |
+| generation, prefill | cyan and blue lines from zero | live tok/s, or a labeled `last` reading |
 | GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
-| first token | one bar per request | the latest reported first-token time |
+| first token | one bar per request | the latest reported time in the visible window |
 
 All time-series panels share a visible sample window and zoom in Overview;
 an enlarged chart names it (`window 46s · 1×`). The window is the rolling

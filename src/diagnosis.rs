@@ -246,16 +246,21 @@ pub(crate) fn assess_run(sample: &Sample, decode: &crate::efficiency::Record) ->
         } else if insight.usual_speed.is_none() && insight.direction == ThroughputDirection::Unknown
         {
             finding.title = LEARNING_TITLE.into();
-            // The title says it: no second line repeating it.
-            if finding.next == NO_BASELINE_YET {
+            if let Some((have, need)) = insight.baseline_progress {
+                let ceiling = crate::efficiency::of_sample(sample)
+                    .filter(|est| !est.draft)
+                    .map(|est| format!(" · est. ceiling ~{:.0} tok/s", est.ceiling()))
+                    .unwrap_or_default();
+                finding.next = format!("Learning baseline ({have}/{need} samples){ceiling}");
+            } else if finding.next == NO_BASELINE_YET {
+                // The title says it: no second line repeating it.
                 finding.next.clear();
             }
         }
         if let (Some(speed), Some((usual, _))) = (speed, insight.usual_speed) {
-            if finding.next.is_empty() {
-                finding.next = format!(
-                    "{phase} {speed:.1} tok/s · usual {usual:.1} tok/s for comparable work"
-                );
+            if finding.next.is_empty() && usual > 0.0 {
+                let pct = (speed / usual * 100.0).round();
+                finding.next = format!("{phase} {speed:.1} tok/s · {pct:.0}% of {usual:.1} usual");
             }
         }
     }
@@ -263,17 +268,13 @@ pub(crate) fn assess_run(sample: &Sample, decode: &crate::efficiency::Record) ->
 }
 
 /// Lead with the request phase when the host has no actionable finding.
-/// Whose answer and whose prompt share the model now, by conversation letter:
-/// `A's answer beside B's prompt`, or `A's answer beside its own next
-/// prompt`. `None` unless both are in named conversations.
-fn sharing_conversations(
-    sample: &Sample,
-    history: &crate::request_history::History,
-) -> Option<String> {
-    let letter = |request: &crate::domain::RequestUsage| {
+/// Whose answer and whose prompt share the model now, by request number:
+/// `#4's answer beside #5's prompt`. `None` unless both are known requests.
+fn sharing_requests(sample: &Sample, history: &crate::request_history::History) -> Option<String> {
+    let label = |request: &crate::domain::RequestUsage| {
         history
             .entry_for(request)
-            .and_then(|entry| history.conversations.named(entry.conversation))
+            .map(|entry| history.entry_name(entry))
     };
     let running = || {
         sample
@@ -283,15 +284,11 @@ fn sharing_conversations(
     };
     let answering = running()
         .filter(|request| request.prefilled.is_none() && request.output.is_some())
-        .find_map(letter)?;
+        .find_map(label)?;
     let reading = running()
         .filter(|request| request.prefilled.is_some())
-        .find_map(letter)?;
-    Some(if answering == reading {
-        format!("{answering}'s answer beside its next prompt")
-    } else {
-        format!("{answering}'s answer beside {reading}'s prompt")
-    })
+        .find_map(label)?;
+    Some(format!("{answering}'s answer beside {reading}'s prompt"))
 }
 
 /// One request before its first token that has waited long for it.
@@ -348,10 +345,7 @@ pub(crate) fn first_token_waits(
         if !entry.long_first_token_wait() {
             continue;
         }
-        let name = history
-            .conversations
-            .named(entry.conversation)
-            .map_or_else(|| history.entry_name(entry), str::to_owned);
+        let name = history.entry_name(entry);
         let seconds = entry.timing.first_token();
         // Waiting its turn says so by itself; a prompt read slowly says what
         // reading it alone takes.
@@ -510,12 +504,12 @@ pub(crate) fn first_token_wait(
         "{seen}{}",
         if shared && before_first > 1 {
             format!(
-                "{before_first} sessions are sending prompts at once; each waits for the others. Fewer at once, or a smaller first prompt, gets first tokens sooner."
+                "{before_first} requests are sending prompts at once; each waits for the others. Fewer at once, or a smaller first prompt, gets first tokens sooner."
             )
         } else if shared {
             "Its prompt is read beside the answers being written. Fewer at once, or a smaller first prompt, gets the first token sooner.".to_owned()
         } else if several {
-            "Fewer sessions at once shortens the wait.".to_owned()
+            "Fewer requests at once shortens the wait.".to_owned()
         } else {
             "Check the runtime's log if it repeats.".to_owned()
         }
@@ -719,10 +713,10 @@ pub(crate) fn assess_overview_unheld(view: &crate::collector::CollectorView) -> 
 fn assess_now(view: &crate::collector::CollectorView) -> Finding {
     let sample = &view.current;
     let mut finding = assess_run(sample, &view.run.decode);
-    // Sharing the model, with the conversations named where they are known:
-    // `A's answer beside B's prompt`.
+    // Sharing the model, with the request numbers named where they are known:
+    // `#4's answer beside #5's prompt`.
     if sample.correlation.is_sharing() {
-        if let Some(who) = sharing_conversations(sample, &view.request_history) {
+        if let Some(who) = sharing_requests(sample, &view.request_history) {
             finding.evidence = finding.evidence.replacen(SHARING, &who, 1);
         }
     }
@@ -1115,16 +1109,16 @@ fn assess_observation(sample: &Sample) -> Finding {
         finding.next = "No runtime found · d for setup".into();
     } else if !live && omlx_key_missing(sample) {
         // Connected, but the admin statistics need a key nobody gave.
-        finding.next = "No live rates: oMLX admin key not set · 4 for Settings".into();
+        finding.next = "No live rates: oMLX admin key not set · 5 for Settings".into();
     } else if let Some(need) = sample.runtime.key_need().filter(|_| !live) {
         // The runtime wants a key, or refused the one it was sent.
         let engine = sample.runtime.provider.as_deref().unwrap_or("the runtime");
         finding.next = match need {
             crate::runtime_diagnostics::KeyNeed::Missing => {
-                format!("No live rates: {engine} asks for an API key · 4 for Settings")
+                format!("No live rates: {engine} asks for an API key · 5 for Settings")
             }
             crate::runtime_diagnostics::KeyNeed::Rejected => {
-                format!("No live rates: {engine} refused the API key · 4 for Settings")
+                format!("No live rates: {engine} refused the API key · 5 for Settings")
             }
         };
     } else if !live {

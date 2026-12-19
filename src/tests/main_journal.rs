@@ -603,6 +603,10 @@ fn a_prefill_too_short_for_a_live_rate_is_charted_when_it_ends() {
         collector.view.prefill_history.back().unwrap().value,
         Some(1_820)
     );
+    assert_eq!(
+        collector.view.prefill_history.back().unwrap().tone,
+        Tone::Blue
+    );
     assert!(collector.prefill_starts.is_empty());
 }
 
@@ -829,9 +833,9 @@ fn two_sessions() -> crate::request_history::History {
 fn a_finished_request_is_named_with_its_session() {
     let history = two_sessions();
     let request = |n: usize| history.entries[n].usage.clone();
-    assert_eq!(history.name(&request(0)), "A·1");
-    assert_eq!(history.name(&request(1)), "B·2");
-    assert_eq!(history.name(&request(4)), "A·5");
+    assert_eq!(history.name(&request(0)), "#1");
+    assert_eq!(history.name(&request(1)), "#2");
+    assert_eq!(history.name(&request(4)), "#5");
     assert_eq!(
         history.conversation_letter(&request(5)).as_deref(),
         Some("B")
@@ -1473,16 +1477,15 @@ fn five_sessions_read_cleanly_on_the_overview() {
         !screen.contains("COMPRESSION") && !screen.contains("LLM READY"),
         "{screen}"
     );
-    // Generation: a lane for each session, A to E from the top, every lane
-    // the same height.
-    let lane = |letter: &str| {
+    // Generation: a lane for each active request (`#N`), every lane the same height.
+    let lane = |label: &str| {
         screen
             .lines()
-            .position(|line| line.chars().skip(1).take(7).collect::<String>().trim() == letter)
+            .position(|line| line.chars().skip(1).take(6).collect::<String>().trim() == label)
     };
-    let rows: Vec<usize> = ["A", "B", "C", "D", "E"]
+    let rows: Vec<usize> = ["#8", "#9", "#10"]
         .iter()
-        .map(|letter| lane(letter).unwrap_or_else(|| panic!("no lane {letter}\n{screen}")))
+        .map(|label| lane(label).unwrap_or_else(|| panic!("no lane {label}\n{screen}")))
         .collect();
     let gaps: Vec<usize> = rows.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert!(

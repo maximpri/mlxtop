@@ -68,14 +68,11 @@ const IDLE_WAIT_ENOUGH: f64 = 10.0;
 
 /// Seconds of pressure above normal before memory is a limit.
 pub(crate) const PRESSURE_ENOUGH: f64 = 10.0;
-/// Normal pressure for this long ends an episode.
-const EPISODE_GAP: f64 = 30.0;
 /// Episodes remembered, the oldest dropped first.
 const EPISODES_KEPT: usize = 16;
-/// How far back GPU memory is remembered, to say what grew before an
-/// episode: five minutes, a reading every ten seconds.
-const GPU_TRAIL: Duration = Duration::from_secs(300);
-const GPU_TRAIL_STEP: Duration = Duration::from_secs(10);
+/// Seconds of work lost to throughput slowdowns or stalls (not already
+/// counted under memory pressure or heat) before they rank as a limit.
+pub(crate) const SLOWDOWN_ENOUGH: f64 = 10.0;
 
 /// Seconds of each (one answer, more than one) before sharing is told.
 pub(crate) const SHARING_ENOUGH: usize = 20;
@@ -180,7 +177,7 @@ pub(crate) struct Tally {
     /// still open.
     pub(crate) episodes: VecDeque<Episode>,
     open: Option<Episode>,
-    gpu_trail: VecDeque<(SystemTime, u64)>,
+    gpu_trail: crate::memory_episode::GpuTrail,
     /// Seconds the OS held the machine back for heat, and seconds the GPU's
     /// clock was held below its top while busy, with the lowest clock seen.
     hot: f64,
@@ -201,7 +198,7 @@ impl Tally {
         if seconds > 0.0 {
             self.cadence = seconds;
         }
-        self.trail_gpu(sample, now);
+        self.gpu_trail.record(sample, now);
         if seconds <= 0.0 || seconds > limit {
             return;
         }
@@ -257,27 +254,6 @@ impl Tally {
         }
     }
 
-    /// GPU memory every ten seconds over the last five minutes.
-    fn trail_gpu(&mut self, sample: &Sample, now: SystemTime) {
-        let Some(gpu) = sample.gpu_in_use.filter(|gpu| *gpu > 0) else {
-            return;
-        };
-        let due = self.gpu_trail.back().is_none_or(|(at, _)| {
-            now.duration_since(*at)
-                .is_ok_and(|gap| gap >= GPU_TRAIL_STEP)
-        });
-        if due {
-            self.gpu_trail.push_back((now, gpu));
-        }
-        while self
-            .gpu_trail
-            .front()
-            .is_some_and(|(at, _)| now.duration_since(*at).is_ok_and(|gap| gap > GPU_TRAIL))
-        {
-            self.gpu_trail.pop_front();
-        }
-    }
-
     /// Pressure above normal opens an episode (or continues one that ended
     /// less than half a minute ago); half a minute of normal closes it.
     fn observe_memory(&mut self, sample: &Sample, seconds: f64) {
@@ -285,7 +261,7 @@ impl Tally {
         if !above {
             if let Some(open) = &mut self.open {
                 open.calm += seconds;
-                if open.calm >= EPISODE_GAP {
+                if open.calm >= crate::memory_episode::OVER.as_secs_f64() {
                     let done = self.open.take().unwrap_or_default();
                     if self.episodes.len() >= EPISODES_KEPT {
                         self.episodes.pop_front();
@@ -295,7 +271,7 @@ impl Tally {
             }
             return;
         }
-        let before = self.gpu_trail.iter().map(|(_, gpu)| *gpu).min();
+        let before = self.gpu_trail.min_gpu();
         let episode = self.open.get_or_insert_with(|| Episode {
             gpu_before: before,
             ..Episode::default()
@@ -315,7 +291,7 @@ impl Tally {
         episode.prompt = episode.prompt.max(prompt);
         episode.gpu_peak = episode
             .gpu_peak
-            .max(sample.gpu_in_use.filter(|gpu| *gpu > 0));
+            .max(crate::memory_episode::gpu_memory(sample).filter(|gpu| *gpu > 0));
     }
 
     fn observe_heat(&mut self, sample: &Sample, seconds: f64) {
@@ -368,12 +344,16 @@ pub(crate) fn of(view: &crate::collector::CollectorView) -> Vec<Limit> {
 /// The findings, ranked: those with a measured cost first, the most
 /// seconds first; then the rest in the order they are made here.
 pub(crate) fn list(inputs: &Inputs) -> Vec<Limit> {
+    let mem = memory_pressure(inputs);
+    let thermal = heat(inputs);
+    let slowdowns = measured_slowdowns(inputs, mem.is_some(), thermal.is_some());
     let mut limits: Vec<Limit> = [
         weights_from_disk(inputs),
         first_token_wait(inputs),
-        memory_pressure(inputs),
+        mem,
         lost_cache(inputs),
-        heat(inputs),
+        thermal,
+        slowdowns,
         sharing(inputs),
     ]
     .into_iter()
@@ -769,11 +749,8 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
             duration_label(shared)
         ));
     }
-    let mut step = if crowd.is_some() {
-        "Fewer sessions at once shortens the wait.".to_owned()
-    } else {
-        "Fewer requests at once shortens the wait.".to_owned()
-    };
+    let mut step = "Fewer requests at once shortens the wait.".to_owned();
+    let _ = crowd;
     if reads_disk {
         step.push_str(
             " The runtime reads from disk while they wait: a faster disk for its cache shortens it too.",
@@ -1003,6 +980,90 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
         lost_s: (lost >= 1.0).then_some(lost),
         step: "Improve the airflow around the machine.".into(),
         measured: "from the OS's thermal level and the GPU's clock".into(),
+        informational: false,
+    })
+}
+
+/// Throughput slowdowns and stalls counted in `run.lost` that were not
+/// already claimed by `memory_pressure` or `heat`: keeps `b` Limits,
+/// `u` Summary, Journal, and Overview on one unified cost ledger.
+fn measured_slowdowns(inputs: &Inputs, memory_claimed: bool, heat_claimed: bool) -> Option<Limit> {
+    use crate::domain::CorrelationCause as Cause;
+    let is_claimed = |label: &str| -> bool {
+        if label == Cause::ConcurrentPrefill.label() || label == Cause::Queueing.label() {
+            return true;
+        }
+        if memory_claimed
+            && [
+                Cause::Paging,
+                Cause::Compression,
+                Cause::MemoryPressure,
+                Cause::MetalMemory,
+                Cause::ModelMemory,
+            ]
+            .iter()
+            .any(|cause| cause.label() == label)
+        {
+            return true;
+        }
+        if heat_claimed && label == Cause::Thermal.label() {
+            return true;
+        }
+        false
+    };
+    let mut entries: Vec<(&str, f64)> = inputs
+        .run
+        .lost
+        .iter()
+        .filter(|(label, seconds)| **seconds >= 0.5 && !is_claimed(label))
+        .map(|(label, seconds)| (*label, *seconds))
+        .collect();
+    let total: f64 = entries.iter().map(|(_, seconds)| *seconds).sum();
+    if total < SLOWDOWN_ENOUGH {
+        return None;
+    }
+    entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let (top_cause, top_seconds) = entries[0];
+    let breakdown = entries
+        .iter()
+        .take(3)
+        .map(|(cause, seconds)| format!("{cause} {}", duration_label(*seconds)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let step = if top_cause == Cause::Stall.label() {
+        "Check the runtime log around the stalls for pauses, KV eviction, or backend errors."
+    } else if top_cause == Cause::KvPreemption.label() {
+        "Give the runtime more KV cache memory or reduce concurrent requests to avoid recomputation."
+    } else if top_cause == Cause::Paging.label()
+        || top_cause == Cause::Compression.label()
+        || top_cause == Cause::MemoryPressure.label()
+        || top_cause == Cause::MetalMemory.label()
+        || top_cause == Cause::ModelMemory.label()
+    {
+        "Free memory, lower context length, or use a smaller quantisation to prevent memory contention."
+    } else if top_cause == Cause::DiskIo.label() {
+        "Check runtime disk reads and SSD cache latency during generation."
+    } else if top_cause == Cause::Cpu.label() {
+        "Check that all layers stay on GPU and inspect runtime CPU load."
+    } else {
+        "Inspect the Journal and Diagnostics around the slowdowns to isolate the bottleneck."
+    };
+    Some(Limit {
+        id: "slowdowns",
+        title: format!("Throughput slowed ({top_cause})"),
+        headline: format!(
+            "slowdowns cost {} ({top_cause} {})",
+            duration_label(total),
+            duration_label(top_seconds)
+        ),
+        what: format!(
+            "Measured throughput drops and stalls cost {} of work this session: {breakdown}.",
+            duration_label(total)
+        ),
+        cost: format!("≈{} of work lost", duration_label(total)),
+        lost_s: Some(total),
+        step: step.to_owned(),
+        measured: "from measured generation and prefill drops against the live baseline".into(),
         informational: false,
     })
 }

@@ -20,11 +20,11 @@ const ROWS: [(&str, &str); 4] = [
     ),
     (
         "CACHE MISS",
-        "B·34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
+        "#34 · 45.0k prompt read in full right after one of 44.0k was 98% cached · ≈2m 56s of prompt reading",
     ),
     (
         "MODEL LOAD",
-        "A·35 · first token waited 6.5s for the model to load",
+        "#35 · first token waited 6.5s for the model to load",
     ),
     ("KV CACHE FULL", "3 requests were recomputed"),
 ];

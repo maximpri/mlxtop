@@ -86,9 +86,34 @@ impl Usual {
 
     /// The usual value, when `value` is unusually far above it.
     pub(crate) fn above(&self, value: f64, share: f64, least: f64) -> Option<f64> {
-        self.range(share, least)
-            .filter(|(level, margin)| value - level >= *margin)
+        self.above_with_strength(value, share, least, 0.0)
             .map(|(level, _)| level)
+    }
+
+    /// The usual value and normalized excess (`>= 1.0`) when `value` is
+    /// unusually far above it. `floor` is the signal's activation threshold so
+    /// zero-baseline counters (paging, compression, disk) still produce a
+    /// meaningful relative strength (`value / floor`) instead of collapsing to
+    /// `1.0` when `spread == 0`.
+    pub(crate) fn above_with_strength(
+        &self,
+        value: f64,
+        share: f64,
+        least: f64,
+        floor: f64,
+    ) -> Option<(f64, f64)> {
+        self.range(share, least).and_then(|(level, margin)| {
+            let excess = value - level;
+            (excess >= margin).then(|| {
+                let scale = margin.max(floor);
+                let strength = if scale > 0.0 {
+                    (excess / scale).max(1.0)
+                } else {
+                    1.0
+                };
+                (level, strength)
+            })
+        })
     }
 
     /// The usual value, when `value` is unusually far below it.

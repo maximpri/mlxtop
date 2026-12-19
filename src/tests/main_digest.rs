@@ -211,7 +211,7 @@ fn a_terminal_one_row_short_of_24_keeps_its_charts() {
         keep(&format!("five_sessions_{width}x{height}.txt"), &screen);
         assert!(!app.compact.get(), "{width}x{height}");
         assert!(!screen.contains("needs at least"), "{screen}");
-        for panel in [" memory", " KV cache", " paging", "prompt load", "sessions"] {
+        for panel in [" memory", " KV cache", " paging", "requests"] {
             assert!(
                 screen.contains(panel),
                 "no {panel} at {width}x{height}: {screen}"
@@ -266,7 +266,11 @@ fn below_the_dashboards_size_the_digest_says_what_matters() {
         .iter()
         .position(|line| line.contains("gen live 113.8 tok/s"))
         .unwrap_or_else(|| panic!("no speeds\n{screen}"));
-    assert!(lines[speeds].contains("B 56") && lines[speeds].contains("D 57"));
+    assert!(
+        lines[speeds].contains("#8 56") && lines[speeds].contains("#9 57"),
+        "{}",
+        lines[speeds]
+    );
     // A line per session, in letter order, each saying what it is doing.
     let conversation = |letter: &str| {
         lines
@@ -581,8 +585,8 @@ fn the_header_names_no_session_and_keeps_the_machine() {
     for fact in ["Apple M4 Max", "32 GPU cores", "410 GB/s", "thermal ok"] {
         assert!(header.contains(fact), "missing {fact}: {header}");
     }
-    // The sessions panel is where sessions are named.
-    assert!(screen.contains("5 sessions"), "{screen}");
+    // The unified requests card lists active requests without cluttering the header.
+    assert!(screen.contains("requests"), "{screen}");
     // One request in the server: its own counts, as before.
     let mut one = test_app(0);
     populate_dashboard_fixture(&mut one);
@@ -708,6 +712,6 @@ fn the_overview_renders_at_the_sizes_people_use() {
         let screen = render_app(&app, width, height);
         keep(&format!("five_sessions_{width}x{height}.txt"), &screen);
         assert!(screen.contains(" memory"), "{width}x{height}\n{screen}");
-        assert!(screen.contains("sessions"), "{width}x{height}\n{screen}");
+        assert!(screen.contains("requests"), "{width}x{height}\n{screen}");
     }
 }

@@ -546,7 +546,7 @@ fn a_slowdown_draws_its_usual_speed_and_its_samples_in_the_anomaly_colour() {
     );
     let rows = buffer_rows(&buffer);
     let text = rows.join("\n");
-    // What else is unusual sits under the bars, in the anomaly colour.
+    // What else is unusual sits under the trace, in the anomaly colour.
     let bottom = &rows[9];
     assert!(bottom.contains("▼ paging 2.0 MiB/s (usual none)"), "{text}");
     let x = bottom
@@ -554,32 +554,19 @@ fn a_slowdown_draws_its_usual_speed_and_its_samples_in_the_anomaly_colour() {
         .map(|byte| bottom[..byte].chars().count())
         .unwrap() as u16;
     assert_eq!(buffer[(x, 9)].fg, UNUSUAL);
-    // The usual speed is a solid line with its value on the axis, visible
-    // exactly where the bars fall short of it.
+    // The solid yellow reference is exposed above the slow samples.
     let usual = rows
         .iter()
-        .position(|row| row.contains('━'))
-        .expect("a line at the usual speed");
+        .position(|row| row.trim_start_matches('│').trim_start().starts_with("50 "))
+        .unwrap() as u16;
+    let slow = rows.iter().position(|row| row.contains("┗━━━━━")).unwrap() as u16;
+    assert!(slow > usual, "{text}");
     assert!(
-        rows[usual]
-            .trim_start_matches('│')
-            .trim_start()
-            .starts_with("50 "),
-        "{text}"
+        (54..59).all(|x| buffer[(x, usual)].symbol() == "━" && buffer[(x, usual)].fg == UNUSUAL)
     );
-    let dashes: Vec<u16> = (0..60)
-        .filter(|x| buffer[(*x, usual as u16)].symbol() == "━")
-        .collect();
-    assert!(dashes
-        .iter()
-        .all(|x| buffer[(*x, usual as u16)].fg == UNUSUAL));
-    assert!((53..59).all(|x| dashes.contains(&x)), "{dashes:?}");
-    assert!((43..53).all(|x| !dashes.contains(&x)), "{dashes:?}");
-    // The slow samples are the only ones in the anomaly colour, and nothing
-    // is tinted behind the bars.
-    assert!((53..59).all(|x| buffer[(x, 8)].fg == UNUSUAL));
-    assert!((43..53).all(|x| buffer[(x, 8)].fg == GREEN));
-    assert!((43..59).all(|x| buffer[(x, 1)].bg == PANEL));
+    assert!((43..53).all(|x| buffer[(x, usual)].fg == GREEN));
+    assert!((53..59).all(|x| buffer[(x, slow)].fg == UNUSUAL));
+    assert!((43..59).all(|x| buffer[(x, 8)].bg == PANEL));
 
     // A chart whose signal was usual carries no mark at all.
     let gpu = history_with_drop(99, 40, Tone::Green);
@@ -619,8 +606,8 @@ fn a_slowdown_draws_its_usual_speed_and_its_samples_in_the_anomaly_colour() {
     );
     let text = buffer_rows(&buffer).join("\n");
     assert!(!text.contains('▼'), "{text}");
-    assert!((0..60).all(|x| (0..10).all(|y| buffer[(x, y)].symbol() != "━")));
-    assert!((53..59).all(|x| buffer[(x, 8)].fg == UNUSUAL));
+    assert!((54..59).all(|x| buffer[(x, usual)].fg != UNUSUAL));
+    assert!((53..59).all(|x| buffer[(x, slow)].fg == UNUSUAL));
 }
 
 #[test]
@@ -1652,18 +1639,41 @@ fn requests_sharing_the_model_get_a_lane_each() {
     let rows = buffer_rows(&buffer);
     let text = rows.join("\n");
     // Two lanes, each named by its latest request's number: c took a's.
-    let named = |name: &str| rows.iter().position(|row| row.contains(name));
+    let named = |name: &str| {
+        rows.iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(idx, row)| row.contains(name).then_some(idx))
+    };
     let (first, second) = (named("#3 "), named("#2 "));
     assert!(first.is_some() && second.is_some(), "{text}");
     assert!(first < second, "{text}");
     assert!(!text.contains("#1 ") && !text.contains("cccccc"), "{text}");
-    // One scale for both, said once on the bottom edge; the gutter holds
-    // only the requests' names.
+    // The footer gives the shared axis. Each active lane has its own rate.
     assert!(!text.contains("   60 "), "{text}");
-    assert!(!text.contains('┄') && !text.contains('━'), "{text}");
+    assert!(!text.contains('┄') && text.contains('━'), "{text}");
+    assert!(rows[0].contains("total 50.0 tok/s"), "{text}");
+    assert_eq!(text.matches("25.0 ").count(), 2, "{text}");
+    // A reused lane must not connect request #1 to #3.
+    assert!(!text.contains('┓') && !text.contains('┗'), "{text}");
     assert!(
         rows[9].contains("0–60 tok/s per request · usual 50.0"),
         "{text}"
+    );
+
+    // A compact sparkline shows the sum, with no per-request scale.
+    let compact = buffer_rows(&chart_buffer(
+        &app,
+        60,
+        4,
+        "generation",
+        &generation,
+        ChartMetric::Generation,
+    ))
+    .join("\n");
+    assert!(
+        !compact.contains("per request") && !compact.contains("0–60"),
+        "{compact}"
     );
 
     // One request at a time in the window: the summed chart and its line.
@@ -1709,6 +1719,7 @@ fn session_lanes(samples: &[&[(&str, u64)]], height: u16) -> Vec<String> {
             &history,
             &speeds,
             samples.len(),
+            defaults(),
             &|key| {
                 (
                     key.strip_prefix(crate::lane_chart::CONVERSATION_KEY)
@@ -1727,11 +1738,25 @@ fn lane_rows(rows: &[String]) -> Vec<(String, usize)> {
     rows.iter()
         .enumerate()
         .filter_map(|(row, text)| {
-            let label = text.chars().take(7).collect::<String>();
+            let label = text.chars().take(6).collect::<String>();
             let label = label.trim();
-            (!label.is_empty()).then(|| (label.to_owned(), row))
+            label
+                .starts_with(char::is_alphabetic)
+                .then(|| (label.to_owned(), row))
         })
         .collect()
+}
+
+#[test]
+fn lane_rates_belong_only_to_the_latest_poll() {
+    // Exactly one chart column per poll. B has stopped and A sped up.
+    let mut samples: Vec<&[(&str, u64)]> = vec![&[("A", 140), ("B", 210)]; 34];
+    samples[33] = &[("A", 325)];
+    let rows = session_lanes(&samples, 8);
+    assert!(rows[2].contains("32.5 "), "{rows:#?}");
+    assert!(!rows.join("\n").contains("21.0"), "{rows:#?}");
+    assert!(rows[7].ends_with('─'), "{rows:#?}");
+    assert!(rows[4..7].iter().all(|row| row.ends_with(' ')), "{rows:#?}");
 }
 
 /// The owner's five-session screens: lanes of different heights, in an
@@ -1753,7 +1778,7 @@ fn session_lanes_are_equal_in_height_and_in_the_order_of_their_letters() {
     // Seven rows, three lanes: two rows each, the spare row empty on top.
     assert_eq!(
         lane_rows(&rows),
-        [("A".into(), 2), ("C".into(), 4), ("E".into(), 6)],
+        [("A".into(), 1), ("C".into(), 3), ("E".into(), 5)],
         "{rows:#?}"
     );
     assert!(rows[0].trim().is_empty(), "{rows:#?}");
@@ -1785,7 +1810,7 @@ fn session_lanes_are_equal_in_height_and_in_the_order_of_their_letters() {
         .collect();
     assert_eq!(
         lane_rows(&session_lanes(&pausing, 6)),
-        [("A".into(), 1), ("B".into(), 3), ("C".into(), 5)]
+        [("A".into(), 0), ("B".into(), 2), ("C".into(), 4)]
     );
 }
 
@@ -1886,7 +1911,7 @@ fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
     // Nothing is slow: the usual speed is a dashed grey line, labelled on
     // the axis, so a fall shows before it is called a slowdown. The solid
     // anomaly line is for a slowdown alone.
-    assert!(!text.contains('━'), "{text}");
+    assert!(!text.contains("━ usual"), "{text}");
     let usual = rows
         .iter()
         .position(|row| row.contains('┄'))
@@ -1902,10 +1927,10 @@ fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
     assert!(rows[9].contains("tok/s · ┄ usual 50.0"), "{text}");
     assert!(!text.contains('▼'), "{text}");
     // The slow sample alone is in the anomaly colour.
-    assert_eq!(buffer[(55, 8)].fg, UNUSUAL);
-    assert!((43..59)
-        .filter(|x| *x != 55)
-        .all(|x| buffer[(x, 8)].fg == GREEN));
+    assert_eq!(buffer[(55, 6)].fg, UNUSUAL);
+    assert_eq!(buffer[(55, 6)].symbol(), "┗");
+    assert!((43..59).all(|x| buffer[(x, usual as u16)].fg == GREEN));
+    assert!((43..59).all(|x| buffer[(x, 8)].bg == PANEL));
 
     // A narrow panel keeps the unit and lets the usual value go.
     let narrow = buffer_rows(&chart_buffer(
@@ -2658,4 +2683,255 @@ fn a_slowdown_put_on_compression_tags_the_paging_panel_that_draws_it() {
     assert_eq!(panel_of(Chart::FileIo), Chart::Paging);
     assert_eq!(panel_of(Chart::Memory), Chart::Memory);
     assert_eq!(panel_of(Chart::Paging), Chart::Paging);
+}
+
+/// A brief 1–2s compression spike that starts a slowdown and finishes before
+/// the third slow sample confirms the episode is still attributed to
+/// compression and painted yellow on both generation and compression bars.
+#[test]
+fn an_opening_compression_burst_is_attributed_and_highlighted_across_correlated_charts() {
+    let thresholds = defaults();
+    let mut engine = CorrelationEngine::default();
+    let mut collector = Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let mut samples = Vec::new();
+    for second in 0..25u64 {
+        let slow = second >= 20;
+        let tps = if slow {
+            15.0
+        } else {
+            CAPTURED_SPEEDS[second as usize % 17]
+        };
+        let mut sample = decoding(second, tps, 1_000 + second * 40, 0.05, 99);
+        sample.rate_ready = true;
+        // Compression spikes above warning on ticks 20 and 21, then returns to 0
+        // before tick 22 confirms the 3-sample slowdown.
+        sample.compress = if (20..22).contains(&second) {
+            100 * 1024 * 1024
+        } else {
+            0
+        };
+        sample.correlation = engine.observe(&sample, thresholds);
+        collector
+            .generation_history
+            .push_back(ChartPoint::new(Some((tps * 10.0) as u64), Tone::Green));
+        crate::history::push_split_history(
+            &mut collector.compression_history,
+            Some(sample.compress),
+            Tone::Green,
+            crate::domain::Split {
+                lower: sample.compress,
+                lower_tone: Tone::Green,
+                upper_tone: Tone::Green,
+                table: 0,
+            },
+            60,
+        );
+        collector.mark_unusual(&sample);
+        samples.push(sample);
+    }
+    let confirmed = &samples[22].correlation;
+    assert!(confirmed.is_material_drop(), "{}", confirmed.summary);
+    assert_eq!(
+        confirmed.cause,
+        CorrelationCause::Compression,
+        "{}",
+        confirmed.summary
+    );
+    assert!(
+        confirmed.unusual.contains(&CorrelationCause::Compression),
+        "{:?}",
+        confirmed.unusual
+    );
+    // Both generation and compression bars on the opening ticks (20, 21, 22)
+    // are painted in the anomaly colour, including split bar tones.
+    for index in 20..=22 {
+        assert_eq!(collector.generation_history[index].tone, Tone::Unusual);
+        assert_eq!(collector.compression_history[index].tone, Tone::Unusual);
+        let split = collector.compression_history[index].split.unwrap();
+        assert_eq!(split.lower_tone, Tone::Unusual);
+        assert_eq!(split.upper_tone, Tone::Unusual);
+    }
+    // Earlier healthy ticks remain green.
+    assert_eq!(collector.compression_history[19].tone, Tone::Green);
+    // Following ticks keep compression as the earlier reason.
+    assert_eq!(samples[24].correlation.cause, CorrelationCause::Compression);
+    assert!(
+        samples[24].correlation.lead.ends_with(" earlier"),
+        "{}",
+        samples[24].correlation.lead
+    );
+}
+
+/// On 30+ row macOS terminals where compression has its own panel under paging,
+/// a compression-attributed slowdown tags the compression panel itself rather
+/// than the paging panel above it.
+#[test]
+fn standalone_compression_panel_receives_the_slowdown_tag() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.platform = Platform::MacOs;
+    app.collector.current.correlation = CorrelationInsight {
+        phase: Phase::Generation,
+        direction: ThroughputDirection::Down,
+        cause: CorrelationCause::Compression,
+        lead: "compression 100.0 MiB/s (usual 0 B/s)".into(),
+        delta_percent: Some(-35.0),
+        episode: Some(DropEpisode {
+            reference: 170.0,
+            low: 110.0,
+            seconds: 4.0,
+            samples: 4,
+        }),
+        slow: true,
+        unusual: vec![CorrelationCause::Compression],
+        ..CorrelationInsight::default()
+    };
+    let screen = render_app(&app, 160, 42);
+    assert!(app.charts.compression_split.get());
+    let regions = app.charts.regions.borrow().clone();
+    let paging = regions.iter().find(|(c, _)| *c == Chart::Paging).unwrap().1;
+    let compression = regions
+        .iter()
+        .find(|(c, _)| *c == Chart::Compression)
+        .unwrap()
+        .1;
+    let lines: Vec<&str> = screen.lines().collect();
+    let slice = |rect: Rect| -> String {
+        (rect.y..rect.bottom())
+            .map(|y| {
+                lines[y as usize]
+                    .chars()
+                    .skip(rect.x as usize)
+                    .take(rect.width as usize)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let paging_text = slice(paging);
+    let comp_text = slice(compression);
+    assert!(
+        comp_text.contains('▲'),
+        "compression panel must carry slowdown marker:\n{comp_text}"
+    );
+    assert!(
+        !paging_text.contains('▲'),
+        "paging panel should not steal compression's marker:\n{paging_text}"
+    );
+}
+
+/// Within resource-contention signals (tier 3), a much stronger surge wins
+/// over an earlier array entry that barely crossed its threshold.
+#[test]
+fn evidence_strength_ranks_strong_compression_above_mild_disk_read() {
+    let mut samples: Vec<Sample> = (0..12)
+        .map(|second| {
+            let mut s = paging(second, 80.0, 0);
+            s.disk.read = Some(0);
+            s.compress = 0;
+            s
+        })
+        .collect();
+    // Both Disk (barely above 16 MiB/s -> ~1.1x) and Compression (500 MiB/s
+    // against 80 MiB/s warning -> ~6.25x) start with the drop.
+    for second in 12..16 {
+        let mut s = paging(second, 40.0, 0);
+        s.disk.read = Some(18 * MIB);
+        s.compress = 500 * MIB;
+        samples.push(s);
+    }
+    observe_all(&mut CorrelationEngine::default(), &mut samples);
+    let drop = &samples[14].correlation;
+    assert!(drop.is_material_drop());
+    assert_eq!(drop.cause, CorrelationCause::Compression);
+    assert_eq!(
+        drop.unusual,
+        vec![CorrelationCause::Compression, CorrelationCause::DiskIo]
+    );
+    assert!(
+        drop.evidence_strength
+            .is_some_and(|strength| strength > 5.0),
+        "expected strong evidence score, got {:?}",
+        drop.evidence_strength
+    );
+}
+
+/// A signal that was already elevated during fast samples before the drop
+/// (`onset_aligned = false`) loses to a signal that spiked when speed dropped.
+#[test]
+fn onset_aligned_signal_beats_pre_existing_elevated_noise() {
+    let mut samples: Vec<Sample> = (0..12)
+        .map(|second| {
+            let mut s = paging(second, 80.0, 0);
+            s.disk.read = Some(0);
+            s.compress = 0;
+            s
+        })
+        .collect();
+    // Disk jumps to 400 MiB/s while speed is STILL 80 tok/s (2 fast samples
+    // held elevated before the drop).
+    for second in 12..14 {
+        let mut s = paging(second, 80.0, 0);
+        s.disk.read = Some(400 * MIB);
+        s.compress = 0;
+        samples.push(s);
+    }
+    // Speed drops to 40 tok/s when compression kicks in at 120 MiB/s while
+    // disk stays at 400 MiB/s. Compression aligned with onset, so it leads.
+    for second in 14..18 {
+        let mut s = paging(second, 40.0, 0);
+        s.disk.read = Some(400 * MIB);
+        s.compress = 120 * MIB;
+        samples.push(s);
+    }
+    observe_all(&mut CorrelationEngine::default(), &mut samples);
+    let drop = &samples[16].correlation;
+    assert!(drop.is_material_drop());
+    assert_eq!(drop.cause, CorrelationCause::Compression);
+    assert_eq!(
+        drop.unusual,
+        vec![CorrelationCause::Compression, CorrelationCause::DiskIo]
+    );
+}
+
+/// Aggregate-only engines that emit live tok/s without `llm_requests` or
+/// `llm_active_requests` still learn their baseline, report progress, and
+/// detect slowdowns.
+#[test]
+fn aggregate_only_engine_without_active_count_learns_and_detects_drops() {
+    let mut engine = CorrelationEngine::default();
+    let thresholds = defaults();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+    let make = |second: u64, tps: f64| Sample {
+        llm_provider: "Ollama".into(),
+        llm_model: "qwen3:32b".into(),
+        llm_status: "running".into(),
+        llm_source: TelemetrySource::Live,
+        llm_generation_tps: Some(tps),
+        llm_generation_tps_live: true,
+        llm_observed_at: Some(base + Duration::from_secs(second)),
+        llm_active_requests: None,
+        rate_ready: true,
+        ..Sample::default()
+    };
+    let mut learned = CorrelationInsight::default();
+    for second in 0..12 {
+        learned = engine.observe(&make(second, 70.0), thresholds);
+        if second == 3 {
+            assert_eq!(learned.baseline_progress, Some((3, 8)));
+        }
+    }
+    assert_eq!(learned.usual_speed.map(|(u, _)| u), Some(70.0));
+    assert_eq!(learned.baseline_progress, None);
+    let mut drop = CorrelationInsight::default();
+    for second in 12..16 {
+        drop = engine.observe(&make(second, 35.0), thresholds);
+    }
+    assert!(drop.is_material_drop());
 }

@@ -367,7 +367,7 @@ fn waiting_for_a_first_token_is_costed_and_set_against_the_crowd() {
     );
     assert_eq!(limit.cost, "6m 42s waited");
     assert!((limit.lost_s.unwrap() - 402.4).abs() < 0.01);
-    assert_eq!(limit.step, "Fewer sessions at once shortens the wait.");
+    assert_eq!(limit.step, "Fewer requests at once shortens the wait.");
     assert_eq!(
         limit.headline,
         "requests waited for a first token, a median 44s"
@@ -414,7 +414,7 @@ fn what_the_machine_did_while_requests_waited_is_said_as_seen() {
     );
     assert_eq!(
         limit.step,
-        "Fewer sessions at once shortens the wait. The runtime reads from disk while they wait: a faster disk for its cache shortens it too."
+        "Fewer requests at once shortens the wait. The runtime reads from disk while they wait: a faster disk for its cache shortens it too."
     );
     // An answer being written meanwhile is not idle waiting.
     let mut busy = Run::default();
@@ -950,7 +950,7 @@ mod on_screen {
             "what limits this server",
             "1. Requests waited for a first token · 6m 42s waited",
             "Requests waited for the model for 70% of their time",
-            "→ Fewer sessions at once shortens the wait.",
+            "→ Fewer requests at once shortens the wait.",
             "2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s",
             "measured from 213 answering seconds",
             "↑↓ scroll · any other key closes",
@@ -1050,5 +1050,67 @@ mod on_screen {
         ))
         .unwrap();
         assert!(once["limits"].is_null());
+    }
+
+    #[test]
+    fn unallocated_run_lost_slowdowns_graduate_into_ranked_limits() {
+        let mut run = Run::default();
+        run.lost.insert(CorrelationCause::Stall.label(), 18.0);
+        run.lost.insert(CorrelationCause::DiskIo.label(), 6.0);
+        // Sharing (`prefill beside generation`) is excluded from slowdown fault limits.
+        run.lost
+            .insert(CorrelationCause::ConcurrentPrefill.label(), 20.0);
+        let limits = limits_of(&run, &quiet(10), &History::default());
+        let limit = find(&limits, "slowdowns");
+        assert_eq!(limit.lost_s, Some(24.0));
+        assert_eq!(limit.title, "Throughput slowed (generation stalled)");
+        assert!(
+            limit.what.contains("generation stalled 18s")
+                && limit.what.contains("runtime disk I/O 6s"),
+            "{}",
+            limit.what
+        );
+        // Memory causes are not double-counted once `memory_pressure` claims them.
+        run.lost.insert(CorrelationCause::Compression.label(), 15.0);
+        observe(
+            &mut run,
+            (0..=15).map(|s| reading(s, "YELLOW", 27 * GIB, 0)),
+        );
+        let limits = limits_of(&run, &quiet(16), &History::default());
+        assert_eq!(find(&limits, "memory_pressure").lost_s, Some(15.0));
+        assert_eq!(find(&limits, "slowdowns").lost_s, Some(24.0));
+    }
+
+    #[test]
+    fn discrete_gpu_vram_growth_is_tracked_in_memory_pressure_episodes() {
+        let mut run = Run::default();
+        let discrete = |second: u64, pressure: &str, vram: u64| {
+            let mut s = quiet(second);
+            s.pressure = pressure.into();
+            s.gpu_in_use = None;
+            s.gpus = vec![crate::gpu::Device {
+                index: 0,
+                uuid: "gpu-0".into(),
+                vendor: crate::gpu::Vendor::Nvidia,
+                name: "RTX 4090".into(),
+                utilization: Some(90),
+                used: Some(vram),
+                total: Some(24 * GIB),
+                temperature: Some(65),
+                throttle_reasons: None,
+                unified: false,
+                limits: crate::gpu::Limits::default(),
+            }];
+            s
+        };
+        observe(&mut run, (0..=10).map(|s| discrete(s, "GREEN", 16 * GIB)));
+        observe(&mut run, (11..=25).map(|s| discrete(s, "YELLOW", 20 * GIB)));
+        let limits = limits_of(&run, &quiet(26), &History::default());
+        let limit = find(&limits, "memory_pressure");
+        assert!(
+            limit.what.contains("GPU memory grew 4.0 GiB to 20.0 GiB"),
+            "{}",
+            limit.what
+        );
     }
 }

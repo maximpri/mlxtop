@@ -73,6 +73,7 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "alarms": false,
     "baselines": false,
     "theme": "light",
+    "mouse": true,
     "pointer_shapes": false,
     "compressed_processes": false,
     "journal": {
@@ -132,6 +133,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         reset_prompt: false,
         baselines: true,
         theme: crate::theme::Theme::Dark,
+        terminal_caps: crate::terminal_caps::TerminalCaps::standard(),
         sampler_disconnected: false,
         last_view_at: Instant::now(),
         alert: None,
@@ -145,6 +147,8 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
             "/nonexistent/mlxtop-test/config.json",
         )),
         advisor: crate::advisor::AdvisorState::default(),
+        mouse_capture: true,
+        mouse_capture_sent: std::cell::Cell::new(true),
         last_click: None,
     };
     (app, view_sender)
@@ -308,8 +312,6 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
             // Grade exactly as the collector does.
             let tone = match metric {
                 ChartMetric::Memory => app.collector.current.pressure_tone,
-                // Speeds have no grade: usual here, so green.
-                ChartMetric::Generation | ChartMetric::Prefill => Tone::Green,
                 _ => metric.tone(value, defaults()),
             };
             let mut point = ChartPoint::new(Some(value), tone);

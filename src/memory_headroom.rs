@@ -11,6 +11,7 @@
 //! other apps, so that room is said apart (`GPU limit allows 6.2 GiB`). A
 //! share of RAM "resident" reads as an alarm on a machine whose cache is
 //! full and whose pressure is normal; the room before swapping does not.
+use crate::chart_render::{memory_trace, ChartForm};
 use crate::domain::{Sample, Tone};
 use crate::formatting::bytes;
 use crate::memory_composition::{draw_composition, gpu_limit, kind_colors, segments};
@@ -590,97 +591,45 @@ pub(crate) fn draw_for(
         return true;
     };
     let limit = gpu_limit(sample).filter(|_| shared);
-    let left_at = |column: &Column| -> u64 {
+    let left_at = |column: &Column| -> Option<u64> {
         let ram = left(column.sizes);
         match (dedicated, limit) {
-            (Some((_, total)), _) => column.gpu.map_or(ram, |vram| total.saturating_sub(vram)),
+            // Missing VRAM is a gap. RAM belongs to a different pool.
+            (Some((_, total)), _) => column.gpu.map(|vram| total.saturating_sub(vram)),
             (None, Some(limit)) => {
                 let held = column.gpu.unwrap_or(column.sizes[0]);
-                limit.saturating_sub(held).min(ram)
+                Some(limit.saturating_sub(held).min(ram))
             }
-            (None, None) => ram,
+            (None, None) => Some(ram),
         }
     };
-    let peak = points.iter().flatten().map(left_at).max().unwrap_or(0);
-    let top = crate::chart_scale::ceiling(peak.div_ceil(1 << 30).max(1), 1) << 30;
-    level_chart(
+    let Some(peak) = points.iter().flatten().filter_map(left_at).max() else {
+        return true;
+    };
+    let top = crate::chart_scale::ceiling_bytes(peak, 1 << 20);
+    let plot = Rect::new(area.x + AXIS_GUTTER, y, area.width - AXIS_GUTTER, rows);
+    let gutter = |row| Rect::new(area.x, row, AXIS_GUTTER, 1);
+    frame_label(frame, gutter(y), bytes(top));
+    if rows >= 3 {
+        frame_label(
+            frame,
+            gutter(y + 1),
+            if dedicated.is_some() { "VRAM" } else { "room" }.into(),
+        );
+    }
+    frame_label(frame, gutter(bottom - 1), "0".into());
+    memory_trace(
         frame,
-        Rect::new(area.x, y, area.width, rows),
-        // A plain scale: the panel's reading above says what is left now.
-        None,
-        top,
-        &points,
-        |column| {
-            let color = column.tone.color();
-            Some(([0, 0, 0, left_at(column)], [color; 4]))
-        },
+        plot,
+        points.iter().map(|point| {
+            point
+                .as_ref()
+                .and_then(|column| left_at(column).map(|room| (room, column.tone)))
+        }),
+        (0, top),
+        ChartForm::Area,
     );
     true
-}
-
-/// A level over time against `top`: up to four stacked bands per column,
-/// each given by where it ends, drawn dim with the stack's top to the
-/// eighth of a row. The gutter gives the top, then the chart's name where
-/// there are two charts, else zero at the bottom.
-fn level_chart(
-    frame: &mut Frame,
-    area: Rect,
-    name: Option<&str>,
-    top: u64,
-    points: &[Option<Column>],
-    stack: impl Fn(&Column) -> Option<([u64; 4], [Color; 4])>,
-) {
-    const BLOCKS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-    let rows = area.height;
-    let plot = Rect::new(area.x + AXIS_GUTTER, area.y, area.width - AXIS_GUTTER, rows);
-    let gutter = |y: u16| Rect::new(area.x, y, AXIS_GUTTER, 1);
-    frame_label(frame, gutter(plot.y), bytes(top));
-    match name {
-        Some(name) if rows >= 2 => frame_label(frame, gutter(plot.y + 1), name.to_owned()),
-        Some(_) => {}
-        None => frame_label(frame, gutter(plot.bottom() - 1), "0".into()),
-    }
-    let eighths =
-        |value: u64| (u128::from(value.min(top)) * u128::from(rows) * 8 / u128::from(top)) as u16;
-    for (column, point) in points.iter().enumerate() {
-        let Some(point) = point else {
-            continue;
-        };
-        let Some((ends, colors)) = stack(point) else {
-            continue;
-        };
-        let tops = ends.map(eighths);
-        // Any reading shows, however small against the top.
-        let height = tops[3].max(u16::from(ends[3] > 0));
-        let mut top_level = 0;
-        for level in 0..rows {
-            let base = level * 8;
-            if base >= height {
-                break;
-            }
-            // The band at the cell's middle, or the topmost where the stack
-            // ends inside the cell; its top is drawn to the eighth.
-            let middle = (base + 4).min(height - 1);
-            let band = tops.iter().position(|end| middle < *end).unwrap_or(3);
-            let filled = usize::from((height - base).min(8));
-            let cell = &mut frame.buffer_mut()[(plot.x + column as u16, plot.bottom() - 1 - level)];
-            if filled == 8 {
-                cell.set_symbol(" ").set_bg(colors[band]);
-            } else {
-                cell.set_symbol(BLOCKS[filled])
-                    .set_fg(colors[band])
-                    .set_bg(PANEL);
-            }
-            top_level = level;
-        }
-        // A sample marked as part of a slowdown: its column's top in the
-        // anomaly colour, as on every other chart.
-        if point.tone == Tone::Unusual {
-            frame.buffer_mut()[(plot.x + column as u16, plot.bottom() - 1 - top_level)]
-                .set_symbol(" ")
-                .set_bg(crate::theme::UNUSUAL);
-        }
-    }
 }
 
 /// One column of the panel's history: RAM by kind, what the GPU holds (its
