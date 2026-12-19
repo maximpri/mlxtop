@@ -7,11 +7,11 @@ that remain under their respective licenses.
 
 | Package | Current locked version | Declared license |
 | --- | --- | --- |
-| crossterm | 0.28.1 | MIT |
-| ratatui | 0.29.0 | MIT |
+| crossterm | 0.29.0 | MIT |
+| ratatui | 0.30.2 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | serde | 1.0.229 | MIT OR Apache-2.0 |
-| serde_json | 1.0.151 | MIT OR Apache-2.0 |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | ureq | 3.4.2 | MIT OR Apache-2.0 |
 | libproc (macOS only) | 0.14.11 | MIT |
 | sysinfo (Windows only) | 0.38.4 | MIT |
@@ -35,8 +35,16 @@ The macOS `libproc` build dependencies also have narrowly scoped exceptions
 for `bindgen` 0.72.1 (BSD-3-Clause) and `libloading` 0.8.9 (ISC). Their license
 texts are included in the release license bundle.
 
-No dependency is relicensed as MIT by this project. Source packages downloaded
-by Cargo contain their original copyright and license files. Anyone distributing
+No dependency is relicensed as MIT by this project. The release bundle
+includes license files from the crate archives. Three packages in Cargo's
+metadata omit their workspace license. For these packages, `scripts/licenses`
+contains copies from the revisions recorded in their `.cargo_vcs_info.json` files.
+
+- [ratatui-termina 0.1.0](https://github.com/ratatui/ratatui/blob/e665c36cb14752a61cd777fbd06dbef8474f2add/LICENSE)
+- [vtparse 0.6.2](https://github.com/wezterm/wezterm/blob/edeae72b5fc55c7fa4aa1d08bbefd08c5493f757/LICENSE.md)
+- [wezterm-input-types 0.1.0](https://github.com/wezterm/wezterm/blob/d5ca5509b95edc31291ba29bd1fcbf3f0b12c92d/LICENSE.md)
+
+Anyone distributing
 a compiled binary must also preserve and distribute the license texts and
 notices required by the dependencies included in that binary; this summary does
 not replace those texts.
