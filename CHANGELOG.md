@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.10.0-rc.2 — 2026-12-19
+
+mlxtop 3.10.0-rc.2 adds per-process Metal GPU usage and Neural Engine power state on Apple Silicon, with no privileges and no unsafe code. Reports now also print structured runtime extras when provider text is absent.
+
+### Highlights
+
+- **Per-process Metal GPU% on macOS.** The Processes view shows a **GPU%** column beside CPU on wide terminals, and includes GPU share in the selected-process line on narrower screens. Multiple Metal clients for the same process are summed, and counter resets stay blank instead of showing bogus spikes.
+- **Neural Engine power state.** On Apple Silicon, mlxtop reads `H11ANEIn` power state every few seconds and notes `ANE active` on the GPU summary when the Neural Engine wakes.
+- **Structured engine extras in static reports.** When a runtime leaves out a summary line, `--once` reports now include the same structured KV, batch, GPU-time, and outcome readings shown on screen.
+
 ## 3.10.0-rc.1 — 2026-12-19
 
 mlxtop 3.10.0-rc.1 adds tail latency percentiles, reasoning and outcome tracking, Linux process I/O readings, and faster polling with cleaner slowdown detection. JSON snapshots and Prometheus metrics now carry these readings alongside full cache and GPU limit parity.
