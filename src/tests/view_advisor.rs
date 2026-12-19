@@ -19,6 +19,7 @@ fn advisor_app() -> App {
     let sampler = Sampler {
         commands,
         views,
+        latest_view: Default::default(),
         handle: None,
         progress: Default::default(),
     };

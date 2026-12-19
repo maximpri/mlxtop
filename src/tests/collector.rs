@@ -739,6 +739,7 @@ fn app_applies_new_views_and_keeps_the_selected_gpu_by_uuid() {
     let sampler = Sampler {
         commands,
         views,
+        latest_view: Default::default(),
         handle: None,
         progress: Default::default(),
     };
@@ -2094,6 +2095,28 @@ fn an_unread_view_channel_holds_one_snapshot() {
     thread::sleep(Duration::from_millis(200));
     let waiting = sampler.views.try_iter().count();
     assert!(waiting <= 1, "{waiting} snapshots queued");
+}
+
+#[test]
+fn sampler_try_recv_latest_prefers_newer_parked_frame_over_stale_queued_one() {
+    let host = linux_host();
+    let sampler = Sampler::start(Duration::from_millis(5), move || {
+        collector(host, Platform::Linux, None)
+    });
+    // Let several ticks accumulate while unread so a newer frame parks.
+    thread::sleep(Duration::from_millis(200));
+    sampler.send(SamplerCommand::SetPaused(true));
+    thread::sleep(Duration::from_millis(50));
+    let expected = sampler
+        .latest_view
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|v| v.current.sequence);
+    let received = sampler.try_recv_latest().unwrap();
+    if let Some(seq) = expected {
+        assert_eq!(received.current.sequence, seq);
+    }
 }
 
 #[test]

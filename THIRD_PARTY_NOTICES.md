@@ -15,7 +15,7 @@ that remain under their respective licenses.
 | ureq | 3.4.2 | MIT OR Apache-2.0 |
 | libproc (macOS only) | 0.14.11 | MIT |
 | sysinfo (Windows only) | 0.38.4 | MIT |
-| jiff (Windows only) | 1.0.1 | Unlicense OR MIT |
+| jiff | 1.0.1 | Unlicense OR MIT |
 | signal-hook (Unix only) | 0.3.18 | MIT OR Apache-2.0 |
 | rustix (Unix only) | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 

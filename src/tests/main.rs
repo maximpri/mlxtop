@@ -103,6 +103,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         sampler: Sampler {
             commands,
             views,
+            latest_view: Default::default(),
             handle: None,
             progress: Default::default(),
         },

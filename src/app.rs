@@ -358,7 +358,7 @@ impl App {
 
     pub(crate) fn tick(&mut self) {
         loop {
-            match self.sampler.views.try_recv() {
+            match self.sampler.try_recv_latest() {
                 Ok(view) => {
                     self.track_critical_alert(&view);
                     self.gpu_selected = self

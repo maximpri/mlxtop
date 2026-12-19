@@ -365,6 +365,19 @@ impl AdvisorFocus {
     }
 }
 
+/// Cache key for memoizing `AdvisorReport::build` across redraw frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdvisorCacheKey {
+    sequence: u64,
+    provider: String,
+    model: String,
+    engine_override: Option<EngineKind>,
+    quant_choice: QuantChoice,
+    context_index: usize,
+    kv_precision: KvPrecision,
+    concurrency_index: usize,
+}
+
 /// Interactive state for the `4 Advisor` tab.
 #[derive(Clone, Debug)]
 pub(crate) struct AdvisorState {
@@ -377,6 +390,7 @@ pub(crate) struct AdvisorState {
     pub(crate) focus: AdvisorFocus,
     pub(crate) scroll: usize,
     pub(crate) max_scroll: std::cell::Cell<usize>,
+    cached_report: std::cell::RefCell<Option<(AdvisorCacheKey, std::rc::Rc<AdvisorReport>)>>,
 }
 
 impl Default for AdvisorState {
@@ -390,11 +404,41 @@ impl Default for AdvisorState {
             focus: AdvisorFocus::Context,
             scroll: 0,
             max_scroll: std::cell::Cell::new(0),
+            cached_report: std::cell::RefCell::new(None),
         }
     }
 }
 
 impl AdvisorState {
+    pub(crate) fn report_for(
+        &self,
+        collector: &crate::collector::CollectorView,
+    ) -> std::rc::Rc<AdvisorReport> {
+        let sample = &collector.current;
+        if sample.sequence == 0 {
+            let limits = crate::limits::of(collector);
+            return std::rc::Rc::new(AdvisorReport::build(sample, &limits, self));
+        }
+        let key = AdvisorCacheKey {
+            sequence: sample.sequence,
+            provider: sample.llm_provider.clone(),
+            model: sample.llm_model.clone(),
+            engine_override: self.engine_override,
+            quant_choice: self.quant_choice,
+            context_index: self.context_index,
+            kv_precision: self.kv_precision,
+            concurrency_index: self.concurrency_index,
+        };
+        if let Some((cached_key, cached)) = self.cached_report.borrow().as_ref() {
+            if *cached_key == key {
+                return std::rc::Rc::clone(cached);
+            }
+        }
+        let limits = crate::limits::of(collector);
+        let built = std::rc::Rc::new(AdvisorReport::build(sample, &limits, self));
+        *self.cached_report.borrow_mut() = Some((key, std::rc::Rc::clone(&built)));
+        built
+    }
     pub(crate) fn context_tokens(&self) -> u64 {
         CONTEXT_PRESETS[self.context_index.min(CONTEXT_PRESETS.len() - 1)]
     }

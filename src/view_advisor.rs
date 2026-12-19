@@ -24,8 +24,7 @@ impl App {
         if area.width < 20 || area.height < 6 {
             return;
         }
-        let limits = crate::limits::of(&self.collector);
-        let report = AdvisorReport::build(&self.collector.current, &limits, &self.advisor);
+        let report = self.advisor.report_for(&self.collector);
 
         let top_height = if area.height >= 26 { 5 } else { 4 };
         let rows = Layout::default()

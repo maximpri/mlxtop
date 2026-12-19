@@ -28,6 +28,7 @@ fn settings_app(dir: &TempDir) -> (App, Receiver<SamplerCommand>) {
     app.sampler = Sampler {
         commands,
         views,
+        latest_view: Default::default(),
         handle: None,
         progress: Default::default(),
     };

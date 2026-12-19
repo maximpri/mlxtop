@@ -24,6 +24,7 @@ include = [
 
 [dependencies]
 crossterm = "0.29"
+jiff = { version = "1.0.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform"] }
 ratatui = "0.30"
 # SHA-256 for self-update downloads; already in the tree through rustls.
 ring = { version = "0.17.14", default-features = false }
@@ -43,5 +44,4 @@ rustix = { version = "0.38.44", default-features = false, features = ["std", "ev
 libproc = "0.14.11"
 
 [target."cfg(windows)".dependencies]
-jiff = { version = "1.0.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform"] }
 sysinfo = { version = "=0.38.4", default-features = false, features = ["system"] }

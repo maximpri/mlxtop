@@ -993,6 +993,7 @@ fn global_keys_pause_resize_interval_switch_tabs_and_reset() {
     app.sampler = Sampler {
         commands,
         views,
+        latest_view: Default::default(),
         handle: None,
         progress: Default::default(),
     };
@@ -1738,6 +1739,7 @@ fn mouse_capture_defaults_on_for_resizing_and_m_toggles_live() {
         Sampler {
             commands: cmd_tx,
             views,
+            latest_view: Default::default(),
             handle: None,
             progress: Default::default(),
         },

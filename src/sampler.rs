@@ -7,8 +7,8 @@ use crate::config::Config;
 use crate::exporter::Latest;
 use crate::logging::{diagnostics_log, log_field, panic_payload};
 use std::panic::AssertUnwindSafe;
-use std::sync::mpsc;
-use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{panic, thread};
 pub(crate) enum SamplerCommand {
@@ -27,6 +27,9 @@ pub(crate) enum SamplerCommand {
 pub(crate) struct Sampler {
     pub(crate) commands: Sender<SamplerCommand>,
     pub(crate) views: Receiver<CollectorView>,
+    /// Overwritten on every sample so slow UI frames always receive the newest
+    /// snapshot instead of the stale one queued in `views`.
+    pub(crate) latest_view: Arc<Mutex<Option<CollectorView>>>,
     pub(crate) handle: Option<thread::JoinHandle<()>>,
     /// The step a sample is on, for the header while it takes long.
     pub(crate) progress: crate::progress::Progress,
@@ -88,6 +91,8 @@ impl Sampler {
         let (command_tx, command_rx) = mpsc::channel();
         let progress = crate::progress::Progress::default();
         let shown = progress.clone();
+        let latest_view: Arc<Mutex<Option<CollectorView>>> = Arc::default();
+        let writer_slot = Arc::clone(&latest_view);
         let handle = thread::spawn(move || {
             shown.install();
             let mut collector = build();
@@ -122,20 +127,28 @@ impl Sampler {
                         }
                     }
                     match &output {
-                        Output::Views(view_tx) => match view_tx.try_send(collector.view()) {
-                            // The interface has not taken the last one yet; the
-                            // next snapshot is complete, so skipping loses nothing.
-                            Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
-                            Err(mpsc::TrySendError::Disconnected(_)) => {
-                                diagnostics_log(
-                                    "INFO",
-                                    "sampler_stop",
-                                    "reason=view_receiver_closed",
-                                );
-                                collector.save_baselines();
-                                break;
+                        Output::Views(view_tx) => {
+                            let view = collector.view();
+                            match view_tx.try_send(view) {
+                                Ok(()) => {}
+                                // Channel is full: overwrite the latest slot so the UI
+                                // consumes the newest frame instead of a stale one.
+                                Err(mpsc::TrySendError::Full(newest)) => {
+                                    *writer_slot
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner) = Some(newest);
+                                }
+                                Err(mpsc::TrySendError::Disconnected(_)) => {
+                                    diagnostics_log(
+                                        "INFO",
+                                        "sampler_stop",
+                                        "reason=view_receiver_closed",
+                                    );
+                                    collector.save_baselines();
+                                    break;
+                                }
                             }
-                        },
+                        }
                         Output::Latest(latest) => latest.publish(crate::export::run_snapshot(
                             &collector,
                             &sample,
@@ -216,8 +229,24 @@ impl Sampler {
         Self {
             commands: command_tx,
             views,
+            latest_view,
             handle: Some(handle),
             progress,
+        }
+    }
+
+    /// Take the newest unread view, preferring any newer frame parked in
+    /// `latest_view` over the older one waiting in `views`.
+    pub(crate) fn try_recv_latest(&self) -> Result<CollectorView, mpsc::TryRecvError> {
+        let queued = self.views.try_recv();
+        let parked = self
+            .latest_view
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match (parked, queued) {
+            (Some(newest), _) => Ok(newest),
+            (None, other) => other,
         }
     }
 

@@ -160,11 +160,15 @@ pub(crate) fn read(host: &dyn Host, listing: Option<&str>) -> Option<Vec<Holder>
         if let Some(name) = names.get(&holder.pid) {
             holder.name.clone_from(name);
         }
+    }
+    holders.sort_by(|a, b| b.compressed.cmp(&a.compressed).then(a.pid.cmp(&b.pid)));
+    // Only query exact OS footprint for the top holders instead of every process
+    // `top` listed (avoids hundreds of `pidrusage` syscalls per reading).
+    for holder in holders.iter_mut().take(12) {
         if let Some(footprint) = host.footprint(holder.pid) {
             holder.footprint = footprint;
         }
     }
-    holders.sort_by(|a, b| b.compressed.cmp(&a.compressed).then(a.pid.cmp(&b.pid)));
     (!holders.is_empty()).then_some(holders)
 }
 

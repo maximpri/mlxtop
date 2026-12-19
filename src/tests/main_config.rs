@@ -199,6 +199,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         Sampler {
             commands,
             views,
+            latest_view: Default::default(),
             handle: None,
             progress: Default::default(),
         },
