@@ -382,12 +382,8 @@ impl Record {
 
 /// The `p` quantile of `values`, between the two nearest when it falls
 /// between them; `None` without values.
-fn percentile(mut values: Vec<f64>, p: f64) -> Option<f64> {
-    values.sort_by(f64::total_cmp);
-    let last = values.len().checked_sub(1)?;
-    let at = last as f64 * p.clamp(0.0, 1.0);
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    Some(values[low] + (values[high] - values[low]) * (at - low as f64))
+fn percentile(values: Vec<f64>, p: f64) -> Option<f64> {
+    crate::stats::percentile(values, p)
 }
 
 #[cfg(test)]

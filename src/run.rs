@@ -247,12 +247,18 @@ pub(crate) fn rows(run: &Run, requests: &History, sample: &Sample, saved: Option
             share(sum.prefill),
             share(sum.decode)
         ));
-        let mut waits: Vec<f64> = done.iter().map(|(_, t)| t.first_token()).collect();
-        waits.sort_by(f64::total_cmp);
+        let waits: Vec<f64> = done.iter().map(|(_, t)| t.first_token()).collect();
+        let med = crate::stats::median(waits.iter().copied()).unwrap_or(0.0);
+        let worst = waits
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .reduce(f64::max)
+            .unwrap_or(0.0);
         lines.push(format!(
             "  first token: median {} · slowest {}",
-            duration_label(waits[waits.len() / 2]),
-            duration_label(*waits.last().unwrap_or(&0.0))
+            duration_label(med),
+            duration_label(worst)
         ));
         let mut slowest: Vec<(&crate::domain::RequestUsage, Timing)> = done
             .iter()

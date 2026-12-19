@@ -47,22 +47,19 @@ impl Usual {
     /// The usual value: the middle of the recent samples, once there are
     /// enough to say.
     pub(crate) fn level(&self) -> Option<f64> {
-        (self.values.len() >= LEARN_SAMPLES).then(|| median(self.values.iter().copied().collect()))
+        (self.values.len() >= LEARN_SAMPLES)
+            .then(|| crate::stats::median(self.values.iter().copied()))
+            .flatten()
     }
 
     /// How far the signal ordinarily strays from its usual value: the median
     /// absolute deviation, scaled to match a standard deviation, so a single
     /// burst or stall does not widen it.
     pub(crate) fn spread(&self) -> f64 {
-        let Some(level) = self.level() else {
-            return 0.0;
-        };
-        median(
-            self.values
-                .iter()
-                .map(|value| (value - level).abs())
-                .collect(),
-        ) * 1.4826
+        (self.values.len() >= LEARN_SAMPLES)
+            .then(|| crate::stats::median_and_scaled_mad(self.values.iter().copied()))
+            .flatten()
+            .map_or(0.0, |(_, spread)| spread)
     }
 
     /// The usual value and how far from it a sample must be to be unusual:
@@ -70,12 +67,13 @@ impl Usual {
     /// or `least` outright, so a change too small to matter is not reported
     /// on a signal that happens to be very steady.
     pub(crate) fn range(&self, share: f64, least: f64) -> Option<(f64, f64)> {
-        let level = self.level()?;
+        if self.values.len() < LEARN_SAMPLES {
+            return None;
+        }
+        let (level, spread) = crate::stats::median_and_scaled_mad(self.values.iter().copied())?;
         Some((
             level,
-            (DEVIATIONS * self.spread())
-                .max(share * level.abs())
-                .max(least),
+            (DEVIATIONS * spread).max(share * level.abs()).max(least),
         ))
     }
 
@@ -124,17 +122,8 @@ impl Usual {
     }
 }
 
-pub(crate) fn median(mut values: Vec<f64>) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    values.sort_by(f64::total_cmp);
-    let middle = values.len() / 2;
-    if values.len().is_multiple_of(2) {
-        (values[middle - 1] + values[middle]) / 2.0
-    } else {
-        values[middle]
-    }
+pub(crate) fn median(values: Vec<f64>) -> f64 {
+    crate::stats::median(values).unwrap_or(0.0)
 }
 
 #[cfg(test)]

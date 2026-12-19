@@ -80,6 +80,7 @@ mod runtime_diagnostics;
 mod sampler;
 mod settings;
 mod splash_log;
+mod stats;
 mod swap_usage;
 mod terminal;
 mod terminal_background;

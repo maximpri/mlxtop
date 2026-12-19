@@ -16,17 +16,15 @@ use std::collections::VecDeque;
 /// The prefill speed cached tokens would otherwise have cost: the median of
 /// the measured prefill samples, or the runtime's own figure without any.
 pub(crate) fn prefill_speed(history: &VecDeque<ChartPoint>, sample: &Sample) -> Option<f64> {
-    let mut measured: Vec<u64> = history
-        .iter()
-        .filter_map(|point| point.value)
-        .filter(|value| *value > 0)
-        .collect();
-    measured.sort_unstable();
-    measured
-        .get(measured.len() / 2)
-        .map(|value| *value as f64 / 10.0)
-        .or(sample.llm_prefill_tps)
-        .filter(|speed| speed.is_finite() && *speed > 0.0)
+    crate::stats::median(
+        history
+            .iter()
+            .filter_map(|point| point.value)
+            .filter(|value| *value > 0)
+            .map(|value| value as f64 / 10.0),
+    )
+    .or(sample.llm_prefill_tps)
+    .filter(|speed| speed.is_finite() && *speed > 0.0)
 }
 
 /// Seconds of prefill the cache saved: its tokens at the measured prefill speed.
@@ -115,13 +113,12 @@ pub(crate) fn weights(reads: &VecDeque<DecodeRead>) -> Option<(f64, Option<f64>,
         return None;
     }
     let median = |from_disk: bool| {
-        let mut speeds: Vec<f64> = reads
-            .iter()
-            .filter(|read| read.from_disk == from_disk)
-            .map(|read| read.speed)
-            .collect();
-        speeds.sort_by(f64::total_cmp);
-        speeds.get(speeds.len() / 2).copied()
+        crate::stats::median(
+            reads
+                .iter()
+                .filter(|read| read.from_disk == from_disk)
+                .map(|read| read.speed),
+        )
     };
     Some((
         streamed as f64 / reads.len() as f64,
