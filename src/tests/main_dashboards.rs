@@ -2380,6 +2380,8 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     let rendered = render_app(&app, 180, 40);
     assert!(rendered.contains("MEM%"), "{rendered}");
@@ -2387,6 +2389,7 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
     assert!(rendered.contains("█▎░ 40.0%"), "{rendered}");
     // No footprint from the OS: no column of dashes.
     assert!(!rendered.contains("FOOTPRINT"), "{rendered}");
+    assert!(!rendered.contains("GPU%"), "{rendered}");
     // A runtime's resident size leaves its GPU memory out; the footprint
     // has it, per process and in the title's total.
     app.collector.current.llm_processes[0].footprint = Some(23 << 30);
@@ -2401,6 +2404,16 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
             "{rendered}"
         );
     }
+    // Per-process Metal GPU% appears as a column on wide tables and inside
+    // the selected-process detail line on narrower tables.
+    app.collector.current.llm_processes[0].gpu_percent = Some(84.2);
+    let wide = render_app(&app, 180, 40);
+    assert!(wide.contains("GPU%") && wide.contains("84.2%"), "{wide}");
+    let narrow = render_app(&app, 100, 40);
+    assert!(
+        !narrow.contains("GPU%") && narrow.contains("GPU 84.2%"),
+        "{narrow}"
+    );
 }
 
 #[test]
@@ -5308,6 +5321,8 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
         pageins: None,
         pagein_rate: None,
         footprint: Some(28_050 * MIB),
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     app.collector.current.process_memory = Some(process_memory::Reading {
         pid: 25532,

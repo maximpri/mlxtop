@@ -35,6 +35,8 @@ fn private_process() -> LlmProcess {
         pageins: Some(12),
         pagein_rate: Some(0.0),
         footprint: Some(19 * GIB),
+        gpu_time_ns: None,
+        gpu_percent: None,
     }
 }
 

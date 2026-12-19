@@ -1209,6 +1209,8 @@ fn processes_shows_who_holds_compressed_memory_and_sorts_by_it() {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     };
     let mut app = crate::tests::test_app(1);
     app.collector.current.llm_processes = vec![

@@ -233,6 +233,8 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
                 pageins: Some(25),
                 pagein_rate: Some(0.0),
                 footprint: None,
+                gpu_time_ns: None,
+                gpu_percent: None,
             },
             LlmProcess {
                 pid: 42002,
@@ -245,6 +247,8 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
                 pageins: Some(10),
                 pagein_rate: Some(2.0),
                 footprint: None,
+                gpu_time_ns: None,
+                gpu_percent: None,
             },
         ],
         llm_pid: 41441,

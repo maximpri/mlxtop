@@ -149,6 +149,11 @@ pub(crate) fn write_static(
     }
     if let Some(details) = &sample.llm_details {
         writeln!(out, "PROVIDER     {details}")?;
+    } else {
+        let parts = sample.llm_extras.summary_parts();
+        if !parts.is_empty() {
+            writeln!(out, "PROVIDER     {}", parts.join(" · "))?;
+        }
     }
     writeln!(
         out,

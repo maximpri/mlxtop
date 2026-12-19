@@ -97,6 +97,11 @@ pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slo
         )
         .and_then(|text| find_named_number(&text, "SystemPowerIn"))
         .filter(|milliwatts| *milliwatts > 0);
+    // Apple Neural Engine power state (unprivileged: 0 idle/off, >0 active).
+    sample.ane_active = host
+        .command("/usr/sbin/ioreg", &["-r", "-d", "1", "-c", "H11ANEIn"])
+        .as_deref()
+        .and_then(parse_ane_active);
 }
 
 // --- Linux sampling -------------------------------------------------------
@@ -515,6 +520,63 @@ pub(crate) fn parse_gpu(text: &str) -> (Option<u8>, Option<u64>, Option<u64>) {
             .into_iter()
             .next_back(),
     )
+}
+
+/// Cumulative Metal GPU time (nanoseconds) per PID from
+/// `ioreg -r -c AGXDeviceUserClient`. Multiple client entries and multiple
+/// `AppUsage` records for the same PID are summed. Clients with empty
+/// `AppUsage` contribute no entry unless another client for that PID has one.
+pub(crate) fn parse_agx_gpu_times(text: &str) -> std::collections::HashMap<u32, u64> {
+    let mut totals = std::collections::HashMap::new();
+    let mut block_pid: Option<u32> = None;
+    let mut block_gpu = 0u64;
+    let mut block_has_usage = false;
+    let flush = |totals: &mut std::collections::HashMap<u32, u64>,
+                 pid: Option<u32>,
+                 gpu: u64,
+                 has_usage: bool| {
+        if has_usage {
+            if let Some(pid) = pid {
+                totals
+                    .entry(pid)
+                    .and_modify(|sum: &mut u64| *sum = sum.saturating_add(gpu))
+                    .or_insert(gpu);
+            }
+        }
+    };
+    for line in text.lines() {
+        if line.trim_start().starts_with("+-o AGXDeviceUserClient") {
+            flush(&mut totals, block_pid, block_gpu, block_has_usage);
+            block_pid = None;
+            block_gpu = 0;
+            block_has_usage = false;
+            continue;
+        }
+        if line.contains("\"accumulatedGPUTime\"") {
+            for value in find_named_numbers(line, "accumulatedGPUTime") {
+                block_gpu = block_gpu.saturating_add(value);
+                block_has_usage = true;
+            }
+        }
+        if line.contains("\"IOUserClientCreator\"") {
+            if let Some(creator) = find_named_string(line, "IOUserClientCreator") {
+                if let Some(rest) = creator.strip_prefix("pid ") {
+                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(pid) = digits.parse::<u32>() {
+                        block_pid = Some(pid);
+                    }
+                }
+            }
+        }
+    }
+    flush(&mut totals, block_pid, block_gpu, block_has_usage);
+    totals
+}
+
+/// Whether Apple's Neural Engine reports a non-zero power state from
+/// `ioreg -r -d 1 -c H11ANEIn`.
+pub(crate) fn parse_ane_active(text: &str) -> Option<bool> {
+    find_named_number(text, "CurrentPowerState").map(|state| state > 0)
 }
 
 pub(crate) fn parse_metal_hardware(text: &str) -> MetalTelemetry {

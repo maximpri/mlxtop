@@ -171,6 +171,9 @@ fn thermal_reading(sample: &Sample) -> Option<String> {
 
 fn thermal_parts(sample: &Sample) -> Vec<String> {
     let mut parts: Vec<String> = thermal_reading(sample).into_iter().collect();
+    if sample.ane_active == Some(true) {
+        parts.push("ANE active".into());
+    }
     if let Some(renderer) = sample.metal.renderer_util {
         parts.push(format!("R {renderer}%"));
     }

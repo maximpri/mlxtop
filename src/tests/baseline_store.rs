@@ -357,6 +357,8 @@ fn the_file_holds_numbers_and_names_never_what_was_asked() {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     let mut baselines = Baselines::new(path.clone(), true);
     assert!(matches!(baselines.follow(&sample), Follow::Seed(seeds) if seeds.is_empty()));

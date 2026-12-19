@@ -1676,8 +1676,10 @@ reason.
 ### Processes
 
 The process table fills the view, with the process count and aggregate
-CPU/RSS for the current filter in its title. On macOS a **FOOTPRINT** column
-and total give what the OS charges each process for, GPU memory included: a
+CPU/RSS for the current filter in its title. On macOS a **GPU%** column
+beside CPU (in the selected-process line on narrower terminals) reports each
+process's share of wall time on the Metal GPU from `AGXDeviceUserClient`. A
+**FOOTPRINT** column and total give what the OS charges each process for, GPU memory included: a
 runtime holding a 23 GiB model can show 7 GiB of RSS, which leaves the
 model out. A **COMPRESSED** column beside it gives how much of each
 process's memory macOS holds compressed, from the reading that [names

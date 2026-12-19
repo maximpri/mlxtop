@@ -235,6 +235,8 @@ fn evidence_names_what_holds_a_busy_card_back_in_words() {
             pageins: None,
             pagein_rate: None,
             footprint: None,
+            gpu_time_ns: None,
+            gpu_percent: None,
         }],
         ..Sample::default()
     };

@@ -311,6 +311,16 @@ impl App {
                 ],
             ),
         };
+        // Per-process Metal GPU% on wide tables where macOS reports it.
+        let gpus = table_mode == 2 && filtered.iter().any(|p| p.gpu_percent.is_some());
+        if gpus {
+            let at = headers
+                .iter()
+                .position(|h| *h == "CPU")
+                .map_or(0, |i| i + 1);
+            headers.insert(at, "GPU%");
+            widths.insert(at, Constraint::Length(8));
+        }
         if footprints {
             // After RSS, which it is read against.
             let at = headers
@@ -353,6 +363,14 @@ impl App {
                     Cell::from(process.name.clone()),
                     Cell::from(format!("{:.1}%", process.cpu)),
                 ];
+                if gpus {
+                    cells.push(Cell::from(
+                        process
+                            .gpu_percent
+                            .map(|value| format!("{value:.1}%"))
+                            .unwrap_or_else(|| "—".into()),
+                    ));
+                }
                 if table_mode == 2 {
                     // A three-cell stippled meter beside the share of RAM.
                     cells.push(Cell::from(match process.memory_percent {
@@ -491,8 +509,12 @@ impl App {
         // The wide table already shows these; narrower ones drop some columns.
         let mut detail = Vec::new();
         if table_mode < 2 {
+            let gpu = process
+                .gpu_percent
+                .map(|v| format!(" · GPU {v:.1}%"))
+                .unwrap_or_default();
             detail.push(Line::from(format!(
-                "CPU {:.1}% · RSS {} · RAM {} · OS {} · PAGEIN {} pages/s",
+                "CPU {:.1}%{gpu} · RSS {} · RAM {} · OS {} · PAGEIN {} pages/s",
                 process.cpu,
                 bytes(process.rss),
                 process

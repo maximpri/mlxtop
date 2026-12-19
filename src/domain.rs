@@ -180,6 +180,12 @@ pub(crate) struct LlmProcess {
     /// size leaves that out. `None` where the OS gives no such figure.
     #[serde(default)]
     pub(crate) footprint: Option<u64>,
+    /// Cumulative Metal GPU time reported by macOS `AGXDeviceUserClient` in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_time_ns: Option<u64>,
+    /// Share of wall time this process spent on the Metal GPU since the last poll (0–100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_percent: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -1030,6 +1036,9 @@ pub(crate) struct Sample {
     pub(crate) thermal_state: ThermalState,
     /// Power the whole machine draws, in milliwatts, where macOS reports it.
     pub(crate) system_power_mw: Option<u64>,
+    /// Whether Apple's Neural Engine (`H11ANEIn`) reports an active power state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ane_active: Option<bool>,
     /// The Apple GPU's power and clock and the CPU clusters' clocks since
     /// the last poll, from IOReport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1343,6 +1352,7 @@ impl Default for Sample {
             thermal: "unavailable".into(),
             thermal_state: ThermalState::default(),
             system_power_mw: None,
+            ane_active: None,
             soc: None,
             vm_counters: None,
             llm_count: 0,

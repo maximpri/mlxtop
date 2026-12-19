@@ -29,7 +29,9 @@ use crate::platform::{
     sample_macos_gpu_thermal, sample_macos_memory, sample_windows_gpu_thermal,
     sample_windows_memory,
 };
-use crate::processes::{annotate_process_pagein_rates, parse_processes, snapshot};
+use crate::processes::{
+    annotate_process_gpu_rates, annotate_process_pagein_rates, parse_processes, snapshot,
+};
 use crate::{host, operator_history, process_memory, providers, request_history};
 use std::collections::VecDeque;
 use std::env;
@@ -649,6 +651,7 @@ impl Collector {
                     sample.thermal = self.current.thermal.clone();
                     sample.thermal_state = self.current.thermal_state;
                     sample.system_power_mw = self.current.system_power_mw;
+                    sample.ane_active = self.current.ane_active;
                 }
             }
             Platform::Linux => sample_linux_gpu_thermal(host, &mut sample, &self.current.gpus),
@@ -721,6 +724,19 @@ impl Collector {
         let mut llm_processes = process_snapshot.llm_processes;
         if let Some(elapsed) = process_elapsed {
             annotate_process_pagein_rates(&mut llm_processes, &self.current.llm_processes, elapsed);
+        }
+        if self.platform == Platform::MacOs && !llm_processes.is_empty() {
+            if let Some(text) =
+                host.command("/usr/sbin/ioreg", &["-r", "-c", "AGXDeviceUserClient"])
+            {
+                let times = crate::platform::parse_agx_gpu_times(&text);
+                annotate_process_gpu_rates(
+                    &mut llm_processes,
+                    &self.current.llm_processes,
+                    &times,
+                    process_elapsed,
+                );
+            }
         }
         // Each process's footprint, read from the OS per process, reusing the
         // top process reading we already fetched above. Tests name process ids

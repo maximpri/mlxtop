@@ -825,6 +825,8 @@ fn process(pid: u32, name: &str, rss: u64, cpu: f64) -> LlmProcess {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }
 }
 
