@@ -400,7 +400,7 @@ fn a_connected_omlx_without_a_key_says_what_is_missing() {
         });
     assert_eq!(
         assess(&sample).next,
-        "No live rates: oMLX admin key not set · 4 for Settings"
+        "No live rates: oMLX admin key not set · 5 for Settings"
     );
     // A key that was sent and refused is named too, for any runtime.
     sample.runtime.probes.clear();
@@ -415,12 +415,12 @@ fn a_connected_omlx_without_a_key_says_what_is_missing() {
         });
     assert_eq!(
         assess(&sample).next,
-        "No live rates: llama.cpp refused the API key · 4 for Settings"
+        "No live rates: llama.cpp refused the API key · 5 for Settings"
     );
     sample.runtime.credentials_present = false;
     assert_eq!(
         assess(&sample).next,
-        "No live rates: llama.cpp asks for an API key · 4 for Settings"
+        "No live rates: llama.cpp asks for an API key · 5 for Settings"
     );
 }
 
@@ -527,4 +527,61 @@ fn learning_the_usual_speed_is_not_said_again_once_one_is_known() {
         hold.apply(&mut finding);
         assert_eq!(finding.title, HEALTHY_TITLE, "second {second}");
     }
+}
+
+#[test]
+fn assess_run_shows_baseline_progress_and_actual_vs_usual_percentage() {
+    let mut sample = busy_sample();
+    sample.impact = "LLM READY".into();
+    sample.pressure = "GREEN".into();
+    sample.llm_generation_tps = Some(79.5);
+    sample.llm_generation_tps_live = true;
+    sample.correlation.direction = ThroughputDirection::Unknown;
+    sample.correlation.usual_speed = None;
+    sample.correlation.baseline_progress = Some((3, 8));
+    let learning = assess_run(&sample, &crate::efficiency::Record::default());
+    assert_eq!(learning.title, LEARNING_TITLE);
+    assert_eq!(learning.next, "Learning baseline (3/8 samples)");
+
+    sample.correlation.direction = ThroughputDirection::Flat;
+    sample.correlation.usual_speed = Some((82.8, 66.2));
+    sample.correlation.baseline_progress = None;
+    let steady = assess_run(&sample, &crate::efficiency::Record::default());
+    assert_eq!(steady.next, "Generation 79.5 tok/s · 96% of 82.8 usual");
+
+    // Static report prints baseline progress and evidence strength.
+    sample.correlation.summary =
+        "gen ↓40.0% (80.0→48.0 tok/s) · unusual: compression 400.0 MiB/s".into();
+    sample.correlation.details = "compression churn · compression 400.0 MiB/s".into();
+    sample.correlation.evidence_strength = Some(5.0);
+    let mut buf = Vec::new();
+    crate::report::write_static(
+        &mut buf,
+        &sample,
+        1,
+        crate::config::Thresholds::default(),
+        crate::host::Platform::MacOs,
+    )
+    .unwrap();
+    let report = String::from_utf8(buf).unwrap();
+    assert!(report.contains("5.0× over threshold"), "{report}");
+
+    sample.correlation.summary.clear();
+    sample.correlation.details.clear();
+    sample.correlation.usual_speed = None;
+    sample.correlation.baseline_progress = Some((4, 8));
+    let mut buf = Vec::new();
+    crate::report::write_static(
+        &mut buf,
+        &sample,
+        1,
+        crate::config::Thresholds::default(),
+        crate::host::Platform::MacOs,
+    )
+    .unwrap();
+    let report = String::from_utf8(buf).unwrap();
+    assert!(
+        report.contains("BASELINE      learning 4/8 samples"),
+        "{report}"
+    );
 }

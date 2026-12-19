@@ -10,9 +10,10 @@
 //! an axis from zero would draw a flat block. The axis spans what the
 //! window holds, rounded outward, and both its ends are labelled; it starts
 //! at zero only when the window includes a load from near nothing.
-use crate::chart_render::bar_cells;
+use crate::chart_render::{axis_percent, memory_trace, trace_point};
+use crate::domain::Tone;
 use crate::formatting::bytes;
-use crate::theme::{CYAN, MUTED};
+use crate::theme::MUTED;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::Frame;
@@ -77,8 +78,6 @@ pub(crate) fn draw(
         return false;
     };
     let height = usize::from(plot.height);
-    let percent =
-        |value: u64| (value.clamp(bottom, top) - bottom) as f64 * 100.0 / (top - bottom) as f64;
     let buffer = frame.buffer_mut();
     let muted = Style::default().fg(MUTED);
     // The axis: its two ends, right-aligned before the plot.
@@ -89,27 +88,23 @@ pub(crate) fn draw(
     // The lifetime peak, where the axis reaches it.
     let guide = peak
         .filter(|peak| (bottom..=top).contains(peak) && *peak > bottom)
-        .map(|peak| {
-            let row = ((percent(peak) / 100.0) * height as f64).ceil() as usize;
-            plot.bottom() - (row.clamp(1, height) as u16)
-        });
+        .and_then(|peak| trace_point(axis_percent(peak, (bottom, top)), height))
+        .map(|(row, _)| plot.y + row as u16);
     if let Some(y) = guide {
         buffer.set_string(plot.x, y, "┄".repeat(usize::from(plot.width)), muted);
     }
-    for (back, value) in shown.iter().enumerate() {
-        let Some(value) = value else { continue };
-        let x = plot.right() - 1 - back as u16;
-        // A reading at the axis's low end is still a reading: one eighth.
-        let cells = bar_cells((percent(*value).round() as u64).max(1), height);
-        for (up, glyph) in cells.into_iter().enumerate() {
-            buffer.set_string(
-                x,
-                plot.bottom() - 1 - up as u16,
-                glyph.to_string(),
-                Style::default().fg(CYAN),
-            );
-        }
-    }
+    let padding = usize::from(plot.width) - shown.len();
+    memory_trace(
+        frame,
+        plot,
+        std::iter::repeat_n(None, padding).chain(
+            shown
+                .into_iter()
+                .rev()
+                .map(|value| value.map(|bytes| (bytes, Tone::Cyan))),
+        ),
+        (bottom, top),
+    );
     guide.is_some()
 }
 

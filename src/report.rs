@@ -207,7 +207,14 @@ pub(crate) fn write_static(
     if !sample.correlation.summary.is_empty() {
         writeln!(out, "SLOWDOWN      {}", sample.correlation.summary)?;
         if !sample.correlation.details.is_empty() {
-            writeln!(out, "UNUSUAL       {}", sample.correlation.details)?;
+            match sample.correlation.evidence_strength {
+                Some(strength) if strength.is_finite() && strength >= 1.0 => writeln!(
+                    out,
+                    "UNUSUAL       {} · {strength:.1}× over threshold",
+                    sample.correlation.details
+                )?,
+                _ => writeln!(out, "UNUSUAL       {}", sample.correlation.details)?,
+            }
         }
     } else if !sample.correlation.notes.is_empty() {
         writeln!(
@@ -222,6 +229,8 @@ pub(crate) fn write_static(
             "USUAL SPEED   {usual:.1} tok/s{} · slow below {slow_below:.1}",
             usual_for(&sample.correlation)
         )?;
+    } else if let Some((have, need)) = sample.correlation.baseline_progress {
+        writeln!(out, "BASELINE      learning {have}/{need} samples")?;
     }
     // Decode per verify pass, an estimate, and what a draft pays.
     if let Some(estimate) = crate::efficiency::of_sample(sample) {

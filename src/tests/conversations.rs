@@ -37,11 +37,20 @@ fn two_interleaved_conversations_and_a_side_call_stay_apart() {
     for index in [3, 7, 9] {
         assert_eq!(joined[index], large, "request {index}");
     }
-    assert_eq!(tracker.lane(Some(large)), Lane::Own("A".into()));
-    assert_eq!(tracker.lane(Some(small)), Lane::Own("B".into()));
+    assert_eq!(
+        tracker.get(large).and_then(|c| c.letter.as_deref()),
+        Some("A")
+    );
+    assert_eq!(
+        tracker.get(small).and_then(|c| c.letter.as_deref()),
+        Some("B")
+    );
     // The side call is its own session, drawn in `other`.
     assert!(joined[6] != large && joined[6] != small);
-    assert_eq!(tracker.lane(Some(joined[6])), Lane::Other);
+    assert_eq!(
+        tracker.get(joined[6]).and_then(|c| c.letter.as_deref()),
+        None
+    );
     let a = tracker.get(large).unwrap();
     assert_eq!((a.requests, a.last_prompt), (4, 67_172));
     let b = tracker.get(small).unwrap();
@@ -58,7 +67,10 @@ fn a_session_idle_ten_minutes_is_over() {
     // Ten minutes after, the same growth starts a new session.
     let later = tracker.join(12_000, at(60 + 9 * 60 + 10 * 60));
     assert_ne!(later, first);
-    assert_eq!(tracker.lane(Some(later)), Lane::Own("B".into()));
+    assert_eq!(
+        tracker.get(later).and_then(|c| c.letter.as_deref()),
+        Some("B")
+    );
 }
 
 #[test]
@@ -117,12 +129,18 @@ fn a_one_off_at_full_context_does_not_take_over_the_largest_session() {
     // Five times the agent's context is no turn of its conversation.
     let test = tracker.join(261_889, at(60));
     assert!(![agent, small, other].contains(&test));
-    assert_eq!(tracker.lane(Some(test)), Lane::Own("D".into()));
+    assert_eq!(
+        tracker.get(test).and_then(|c| c.letter.as_deref()),
+        Some("D")
+    );
     // So the agent's next requests still join it (unbounded, the test
     // prompt became its last one, and these were filed under `small`).
     assert_eq!(tracker.join(54_564, at(260)), agent);
     assert_eq!(tracker.join(55_145, at(280)), agent);
-    assert_eq!(tracker.lane(Some(agent)), Lane::Own("A".into()));
+    assert_eq!(
+        tracker.get(agent).and_then(|c| c.letter.as_deref()),
+        Some("A")
+    );
     let agent = tracker.get(agent).unwrap();
     assert_eq!((agent.requests, agent.last_prompt), (5, 55_145));
     let test = tracker.get(test).unwrap();
@@ -139,10 +157,16 @@ fn a_large_request_after_side_calls_is_a_conversation_of_its_own() {
     let mut tracker = Tracker::default();
     let calls = tracker.join(768, at(0));
     assert_eq!(tracker.join(815, at(5)), calls);
-    assert_eq!(tracker.lane(Some(calls)), Lane::Own("A".into()));
+    assert_eq!(
+        tracker.get(calls).and_then(|c| c.letter.as_deref()),
+        Some("A")
+    );
     let conversation = tracker.join(39_814, at(10));
     assert_ne!(conversation, calls);
-    assert_eq!(tracker.lane(Some(conversation)), Lane::Own("B".into()));
+    assert_eq!(
+        tracker.get(conversation).and_then(|c| c.letter.as_deref()),
+        Some("B")
+    );
     // Within the allowance, a small chain's next request still joins it.
     assert_eq!(tracker.join(3_927, at(15)), calls);
 }
@@ -151,14 +175,20 @@ fn a_large_request_after_side_calls_is_a_conversation_of_its_own() {
 fn a_small_side_call_gets_a_lane_with_its_second_request() {
     let mut tracker = Tracker::default();
     let small = tracker.join(626, at(0));
-    assert_eq!(tracker.lane(Some(small)), Lane::Other);
-    assert_eq!(tracker.lane(None), Lane::Other);
+    assert_eq!(tracker.get(small).and_then(|c| c.letter.as_deref()), None);
+    assert_eq!(tracker.get(u64::MAX), None);
     // A large first request has a lane at once, and takes the first letter
     // free: the side call never used one.
     let big = tracker.join(30_000, at(1));
-    assert_eq!(tracker.lane(Some(big)), Lane::Own("A".into()));
+    assert_eq!(
+        tracker.get(big).and_then(|c| c.letter.as_deref()),
+        Some("A")
+    );
     assert_eq!(tracker.join(700, at(2)), small);
-    assert_eq!(tracker.lane(Some(small)), Lane::Own("B".into()));
+    assert_eq!(
+        tracker.get(small).and_then(|c| c.letter.as_deref()),
+        Some("B")
+    );
 }
 
 fn timing(queued: f64, prefill: f64, decode: f64) -> crate::request_history::Timing {
@@ -171,44 +201,16 @@ fn timing(queued: f64, prefill: f64, decode: f64) -> crate::request_history::Tim
 }
 
 #[test]
-fn a_stretch_lays_its_parts_back_from_its_end_waiting_then_prompt_then_answer() {
-    // 60 s waiting, 120 s prompt, 180 s answer, ending at 1,000 s: on a
-    // 60-column, ten-minute timeline each column is ten seconds.
+fn a_stretch_lays_its_parts_back_from_its_end() {
+    // 60 s waiting, 120 s prompt, 180 s answer, ending at 1,000 s.
     let stretch = Stretch::ending(Some(1), "r", at(1_000), timing(60.0, 120.0, 180.0), false);
     assert_eq!(stretch.start, at(640));
-    assert_eq!(stretch.end(), at(1_000));
-    let columns = timeline(&[&stretch], at(1_000), 60);
-    // 400 s to 640 s: nothing; then 6 columns waiting, 12 prompt, 18 answer.
-    assert!(columns[..24].iter().all(Option::is_none), "{columns:?}");
-    assert!(
-        columns[24..30].iter().all(|c| *c == Some(Doing::Waiting)),
-        "{columns:?}"
-    );
-    assert!(
-        columns[30..42].iter().all(|c| *c == Some(Doing::Prompt)),
-        "{columns:?}"
-    );
-    assert!(
-        columns[42..].iter().all(|c| *c == Some(Doing::Answer)),
-        "{columns:?}"
-    );
-}
-
-#[test]
-fn a_request_too_short_for_a_column_still_shows_in_the_one_it_ended_in() {
-    // Half a second of answer, ending 300 s before now: the column it ran
-    // in, 290–300 s into the window, is 29 of 60.
-    let stretch = Stretch::ending(Some(1), "r", at(700), timing(0.0, 0.1, 0.5), false);
-    let columns = timeline(&[&stretch], at(1_000), 60);
     assert_eq!(
-        columns.iter().filter(|c| c.is_some()).count(),
-        1,
-        "{columns:?}"
+        (stretch.start
+            + Duration::from_secs_f64(stretch.waiting + stretch.prompt + stretch.answer)),
+        at(1_000)
     );
-    assert_eq!(columns[29], Some(Doing::Answer));
-    // One that ended before the window shows nowhere.
-    let old = Stretch::ending(Some(1), "r", at(300), timing(0.0, 0.0, 5.0), false);
-    assert!(timeline(&[&old], at(1_000), 60).iter().all(Option::is_none));
+    assert_eq!(stretch.first_token(), 180.0);
 }
 
 #[test]
@@ -227,10 +229,20 @@ fn a_running_request_ends_now_on_the_timeline() {
     let stretches = history.stretches(at(1_000), |request| request.id == "live");
     assert_eq!(stretches.len(), 1);
     assert!(stretches[0].running);
-    assert_eq!(stretches[0].end(), at(1_000));
+    assert_eq!(
+        (stretches[0].start
+            + Duration::from_secs_f64(
+                stretches[0].waiting + stretches[0].prompt + stretches[0].answer
+            )),
+        at(1_000)
+    );
     // Not running, it ends when it was last seen; past the window, it is gone.
     let ended = history.stretches(at(1_000), |_| false);
-    assert_eq!(ended[0].end(), at(990));
+    assert_eq!(
+        (ended[0].start
+            + Duration::from_secs_f64(ended[0].waiting + ended[0].prompt + ended[0].answer)),
+        at(990)
+    );
     assert!(history.stretches(at(2_000), |_| false).is_empty());
 }
 
@@ -254,14 +266,13 @@ fn letters_name_requests_only_once_there_are_two_sessions() {
     let mut tracker = Tracker::default();
     let a = tracker.join(40_000, at(0));
     assert!(!tracker.several());
-    assert_eq!(tracker.named(Some(a)), None);
+    assert_eq!(tracker.get(a).and_then(|c| c.letter.as_deref()), Some("A"));
     let b = tracker.join(8_000, at(1));
     assert!(tracker.several());
-    assert_eq!(tracker.named(Some(a)), Some("A"));
-    assert_eq!(tracker.named(Some(b)), Some("B"));
+    assert_eq!(tracker.get(b).and_then(|c| c.letter.as_deref()), Some("B"));
     // A side call has no letter of its own.
     let side = tracker.join(600, at(2));
-    assert_eq!(tracker.named(Some(side)), None);
+    assert_eq!(tracker.get(side).and_then(|c| c.letter.as_deref()), None);
 }
 
 #[test]

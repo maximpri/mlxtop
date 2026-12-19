@@ -228,6 +228,8 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             unusual: vec![CorrelationCause::Paging],
             notes: vec!["paging 8.0 MiB/s (usual none)".into()],
             usual_speed: Some((123.0, 98.4)),
+            baseline_progress: None,
+            evidence_strength: None,
             usual_for: "1 request · 41.0k context".into(),
             earlier: None,
         },
@@ -1954,13 +1956,13 @@ fn a_session_waiting_for_its_first_token_is_exported_as_waiting() {
     let verdict = &json["verdict"];
     assert_eq!(verdict["state"], "first_token_wait", "{verdict:#?}");
     assert_eq!(verdict["severity"], "warning");
-    assert_eq!(verdict["title"], "Waiting for first token · B 1m 8s");
+    assert_eq!(verdict["title"], "Waiting for first token · #4 1m 8s");
     assert_eq!(
         verdict["evidence"],
         "1 prompt waiting while 1 answer is written"
     );
     assert_eq!(verdict["actionable"], true);
-    assert_eq!(verdict["next"], "Fewer sessions at once shortens the wait.");
+    assert_eq!(verdict["next"], "Fewer requests at once shortens the wait.");
     // A single report watches no requests: its verdict cannot know.
     let once = serde_json::to_value(super::snapshot(&sample, Platform::MacOs, 1)).unwrap();
     assert_ne!(once["verdict"]["state"], "first_token_wait");

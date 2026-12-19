@@ -76,6 +76,9 @@ pub(super) struct Navigation {
     /// Whether the GPU power chart is drawn under the GPU load chart, so
     /// the load chart's edge leaves the cards' power to it.
     pub gpu_power_split: Cell<bool>,
+    /// Whether the compression chart is drawn as its own panel under paging,
+    /// so a compression-attributed slowdown tags it instead of paging.
+    pub compression_split: Cell<bool>,
     /// How the user arranged the Overview, as shares (`layout` in the config).
     pub arrangement: Cell<crate::overview_layout::Arrangement>,
     /// Where the Overview's movable borders were on the last frame.
@@ -109,6 +112,7 @@ impl Default for Navigation {
             regions: RefCell::new(Vec::new()),
             disk_split: Cell::new(false),
             gpu_power_split: Cell::new(false),
+            compression_split: Cell::new(false),
             arrangement: Cell::new(Default::default()),
             geometry: Cell::new(Default::default()),
             close: RefCell::new(Vec::new()),
@@ -261,18 +265,16 @@ impl Navigation {
         if area.is_empty() {
             return;
         }
-        // Highlight the rounded border in cyan when the panel is bordered, and
-        // place `▸` beside the title so focus stays recognizable without colour.
-        let marker_x = if crate::theme::has_panel_border(*area) {
+        // Highlight the rounded border in cyan when the panel is bordered;
+        // on compact borderless panels, place `▸` beside the title.
+        if crate::theme::has_panel_border(*area) {
             crate::theme::tint_panel_border(frame, *area, CYAN);
-            area.x + 1
         } else {
-            area.x
-        };
-        let buffer = frame.buffer_mut();
-        let cell = &mut buffer[(marker_x, area.y)];
-        cell.set_symbol("▸");
-        cell.set_fg(CYAN);
-        cell.modifier.insert(ratatui::style::Modifier::BOLD);
+            let buffer = frame.buffer_mut();
+            let cell = &mut buffer[(area.x, area.y)];
+            cell.set_symbol("▸");
+            cell.set_fg(CYAN);
+            cell.modifier.insert(ratatui::style::Modifier::BOLD);
+        }
     }
 }

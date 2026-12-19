@@ -2264,7 +2264,7 @@ fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_tota
 #[test]
 fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
     use crate::chart_navigation::Chart;
-    use crate::theme::{Theme, AREA_FILL, RED};
+    use crate::theme::{Theme, PANEL, RED};
     use ratatui::{backend::TestBackend, Terminal};
 
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
@@ -2304,11 +2304,7 @@ fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
                 .find(|y| buffer[(x, *y)].symbol() == "━")
                 .expect("sustained 99% trace");
             assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
-            // The terminal theme's fill is the terminal's own background.
-            let fill = theme.color(AREA_FILL, true);
-            if fill != ratatui::style::Color::Reset {
-                assert_ne!(buffer[(x, y + 1)].bg, fill);
-            }
+            assert_eq!(buffer[(x, y + 1)].bg, theme.color(PANEL, true));
         }
     }
 }

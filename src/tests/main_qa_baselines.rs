@@ -163,8 +163,8 @@ fn cut_at_a_word(screen: &str, text: &str) -> bool {
         let Some(at) = row.find(&start) else {
             return true;
         };
-        // What the row shows of it, up to a panel's edge.
-        let shown = row[at..].split('│').next().unwrap_or("").trim_end();
+        // What the row shows of it, up to a panel's edge (or border scrollbar thumb).
+        let shown = row[at..].split(['│', '┃']).next().unwrap_or("").trim_end();
         if shown.starts_with(text) {
             return true;
         }

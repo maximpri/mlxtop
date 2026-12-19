@@ -311,3 +311,105 @@ fn a_llama_servers_model_is_the_gguf_after_its_model_option() {
     assert_eq!(path("llama-server -hf unsloth/Qwen4-35B-A3B-GGUF"), None);
     assert_eq!(path("llama-server -m models/a.gguf"), None);
 }
+
+#[test]
+fn mlx_and_splash_model_dirs_report_engram_quantization_from_config_json() {
+    // Parse Splash server wrapper, serve-native and --model-dir paths with spaces.
+    assert_eq!(
+        model_dir("python3 -u -P -m server.server /Users/u/Library/Application Support/Splash/models/Jundot/Qwen4-35B-A3B-oQ4h-mtp --model Jundot/Qwen4-35B-A3B-oQ4h-mtp --port 8080"),
+        Some(PathBuf::from(
+            "/Users/u/Library/Application Support/Splash/models/Jundot/Qwen4-35B-A3B-oQ4h-mtp"
+        ))
+    );
+    assert_eq!(
+        model_dir("/opt/homebrew/engine/splash serve-native /Users/u/Library/Application Support/Splash/models/.resolved/abc123 auto auto"),
+        Some(PathBuf::from(
+            "/Users/u/Library/Application Support/Splash/models/.resolved/abc123"
+        ))
+    );
+    assert_eq!(
+        model_dir("splash serve --model-dir /models/Qwen4-8bit --port 8080"),
+        Some(PathBuf::from("/models/Qwen4-8bit"))
+    );
+    assert_eq!(model_dir("llama-server --model /models/a.gguf"), None);
+
+    // Per-shard 4-bit g32 override (Jundot/Qwen4-35B-A3B-oQ4h-mtp).
+    let host = FakeHost::default()
+        .file(
+            "/m/oQ4h-mtp/config.json",
+            r#"{
+                "quantization": {
+                    "group_size": 64,
+                    "bits": 4,
+                    "mode": "affine",
+                    "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.shards.0": {
+                        "bits": 4,
+                        "group_size": 32,
+                        "mode": "affine"
+                    },
+                    "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.shards.1": {
+                        "bits": 4,
+                        "group_size": 32,
+                        "mode": "affine"
+                    }
+                }
+            }"#,
+        )
+        .file(
+            "/m/mixed-8bit/config.json",
+            r#"{
+                "quantization": {
+                    "bits": 4,
+                    "group_size": 64,
+                    "ngram_embedding.shards.0": {"bits": 8, "group_size": 64},
+                    "ngram_embedding.shards.1": {"bits": 8, "group_size": 128}
+                }
+            }"#,
+        )
+        .file(
+            "/m/default-8bit/config.json",
+            r#"{"quantization_config": {"bits": 8, "group_size": 64}}"#,
+        )
+        .file("/m/bf16/config.json", r#"{"torch_dtype": "bfloat16"}"#)
+        .file("/m/fp16/config.json", r#"{"dtype": "float16"}"#);
+    let mut facts = ModelFacts {
+        engram: Some(Engram {
+            tensor: "language_model.model.layers.1.ple.ple_embedding.ngram_embedding".into(),
+            table_type: None,
+            bytes: Some(12_800_286_720),
+            ..Engram::default()
+        }),
+        ..ModelFacts::default()
+    };
+    let mut variants = Variants::default();
+    variants.complete(
+        &mut facts,
+        &["python3 -m server.server /m/oQ4h-mtp --port 8080"],
+        &host,
+    );
+    assert_eq!(
+        facts.engram.as_ref().and_then(|e| e.table_type.as_deref()),
+        Some("4-bit g32")
+    );
+    assert_eq!(labels(&facts), ["engram 4-bit g32"]);
+
+    // Mixed group sizes at same bit width collapse to `8-bit`.
+    assert_eq!(
+        config_engram_type(&host, Path::new("/m/mixed-8bit")).as_deref(),
+        Some("8-bit")
+    );
+    // Fallback to default quantization when no per-shard override exists.
+    assert_eq!(
+        config_engram_type(&host, Path::new("/m/default-8bit")).as_deref(),
+        Some("8-bit g64")
+    );
+    // Unquantized BF16/FP16 fallback.
+    assert_eq!(
+        config_engram_type(&host, Path::new("/m/bf16")).as_deref(),
+        Some("BF16")
+    );
+    assert_eq!(
+        config_engram_type(&host, Path::new("/m/fp16")).as_deref(),
+        Some("FP16")
+    );
+}

@@ -251,6 +251,26 @@ impl Signal {
         !matches!(self, Self::Prefill | Self::Queue)
     }
 
+    /// Causal priority tier: host hard limits (`0`) and KV preemption (`1`)
+    /// come before GPU-sharing prefill (`2`), which comes before resource
+    /// contention signals (`3`, ranked by onset alignment and strength), and
+    /// GPU idle (`4`) is a symptom fallback only.
+    fn tier(self) -> u8 {
+        match self {
+            Self::Thermal | Self::Pressure | Self::Paging => 0,
+            Self::KvPreemption => 1,
+            Self::Prefill => 2,
+            Self::Disk
+            | Self::Compression
+            | Self::Queue
+            | Self::ModelMemory
+            | Self::MetalMemory
+            | Self::Cpu
+            | Self::DraftRejection => 3,
+            Self::GpuIdle => 4,
+        }
+    }
+
     pub(crate) fn cause(self) -> CorrelationCause {
         match self {
             Self::Thermal => CorrelationCause::Thermal,
@@ -397,10 +417,34 @@ impl Signal {
     }
 }
 
-/// A signal that is unusual in this sample, in words.
+/// A signal that is unusual in this sample, scored by onset alignment and
+/// excess over its threshold/spread.
 struct Finding {
     signal: Signal,
     text: String,
+    strength: f64,
+    onset_aligned: bool,
+}
+
+/// Rank unusual signals: physical causal tier first, then signals whose onset
+/// aligned with the slowdown (not already elevated while speed was normal),
+/// then normalized excess strength descending, with `SIGNALS` order as
+/// deterministic tie-breaker.
+fn rank_findings(findings: &mut [Finding]) {
+    let fallback = |signal: Signal| {
+        SIGNALS
+            .iter()
+            .position(|known| *known == signal)
+            .unwrap_or(SIGNALS.len())
+    };
+    findings.sort_by(|a, b| {
+        a.signal
+            .tier()
+            .cmp(&b.signal.tier())
+            .then_with(|| b.onset_aligned.cmp(&a.onset_aligned))
+            .then_with(|| b.strength.total_cmp(&a.strength))
+            .then_with(|| fallback(a.signal).cmp(&fallback(b.signal)))
+    });
 }
 
 fn seconds_between(from: Option<SystemTime>, to: Option<SystemTime>) -> f64 {
@@ -857,6 +901,19 @@ impl Speeds {
         }
     }
 
+    /// Samples collected toward the baseline for `work`: `(have, needed)`.
+    pub(crate) fn progress(&self, work: Work) -> (usize, usize) {
+        let have = self
+            .samples
+            .iter()
+            .rev()
+            .filter(|(_, earlier, _)| earlier.like(work))
+            .filter_map(|(speed, earlier, _)| earlier.speed_at(*speed, work))
+            .take(LEARN_SAMPLES)
+            .count();
+        (have, LEARN_SAMPLES)
+    }
+
     /// The usual speed for `work`, as `usual` gives it; and the earlier
     /// runs' speeds it was taken with, if any. Until this run has a
     /// usual speed of its own for the work, earlier runs' speeds of its
@@ -1195,6 +1252,7 @@ impl CorrelationEngine {
         let earlier_runs = earlier_runs.map(|seed| seed.runtime.clone());
         let usual_for = work.label();
         let usual = slow_range(&expected);
+        let baseline_progress = usual.is_none().then(|| self.speed.progress(work));
         let low = expected
             .below(speed, SLOW_SHARE, SLOW_MIN_TPS)
             .filter(|_| !quiet && (self.prompts || !self.speed.one_request(work)));
@@ -1206,33 +1264,36 @@ impl CorrelationEngine {
             .map(|(then, level)| self.below_earlier((level - speed) / level * 100.0, then));
         // Outside a slowdown a sample still says what is unusual in it: its
         // own speed, and any reading of the host.
-        let steady =
-            |usual: Option<(f64, f64)>, watched: Vec<Finding>, against: Option<BelowEarlier>| {
-                let mut unusual: Vec<CorrelationCause> =
-                    watched.iter().map(|found| found.signal.cause()).collect();
-                let mut notes: Vec<String> = watched.into_iter().map(|found| found.text).collect();
-                if let Some(below) = &against {
-                    unusual.insert(0, CorrelationCause::EarlierRuns);
-                    notes.insert(0, below.sentence());
-                }
-                CorrelationInsight {
-                    direction: if usual.is_some() {
-                        ThroughputDirection::Flat
-                    } else {
-                        ThroughputDirection::Unknown
-                    },
-                    delta_percent: usual
-                        .filter(|(usual, _)| *usual > 0.0)
-                        .map(|(usual, _)| (speed - usual) / usual * 100.0),
-                    usual_speed: usual,
-                    usual_for: usual_for.clone(),
-                    slow: low.is_some(),
-                    unusual,
-                    notes,
-                    earlier: against,
-                    ..CorrelationInsight::default()
-                }
-            };
+        let steady = |usual: Option<(f64, f64)>,
+                      progress: Option<(usize, usize)>,
+                      watched: Vec<Finding>,
+                      against: Option<BelowEarlier>| {
+            let mut unusual: Vec<CorrelationCause> =
+                watched.iter().map(|found| found.signal.cause()).collect();
+            let mut notes: Vec<String> = watched.into_iter().map(|found| found.text).collect();
+            if let Some(below) = &against {
+                unusual.insert(0, CorrelationCause::EarlierRuns);
+                notes.insert(0, below.sentence());
+            }
+            CorrelationInsight {
+                direction: if usual.is_some() {
+                    ThroughputDirection::Flat
+                } else {
+                    ThroughputDirection::Unknown
+                },
+                delta_percent: usual
+                    .filter(|(usual, _)| *usual > 0.0)
+                    .map(|(usual, _)| (speed - usual) / usual * 100.0),
+                usual_speed: usual,
+                baseline_progress: progress,
+                usual_for: usual_for.clone(),
+                slow: low.is_some(),
+                unusual,
+                notes,
+                earlier: against,
+                ..CorrelationInsight::default()
+            }
+        };
         let watched = self.watched(&current, thresholds);
         // One idle GPU reading in a row is not a reason: Apple's counter
         // averages the poll, and a request that finished partway through
@@ -1241,6 +1302,7 @@ impl CorrelationEngine {
         let gpu_idle_held = gpu_idle && self.gpu_idle_before;
         self.gpu_idle_before = gpu_idle;
 
+        let mut opening = Vec::new();
         let mut open = match (self.episode.take(), low) {
             (Some(mut open), _) => {
                 open.samples += 1;
@@ -1258,7 +1320,7 @@ impl CorrelationEngine {
             (None, Some(reference)) => {
                 self.pending.push(current.clone());
                 if self.pending.len() < SLOW_SAMPLES {
-                    return steady(usual, watched, against);
+                    return steady(usual, baseline_progress, watched, against);
                 }
                 let speeds: Vec<f64> = self
                     .pending
@@ -1267,7 +1329,9 @@ impl CorrelationEngine {
                     .collect();
                 let began = self.pending[0].at;
                 let samples = self.pending.len() as u32;
-                self.pending.clear();
+                opening = std::mem::take(&mut self.pending);
+                // `current` is the last element and is inspected below with `gpu_idle_held`.
+                opening.pop();
                 Episode {
                     reference,
                     began,
@@ -1288,7 +1352,8 @@ impl CorrelationEngine {
                     self.keep_pending(thresholds);
                     self.learn(&current, thresholds);
                 }
-                return steady(usual, watched, None);
+                let updated_progress = usual.is_none().then(|| self.speed.progress(work));
+                return steady(usual, updated_progress, watched, None);
             }
         };
         while open.lows.len() > SLOW_SAMPLES {
@@ -1317,13 +1382,35 @@ impl CorrelationEngine {
             }
             return CorrelationInsight {
                 ended: ended(false, &open),
-                ..steady(usual, watched, None)
+                ..steady(usual, baseline_progress, watched, None)
             };
         }
 
         // The number of requests and their context are not reasons: the
         // usual speed is already the one for this work.
-        let findings = self.reasons(&current, thresholds, gpu_idle_held);
+        let mut findings = self.reasons(&current, thresholds, gpu_idle_held);
+        // When an episode confirms at `SLOW_SAMPLES`, also include unusual
+        // signals from its opening samples (`pending[0..SLOW_SAMPLES-1]`) so a
+        // 1–2s burst (e.g. compression, paging or disk I/O) that triggered the
+        // drop and already passed by sample 3 is still attributed and painted
+        // across every correlated chart.
+        if !opening.is_empty() {
+            for earlier in opening.iter().rev() {
+                for found in self.reasons(earlier, thresholds, false) {
+                    if let Some(existing) =
+                        findings.iter_mut().find(|seen| seen.signal == found.signal)
+                    {
+                        if found.strength > existing.strength {
+                            existing.strength = found.strength;
+                        }
+                        existing.onset_aligned |= found.onset_aligned;
+                    } else {
+                        findings.push(found);
+                    }
+                }
+            }
+            rank_findings(&mut findings);
+        }
         // With no reason at all, a slower speed that holds becomes usual.
         if !findings.is_empty() {
             open.quiet.clear();
@@ -1356,9 +1443,11 @@ impl CorrelationEngine {
             for observation in &open.quiet {
                 self.learn_host(observation, thresholds);
             }
+            let settled_usual = slow_range(&self.speed.usual(work));
+            let settled_progress = settled_usual.is_none().then(|| self.speed.progress(work));
             return CorrelationInsight {
                 ended: ended(true, &open),
-                ..steady(slow_range(&self.speed.usual(work)), Vec::new(), None)
+                ..steady(settled_usual, settled_progress, Vec::new(), None)
             };
         }
 
@@ -1469,6 +1558,8 @@ impl CorrelationEngine {
             unusual: findings.iter().map(|found| found.signal.cause()).collect(),
             notes: texts.iter().map(|text| (*text).to_owned()).collect(),
             usual_speed: usual,
+            baseline_progress,
+            evidence_strength: findings.first().map(|found| found.strength),
             usual_for,
             earlier: below,
         };
@@ -1490,23 +1581,31 @@ impl CorrelationEngine {
         }
     }
 
-    /// The signals that are unusual in this sample, the most telling first.
+    /// The signals that are unusual in this sample, ranked by causal tier,
+    /// onset alignment, and normalized excess strength.
     fn findings(&self, current: &CorrelationObservation, thresholds: Thresholds) -> Vec<Finding> {
-        let findings: Vec<Finding> = SIGNALS
+        let mut findings: Vec<Finding> = SIGNALS
             .iter()
             .zip(&self.host)
-            .filter_map(|(signal, usual)| {
+            .zip(&self.held)
+            .filter_map(|((signal, usual), (_, held))| {
                 let value = signal.value(current)?;
                 let limits = signal.limits(thresholds);
-                let usual = usual
-                    .above(value, limits.share, limits.least)
+                let (usual, strength) = usual
+                    .above_with_strength(value, limits.share, limits.least, limits.from)
                     .filter(|_| value >= limits.from)?;
+                // A signal already held elevated across multiple fast samples
+                // immediately before a slowdown did not start with the drop.
+                let onset_aligned = held.len() < 2;
                 Some(Finding {
                     signal: *signal,
                     text: signal.describe(current, usual),
+                    strength,
+                    onset_aligned,
                 })
             })
             .collect();
+        rank_findings(&mut findings);
         findings
     }
 
@@ -1536,35 +1635,22 @@ impl CorrelationEngine {
         }
         // A request in the prompt phase beside the answers shares the model
         // with them whether or not that is unusual here. With several
-        // conversations one is there most of the time, so its count is the
-        // usual one and the rule above never names it: the slowdown read
-        // "nothing on the machine explains it". It is the reason after heat,
-        // memory and a full KV cache only: a prompt being read takes GPU
-        // time from the answers, and lowers their speed, the draft's
-        // acceptance and the disk's quiet with it (2026-12-06: a 30k prompt
-        // beside two answers was put on the draft, then on disk reads).
-        if current.generating > 0 && current.prefilling > 0 {
-            let prefill = match findings
-                .iter()
-                .position(|found| found.signal == Signal::Prefill)
-            {
-                Some(index) => findings.remove(index),
-                None => Finding {
-                    signal: Signal::Prefill,
-                    text: Signal::Prefill.describe(current, 0.0),
-                },
-            };
-            let before = findings
-                .iter()
-                .take_while(|found| {
-                    matches!(
-                        found.signal,
-                        Signal::Thermal | Signal::Pressure | Signal::Paging | Signal::KvPreemption
-                    )
-                })
-                .count();
-            findings.insert(before, prefill);
+        // requests one is there most of the time, so its count is the usual
+        // one and the anomaly check alone would miss it. Placing `Prefill` in
+        // tier 2 ranks it cleanly behind hard host/KV limits and ahead of
+        // secondary contention signals.
+        if current.generating > 0
+            && current.prefilling > 0
+            && !findings.iter().any(|found| found.signal == Signal::Prefill)
+        {
+            findings.push(Finding {
+                signal: Signal::Prefill,
+                text: Signal::Prefill.describe(current, 0.0),
+                strength: current.prefilling as f64,
+                onset_aligned: true,
+            });
         }
+        rank_findings(&mut findings);
         findings
     }
 
@@ -1724,6 +1810,8 @@ impl CorrelationEngine {
             unusual: blamed,
             notes: Vec::new(),
             usual_speed: slow_range(&self.speed.usual(self.work)),
+            baseline_progress: None,
+            evidence_strength: None,
             usual_for: self.work.label(),
             earlier: None,
         }
@@ -1940,6 +2028,17 @@ impl CorrelationObservation {
                     .llm_active_requests
                     .filter(|active| *active > 0)
                     .map(|active| vec![format!("{active} active")])
+                    .or_else(|| {
+                        // Aggregate-only runtimes (Ollama, LM Studio, some
+                        // OpenAI-compatible servers) may emit a live tok/s
+                        // rate without an explicit active-request counter.
+                        (sample.llm_generation_tps_live
+                            && sample
+                                .llm_generation_tps
+                                .is_some_and(|tps| tps.is_finite() && tps > 0.0)
+                            && sample.llm_active_requests != Some(0))
+                        .then(|| vec!["1 active".to_owned()])
+                    })
                     .unwrap_or_default()
             } else {
                 let mut ids: Vec<String> = generating.iter().map(|r| r.id.clone()).collect();

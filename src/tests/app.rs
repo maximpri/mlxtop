@@ -1128,12 +1128,12 @@ fn overview_keys_scroll_requests_zoom_and_cycle_expanded_charts() {
         visited.push(app.charts.focused);
     }
     for chart in [
+        Chart::Prompt,
         Chart::Generation,
         Chart::Prefill,
         Chart::Cache,
         Chart::Memory,
         Chart::Paging,
-        Chart::Queue,
     ] {
         assert!(visited.contains(&chart), "{chart:?} is reachable");
     }
@@ -1725,4 +1725,71 @@ fn help_text_names_every_view_and_the_runtime_variables() {
         assert!(help.contains(word), "help lacks {word}");
     }
     assert!(!help.contains("2 top"));
+}
+
+#[test]
+fn mouse_capture_defaults_on_for_resizing_and_m_toggles_live() {
+    let (_commands, views) = mpsc::channel();
+    let (cmd_tx, _cmd_rx) = mpsc::channel();
+    let mut app = App::with_sampler(
+        1,
+        60,
+        Config::default(),
+        Sampler {
+            commands: cmd_tx,
+            views,
+            handle: None,
+            progress: Default::default(),
+        },
+    );
+    assert!(app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), None);
+
+    // Hand drags to the terminal for selection, then back to the charts.
+    press(&mut app, &[KeyCode::Char('m')]);
+    assert!(!app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), Some(false));
+    press(&mut app, &[KeyCode::Char('m')]);
+    assert!(app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), Some(true));
+    assert_eq!(app.mouse_capture_update(), None);
+
+    // Works inside Diagnostics, Limits, Summary, and Help without closing them.
+    app.diagnostics_open = true;
+    press(&mut app, &[KeyCode::Char('m')]);
+    assert!(app.diagnostics_open);
+    assert!(!app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), Some(false));
+    app.diagnostics_open = false;
+
+    app.limits_open = true;
+    press(&mut app, &[KeyCode::Char('m')]);
+    assert!(app.limits_open);
+    assert!(app.mouse_capture);
+    app.limits_open = false;
+
+    app.summary_open = true;
+    press(&mut app, &[KeyCode::Char('m')]);
+    assert!(app.summary_open);
+    assert!(!app.mouse_capture);
+    app.summary_open = false;
+
+    app.help = true;
+    press(&mut app, &[KeyCode::Char('m')]);
+    assert!(app.help);
+    assert!(app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), Some(true));
+    app.help = false;
+
+    // Settings `mouse` key applies live too.
+    let cfg = Config {
+        mouse: Some(false),
+        ..Default::default()
+    };
+    app.apply_setting("mouse", &cfg);
+    assert!(!app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), Some(false));
+    app.apply_setting("mouse", &Config::default());
+    assert!(app.mouse_capture);
+    assert_eq!(app.mouse_capture_update(), Some(true));
 }

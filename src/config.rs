@@ -80,6 +80,9 @@ pub(crate) struct Config {
     pub(crate) baselines: Option<bool>,
     /// The colour scheme: dark, light, contrast, colorblind or terminal.
     pub(crate) theme: Option<String>,
+    /// Capture clicks, scrolling and border drags by default. With `false`
+    /// the terminal handles text selection until the user presses `m`.
+    pub(crate) mouse: Option<bool>,
     /// `false` never asks the terminal to change the mouse pointer's shape
     /// (OSC 22) over the Overview's borders and charts. Unset changes it.
     pub(crate) pointer_shapes: Option<bool>,
@@ -124,6 +127,12 @@ pub(crate) struct OmxConfig {
 }
 
 impl Config {
+    pub(crate) const MOUSE_DEFAULT: bool = true;
+
+    pub(crate) fn mouse_capture(&self) -> bool {
+        self.mouse.unwrap_or(Self::MOUSE_DEFAULT)
+    }
+
     /// The configured inference-engine key, when one is set.
     pub(crate) fn api_key(&self) -> Option<String> {
         self.api_key

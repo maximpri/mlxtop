@@ -14,9 +14,9 @@ engines on macOS, Linux and Windows.
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-[![mlxtop on a real server: five sessions send prompts at once, and mlxtop says a first token has waited 34 s where about 11 s would do alone, and what to change](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
+[![mlxtop shows a 34-second first-token wait while two other requests generate answers](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
 
-<sub>A real run of mlxtop 3.7.1: five agent sessions send prompts at once to Splash serving Qwen4-35B-A3B on an M4 Max. mlxtop names the wait and what to change. [Full video (85 s)](assets/demo/mlxtop-demo.mp4)</sub>
+<sub>mlxtop 3.9.2 monitoring five simulated agent sessions on a real M4 Max running Splash with Qwen4-35B-A3B. Across seven requests, the median time to first token was 20 seconds. [Watch the full demo (74 s)](assets/demo/mlxtop-demo.mp4)</sub>
 
 </div>
 
@@ -51,21 +51,18 @@ read from disk while it answers. Press `4` for **Advisor** to see in one table
 which quantization, context window and KV cache (`FP16`, `int8`, `Q4`) fit on
 your server for the loaded model, and tune them live with arrow keys.
 
-**Why the first token is late.** Every session has a row that shows what it
-is doing (answering, reading its prompt or waiting) and how large its
-context is. A request that waits ten seconds for its first token appears in
-the top line.
+**Why the first token is late.** The requests card separates work still in
+the queue from active prompts waiting for a first token. When the engine
+reports progress, you can see how much of each prompt it has read.
 
 **Whether the GPU is the limit.** mlxtop shows GPU load on every platform.
 On Apple silicon it also shows the GPU's power and clock speed, without
 sudo. `clock held` means the GPU is busy but running below its top speed.
 
-**What happens when agents share a model.** Each session gets its own row,
-its own live speed and its last ten minutes, alongside the server's total.
-Aggregate-only engines label concurrent totals (`total of N requests`) so a
-shared burst never reads as one request's speed. Sharing a model makes answers
-slower, and mlxtop doesn't report that as a fault. With Splash it tells a coding
-agent from the subagents it starts: `1 agent · 4 subagents`.
+**What happens when agents share a model.** Compare the server's total
+generation speed with each answer's speed when the engine reports it.
+For engines that report only the total, mlxtop labels the number of
+requests sharing that rate.
 
 **Whether prefix caching is actually working.** The KV cache panel shows a
 cached-vs-computed share bar over a time-aligned hit strip (`●` hit, `◐`
@@ -137,7 +134,7 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 
 | View | What it shows |
 | --- | --- |
-| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; prompt load, sessions and the queue; generation, prefill, GPU load and GPU power; recent events |
+| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; live requests, queue and prompt history; generation, prefill, GPU load and GPU power; recent events |
 | **2 · Processes** | Model processes and the CPU, memory, compressed memory and page-ins each one uses |
 | **3 · Journal** | Requests and resource changes since mlxtop started |
 | **4 · Advisor** | What fits on this server for the loaded model (`quant × context × KV cache`), a 5-row arrow-key tuner and engine-specific parameter guidance across all 17 engines |
@@ -153,6 +150,8 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 | `←→` / `Enter` (in Settings) | Step engine and theme choices, toggle switches or edit values in place |
 | Arrows / click, `Enter` / double-click | Select a chart, enlarge or restore it |
 | `+` `-` / wheel | Zoom chart history |
+| `Shift`+`↑` / `↓` | Browse earlier or later requests |
+| `m` | Switch between mouse controls and terminal text selection |
 | Drag a border, `Ctrl`/`Alt`+arrows | Resize panels (saved); double-click a border resets it |
 | `x` / `X` | Hide the selected dashboard / show them all |
 | `L` | Reset the whole layout to the default |
@@ -319,21 +318,20 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.9
+## What's new in 3.9.2
 
-- **Parameter Advisor (`4 · Advisor`).** Shows in one `what fits` table which
-  quantization, context window and KV cache (`FP16`, `int8`, `Q4`) fit on your
-  server for the loaded model, paired with a 5-row arrow-key tuner (`Quant`,
-  `Context Window`, `KV Cache`, `Parallel Users`, `Engine`) and tailored tuning
-  guidance for all 17 supported engines.
-- **Universal Inference Server Settings (`5 · Settings`).** Configure any local
-  or remote engine (`Engine`, `Endpoint URL`, `Host`, `Port`, `API key` and
-  remote-key opt-in) directly in Settings with immediate live reload, replacing
-  the oMLX-only host and port fields while keeping older configs compatible.
-- **Refreshed TUI visual language.** True-black canvas with thin rounded panel
-  borders (skipped only on compact strips to save screen space), stippled
-  headroom bars, large hero numbers on tall rate charts and visual indicators in
-  Journal and Limits.
+- **Follow a request from queue to answer.** At 1×, Overview shows up to
+  eight prompts beside live requests. Select a bar to see its exact token
+  count and cache reuse. Press `Enter` for a longer history.
+- **Read the speed lines.** Blue shows how fast the model reads prompts.
+  Cyan shows how fast it writes answers. A short stroke is one reading,
+  a gap means no reading, and a line at zero means a measured stop.
+- **Make room for the chart you need.** Drag the divider inside the requests
+  card without changing the rows above or below. Double-click to reset it.
+  Press `m` when you want to select terminal text.
+- **Check memory at a glance.** The unshaded line shows how much room
+  remains before swapping on supported systems. Its colour tracks pressure.
+  The RAM meter above it shows what occupies memory now.
 
 Every release is in the [changelog](CHANGELOG.md).
 

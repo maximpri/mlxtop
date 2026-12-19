@@ -228,20 +228,20 @@ fn a_request_that_waited_ten_seconds_for_its_first_token_is_the_verdict() {
     assert_eq!(finding.verdict, Verdict::FirstTokenWait);
     assert_eq!(finding.tone, Tone::Yellow);
     assert!(finding.actionable);
-    assert_eq!(finding.title, "Waiting for first token · A 1m 8s");
+    assert_eq!(finding.title, "Waiting for first token · #3 1m 8s");
     assert_eq!(
         finding.evidence,
         "1 prompt waiting while 1 answer is written"
     );
-    assert_eq!(finding.next, "Fewer sessions at once shortens the wait.");
+    assert_eq!(finding.next, "Fewer requests at once shortens the wait.");
     // On screen: the warning's icon, and the step as a step.
     let screen = render_app(&app, 170, 42);
     assert!(
-        screen.contains("▲ Waiting for first token · A 1m 8s · 1 prompt waiting while 1 answer"),
+        screen.contains("▲ Waiting for first token · #3 1m 8s · 1 prompt waiting while 1 answer"),
         "{screen}"
     );
     assert!(
-        screen.contains("→ Fewer sessions at once shortens the wait."),
+        screen.contains("→ Fewer requests at once shortens the wait."),
         "{screen}"
     );
     assert!(!screen.contains("Reading prompt"), "{screen}");
@@ -264,18 +264,18 @@ fn with_nothing_read_or_written_the_wait_says_what_the_machine_shows() {
     let finding = assess_overview(&app.collector);
     assert_eq!(
         finding.title,
-        "Waiting for first token · A 1m 8s · B 1m 6s · #5 12s"
+        "Waiting for first token · #3 1m 8s · #4 1m 6s · #5 12s"
     );
     assert_eq!(finding.evidence, "3 prompts waiting · none being read");
     assert_eq!(
         finding.next,
-        "The GPU is idle while the runtime reads 36.0 MiB/s from disk. Fewer sessions at once shortens the wait."
+        "The GPU is idle while the runtime reads 36.0 MiB/s from disk. Fewer requests at once shortens the wait."
     );
     // A busy GPU is not said to be idle.
     app.collector.current.gpu_util = Some(96);
     assert_eq!(
         assess_overview(&app.collector).next,
-        "Fewer sessions at once shortens the wait."
+        "Fewer requests at once shortens the wait."
     );
     // More than three waiting: the longest three, and how many more.
     let app = two_sessions_with(&[
@@ -452,20 +452,21 @@ fn the_overview_says_who_waits_for_a_first_token_on_every_panel() {
     }
     // The verdict: who waits and for how long, and what is being done.
     assert!(
-        screen.contains("▲ Waiting for first token · A 1m 10s · C 45s"),
+        screen.contains("▲ Waiting for first token · #4 1m 10s · #5 45s"),
         "{screen}"
     );
     assert!(
-        screen.contains("→ Fewer sessions at once shortens the wait."),
+        screen.contains("→ Fewer requests at once shortens the wait."),
         "{screen}"
     );
-    // The sessions panel: waiting in words, with how long; B answering.
+    // The unified requests panel: live generating + waiting requests, no guessed session letters.
     for words in [
-        "3 sessions · 1 answering · 2 waiting",
-        "│A  63.9k  waiting 1m 10s",
-        "│B  9.1k   answering",
-        "│C  5.0k   waiting 45s",
-        "first token median 0s",
+        "3 active · 2 waiting for first token",
+        "3 active · 0 queued",
+        "● GEN",
+        "○ WAITING",
+        "waiting 1m 10s",
+        "waiting 45s",
     ] {
         assert!(screen.contains(words), "missing {words}\n{screen}");
     }
@@ -478,7 +479,7 @@ fn the_overview_says_who_waits_for_a_first_token_on_every_panel() {
         .filter(|event| event.state == "FIRST TOKEN")
         .map(|event| event.summary.as_str())
         .collect();
-    assert_eq!(told, ["1 request waiting · longest A 10s"]);
+    assert_eq!(told, ["1 request waiting · longest #4 10s"]);
     assert!(screen.contains("FIRST TOKEN"), "{screen}");
 }
 

@@ -1,5 +1,49 @@
 # Changelog
 
+## 3.9.2 — 2026-12-19
+
+mlxtop now shows live requests, the queue and recent prompts together.
+You can see when the model switches from reading a prompt to writing an answer.
+
+### Highlights
+
+- **Follow requests in one place.** The requests card shows up to eight
+  prompts at 1×. Select a bar to check its size, cache reuse and output.
+  Press `Enter` for a longer history.
+- **Compare reading and writing speeds.** Blue tracks prefill and cyan
+  tracks generation. A single reading appears as a short stroke.
+  Gaps show when no speed was available.
+- **Resize the requests card.** Drag the divider to give live requests or
+  history more space. The surrounding cards keep their widths.
+  Double-click the divider to reset it.
+- **See how much memory remains.** The memory line shows room for the model
+  on systems with memory breakdowns. Its colour tracks pressure.
+  The Processes chart shows small changes in the runtime's memory footprint.
+
+### Also improved
+
+- Wide request cards show token totals, cache reuse and median generation
+  speed for the visible requests.
+- The compact KV cache meter labels the average for the visible window.
+  Expand it to see how much work the model computed in each interval.
+- Press `b` to compare how much time different slowdowns cost during the session.
+
+### Fixed
+
+- Mouse resizing works by default again. Press `m` to select terminal text
+  and again to resume dragging. Your saved mouse setting still applies.
+- An active prompt waiting for its first token no longer inflates the
+  queued count. Small queues stay visible beside active requests.
+- Compact charts follow the selected time window. The first-token chart
+  no longer shows a time from outside that window.
+- Narrow cards keep disk traffic separate from KV cache readings.
+  The generation scale now matches the total speed on short screens.
+
+### Update
+
+Run `mlxtop update` for a script install or `brew upgrade maximpri/tap/mlxtop`
+for Homebrew.
+
 ## 3.9.1 — 2026-12-17
 
 mlxtop 3.9.1 redesigns the compact KV cache panel and adds per-request live

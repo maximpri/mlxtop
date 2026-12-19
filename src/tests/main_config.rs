@@ -116,6 +116,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         alarms,
         baselines,
         theme,
+        mouse,
         pointer_shapes,
         compressed_processes,
         journal,
@@ -211,6 +212,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         Some(app.theme),
         crate::theme::Theme::parse(&theme.expect("the fixture sets theme"))
     );
+    assert_eq!(app.mouse_capture, mouse.expect("the fixture sets mouse"));
     assert_eq!(
         app.charts.pointer_shapes.get(),
         pointer_shapes.expect("the fixture sets pointer_shapes")

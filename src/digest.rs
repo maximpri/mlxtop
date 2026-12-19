@@ -627,7 +627,7 @@ impl App {
     }
 
     /// One small history: its name and reading in a gutter at the left,
-    /// bars from a baseline beside them, the newest at the right.
+    /// a stepped line beside them, the newest at the right.
     fn digest_chart(
         &self,
         frame: &mut Frame,
@@ -645,10 +645,7 @@ impl App {
             Rect::new(area.x, area.y, CHART_GUTTER, 1),
         );
         if area.height > 1 {
-            let color = history.back().map_or(MUTED, |point| match metric {
-                ChartMetric::Gpu => point.tone.color(),
-                _ => Color::White,
-            });
+            let color = history.back().map_or(MUTED, |point| point.tone.color());
             frame.render_widget(
                 Paragraph::new(Span::styled(reading, Style::default().fg(color))),
                 Rect::new(area.x, area.y + 1, CHART_GUTTER, 1),

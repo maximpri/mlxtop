@@ -48,9 +48,7 @@ name = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
 
 [advisories]
-ignore = [
-  { id = "RUSTSEC-2024-0436", reason = "paste is a compile-time macro pulled in by ratatui 0.29; no upgrade available" },
-]
+ignore = []
 
 [sources]
 unknown-git = "deny"

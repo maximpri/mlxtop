@@ -4,7 +4,9 @@ use crate::domain::Tone;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Shadow,
+};
 use ratatui::Frame;
 
 /// Fresh mint-sage for healthy state, cached tokens and headroom.
@@ -63,9 +65,36 @@ pub(crate) fn card_block<'a>(title: Line<'a>, tone: Tone) -> Block<'a> {
         .style(Style::default().bg(PANEL_RAISED).fg(tone.color()))
 }
 
-/// A thin rounded frame for floating modals and overlays so they separate
-/// cleanly from the live borderless canvas underneath.
-pub(crate) fn modal_block<'a>(title: Line<'a>, border: Color) -> Block<'a> {
+/// Renders a consistent vertical right-edge scrollbar whenever `total > viewport`.
+pub(crate) fn render_scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    total: usize,
+    viewport: usize,
+    position: usize,
+) {
+    if total <= viewport || area.is_empty() {
+        return;
+    }
+    let mut state = ScrollbarState::new(total)
+        .viewport_content_length(viewport)
+        .position(position.min(total.saturating_sub(1)));
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .thumb_symbol("┃")
+            .thumb_style(Style::default().fg(CYAN))
+            .track_style(Style::default().fg(DIM)),
+        area,
+        &mut state,
+    );
+}
+
+/// A thin rounded frame for full-bleed overlays (like Diagnostics) that sit
+/// directly above the bottom key bar and should not cast a shadow onto it.
+pub(crate) fn overlay_block<'a>(title: Line<'a>, border: Color) -> Block<'a> {
     Block::default()
         .title(title)
         .borders(Borders::ALL)
@@ -74,8 +103,12 @@ pub(crate) fn modal_block<'a>(title: Line<'a>, border: Color) -> Block<'a> {
         .style(Style::default().bg(PANEL_RAISED))
 }
 
-/// The body of an area beneath its line: one quiet dark veil for every chart.
-pub(crate) const AREA_FILL: Color = Color::Rgb(20, 24, 30);
+/// A thin rounded frame with a subtle drop shadow for floating modals and
+/// overlays so they lift cleanly above the live canvas underneath.
+pub(crate) fn modal_block<'a>(title: Line<'a>, border: Color) -> Block<'a> {
+    overlay_block(title, border)
+        .shadow(Shadow::light_shade().style(Style::default().fg(EDGE).bg(PANEL)))
+}
 
 pub(crate) fn llm_status_tone(status: &str) -> Tone {
     match status.to_ascii_lowercase().as_str() {
@@ -88,11 +121,16 @@ pub(crate) fn llm_status_tone(status: &str) -> Tone {
     }
 }
 
-/// Bold white heading span for a borderless canvas panel: structure stays
-/// monochrome so colour belongs exclusively to live data and states.
+/// Bold white heading span for a canvas panel. On local modern terminals
+/// (`TerminalTier::Enhanced`), prefixes a crisp single-cell geometric glyph.
 pub(crate) fn heading_span(title: impl Into<String>) -> Span<'static> {
+    let title = title.into();
+    let label = match crate::terminal_caps::panel_icon(&title) {
+        Some(icon) => format!("{icon} {title}"),
+        None => title,
+    };
     Span::styled(
-        title.into(),
+        label,
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD),
@@ -166,6 +204,94 @@ pub(crate) fn tint_panel_border(frame: &mut Frame, area: Rect, color: Color) {
     }
 }
 
+/// Draws a rounded bordered panel (`╭─╮│╰─╯`) into any `area` with
+/// `height >= 3 && width >= 8`, embedding `title` and optional `reading` in
+/// the top edge and optional `footer` in the bottom edge.
+pub(crate) fn draw_bordered_panel(
+    frame: &mut Frame,
+    area: Rect,
+    title: Line<'_>,
+    reading: Option<Line<'_>>,
+    footer: Option<Line<'_>>,
+) -> Rect {
+    let reading = reading.filter(|line| line.width() > 0);
+    let footer = footer.filter(|line| line.width() > 0);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(EDGE))
+        .style(Style::default().bg(PANEL));
+    frame.render_widget(block, area);
+
+    let edge_x = area.x + 1;
+    let edge_w = area.width - 2;
+    fn pad_line(line: Line<'_>, max_w: u16) -> Line<'_> {
+        if line.width() + 2 > usize::from(max_w) {
+            return line;
+        }
+        let starts_space = line
+            .spans
+            .first()
+            .is_some_and(|s| s.content.starts_with(' '));
+        let ends_space = line.spans.last().is_some_and(|s| s.content.ends_with(' '));
+        let mut spans = Vec::with_capacity(line.spans.len() + 2);
+        if !starts_space {
+            spans.push(Span::styled(" ", Style::default().bg(PANEL)));
+        }
+        spans.extend(line.spans);
+        if !ends_space {
+            spans.push(Span::styled(" ", Style::default().bg(PANEL)));
+        }
+        Line::from(spans)
+    }
+    let left_line = pad_line(title, edge_w);
+    if let Some(reading) = reading {
+        let right_line = pad_line(reading, edge_w);
+        let left_w = (left_line.width() as u16).min(edge_w);
+        let right_w = (right_line.width() as u16).min(edge_w);
+        let (keep_left, right_x, right_room) = if left_w + 1 + right_w <= edge_w {
+            (left_w, edge_x + edge_w - right_w, right_w)
+        } else {
+            let keep = left_w.min(edge_w.saturating_sub(1));
+            let room = edge_w.saturating_sub(keep + 1);
+            (keep, edge_x + keep + 1, room)
+        };
+        if keep_left > 0 {
+            frame.render_widget(
+                Paragraph::new(left_line).style(Style::default().bg(PANEL)),
+                Rect::new(edge_x, area.y, keep_left, 1),
+            );
+        }
+        if right_room > 0 {
+            frame.render_widget(
+                Paragraph::new(right_line).style(Style::default().bg(PANEL)),
+                Rect::new(right_x, area.y, right_room, 1),
+            );
+        }
+    } else {
+        let left_w = (left_line.width() as u16).min(edge_w);
+        if left_w > 0 {
+            frame.render_widget(
+                Paragraph::new(left_line).style(Style::default().bg(PANEL)),
+                Rect::new(edge_x, area.y, left_w, 1),
+            );
+        }
+    }
+
+    if let Some(footer) = footer {
+        let foot_line = pad_line(footer, edge_w);
+        let foot_w = (foot_line.width() as u16).min(edge_w);
+        if foot_w > 0 {
+            frame.render_widget(
+                Paragraph::new(foot_line).style(Style::default().bg(PANEL)),
+                Rect::new(edge_x, area.bottom() - 1, foot_w, 1),
+            );
+        }
+    }
+
+    Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
+}
+
 /// Draws a panel into `area` and returns its inner body rect.
 ///
 /// - When `area` has room (`height >= 5 && width >= 8`), renders thin rounded
@@ -189,87 +315,12 @@ pub(crate) fn draw_canvas_panel(
         return Rect::default();
     }
 
+    if has_panel_border(area) {
+        return draw_bordered_panel(frame, area, title, reading, footer);
+    }
+
     let reading = reading.filter(|line| line.width() > 0);
     let footer = footer.filter(|line| line.width() > 0);
-
-    if has_panel_border(area) {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(EDGE))
-            .style(Style::default().bg(PANEL));
-        frame.render_widget(block, area);
-
-        // Top border embeds padded title (left) and reading (right) without
-        // clipping the title on narrow panels or overwriting `╭` / `╮`.
-        let edge_x = area.x + 1;
-        let edge_w = area.width - 2;
-        fn pad_line(line: Line<'_>, max_w: u16) -> Line<'_> {
-            if line.width() + 2 > usize::from(max_w) {
-                return line;
-            }
-            let starts_space = line
-                .spans
-                .first()
-                .is_some_and(|s| s.content.starts_with(' '));
-            let ends_space = line.spans.last().is_some_and(|s| s.content.ends_with(' '));
-            let mut spans = Vec::with_capacity(line.spans.len() + 2);
-            if !starts_space {
-                spans.push(Span::styled(" ", Style::default().bg(PANEL)));
-            }
-            spans.extend(line.spans);
-            if !ends_space {
-                spans.push(Span::styled(" ", Style::default().bg(PANEL)));
-            }
-            Line::from(spans)
-        }
-        let left_line = pad_line(title, edge_w);
-        if let Some(reading) = reading {
-            let right_line = pad_line(reading, edge_w);
-            let left_w = (left_line.width() as u16).min(edge_w);
-            let right_w = (right_line.width() as u16).min(edge_w);
-            let (keep_left, right_x, right_room) = if left_w + 1 + right_w <= edge_w {
-                (left_w, edge_x + edge_w - right_w, right_w)
-            } else {
-                let keep = left_w.min(edge_w.saturating_sub(1));
-                let room = edge_w.saturating_sub(keep + 1);
-                (keep, edge_x + keep + 1, room)
-            };
-            if keep_left > 0 {
-                frame.render_widget(
-                    Paragraph::new(left_line).style(Style::default().bg(PANEL)),
-                    Rect::new(edge_x, area.y, keep_left, 1),
-                );
-            }
-            if right_room > 0 {
-                frame.render_widget(
-                    Paragraph::new(right_line).style(Style::default().bg(PANEL)),
-                    Rect::new(right_x, area.y, right_room, 1),
-                );
-            }
-        } else {
-            let left_w = (left_line.width() as u16).min(edge_w);
-            if left_w > 0 {
-                frame.render_widget(
-                    Paragraph::new(left_line).style(Style::default().bg(PANEL)),
-                    Rect::new(edge_x, area.y, left_w, 1),
-                );
-            }
-        }
-
-        if let Some(footer) = footer {
-            let foot_line = pad_line(footer, edge_w);
-            let foot_w = (foot_line.width() as u16).min(edge_w);
-            if foot_w > 0 {
-                frame.render_widget(
-                    Paragraph::new(foot_line).style(Style::default().bg(PANEL)),
-                    Rect::new(edge_x, area.bottom() - 1, foot_w, 1),
-                );
-            }
-        }
-
-        return Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2);
-    }
 
     // Compact space-saving mode (`height <= 4`): skip box borders to preserve rows.
     frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
@@ -452,11 +503,10 @@ pub(crate) const OTHER_WIRED: Color = Color::Rgb(78, 108, 184);
 pub(crate) const COMPRESSED: Color = Color::Rgb(128, 138, 152);
 pub(crate) const CACHED: Color = Color::Rgb(84, 94, 110);
 
-const LIGHT: [(Color, Color); 19] = [
+const LIGHT: [(Color, Color); 18] = [
     (BACKGROUND, Color::Rgb(255, 255, 255)),
     (PANEL_RAISED, Color::Rgb(242, 244, 248)),
     (EDGE, Color::Rgb(210, 216, 226)),
-    (AREA_FILL, Color::Rgb(230, 236, 244)),
     (DIM, Color::Rgb(165, 174, 188)),
     (MUTED, Color::Rgb(92, 102, 118)),
     (Color::White, Color::Rgb(18, 22, 30)),
@@ -474,10 +524,9 @@ const LIGHT: [(Color, Color); 19] = [
     (SELECTED_ROW, Color::Rgb(224, 232, 244)),
 ];
 
-const CONTRAST: [(Color, Color); 12] = [
+const CONTRAST: [(Color, Color); 11] = [
     (PANEL_RAISED, Color::Rgb(20, 20, 20)),
     (EDGE, Color::Rgb(140, 140, 140)),
-    (AREA_FILL, Color::Rgb(40, 40, 40)),
     (DIM, Color::Rgb(165, 165, 165)),
     (MUTED, Color::Rgb(220, 220, 220)),
     (GREEN, Color::Rgb(0, 255, 120)),
@@ -500,10 +549,9 @@ const COLORBLIND: [(Color, Color); 6] = [
     (UNUSUAL, Color::Rgb(240, 228, 66)),
 ];
 
-const TERMINAL: [(Color, Color); 19] = [
+const TERMINAL: [(Color, Color); 18] = [
     (BACKGROUND, Color::Reset),
     (PANEL_RAISED, Color::Reset),
-    (AREA_FILL, Color::Reset),
     (EDGE, Color::DarkGray),
     (DIM, Color::DarkGray),
     (MUTED, Color::Gray),

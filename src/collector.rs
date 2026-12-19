@@ -1026,13 +1026,12 @@ impl Collector {
         while self.view.generation_requests.len() > self.history_limit {
             self.view.generation_requests.pop_front();
         }
-        // A prefill speed has no threshold and no grade: it is a reading.
-        let prefill = chart_rate_value(&sample, ChartMetric::Prefill);
-        push_history_with_tone(
+        push_history(
             &mut self.view.prefill_history,
-            prefill,
-            Tone::Green,
+            chart_rate_value(&sample, ChartMetric::Prefill),
+            ChartMetric::Prefill,
             self.history_limit,
+            self.thresholds,
         );
         // An interval whose prompts all open their conversations reads them
         // for the first time: its low reuse is expected, so it is not graded.
@@ -1083,15 +1082,6 @@ impl Collector {
                 from_disk: sample.disk.weights > 0,
                 from_table: sample.disk.table > 0,
             });
-        }
-        // Generation has no threshold either: a sample is its usual speed
-        // or, marked below, unusually slow.
-        if let Some(point) = self.view.generation_history.back_mut() {
-            point.tone = if point.value.is_none() {
-                Tone::Muted
-            } else {
-                Tone::Green
-            };
         }
         push_history_with_tone(
             &mut self.view.load_history,
@@ -1214,6 +1204,10 @@ impl Collector {
                 .filter(|point| point.split.is_some_and(|split| split.lower >= exit))
             {
                 point.tone = Tone::Yellow;
+                if let Some(split) = &mut point.split {
+                    split.lower_tone = Tone::Yellow;
+                    split.upper_tone = Tone::Yellow;
+                }
             }
         }
         push_split_history(
@@ -1482,7 +1476,7 @@ impl Collector {
             .filter(|point| point.value.is_none())
         {
             point.value = Some((tokens as f64 / seconds * 10.0).round() as u64);
-            point.tone = Tone::Green;
+            point.tone = Tone::Blue;
         }
     }
 

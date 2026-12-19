@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 use crate::chart_render::{bar_cells, chart_window_label};
 use crate::chart_scale;
-use crate::conversations::Lane;
 use crate::domain::Tone;
 use crate::formatting::{compact_tokens, count, progress_percent, telemetry_age};
-use crate::operator_history::{History, Phase, Running};
+use crate::operator_history::{History, Phase};
 use crate::theme::{
-    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, MUTED, PANEL, YELLOW,
+    draw_bordered_panel, draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, MUTED,
+    PANEL, YELLOW,
 };
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -181,43 +181,186 @@ fn queue_junction(active: char, waiting: char) -> char {
     }
 }
 
-/// One request as a row of fixed columns, so states line up down the panel:
-/// a state mark, its label, its number, then the phase's own progress.
+/// A single live request currently in the server, enriched with any per-request
+/// speed, output count, or wait duration reported by the runtime.
+struct LiveRequest {
+    name: String,
+    prompt: u64,
+    cached: u64,
+    output: Option<u64>,
+    tps: Option<f64>,
+    state: LiveState,
+    show_missing_rate: bool,
+}
+
+enum LiveState {
+    Prefill { done: u64, held_back: Option<f64> },
+    Generate,
+    Waiting(f64),
+    Queued(f64),
+}
+
+impl LiveState {
+    fn sort_key(&self) -> u8 {
+        match self {
+            Self::Prefill { .. } => 0,
+            Self::Generate => 1,
+            Self::Waiting(_) => 2,
+            Self::Queued(_) => 3,
+        }
+    }
+
+    fn is_waiting(&self) -> bool {
+        matches!(self, Self::Waiting(_) | Self::Queued(_))
+    }
+}
+
+fn collect_live_requests(history: &History) -> Vec<LiveRequest> {
+    let show_missing_rate = !history.running.is_empty();
+    let stretch_for = |id: &str| {
+        history
+            .stretches
+            .iter()
+            .rev()
+            .find(|stretch| stretch.id == id && stretch.running)
+    };
+    let latest = history
+        .points
+        .back()
+        .map(|point| point.requests.as_slice())
+        .unwrap_or(&[]);
+
+    let mut live: Vec<LiveRequest> = if !latest.is_empty() {
+        latest
+            .iter()
+            .map(|req| {
+                let running = history.running.iter().find(|r| r.id == req.id);
+                let stretch = stretch_for(&req.id);
+                let phase = running.map_or(req.phase, |r| r.phase);
+                let prompt = running
+                    .map(|r| r.prompt)
+                    .filter(|p| *p > 0)
+                    .unwrap_or(req.prompt);
+                let name = running
+                    .map(|r| r.name.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(req.name.as_str())
+                    .to_owned();
+                let state = match phase {
+                    Phase::Prefill(_) if stretch.is_some_and(|s| s.waiting_now) => {
+                        LiveState::Waiting(stretch.map_or(0.0, |s| s.waiting))
+                    }
+                    Phase::Prefill(done) => LiveState::Prefill {
+                        done,
+                        held_back: stretch.and_then(|s| s.held_back),
+                    },
+                    Phase::Generate => LiveState::Generate,
+                    Phase::Queued => LiveState::Queued(stretch.map_or(0.0, |s| s.waiting)),
+                };
+                LiveRequest {
+                    name,
+                    prompt,
+                    cached: running.map_or(0, |r| r.cached),
+                    output: running.and_then(|r| r.output),
+                    tps: running.and_then(|r| r.tps),
+                    state,
+                    show_missing_rate,
+                }
+            })
+            .collect()
+    } else {
+        history
+            .running
+            .iter()
+            .map(|r| {
+                let stretch = stretch_for(&r.id);
+                let state = match r.phase {
+                    Phase::Prefill(_) if stretch.is_some_and(|s| s.waiting_now) => {
+                        LiveState::Waiting(stretch.map_or(0.0, |s| s.waiting))
+                    }
+                    Phase::Prefill(done) => LiveState::Prefill {
+                        done,
+                        held_back: stretch.and_then(|s| s.held_back),
+                    },
+                    Phase::Generate => LiveState::Generate,
+                    Phase::Queued => LiveState::Queued(stretch.map_or(0.0, |s| s.waiting)),
+                };
+                LiveRequest {
+                    name: r.name.clone(),
+                    prompt: r.prompt,
+                    cached: r.cached,
+                    output: r.output,
+                    tps: r.tps,
+                    state,
+                    show_missing_rate: true,
+                }
+            })
+            .collect()
+    };
+
+    live.sort_by_key(|req| req.state.sort_key());
+    live
+}
+
+/// One live request row: phase indicator, label, request number, context, and
+/// phase-specific progress, speed, or wait time.
 ///
 /// ```text
-/// ◐ PREFILL #12   35.6k ▕███████████▏ 99%
-/// ● GEN     #11   1.4k out      25.8 tok/s
-/// ○ QUEUED  #13   8.2k in
+/// ◐ PREFILL #12   35.6k ███████████░ 99%
+/// ● GEN     #11   114.5k ctx · 1.4k out    82.1 tok/s
+/// ○ QUEUED  #13   8.2k in                  waiting 12s
 /// ```
-fn request_row(request: &Running, width: usize) -> Line<'static> {
-    let (mark, mark_color, label) = match request.phase {
-        Phase::Prefill(_) => ('◐', CYAN, "PREFILL"),
-        Phase::Generate => ('●', CYAN, "GEN"),
-        Phase::Queued => ('○', YELLOW, "QUEUED"),
+fn live_request_row(request: &LiveRequest, width: usize) -> Line<'static> {
+    let (mark, mark_color, label) = match &request.state {
+        LiveState::Prefill { held_back, .. } => (
+            '◐',
+            if held_back.is_some() { YELLOW } else { CYAN },
+            "PREFILL",
+        ),
+        LiveState::Generate => ('●', CYAN, "GEN"),
+        LiveState::Waiting(waited) => (
+            '○',
+            if *waited >= crate::request_history::LONG_WAIT {
+                YELLOW
+            } else {
+                Color::White
+            },
+            "WAITING",
+        ),
+        LiveState::Queued(_) => ('○', YELLOW, "QUEUED"),
     };
     let mut spans = vec![
         Span::styled(format!("{mark} "), Style::default().fg(mark_color)),
         Span::styled(format!("{label:<7} "), Style::default().fg(Color::White)),
     ];
-    // The number goes first when room is short: state and progress outrank it.
-    let name = format!("{:<5} ", request.name);
-    if width >= 2 + 8 + name.chars().count() + 12 {
-        spans.push(Span::styled(name, Style::default().fg(Color::White)));
+    if !request.name.is_empty() {
+        let name = format!("{:<5} ", request.name);
+        if width >= 2 + 8 + name.chars().count() + 12 {
+            spans.push(Span::styled(name, Style::default().fg(Color::White)));
+        }
     }
     let used: usize = spans.iter().map(Span::width).sum();
     let room = width.saturating_sub(used);
     let reading = Style::default()
         .fg(Color::White)
         .add_modifier(Modifier::BOLD);
-    match request.phase {
-        Phase::Prefill(_) if request.prompt == 0 => {
-            let label = if room >= 12 { "size pending" } else { "…" };
-            spans.push(Span::styled(label, Style::default().fg(MUTED)));
+    match &request.state {
+        LiveState::Prefill { .. } if request.prompt == 0 => {
+            let text = if room >= 12 { "size pending" } else { "…" };
+            spans.push(Span::styled(text, Style::default().fg(MUTED)));
         }
-        Phase::Prefill(done) => {
-            let cached = request.cached.min(done);
-            let percent = progress_percent(done - cached, request.prompt - cached);
-            let tail = format!(" {percent:>2}%");
+        LiveState::Prefill { done, held_back } => {
+            let cached = request.cached.min(*done);
+            let percent = progress_percent(done.saturating_sub(cached), request.prompt - cached);
+            let held_tail = held_back.map(|secs| {
+                format!(
+                    " {percent:>2}% · {}",
+                    crate::formatting::duration_label(secs)
+                )
+            });
+            let tail = held_tail
+                .filter(|t| t.len() + 6 <= room)
+                .unwrap_or_else(|| format!(" {percent:>2}%"));
             let size = format!("{} ", compact_tokens(request.prompt));
             let bar_room = room.saturating_sub(tail.len());
             let size = if bar_room >= size.len() + 4 {
@@ -230,107 +373,95 @@ fn request_row(request: &Running, width: usize) -> Line<'static> {
                 spans.push(Span::styled(size, Style::default().fg(MUTED)));
             }
             if bar >= 3 {
-                spans.extend(stipple_meter(percent as f64, bar, CYAN));
+                let bar_color = if held_back.is_some() { YELLOW } else { BLUE };
+                spans.extend(stipple_meter(percent as f64, bar, bar_color));
             }
-            spans.push(Span::styled(tail, reading));
+            let tail_style = if held_back.is_some() {
+                Style::default().fg(YELLOW).add_modifier(Modifier::BOLD)
+            } else {
+                reading
+            };
+            spans.push(Span::styled(tail, tail_style));
         }
-        Phase::Generate => {
+        LiveState::Generate => {
             let rate = request
                 .tps
                 .filter(|tps| tps.is_finite() && *tps >= 0.0)
                 .map(|tps| format!("{tps:.1} tok/s"));
             let output = request.output.map(compact_tokens);
-            let rate_width = rate.as_ref().map_or(1, String::len);
-            let detail = [
-                output.as_ref().map(|output| format!("{output} out")),
+            let ctx = (request.prompt > 0).then(|| compact_tokens(request.prompt));
+            let rate_width = rate
+                .as_ref()
+                .map_or(usize::from(request.show_missing_rate), String::len);
+            let candidates = [
+                ctx.as_ref()
+                    .zip(output.as_ref())
+                    .map(|(c, o)| format!("{c} ctx · {o} out")),
+                output.as_ref().map(|o| format!("{o} out")),
+                ctx.as_ref().map(|c| format!("{c} ctx")),
                 output.clone(),
-            ]
-            .into_iter()
-            .flatten()
-            .find(|detail| detail.len() + 1 + rate_width <= room)
-            .unwrap_or_default();
+            ];
+            let detail = candidates
+                .into_iter()
+                .flatten()
+                .find(|detail| {
+                    let needed = if rate_width > 0 {
+                        detail.len() + 1 + rate_width
+                    } else {
+                        detail.len()
+                    };
+                    needed <= room
+                })
+                .unwrap_or_default();
             let gap = room.saturating_sub(detail.len() + rate_width);
             spans.push(Span::styled(detail, Style::default().fg(MUTED)));
-            spans.push(Span::raw(" ".repeat(gap)));
-            spans.push(match rate {
-                // Without its own rate the row keeps its place and says so.
-                Some(rate) => Span::styled(rate, reading),
-                None => Span::styled("—", Style::default().fg(MUTED)),
-            });
+            if rate_width > 0 {
+                spans.push(Span::raw(" ".repeat(gap)));
+                spans.push(match rate {
+                    Some(rate) => Span::styled(rate, reading),
+                    None => Span::styled("—", Style::default().fg(MUTED)),
+                });
+            }
         }
-        Phase::Queued => {
-            let prompt = format!("{} in", compact_tokens(request.prompt));
-            if prompt.len() <= room {
-                spans.push(Span::styled(prompt, Style::default().fg(MUTED)));
+        LiveState::Waiting(waited) | LiveState::Queued(waited) => {
+            let prompt_text = if request.prompt > 0 {
+                format!("{} in", compact_tokens(request.prompt))
+            } else {
+                "size pending".to_owned()
+            };
+            let wait_text = if *waited >= 1.0 {
+                format!("waiting {}", crate::formatting::duration_label(*waited))
+            } else {
+                String::new()
+            };
+            let wait_color = if *waited >= crate::request_history::LONG_WAIT {
+                YELLOW
+            } else {
+                Color::White
+            };
+            if !wait_text.is_empty() && prompt_text.len() + 1 + wait_text.len() <= room {
+                let gap = room.saturating_sub(prompt_text.len() + wait_text.len());
+                spans.push(Span::styled(prompt_text, Style::default().fg(MUTED)));
+                spans.push(Span::raw(" ".repeat(gap)));
+                spans.push(Span::styled(
+                    wait_text,
+                    Style::default().fg(wait_color).add_modifier(Modifier::BOLD),
+                ));
+            } else if !wait_text.is_empty() && wait_text.len() <= room {
+                spans.push(Span::styled(
+                    wait_text,
+                    Style::default().fg(wait_color).add_modifier(Modifier::BOLD),
+                ));
+            } else if prompt_text.len() <= room {
+                spans.push(Span::styled(prompt_text, Style::default().fg(MUTED)));
             }
         }
     }
     Line::from(spans)
 }
 
-/// The requests in the server, a row each, with the runtime's counts in the
-/// top border and what did not fit in the bottom one.
-fn request_list(frame: &mut Frame, area: Rect, history: &History, counts: bool) {
-    let last = history.points.back();
-    let active = last.and_then(|p| p.active);
-    let waiting = last.and_then(|p| p.waiting);
-    let waiting_color = if waiting.is_some_and(|n| n > 0) {
-        YELLOW
-    } else {
-        MUTED
-    };
-    let inner_width = usize::from(area.width.saturating_sub(2));
-    let rows = usize::from(area.height.saturating_sub(2));
-    let words = format!("{} active · {} waiting", count(active), count(waiting));
-    // Marks stand in for words when the border is short.
-    let counts_line = if words.chars().count() + 10 <= inner_width {
-        vec![
-            Span::styled(
-                format!("{} active", count(active)),
-                Style::default().fg(Color::White),
-            ),
-            Span::styled(" · ", Style::default().fg(DIM)),
-            Span::styled(
-                format!("{} waiting  ", count(waiting)),
-                Style::default().fg(waiting_color),
-            ),
-        ]
-    } else {
-        vec![
-            Span::styled(format!("●{}", count(active)), Style::default().fg(CYAN)),
-            Span::styled(
-                format!(" ○{}  ", count(waiting)),
-                Style::default().fg(waiting_color),
-            ),
-        ]
-    };
-    let hidden = history.running.len().saturating_sub(rows);
-    let footer = (hidden > 0).then(|| {
-        Line::from(Span::styled(
-            format!("+{hidden} more"),
-            Style::default().fg(MUTED),
-        ))
-    });
-    let inner = draw_canvas_panel(
-        frame,
-        area,
-        Line::from(heading_span(if counts { "queue" } else { "now" })),
-        counts.then(|| Line::from(counts_line)),
-        footer,
-    );
-    let lines: Vec<Line> = history
-        .running
-        .iter()
-        .take(usize::from(inner.height))
-        .map(|request| request_row(request, usize::from(inner.width)))
-        .collect();
-    frame.render_widget(Paragraph::new(lines), inner);
-}
-
 pub(super) fn queue_plot_width(history: &History, width: u16) -> u16 {
     let inner = width.saturating_sub(2);
-    // The sessions panel keeps its own ten-minute axis: it sets nothing for
-    // the charts that share a window.
     if lists_requests(history) {
         return inner.max(1);
     }
@@ -338,12 +469,10 @@ pub(super) fn queue_plot_width(history: &History, width: u16) -> u16 {
     inner.saturating_sub(gutter)
 }
 
-/// The queue strip under the sessions panel: its title carries the counts
-/// and one row of bars holds the window's shape. Three rows, so the
-/// conversations keep the rows above it.
+/// The bordered queue strip under the live requests panel: its title carries
+/// active/waiting counts and one row of bars holds recent queue depth.
 const QUEUE_STRIP: u16 = 3;
-/// Shorter than this the panel is the sessions alone: a strip would leave
-/// the conversations no row of their own.
+/// Shorter than this the panel shows live requests alone.
 const STRIP_FROM: u16 = 8;
 
 pub(super) fn queue(
@@ -354,21 +483,15 @@ pub(super) fn queue(
     zoom: u16,
     window: Option<usize>,
 ) {
-    // When the runtime lists its requests, the panel is the sessions panel
-    // with the queue under it: the counts and the window's bars never leave
-    // the screen, whichever the runtime reports. Enlarged, the requests in
-    // the server now are listed above instead.
     if lists_requests(history) {
-        if window.is_none() && !history.running.is_empty() && area.height >= 16 {
-            let rows = (history.running.len() as u16 + 2).min(area.height / 3);
-            request_list(
-                frame,
-                Rect::new(area.x, area.y, area.width, rows),
-                history,
-                false,
-            );
-            let below = Rect::new(area.x, area.y + rows, area.width, area.height - rows);
-            conversation_panel(frame, below, history);
+        // Expanded (`Enter`): live requests card on top, full multi-row queue
+        // history chart underneath.
+        if window.is_none() && area.height >= 16 {
+            let live_count = collect_live_requests(history).len() as u16;
+            let top_h = (live_count.max(2) + 2).clamp(5, area.height / 2);
+            live_requests_panel(frame, Rect::new(area.x, area.y, area.width, top_h), history);
+            let below = Rect::new(area.x, area.y + top_h, area.width, area.height - top_h);
+            queue_history(frame, below, history, interval, zoom, None);
             return;
         }
         if area.height >= STRIP_FROM {
@@ -379,7 +502,7 @@ pub(super) fn queue(
                 QUEUE_STRIP - 1
             };
             let split = area.height - strip;
-            conversation_panel(frame, Rect::new(area.x, area.y, area.width, split), history);
+            live_requests_panel(frame, Rect::new(area.x, area.y, area.width, split), history);
             queue_history(
                 frame,
                 Rect::new(area.x, area.y + split, area.width, strip),
@@ -391,413 +514,373 @@ pub(super) fn queue(
             return;
         }
         if area.height > 3 {
-            conversation_panel(frame, area, history);
+            live_requests_panel(frame, area, history);
             return;
         }
     }
     queue_history(frame, area, history, interval, zoom, window);
 }
 
-/// Whether the runtime has listed its requests: then the panel is the
-/// sessions panel.
+/// Whether the runtime has listed individual requests: then the panel shows
+/// live in-flight requests above the queue strip.
 pub(crate) fn lists_requests(history: &History) -> bool {
     !history.stretches.is_empty()
+        || !history.running.is_empty()
         || history
             .points
             .iter()
             .any(|point| !point.requests.is_empty())
 }
 
-/// A conversation with no request for this long is dimmed: it is still listed
-/// until it is over, but it is not what the server is doing.
-const QUIET: f64 = 120.0;
-
-/// The fewest columns the timelines keep, whatever the words need.
-const TIMELINE_MIN: u16 = 12;
-
-/// The marks of a timeline: waiting as a dot, the prompt as a low bar and
-/// the answer as a half-height one. None fills its cell, so the rows of two
-/// conversations never run together into one tall block.
+/// The marks used by request phase bars in the Journal: waiting as a dot,
+/// the prompt as a low bar and the answer as a half-height one.
 pub(crate) const WAITING_MARK: &str = "·";
 pub(crate) const PROMPT_MARK: &str = "▂";
 pub(crate) const ANSWER_MARK: &str = "▄";
 
-/// One conversation as the panel lists it.
-struct ConversationRow<'a> {
-    lane: Lane,
-    /// What it is by its client's tool set, where the runtime's log gives
-    /// tool sets; `None` for the shared rows, and for every row when no
-    /// tool set is known.
-    kind: Option<crate::conversations::Kind>,
-    /// The latest moment it had a request in the server.
-    latest: std::time::SystemTime,
-    stretches: Vec<&'a crate::conversations::Stretch>,
-}
-
-impl ConversationRow<'_> {
-    /// Whether one of its requests is in the server now.
-    fn running(&self) -> bool {
-        self.stretches.iter().any(|stretch| stretch.running)
+/// The header and the queue use the same population. A prompt can be
+/// waiting for its first token while it already holds an active slot.
+fn queue_counts(history: &History, sample: &crate::domain::Sample) -> (Option<u64>, Option<u64>) {
+    let last = history.points.back();
+    let active = last.and_then(|p| p.active).or(sample.llm_active_requests);
+    let waiting = last.and_then(|p| p.waiting).or(sample.llm_waiting_requests);
+    if active.is_some() && waiting.is_some() {
+        return (active, waiting);
     }
-
-    /// Its conversation's id, to keep running conversations in a steady order.
-    fn conversation(&self) -> u64 {
-        self.stretches
-            .iter()
-            .find_map(|stretch| stretch.conversation)
-            .unwrap_or(u64::MAX)
-    }
-}
-
-/// What a conversation is doing now.
-#[derive(Clone, Debug, PartialEq)]
-enum Doing {
-    Answering,
-    /// Tokens of its prompt are being read: how far, where the size is known,
-    /// and the seconds to its first token so far once it is held up long by
-    /// the prompts read beside it.
-    Reading(Option<u64>, Option<f64>),
-    /// Queued, or in its prompt phase with nothing read, for this long.
-    Waiting(f64),
-    /// No request in the server since this many seconds.
-    Idle(f64),
-}
-
-impl Doing {
-    /// The word the title counts it under.
-    fn word(&self) -> &'static str {
-        match self {
-            Self::Answering => "answering",
-            Self::Reading(..) => "reading",
-            Self::Waiting(_) => "waiting",
-            Self::Idle(_) => "idle",
+    let mut live = 0;
+    let mut queued = 0;
+    if let Some(point) = last.filter(|p| !p.requests.is_empty()) {
+        for request in &point.requests {
+            live += 1;
+            queued += u64::from(matches!(request.phase, Phase::Queued));
+        }
+    } else if sample.llm_fresh() {
+        for request in sample.llm_requests.iter().filter(|r| !r.completed) {
+            live += 1;
+            queued += u64::from(request.queued);
         }
     }
-
-    /// Whether the row is dimmed: idle for two minutes or more.
-    fn quiet(&self) -> bool {
-        matches!(self, Self::Idle(since) if *since >= QUIET)
-    }
-}
-
-/// `idle 21s`, `idle 1m 36s`, then whole minutes: a conversation quiet for
-/// minutes is not timed to the second.
-fn idle_label(seconds: f64) -> String {
-    if seconds >= QUIET {
-        format!("idle {}m", (seconds / 60.0).floor() as u64)
-    } else {
-        format!("idle {}", crate::formatting::duration_label(seconds))
-    }
-}
-
-/// What a conversation is doing now: answering, reading its prompt while tokens
-/// of it are being read, waiting while its request is queued or sits in the
-/// prompt phase with nothing read, or idle since its last request ended.
-fn conversation_doing(
-    history: &History,
-    row: &ConversationRow,
-    now: std::time::SystemTime,
-) -> Doing {
-    let request_of = |id: &str| {
-        history
-            .points
-            .back()
-            .and_then(|point| point.requests.iter().find(|r| r.id == id))
-    };
-    // The furthest along of its requests in the server; of two waiting, the
-    // longer wait.
-    let mut doing: Option<(u8, Doing)> = None;
-    for stretch in row.stretches.iter().filter(|s| s.running) {
-        let Some(request) = request_of(&stretch.id) else {
-            continue;
-        };
-        let state = match request.phase {
-            Phase::Generate => (3, Doing::Answering),
-            // In the prompt phase with nothing read is waiting, not reading.
-            Phase::Prefill(_) if stretch.waiting_now => (1, Doing::Waiting(stretch.waiting)),
-            Phase::Prefill(done) => (
-                2,
-                Doing::Reading(
-                    (request.prompt > 0).then(|| progress_percent(done, request.prompt)),
-                    stretch.held_back,
-                ),
-            ),
-            Phase::Queued => (1, Doing::Waiting(stretch.waiting)),
-        };
-        let longer = |a: &Doing, b: &Doing| match (a, b) {
-            (Doing::Waiting(a), Doing::Waiting(b)) => a > b,
-            _ => false,
-        };
-        if doing
-            .as_ref()
-            .is_none_or(|d| state.0 > d.0 || (state.0 == d.0 && longer(&state.1, &d.1)))
-        {
-            doing = Some(state);
-        }
-    }
-    doing.map_or_else(
-        || {
-            Doing::Idle(
-                row.stretches
-                    .iter()
-                    .map(|s| s.end())
-                    .max()
-                    .and_then(|end| now.duration_since(end).ok())
-                    .map_or(0.0, |gap| gap.as_secs_f64()),
-            )
-        },
-        |(_, doing)| doing,
+    (
+        active.or((live > 0).then_some(live - queued)),
+        waiting.or((live > 0).then_some(queued)),
     )
 }
 
-/// The running request's own speed in this conversation, where the runtime
-/// reports one.
-fn conversation_speed(history: &History, row: &ConversationRow) -> Option<f64> {
-    row.stretches
-        .iter()
-        .filter(|s| s.running)
-        .filter_map(|s| history.running.iter().find(|r| r.id == s.id))
-        .filter(|r| r.phase == Phase::Generate)
-        .filter_map(|r| r.tps)
-        .reduce(f64::max)
-}
+/// Top-right status spans for the unified requests card.
+pub(crate) fn live_status_summary(
+    history: &History,
+    sample: &crate::domain::Sample,
+    room: usize,
+) -> Line<'static> {
+    let (active, waiting) = queue_counts(history, sample);
+    let (active, waiting) = (active.unwrap_or_default(), waiting.unwrap_or_default());
 
-/// The words of a state, and their colour: `answering 110 tok/s` (cyan),
-/// `reading prompt 86%` (blue), `waiting 36s` (yellow from ten seconds),
-/// `idle 4m` (muted; dim once the row is).
-fn state_words(doing: &Doing, speed: Option<f64>) -> (String, Color) {
-    match doing {
-        Doing::Answering => (
-            match speed {
-                Some(tps) => format!("answering {tps:.0} tok/s"),
-                None => "answering".to_owned(),
-            },
-            CYAN,
-        ),
-        // A prompt read beside others long enough to hold its first token
-        // up says for how long, in the wait's colour.
-        Doing::Reading(percent, Some(held)) => (
-            format!(
-                "reading prompt{} · {}",
-                percent.map_or_else(String::new, |percent| format!(" {percent}%")),
-                crate::formatting::duration_label(*held)
-            ),
-            YELLOW,
-        ),
-        Doing::Reading(Some(percent), None) => (format!("reading prompt {percent}%"), BLUE),
-        Doing::Reading(None, None) => ("reading prompt".to_owned(), BLUE),
-        Doing::Waiting(waited) => (
-            if *waited >= 1.0 {
-                format!("waiting {}", crate::formatting::duration_label(*waited))
-            } else {
-                "waiting".to_owned()
-            },
-            // A short wait is ordinary; a long one holds the conversation up.
-            if *waited >= crate::request_history::LONG_WAIT {
-                YELLOW
-            } else {
-                Color::White
-            },
-        ),
-        Doing::Idle(since) if doing.quiet() => (idle_label(*since), DIM),
-        Doing::Idle(since) => (idle_label(*since), MUTED),
+    let mut spans = Vec::new();
+    if active > 0 {
+        spans.push(Span::styled(
+            format!("{active} active"),
+            Style::default().fg(CYAN),
+        ));
     }
-}
-
-/// The conversations of the last ten minutes, a row each: its letter in
-/// its colour, its context, what it is doing now in a few words, then its
-/// last ten minutes on the panel's own time axis, on the same row. Waiting
-/// is a yellow `·`, the prompt a low blue bar and the answer a half-height
-/// cyan one, so the rows of two conversations never run together; blank is the
-/// client's turn. Waiting is the runtime's queue and the prompt phase while
-/// no token is read.
-///
-/// Conversations with a request in the server come first, then the others by
-/// their last activity; one idle for two minutes is dimmed. Requests whose
-/// size is not reported yet belong to no conversation so far and share a `?`
-/// row. One-off small calls share one dim row, and only while the window
-/// holds any. Short of rows, that row goes first, then the conversations idle
-/// longest, with how many are not shown. The bottom edge keys the marks,
-/// then gives how long requests waited for their first token and the
-/// server's measured speed together and alone.
-fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
-    let conversations = &history.conversations;
-    let now = history.now.unwrap_or_else(std::time::SystemTime::now);
-    let mut rows: Vec<ConversationRow> = Vec::new();
-    for stretch in &history.stretches {
-        // A request in the server whose size is not reported yet has no
-        // conversation so far: such requests share one row. (With five conversations
-        // on one model nearly all the waiting is done in that state: the
-        // size arrives a second before the answer.)
-        let lane = if stretch.conversation.is_none() && stretch.running {
-            Lane::Unsized
-        } else {
-            conversations.lane(stretch.conversation)
-        };
-        let latest = stretch.end();
-        match rows.iter_mut().find(|row| row.lane == lane) {
-            Some(row) => {
-                row.latest = row.latest.max(latest);
-                row.stretches.push(stretch);
-            }
-            None => rows.push(ConversationRow {
-                lane,
-                kind: None,
-                latest,
-                stretches: vec![stretch],
-            }),
+    if waiting > 0 {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
         }
+        spans.push(Span::styled(
+            format!("{waiting} queued"),
+            Style::default().fg(YELLOW),
+        ));
     }
-    // What each conversation is, by its client's tool set: the largest set
-    // in the window is an agent's, one half its size or smaller a
-    // subagent's. Only where some tool set is known (Splash's log).
-    let tools_of = |row: &ConversationRow| {
-        conversations
-            .get(row.conversation())
-            .and_then(|conversation| conversation.tools.clone())
+    if spans.is_empty() {
+        spans.push(Span::styled("idle", Style::default().fg(MUTED)));
+    }
+    // A stalled prefill can still occupy an active slot. It is not queued.
+    let mut append = |label: String, color| {
+        if spans.iter().map(Span::width).sum::<usize>() + 3 + label.len() <= room {
+            spans.push(Span::styled(" · ", Style::default().fg(DIM)));
+            spans.push(Span::styled(label, Style::default().fg(color)));
+        }
     };
-    let most = rows
-        .iter()
-        .filter(|row| matches!(row.lane, Lane::Own(_)))
-        .filter_map(|row| {
-            tools_of(row)
-                .as_deref()
-                .and_then(crate::splash_log::tool_count)
-        })
-        .max();
-    if most.is_some() {
-        for row in rows
-            .iter_mut()
-            .filter(|row| matches!(row.lane, Lane::Own(_)))
-        {
-            row.kind = Some(crate::conversations::kind(tools_of(row).as_deref(), most));
-        }
-        // The words earn their place only where tool sets tell sessions
-        // apart: with no subagent in the window, every session sends the
-        // same set and calling each one an agent says nothing.
-        if !rows
+    if active > 0 && history.stretches.iter().any(|s| s.running && s.waiting_now) {
+        let stalled = collect_live_requests(history)
             .iter()
-            .any(|row| row.kind == Some(crate::conversations::Kind::Subagent))
-        {
-            for row in &mut rows {
-                row.kind = None;
-            }
+            .filter(|request| matches!(request.state, LiveState::Waiting(_)))
+            .count();
+        if stalled > 0 {
+            append(format!("{stalled} waiting for first token"), YELLOW);
         }
     }
-    // What the server works on first: conversations with a request in it, in a
-    // steady order; the requests no conversation can be named for yet; then the
-    // idle conversations, the most recently active first; one-off calls last.
-    // Where tool sets tell them apart, the agents lead, busy or not: the
-    // subagents they started are theirs.
-    rows.sort_by(|a, b| {
-        let group = |row: &ConversationRow| match row.lane {
-            Lane::Own(_) if row.kind == Some(crate::conversations::Kind::Agent) => 0,
-            Lane::Own(_) if row.running() => 1,
-            Lane::Unsized => 2,
-            Lane::Own(_) => 3,
-            Lane::Other => 4,
-        };
-        group(a).cmp(&group(b)).then_with(|| match group(a) {
-            0 | 1 => a.conversation().cmp(&b.conversation()),
-            _ => b
-                .latest
-                .cmp(&a.latest)
-                .then(a.conversation().cmp(&b.conversation())),
-        })
-    });
-    let doings: Vec<Doing> = rows
+    if let Some((median, _)) = first_token_wait(&history.stretches) {
+        append(
+            format!("TTFT {}", crate::formatting::phase_seconds(median)),
+            MUTED,
+        );
+    }
+    Line::from(spans)
+}
+
+/// Concurrency speed trade-off and longest wait notes for the unified card footer.
+pub(crate) fn extra_footer_notes(history: &History) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some((median, worst)) = first_token_wait(&history.stretches) {
+        notes.push(format!(
+            "first token {} / worst {}",
+            crate::formatting::phase_seconds(median),
+            crate::formatting::phase_seconds(worst)
+        ));
+    }
+    if let Some((together, alone)) = trade_off(history) {
+        notes.push(format!("together {together:.0} · alone {alone:.0} tok/s"));
+    }
+    let longest = history
+        .stretches
         .iter()
-        .map(|row| conversation_doing(history, row, now))
-        .collect();
-    let count_doing = |word: &str| {
-        rows.iter()
-            .zip(&doings)
-            .filter(|(row, doing)| matches!(row.lane, Lane::Own(_)) && doing.word() == word)
-            .count()
-    };
-    // Requests with no conversation yet that are waiting count with the conversations
-    // that are: each is some conversation's next request.
-    let unsized_waiting = rows
-        .iter()
-        .filter(|row| row.lane == Lane::Unsized)
-        .flat_map(|row| row.stretches.iter())
-        .filter(|stretch| stretch.waiting_now)
-        .count();
-    let (answering, reading, waiting) = (
-        count_doing("answering"),
-        count_doing("reading"),
-        count_doing("waiting") + unsized_waiting,
+        .map(|s| s.waiting)
+        .fold(0.0_f64, f64::max);
+    if longest >= 2.0 {
+        notes.push(format!(
+            "longest wait {}",
+            crate::formatting::phase_seconds(longest)
+        ));
+    }
+    notes
+}
+
+/// Renders the left pane (`live` in-flight requests + compact `queue` bar
+/// strip) inside the unified Row 2 `requests` card.
+pub(crate) fn draw_live_and_queue_pane(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    request_history: &crate::request_history::History,
+    sample: &crate::domain::Sample,
+    window: Option<usize>,
+) {
+    if area.is_empty() || area.width < 10 {
+        return;
+    }
+    let mut live = collect_live_requests(history);
+    if live.is_empty() {
+        // Fall back to live requests reported directly on the current sample
+        // (e.g. runtimes or fixtures before operator_history records a point).
+        for req in sample.llm_requests.iter().filter(|r| !r.completed) {
+            let state = if req.queued {
+                LiveState::Queued(0.0)
+            } else if let Some(done) = req.prefilled {
+                LiveState::Prefill {
+                    done,
+                    held_back: None,
+                }
+            } else {
+                LiveState::Generate
+            };
+            live.push(LiveRequest {
+                name: request_history.name(req),
+                prompt: req.prompt,
+                cached: req.cached.unwrap_or(0),
+                output: req.output,
+                tps: req.output_tps,
+                state,
+                show_missing_rate: false,
+            });
+        }
+        live.sort_by_key(|req| req.state.sort_key());
+    }
+    let show_queue = area.height >= 3;
+    let queue_rows: u16 = if show_queue { 2 } else { 0 };
+    let live_area = Rect::new(
+        area.x,
+        area.y,
+        area.width,
+        area.height.saturating_sub(queue_rows),
     );
-    let total = rows
-        .iter()
-        .filter(|row| matches!(row.lane, Lane::Own(_)))
-        .count();
-    // `1 agent · 4 subagents` where tool sets tell them apart, else
-    // `5 sessions`.
-    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-    let by_kind = |rows: &mut dyn Iterator<Item = &ConversationRow>| -> Vec<String> {
-        use crate::conversations::Kind;
-        let kinds: Vec<Kind> = rows.filter_map(|row| row.kind).collect();
-        [Kind::Agent, Kind::Subagent, Kind::Session]
-            .into_iter()
-            .map(|kind| (kind, kinds.iter().filter(|k| **k == kind).count()))
-            .filter(|(_, n)| *n > 0)
-            .map(|(kind, n)| plural(n, kind.word()))
-            .collect()
-    };
-    let kinds = by_kind(&mut rows.iter());
-    let mut title = vec![Span::styled(
-        if kinds.is_empty() {
-            format!(" {}", plural(total, "session"))
+    let (active, waiting) = queue_counts(history, sample);
+    let reported_active = active.unwrap_or_default();
+    let reported_waiting = waiting.unwrap_or_default();
+    if live_area.height >= 1 {
+        let body = if live_area.height >= 2 {
+            frame.render_widget(
+                Paragraph::new(Span::styled("live", Style::default().fg(DIM))),
+                Rect::new(live_area.x, live_area.y, live_area.width, 1),
+            );
+            Rect::new(
+                live_area.x,
+                live_area.y + 1,
+                live_area.width,
+                live_area.height - 1,
+            )
         } else {
-            format!(" {}", kinds.join(" · "))
-        },
-        Style::default().fg(Color::White),
-    )];
-    for (n, word, color) in [
-        (answering, "answering", CYAN),
-        (reading, "reading", BLUE),
-        (waiting, "waiting", YELLOW),
-    ] {
-        if n > 0 {
-            title.push(Span::styled(" · ", Style::default().fg(MUTED)));
-            title.push(Span::styled(
-                format!("{n} {word}"),
-                Style::default().fg(color),
-            ));
+            live_area
+        };
+        let capacity = usize::from(body.height);
+        if live.is_empty() {
+            let mut lines = if reported_active > 0 || reported_waiting > 0 {
+                let mut spans = Vec::new();
+                if reported_active > 0 {
+                    spans.push(Span::styled("● ", Style::default().fg(CYAN)));
+                    spans.push(Span::styled(
+                        format!("{reported_active} active"),
+                        Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                    ));
+                }
+                if reported_waiting > 0 {
+                    if !spans.is_empty() {
+                        spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+                    } else {
+                        spans.push(Span::styled("○ ", Style::default().fg(YELLOW)));
+                    }
+                    spans.push(Span::styled(
+                        format!("{reported_waiting} queued"),
+                        Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+                    ));
+                }
+                vec![Line::from(spans)]
+            } else {
+                vec![Line::from(Span::styled(
+                    "No active requests",
+                    Style::default().fg(MUTED),
+                ))]
+            };
+            if capacity >= 2 && !history.stretches.is_empty() {
+                let total = history.stretches.len();
+                let waited = history
+                    .stretches
+                    .iter()
+                    .filter(|s| s.waiting >= 1.0)
+                    .count();
+                let longest = history
+                    .stretches
+                    .iter()
+                    .map(|s| s.waiting)
+                    .fold(0.0_f64, f64::max);
+                let req_word = if total == 1 { "request" } else { "requests" };
+                let wait_note = if waited > 0 {
+                    format!(
+                        " · {waited} waited (max {})",
+                        crate::formatting::phase_seconds(longest)
+                    )
+                } else {
+                    " · no queue wait".to_owned()
+                };
+                let full = format!("Last 10m: {total} {req_word}{wait_note}");
+                let summary = if full.chars().count() <= usize::from(body.width) {
+                    full
+                } else {
+                    format!("Last 10m: {total} {req_word}")
+                };
+                lines.push(Line::from(Span::styled(summary, Style::default().fg(DIM))));
+            }
+            frame.render_widget(Paragraph::new(lines), body);
+        } else {
+            let overflow = live.len() > capacity;
+            let shown = if overflow {
+                capacity.saturating_sub(1)
+            } else {
+                live.len()
+            };
+            let mut lines: Vec<Line<'static>> = live
+                .iter()
+                .take(shown)
+                .map(|req| live_request_row(req, usize::from(body.width)))
+                .collect();
+            if overflow {
+                let hidden = live.len() - shown;
+                lines.push(Line::from(Span::styled(
+                    format!("+{hidden} more"),
+                    Style::default().fg(MUTED),
+                )));
+            }
+            frame.render_widget(Paragraph::new(lines), body);
         }
     }
-    title.push(Span::raw("  "));
-    let mut title = Line::from(title);
+
+    if show_queue {
+        let queue_y = area.bottom() - 2;
+        let active_color = if active.is_some_and(|n| n > 0) {
+            CYAN
+        } else {
+            MUTED
+        };
+        let wait_color = if waiting.is_some_and(|n| n > 0) {
+            YELLOW
+        } else {
+            MUTED
+        };
+        let header = Line::from(vec![
+            Span::styled("queue  ", Style::default().fg(DIM)),
+            Span::styled(
+                format!("{} active", count(active)),
+                Style::default().fg(active_color),
+            ),
+            Span::styled(" · ", Style::default().fg(DIM)),
+            Span::styled(
+                format!("{} queued", count(waiting)),
+                Style::default().fg(wait_color),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(header),
+            Rect::new(area.x, queue_y, area.width, 1),
+        );
+        stacked_counts(
+            frame,
+            Rect::new(area.x, queue_y + 1, area.width, 1),
+            history,
+            window.unwrap_or(usize::from(area.width)),
+        );
+    }
+}
+
+/// Live in-flight requests and real 10-minute latency/concurrency facts — no
+/// guessed session letters or idle clutter.
+fn live_requests_panel(frame: &mut Frame, area: Rect, history: &History) {
+    let now = history.now.unwrap_or_else(std::time::SystemTime::now);
+    let live = collect_live_requests(history);
+    let waiting_count = live.iter().filter(|r| r.state.is_waiting()).count();
+    let active_count = live.len().saturating_sub(waiting_count);
+
+    // Top-right status summary: active / waiting counts when busy, plain `idle`
+    // when nothing is in flight.
+    let mut title_spans = Vec::new();
+    if active_count > 0 {
+        title_spans.push(Span::styled(
+            format!(" {active_count} active"),
+            Style::default().fg(CYAN),
+        ));
+    }
+    if waiting_count > 0 {
+        if !title_spans.is_empty() {
+            title_spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+        } else {
+            title_spans.push(Span::raw(" "));
+        }
+        title_spans.push(Span::styled(
+            format!("{waiting_count} waiting"),
+            Style::default().fg(YELLOW),
+        ));
+    }
+    if title_spans.is_empty() {
+        title_spans.push(Span::styled(" idle", Style::default().fg(MUTED)));
+    }
+    title_spans.push(Span::raw("  "));
+    let mut title = Line::from(title_spans);
     if title.width() + 12 > usize::from(area.width) {
         title = Line::from(Span::styled(
-            format!("{total} · {answering} answering  "),
+            format!("●{active_count} ○{waiting_count}  "),
             Style::default().fg(Color::White),
         ));
     }
-    // The bottom edge: the key, then the measured trade-off and the longest
-    // wait as room allows.
+
+    // Bottom edge: first-token latency, concurrency speed trade-off, and
+    // longest wait as room allows.
     let inner_width = usize::from(area.width.saturating_sub(2));
-    let key = vec![
-        Span::styled(WAITING_MARK, Style::default().fg(YELLOW)),
-        Span::styled(" waiting  ", Style::default().fg(MUTED)),
-        Span::styled(PROMPT_MARK, Style::default().fg(BLUE)),
-        Span::styled(" prompt  ", Style::default().fg(MUTED)),
-        Span::styled(ANSWER_MARK, Style::default().fg(CYAN)),
-        Span::styled(" answer", Style::default().fg(MUTED)),
-    ];
-    // What contention costs first: how long requests waited for their first
-    // token in the window, in the longest wording that fits beside the key
-    // (on the Overview's panel that is the median alone). Then what running
-    // together buys.
     let mut notes = Vec::new();
     if let Some((median, worst)) = first_token_wait(&history.stretches) {
         let (median, worst) = (
             crate::formatting::phase_seconds(median),
             crate::formatting::phase_seconds(worst),
         );
-        let key_width = Line::from(key.clone()).width();
-        let fits = |note: &String| key_width + note.chars().count() + 3 <= inner_width;
+        let fits = |note: &String| note.chars().count() + 2 <= inner_width;
         let wordings = [
             format!("first token: median {median} · worst {worst}"),
             format!("first token median {median}"),
@@ -819,273 +902,101 @@ fn conversation_panel(frame: &mut Frame, area: Rect, history: &History) {
             crate::formatting::phase_seconds(longest)
         ));
     }
-    let mut edge = Line::from(key.clone());
+    if notes.is_empty() {
+        let observed = history
+            .started
+            .and_then(|s| now.duration_since(s).ok())
+            .map(|d| d.as_secs_f64());
+        let label = match observed {
+            Some(secs) if secs >= 10.0 && secs < crate::conversations::WINDOW.as_secs_f64() => {
+                format!("observed {}", crate::formatting::duration_label(secs))
+            }
+            _ => "last 10m".to_owned(),
+        };
+        if label.chars().count() + 2 <= inner_width {
+            notes.push(label);
+        }
+    }
+    let mut edge = Line::default();
     for note in notes {
-        let span = Span::styled(format!(" · {note}"), Style::default().fg(MUTED));
-        if edge.width() + span.width() <= inner_width {
+        let text = if edge.spans.is_empty() {
+            format!(" {note}")
+        } else {
+            format!(" · {note}")
+        };
+        let span = Span::styled(text, Style::default().fg(MUTED));
+        if edge.width() + span.width() < inner_width {
             edge.spans.push(span);
         }
     }
-    if edge.width() > inner_width {
-        edge = Line::default();
+    if !edge.spans.is_empty() {
+        edge.spans.push(Span::raw(" "));
     }
-    // Sessions and its queue strip belong to one dashboard, so keep every row
-    // inside `sessions` for conversations (the queue strip carries the bottom
-    // gutter separating from the row below).
-    let inner = if area.height >= 5 && area.height <= 8 && area.bottom() < frame.area().bottom() {
-        let mut inner = draw_canvas_panel(
-            frame,
-            Rect::new(area.x, area.y, area.width, area.height),
-            Line::from(heading_span("sessions")),
-            Some(title),
-            None,
-        );
-        // Place the key/metrics footer directly on `area.bottom() - 1` so the
-        // conversations keep all rows above it.
-        if edge.width() > 0 && area.height >= 3 {
-            let footer_y = area.bottom() - 1;
-            frame.render_widget(
-                Paragraph::new(edge),
-                Rect::new(area.x + 1, footer_y, area.width.saturating_sub(2), 1),
-            );
-            inner.height = footer_y.saturating_sub(inner.y);
-        }
-        inner
-    } else {
-        draw_canvas_panel(
-            frame,
-            area,
-            Line::from(heading_span("sessions")),
-            Some(title),
-            Some(edge),
-        )
-    };
-    if inner.height < 2 || inner.width <= 4 {
+
+    let inner = draw_canvas_panel(
+        frame,
+        area,
+        Line::from(heading_span("requests")),
+        Some(title),
+        Some(edge),
+    );
+    if inner.is_empty() {
         return;
     }
-    // One row a conversation, the time scale last. Short of rows the one-off
-    // calls go first, then the conversations idle longest (the rows are in that
-    // order already), with a row saying how many are not shown.
-    let available = usize::from(inner.height - 1);
-    let mut hidden = 0;
-    let mut shown: Vec<(ConversationRow, Doing)> = rows.into_iter().zip(doings).collect();
-    if shown.len() > available {
-        shown.retain(|(row, _)| row.lane != Lane::Other);
-    }
-    let mut hidden_kinds = Vec::new();
-    if shown.len() > available {
-        // One row is the `+N more` line.
-        let keep = available.saturating_sub(1);
-        hidden = shown.len() - keep;
-        hidden_kinds = by_kind(&mut shown[keep..].iter().map(|(row, _)| row));
-        shown.truncate(keep);
-    }
-    // Each row's words, in columns: the letter, the context, the state.
-    let context_of = |row: &ConversationRow| -> Option<String> {
-        row.stretches
-            .iter()
-            .find_map(|s| s.conversation.and_then(|id| conversations.get(id)))
-            .map(|conversation| compact_tokens(conversation.last_prompt))
-    };
-    let context_width = shown
-        .iter()
-        .filter(|(row, _)| matches!(row.lane, Lane::Own(_)))
-        .filter_map(|(row, _)| context_of(row))
-        .map(|context| context.chars().count())
-        .max()
-        .unwrap_or(0);
-    let kind_width = shown
-        .iter()
-        .filter_map(|(row, _)| row.kind)
-        .map(|kind| kind.word().len())
-        .max()
-        .unwrap_or(0);
-    let words_of = |row: &ConversationRow, doing: &Doing| -> Line<'static> {
-        match &row.lane {
-            Lane::Own(letter) => {
-                let quiet = doing.quiet();
-                let (state, color) = state_words(doing, conversation_speed(history, row));
-                let busy = !matches!(doing, Doing::Idle(_));
-                // The letter in the conversation's colour, as every panel names
-                // it; a conversation idle for minutes steps back whole.
-                let letter_style = if quiet {
-                    Style::default().fg(DIM)
-                } else {
-                    Style::default()
-                        .fg(crate::conversations::color(letter))
-                        .add_modifier(Modifier::BOLD)
-                };
-                let context = context_of(row).unwrap_or_default();
-                // What it is, where tool sets say: `agent`, `subagent`.
-                let kind = match row.kind {
-                    Some(kind) if kind_width > 0 => format!("{:<kind_width$}  ", kind.word()),
-                    _ if kind_width > 0 => " ".repeat(kind_width + 2),
-                    _ => String::new(),
-                };
-                Line::from(vec![
-                    Span::styled(format!("{letter:<3}"), letter_style),
-                    Span::styled(
-                        kind,
-                        Style::default().fg(if quiet { DIM } else { Color::White }),
-                    ),
-                    Span::styled(
-                        format!("{context:<context_width$}  "),
-                        Style::default().fg(if quiet { DIM } else { MUTED }),
-                    ),
-                    Span::styled(
-                        state,
-                        Style::default().fg(color).add_modifier(if busy {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
-                    ),
-                ])
-            }
-            // Requests whose size is not known yet: how many, and how long
-            // the longest of them has waited. `?` stands where a conversation's
-            // letter would.
-            Lane::Unsized => {
-                let count = row.stretches.len();
-                let waited = row
-                    .stretches
-                    .iter()
-                    .filter(|stretch| stretch.waiting_now)
-                    .map(|stretch| stretch.waiting)
-                    .fold(None, |longest: Option<f64>, waited| {
-                        Some(longest.map_or(waited, |longest| longest.max(waited)))
-                    });
-                let (state, color) = match waited {
-                    Some(waited) => state_words(&Doing::Waiting(waited), None),
-                    None => ("arriving".to_owned(), Color::White),
-                };
-                Line::from(vec![
-                    Span::styled(
-                        "?  ",
-                        Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!("{count} request{}  ", if count == 1 { "" } else { "s" }),
-                        Style::default().fg(MUTED),
-                    ),
-                    Span::styled(
-                        state,
-                        Style::default().fg(color).add_modifier(Modifier::BOLD),
-                    ),
-                ])
-            }
-            Lane::Other => Line::from(Span::styled("one-off calls", Style::default().fg(DIM))),
-        }
-    };
-    let lines: Vec<Line<'static>> = shown
-        .iter()
-        .map(|(row, doing)| words_of(row, doing))
-        .collect();
-    // The timelines start in one column, past the widest words; what a
-    // conversation is doing is never cut while they keep a dozen columns.
-    let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 2;
-    let indent = widest.min(inner.width.saturating_sub(TIMELINE_MIN));
-    let plot = Rect::new(
-        inner.x + indent,
-        inner.y,
-        inner.width - indent,
-        inner.height,
-    );
-    let width = usize::from(plot.width);
-    let started = history.started;
-    let window = crate::conversations::WINDOW.as_secs_f64();
-    let from = now.checked_sub(crate::conversations::WINDOW).unwrap_or(now);
-    let column_at = |at: std::time::SystemTime| {
-        at.duration_since(from)
-            .ok()
-            .map(|since| ((since.as_secs_f64() / window * width as f64) as usize).min(width))
-    };
-    let mut y = inner.y;
-    for ((row, doing), line) in shown.iter().zip(lines) {
-        if y >= inner.bottom() - 1 {
-            break;
-        }
-        frame.render_widget(
-            Paragraph::new(line),
-            Rect::new(inner.x, y, indent.saturating_sub(1).max(1), 1),
-        );
-        // A row that stepped back keeps its marks' colours, dimmed.
-        let dim = if doing.quiet() || row.lane == Lane::Other {
-            Modifier::DIM
-        } else {
-            Modifier::empty()
-        };
-        let marks = crate::conversations::timeline(&row.stretches, now, width);
-        for (column, mark) in marks.iter().enumerate() {
-            let Some(mark) = mark else { continue };
-            let (symbol, color) = match mark {
-                crate::conversations::Doing::Waiting => (WAITING_MARK, YELLOW),
-                crate::conversations::Doing::Prompt => (PROMPT_MARK, BLUE),
-                crate::conversations::Doing::Answer => (ANSWER_MARK, CYAN),
+
+    let capacity = usize::from(inner.height);
+    if live.is_empty() {
+        let mut lines = vec![Line::from(Span::styled(
+            "No active requests",
+            Style::default().fg(MUTED),
+        ))];
+        if capacity >= 2 && !history.stretches.is_empty() {
+            let total = history.stretches.len();
+            let waited = history
+                .stretches
+                .iter()
+                .filter(|s| s.waiting >= 1.0)
+                .count();
+            let req_word = if total == 1 { "request" } else { "requests" };
+            let wait_note = if waited > 0 {
+                format!(
+                    " · {waited} waited (max {})",
+                    crate::formatting::phase_seconds(longest)
+                )
+            } else {
+                " · no queue wait".to_owned()
             };
-            frame.buffer_mut()[(plot.x + column as u16, y)]
-                .set_symbol(symbol)
-                .set_style(Style::default().fg(color).bg(PANEL).add_modifier(dim));
+            let full = format!("Last 10m: {total} {req_word}{wait_note}");
+            let summary = if full.chars().count() <= usize::from(inner.width) {
+                full
+            } else {
+                format!("Last 10m: {total} {req_word}")
+            };
+            lines.push(Line::from(Span::styled(summary, Style::default().fg(DIM))));
         }
-        y += 1;
+        frame.render_widget(Paragraph::new(lines), inner);
+        return;
     }
-    if hidden > 0 && y < inner.bottom() - 1 {
-        // What the rows not shown are, where tool sets say: `+4 more · 3
-        // subagents · 1 session`.
-        let full = format!("+{hidden} more · {}", hidden_kinds.join(" · "));
-        let text = if !hidden_kinds.is_empty() && full.chars().count() <= usize::from(inner.width) {
-            full
-        } else {
-            format!("+{hidden} more")
-        };
-        frame.render_widget(
-            Paragraph::new(text).style(Style::default().fg(MUTED)),
-            Rect::new(inner.x, y, inner.width, 1),
-        );
+
+    let overflow = live.len() > capacity;
+    let shown = if overflow {
+        capacity.saturating_sub(1)
+    } else {
+        live.len()
+    };
+    let mut lines: Vec<Line<'static>> = live
+        .iter()
+        .take(shown)
+        .map(|req| live_request_row(req, usize::from(inner.width)))
+        .collect();
+    if overflow {
+        let hidden = live.len() - shown;
+        lines.push(Line::from(Span::styled(
+            format!("+{hidden} more"),
+            Style::default().fg(MUTED),
+        )));
     }
-    // The time scale: minutes back from now, as many ticks as fit.
-    let scale_y = inner.bottom() - 1;
-    let step = [1u64, 2, 5, 10]
-        .into_iter()
-        .find(|step| width / (10 / *step as usize).max(1) >= 7)
-        .unwrap_or(10);
-    // Before mlxtop's first sample the timelines know nothing: dim there.
-    if let Some(column) = started.and_then(column_at).filter(|c| *c > 0) {
-        for x in plot.x..plot.x + column.min(width) as u16 {
-            frame.buffer_mut()[(x, scale_y)].set_symbol("╌").set_fg(DIM);
-        }
-    }
-    let mut minute: u64 = 10;
-    loop {
-        let column =
-            ((10 - minute) as f64 / 10.0 * (width.saturating_sub(1)) as f64).round() as u16;
-        let label = if minute == 0 {
-            "now".to_owned()
-        } else {
-            format!("-{minute}m")
-        };
-        let label_width = label.chars().count() as u16;
-        let x = if minute == 10 {
-            plot.x
-        } else if minute == 0 {
-            plot.right().saturating_sub(label_width)
-        } else {
-            (plot.x + column).saturating_sub(label_width / 2)
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(label, Style::default().fg(MUTED))),
-            Rect::new(
-                x,
-                scale_y,
-                label_width.min(plot.right().saturating_sub(x)),
-                1,
-            ),
-        );
-        if minute == 0 {
-            break;
-        }
-        minute = minute.saturating_sub(step);
-    }
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// How long the window's requests took to their first token (waiting, then
@@ -1188,14 +1099,29 @@ fn queue_history(
             frame.render_widget(Paragraph::new(lines), inner);
             return;
         }
-        let inner = draw_canvas_panel(
-            frame,
-            area,
-            Line::from(heading_span("queue")),
-            Some(counts),
-            None,
-        );
-        stacked_counts(frame, inner, history);
+        let inner = if area.height >= 3 && area.width >= 8 {
+            draw_bordered_panel(
+                frame,
+                area,
+                Line::from(heading_span("queue")),
+                Some(counts),
+                None,
+            )
+        } else {
+            draw_canvas_panel(
+                frame,
+                area,
+                Line::from(heading_span("queue")),
+                Some(counts),
+                None,
+            )
+        };
+        let width = usize::from(inner.width);
+        let visible = window
+            .unwrap_or(width)
+            .min(width)
+            .div_ceil(usize::from(zoom.max(1)));
+        stacked_counts(frame, inner, history, visible);
         return;
     }
     let narrow = area.width < 38;
@@ -1394,38 +1320,47 @@ fn queue_history(
 }
 
 pub(super) fn latency(frame: &mut Frame, area: Rect, history: &History, zoom: u16) {
-    let latest = history.timings.iter().rev().find(|p| p.1.is_some());
+    let visible = usize::from(area.width.saturating_sub(2).div_ceil(zoom.max(1)));
+    let shown = history.timings.iter().rev().take(visible);
+    let latest = shown.clone().find(|point| point.1.is_some());
     let caption = latest
-        .map(|p| format!("{} ms · REPORTED ", p.1.unwrap()))
-        .unwrap_or_else(|| "— ".into());
-    let visible = area.width.saturating_sub(2).div_ceil(zoom.max(1)) as usize;
+        .map(|point| format!("{} ms · REPORTED ", point.1.unwrap()))
+        .unwrap_or_default();
     let ceiling = chart_scale::ceiling(
-        history
-            .timings
-            .iter()
-            .rev()
-            .take(visible)
-            .filter_map(|point| point.1)
-            .max()
-            .unwrap_or(0),
+        shown.filter_map(|point| point.1).max().unwrap_or_default(),
         1,
     );
     let subtitle = latest
-        .map(|p| format!("0–{ceiling} ms · {}", telemetry_age(Some(p.2))))
+        .map(|point| format!("0–{ceiling} ms · {}", telemetry_age(Some(point.2))))
         .unwrap_or_default();
     let plot = panel_area(frame, area, "first token", caption, subtitle, None);
-    let values: Vec<_> = history.timings.iter().map(|p| p.1).collect();
+    if plot.is_empty() {
+        return;
+    }
+    if latest.is_none() {
+        let message = if history.has_latency() {
+            "No samples in this window"
+        } else {
+            "No timings yet"
+        };
+        frame.render_widget(
+            Paragraph::new(message).style(Style::default().fg(MUTED)),
+            plot,
+        );
+        return;
+    }
     // Each bar is one observed request; zoom only widens it.
     for column in 0..plot.width {
         let i = usize::from(column / zoom.max(1));
-        if let Some(Some(value)) = values
+        if let Some(value) = history
+            .timings
             .len()
             .checked_sub(i + 1)
-            .and_then(|index| values.get(index))
+            .and_then(|index| history.timings[index].1)
         {
             let x = plot.right() - 1 - column;
-            // Eighth-block tops and filled cells, as the throughput bars.
-            let percent = ((*value).min(ceiling) as u128 * 100 / ceiling.max(1) as u128) as u64;
+            // Eighth-block tops and filled cells, as on the prompt bars.
+            let percent = (value.min(ceiling) as u128 * 100 / ceiling.max(1) as u128) as u64;
             let mut glyphs = bar_cells(percent, usize::from(plot.height));
             if glyphs.is_empty() {
                 glyphs.push('▁');
@@ -1438,7 +1373,7 @@ pub(super) fn latency(frame: &mut Frame, area: Rect, history: &History, zoom: u1
                     cell.set_symbol(&glyph.to_string()).set_fg(BLUE);
                 }
             }
-            if *value > ceiling {
+            if value > ceiling {
                 frame.buffer_mut()[(x, plot.y)]
                     .set_symbol("↑")
                     .set_fg(BLUE)
@@ -1456,47 +1391,68 @@ mod tests;
 /// requests running stacked under those waiting, a row for each request
 /// while they fit, so one request is one row; a queue taller than the
 /// panel is scaled to it.
-fn stacked_counts(frame: &mut Frame, area: Rect, history: &History) {
+fn stacked_counts(frame: &mut Frame, area: Rect, history: &History, visible: usize) {
     if area.is_empty() {
         return;
     }
+    const BLOCKS: [&str; 8] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇"];
     let width = usize::from(area.width);
     let rows = usize::from(area.height);
-    let points: Vec<_> = history.points.iter().rev().take(width).collect();
-    let most = points
+    let visible = visible.clamp(1, width);
+    let counts = |point: &crate::operator_history::Point| {
+        let active = u128::from(point.active.unwrap_or(0));
+        (active, active + u128::from(point.waiting.unwrap_or(0)))
+    };
+    let most = history
+        .points
         .iter()
-        .map(|point| point.active.unwrap_or(0) + point.waiting.unwrap_or(0))
+        .rev()
+        .take(visible)
+        .map(|point| counts(point).1)
         .max()
         .unwrap_or(0)
-        .max(rows as u64);
-    let cells_for = |n: u64| ((n * rows as u64 * 8).div_ceil(most) as usize).min(rows * 8);
+        .max(rows as u128);
+    let cells_for = |n: u128| (n * rows as u128 * 8).div_ceil(most) as usize;
     let buffer = frame.buffer_mut();
-    for (offset, point) in points.iter().enumerate() {
-        let x = area.right() - 1 - offset as u16;
-        let active = point.active.unwrap_or(0);
-        let total = active + point.waiting.unwrap_or(0);
-        let (low, high) = (cells_for(active), cells_for(total));
+    for column in 0..width {
+        let back = visible - column * visible / width;
+        let Some(index) = history.points.len().checked_sub(back) else {
+            continue;
+        };
+        let point = &history.points[index];
+        let x = area.x + column as u16;
+        let (active, total) = counts(point);
+        if total == 0 && point.active.is_some() && point.waiting.is_some() {
+            buffer[(x, area.bottom() - 1)].set_symbol("─").set_fg(DIM);
+        }
+        let high = cells_for(total);
+        // Keep at least one eighth for a non-empty queue, even at high concurrency.
+        let low = cells_for(active).min(high.saturating_sub(usize::from(total > active)));
+        let running = if point.unusual {
+            Tone::Unusual.color()
+        } else {
+            CYAN
+        };
         for row in 0..rows {
-            let y = area.bottom() - 1 - row as u16;
             let from = row * 8;
             let filled = high.saturating_sub(from).min(8);
             if filled == 0 {
                 break;
             }
-            // A sample with unusually many running beside a slowdown takes
-            // the anomaly colour, that sample alone.
-            let color = match (low > from, point.unusual) {
-                (true, true) => Tone::Unusual.color(),
-                (true, false) => CYAN,
-                (false, _) => YELLOW,
-            };
-            // A full cell is its background: terminals leave a gap between
-            // rows of block glyphs.
-            if filled == 8 {
-                buffer[(x, y)].set_symbol(" ").set_fg(color).set_bg(color);
+            let cell = &mut buffer[(x, area.bottom() - 1 - row as u16)];
+            let lower = low.saturating_sub(from).min(8);
+            // In a full mixed cell the lower block is active and the
+            // background is waiting. Partial cells need the background for
+            // empty space, so the waiting colour takes priority.
+            let color = if lower < filled { YELLOW } else { running };
+            if filled < 8 {
+                cell.set_symbol(BLOCKS[filled]).set_fg(color);
+            } else if (1..8).contains(&lower) {
+                cell.set_symbol(BLOCKS[lower])
+                    .set_fg(running)
+                    .set_bg(YELLOW);
             } else {
-                let glyph = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇"][filled];
-                buffer[(x, y)].set_symbol(glyph).set_fg(color);
+                cell.set_symbol(" ").set_fg(color).set_bg(color);
             }
         }
     }

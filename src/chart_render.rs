@@ -11,18 +11,123 @@ pub(crate) const CHART_VISUAL_DEADBAND_FRACTION: f64 = 0.25;
 pub(crate) struct TraceCell {
     pub(crate) glyph: char,
     pub(crate) tone: Tone,
-    /// An area's body beneath its line, drawn as a quiet background.
-    pub(crate) fill: bool,
+}
+
+impl TraceCell {
+    pub(crate) const EMPTY: Self = Self {
+        glyph: ' ',
+        tone: Tone::Muted,
+    };
+}
+
+/// Draw connected observations only within one continuous series. A missing
+/// poll or a change of request starts a fresh segment, even at the same rate.
+pub(crate) fn draw_trace(
+    cells: &mut [Vec<TraceCell>],
+    points: &[RenderPoint],
+    metric: ChartMetric,
+    scale: (u64, u64),
+    thresholds: Thresholds,
+) {
+    let mut previous = None;
+    for (column, point) in points.iter().enumerate() {
+        let Some(value) = point.value else {
+            previous = None;
+            continue;
+        };
+        if point.break_before {
+            previous = None;
+        }
+        let Some((row, glyph)) =
+            trace_point(chart_display_value(metric, value, scale), cells.len())
+        else {
+            return;
+        };
+        // A rate starts with the same stroke it will keep when another
+        // sample arrives. Missing readings still break the line.
+        let isolated = !matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
+            && previous.is_none()
+            && points
+                .get(column + 1)
+                .is_none_or(|next| next.value.is_none() || next.break_before);
+        cells[row][column] = TraceCell {
+            glyph: if isolated { '●' } else { glyph },
+            tone: point.tone,
+        };
+        if let Some((previous_row, previous_tone)) = previous {
+            trace_connector(
+                cells,
+                column,
+                previous_row,
+                row,
+                TraceStyle {
+                    metric,
+                    previous_tone,
+                    tone: point.tone,
+                    thresholds,
+                    scale,
+                },
+            );
+        }
+        previous = Some((row, point.tone));
+    }
+}
+
+/// Draw memory readings as a line on the panel background. Headroom starts
+/// at zero, while a footprint can use a cropped byte axis.
+pub(crate) fn memory_trace(
+    frame: &mut ratatui::Frame,
+    plot: ratatui::layout::Rect,
+    samples: impl Iterator<Item = Option<(u64, Tone)>>,
+    axis: (u64, u64),
+) {
+    let points: Vec<_> = samples
+        .map(|sample| RenderPoint {
+            value: sample.map(|(value, _)| axis_percent(value, axis)),
+            tone: sample.map_or(Tone::Muted, |(_, tone)| tone),
+            break_before: false,
+            split: None,
+        })
+        .collect();
+    let mut cells = vec![vec![TraceCell::EMPTY; points.len()]; usize::from(plot.height)];
+    // Memory uses the captured pressure tone, independent of thresholds.
+    draw_trace(
+        &mut cells,
+        &points,
+        ChartMetric::Memory,
+        (0, 100),
+        Thresholds::default(),
+    );
+    paint_trace(frame, plot, &cells);
+}
+
+/// Leave pre-drawn guides visible outside the trace.
+pub(crate) fn paint_trace(
+    frame: &mut ratatui::Frame,
+    plot: ratatui::layout::Rect,
+    cells: &[Vec<TraceCell>],
+) {
+    let buffer = frame.buffer_mut();
+    for (row, line) in cells.iter().enumerate() {
+        for (column, point) in line.iter().enumerate() {
+            let cell = &mut buffer[(plot.x + column as u16, plot.y + row as u16)];
+            if point.glyph != ' ' {
+                cell.set_symbol(point.glyph.encode_utf8(&mut [0; 4]))
+                    .set_fg(point.tone.color());
+            }
+        }
+    }
+}
+
+pub(crate) fn axis_percent(value: u64, (low, high): (u64, u64)) -> u64 {
+    let range = u128::from(high.saturating_sub(low).max(1));
+    ((u128::from(value.saturating_sub(low)) * 100 + range / 2) / range).min(100) as u64
 }
 
 /// How a chart draws its samples, by what the data is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChartForm {
-    /// A level that persists between samples (RAM occupied): a line with the
-    /// area beneath it filled, so it reads as how full.
-    Area,
-    /// A level whose height is the reading (GPU busy): the line alone. A
-    /// busy GPU fills the plot, and a fill there reads as a grey background.
+    /// A reading followed over time, drawn without shading beneath it.
     Line,
     /// A per-interval rate or ratio that comes and goes in bursts: one bar per
     /// sample standing on zero, with idle samples left empty.
@@ -31,13 +136,12 @@ pub(crate) enum ChartForm {
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory => ChartForm::Area,
-        ChartMetric::Gpu => ChartForm::Line,
+        ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Generation | ChartMetric::Prefill => {
+            ChartForm::Line
+        }
         ChartMetric::Compression
         | ChartMetric::Swap
         | ChartMetric::FileIo
-        | ChartMetric::Generation
-        | ChartMetric::Prefill
         | ChartMetric::Disk
         | ChartMetric::GpuPower
         | ChartMetric::Cache => ChartForm::Bars,
@@ -130,7 +234,7 @@ pub(crate) fn chart_scale(
     width: usize,
 ) -> (u64, u64) {
     if matches!(metric, ChartMetric::Generation | ChartMetric::Prefill) {
-        // Bars stand on zero, so their height is the rate itself.
+        // Both token rates start at zero and scale to their own visible peaks.
         (
             0,
             crate::chart_scale::ceiling(
@@ -210,7 +314,9 @@ pub(crate) fn chart_display_value(metric: ChartMetric, value: u64, scale: (u64, 
 
 pub(crate) fn chart_window_label(samples: usize, interval: Duration) -> String {
     let seconds = (samples as u64).saturating_mul(interval.as_secs().max(1));
-    if seconds >= 60 {
+    if seconds >= 60 && !seconds.is_multiple_of(60) {
+        format!("window {}m {}s", seconds / 60, seconds % 60)
+    } else if seconds >= 60 {
         format!("window {}m", seconds / 60)
     } else {
         format!("window {seconds}s")
@@ -444,7 +550,6 @@ pub(crate) fn trace_connector(
         row_cells[column] = TraceCell {
             glyph: '┃',
             tone: chart_transition_tone(metric, display_value, previous_tone, tone, thresholds),
-            fill: false,
         };
     }
     cells[upper][column] = TraceCell {
@@ -454,7 +559,6 @@ pub(crate) fn trace_connector(
         } else {
             tone
         },
-        fill: false,
     };
     cells[lower][column] = TraceCell {
         glyph: if row > previous_row { '┗' } else { '┛' },
@@ -463,7 +567,6 @@ pub(crate) fn trace_connector(
         } else {
             tone
         },
-        fill: false,
     };
 }
 

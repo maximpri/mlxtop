@@ -14,12 +14,13 @@ use crate::config::{
 };
 use crate::domain::MIB;
 use crate::theme::{
-    draw_canvas_panel, heading_span, CYAN, DIM, GREEN, MUTED, RED, SELECTED_ROW, YELLOW,
+    draw_canvas_panel, heading_span, render_scrollbar, CYAN, DIM, GREEN, MUTED, RED, SELECTED_ROW,
+    YELLOW,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::Frame;
 use serde_json::{Map, Value};
 use std::fs;
@@ -120,6 +121,13 @@ pub(crate) const FIELDS: &[Field] = &[
             options: &crate::theme::Theme::CHOICES,
             default: "auto",
         },
+    },
+    Field {
+        key: "mouse",
+        section: "General",
+        label: "Mouse capture",
+        help: "On by default for clicks, scrolling and dragging panel borders. Turn off to select and copy text in the terminal. Press m to switch for this session.",
+        kind: Kind::Toggle { default: Config::MOUSE_DEFAULT },
     },
     Field {
         key: "pointer_shapes",
@@ -796,78 +804,75 @@ impl App {
             .areas(area);
         let settings = &self.settings;
         let label_width = FIELDS.iter().map(|f| f.label.len()).max().unwrap_or(0) + 4;
-        let mut lines = Vec::new();
-        let mut selected_line = 0;
+        let mut rows = Vec::new();
+        let mut selected_row = 0;
         let mut section = "";
         for (index, field) in FIELDS.iter().enumerate() {
             if field.section != section {
                 if !section.is_empty() {
-                    lines.push(Line::from(""));
+                    rows.push(Row::new(vec![
+                        Cell::from(""),
+                        Cell::from(""),
+                        Cell::from(""),
+                    ]));
                 }
                 section = field.section;
-                lines.push(Line::from(vec![
-                    Span::styled("◆ ", Style::default().fg(DIM)),
-                    heading_span(section),
+                rows.push(Row::new(vec![
+                    Cell::from(Line::from(vec![
+                        Span::styled("◆ ", Style::default().fg(DIM)),
+                        heading_span(section),
+                    ])),
+                    Cell::from(""),
+                    Cell::from(""),
                 ]));
             }
             let selected = index == settings.selected;
             if selected {
-                selected_line = lines.len();
+                selected_row = rows.len();
             }
-            let row_style = if selected {
-                Style::default().bg(SELECTED_ROW)
-            } else {
-                Style::default()
-            };
-            let mut spans = vec![
+            let label_cell = Cell::from(Line::from(vec![
                 Span::styled(
                     if selected { "▸ " } else { "  " },
                     Style::default().fg(CYAN),
                 ),
-                Span::styled(
-                    format!("{:<label_width$}", field.label),
-                    Style::default().fg(Color::White),
-                ),
-            ];
-            match (selected, &settings.editing) {
+                Span::styled(field.label, Style::default().fg(Color::White)),
+            ]));
+            let value_cell = match (selected, &settings.editing) {
                 (true, Some(text)) => {
                     // A credential shows how much was typed, not what.
                     let shown = match field.kind {
                         Kind::Secret => "•".repeat(text.chars().count().min(40)),
                         _ => text.clone(),
                     };
-                    spans.push(Span::styled(
+                    let mut spans = vec![Span::styled(
                         format!("{shown}▏"),
                         Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
-                    ));
+                    )];
                     if let Kind::Rate { .. } = field.kind {
                         spans.push(Span::styled(" MiB/s", Style::default().fg(MUTED)));
                     }
+                    Cell::from(Line::from(spans))
                 }
                 _ => match settings.value(field) {
-                    Some(value) => spans.push(Span::styled(
-                        format!("{:<16}", field.display(value)),
+                    Some(value) => Cell::from(field.display(value)).style(
                         Style::default()
                             .fg(Color::White)
                             .add_modifier(Modifier::BOLD),
-                    )),
-                    None => spans.push(Span::styled(
-                        format!("{:<16}", field.default_display()),
-                        Style::default().fg(MUTED),
-                    )),
+                    ),
+                    None => Cell::from(field.default_display()).style(Style::default().fg(MUTED)),
                 },
-            }
-            if settings.editing.is_none() || !selected {
-                spans.push(Span::styled(
-                    if settings.value(field).is_some() {
-                        format!("default {}", field.default_display())
-                    } else {
-                        "default".into()
-                    },
-                    Style::default().fg(DIM),
-                ));
-            }
-            lines.push(Line::from(spans).style(row_style));
+            };
+            let default_cell = if settings.editing.is_none() || !selected {
+                Cell::from(if settings.value(field).is_some() {
+                    format!("default {}", field.default_display())
+                } else {
+                    "default".into()
+                })
+                .style(Style::default().fg(DIM))
+            } else {
+                Cell::from("")
+            };
+            rows.push(Row::new(vec![label_cell, value_cell, default_cell]));
         }
         let list_inner = draw_canvas_panel(
             frame,
@@ -876,12 +881,31 @@ impl App {
             None,
             None,
         );
+        let total_rows = rows.len();
         let visible = usize::from(list_inner.height);
-        let scroll = (selected_line + 1).saturating_sub(visible);
-        frame.render_widget(
-            Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(0), 0)),
-            list_inner,
-        );
+        let table_area = if total_rows > visible && list_inner.width > 2 {
+            Rect::new(
+                list_inner.x,
+                list_inner.y,
+                list_inner.width - 1,
+                list_inner.height,
+            )
+        } else {
+            list_inner
+        };
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Length(label_width as u16),
+                Constraint::Min(24),
+                Constraint::Length(18),
+            ],
+        )
+        .column_spacing(1)
+        .row_highlight_style(Style::default().bg(SELECTED_ROW));
+        let mut table_state = TableState::default().with_selected(Some(selected_row));
+        frame.render_stateful_widget(table, table_area, &mut table_state);
+        render_scrollbar(frame, list_inner, total_rows, visible, table_state.offset());
 
         let field = settings.field();
         let mut detail = vec![Line::from(Span::styled(

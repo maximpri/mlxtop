@@ -80,7 +80,7 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
   requests`): a forecast in muted text, never a grade, and the first row to
   go when rows run short; and a trace of what was left over time, each
   sample in its pressure colour. Short panels keep the two meters. Without
-  composition counters it is an occupancy area.
+  composition counters the line tracks occupancy. The plot keeps the panel background.
   Compression charts compress + decompress traffic (the compressor's size is
   in the memory legend, not repeated as a share of RAM); paging includes the
   swap capacity bar. Prompt history spans two
@@ -190,7 +190,7 @@ Use the existing palette; do not introduce per-widget color schemes.
 | Resident RAM | Bytes and percentage; the PRESSURE label and the history's ribbon carry OS pressure severity |
 | RAM composition | Wired blue, app cyan, compressed and cache two greys of different lightness, free empty; softened toward the panel in the history |
 | GPU utilization | Green/orange/red configured load bands with a numeric reading and load label (`within target`, `busy`, `saturated`) |
-| Throughput | Green; a speed has no threshold and no grade |
+| Throughput | Cyan for generation and blue for prefill. A single reading starts with a short horizontal stroke. Missing readings leave gaps. |
 | Impact | Yellow, on every time chart, and used for nothing else: the samples of a slowdown or stall on the generation chart, and the readings unusual beside it on their own charts. People react to colour, so a reading that is unusual while the model keeps its speed is not painted |
 | Cache reuse | Green from 50%, orange from 20%, red below 20% (prompt CACHED share from 4,096 tokens) |
 | Queue waiting series | Orange only while requests wait in view; muted at zero |
@@ -199,7 +199,7 @@ Use the existing palette; do not introduce per-widget color schemes.
 Never require color alone to interpret severity, freshness or selection. Use
 text, symbols and values alongside it. Text uses text colors; a series color
 belongs on its swatch, line or bar, not on the words beside it. Large filled
-areas use the neutral fill or softened colors, keeping saturated color for
+areas use softened colors, keeping saturated color for
 lines, bars and marks. Preserve captured severity
 colors in time-series history instead of recoloring old samples on refresh.
 
