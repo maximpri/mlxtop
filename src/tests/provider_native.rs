@@ -616,6 +616,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
         host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
+        ..Endpoint::default()
     };
     assert_eq!(endpoint.get(1, "/v1/models").as_deref(), Ok("{}"));
     server.join().unwrap();
@@ -631,6 +632,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
             host: None,
             api_key: None,
             allow_remote_auth: false,
+            ..Endpoint::default()
         }
         .get(1, "/models")
         .is_err());
@@ -641,6 +643,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
             host: None,
             api_key: Some(key.into()),
             allow_remote_auth: false,
+            ..Endpoint::default()
         }
         .get(1, "/models")
         .is_err());
@@ -661,6 +664,7 @@ fn remote_endpoints_are_distinguished_from_loopback() {
                 host: None,
                 api_key: None,
                 allow_remote_auth: false,
+                ..Endpoint::default()
             }
             .is_remote(),
             remote
@@ -705,6 +709,7 @@ fn remote_credentials_require_the_existing_explicit_opt_in() {
         host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
+        ..Endpoint::default()
     };
     assert_eq!(
         endpoint.get(1, "/models"),
@@ -2402,7 +2407,7 @@ fn no_production_source_names_a_route_that_changes_state() {
         }
         let mut text = fs::read_to_string(&path).unwrap();
         // The list of the routes itself.
-        if let Some(start) = text.find("pub(super) const NEVER_ASKED") {
+        if let Some(start) = text.find("pub(crate) const NEVER_ASKED") {
             let end = start + text[start..].find("];").unwrap();
             text.replace_range(start..end, "");
         }
@@ -2461,6 +2466,7 @@ fn ollama_show_carries_the_endpoints_key_and_the_model_in_a_json_body() {
         host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
+        ..Endpoint::default()
     };
     assert!(endpoint.get(port, "/api/ps").is_ok());
     let heads = server.join().unwrap();
@@ -2489,6 +2495,7 @@ fn a_server_on_an_address_this_machine_holds_is_local_but_still_gets_no_credenti
         host: None,
         api_key: api_key.map(Into::into),
         allow_remote_auth: false,
+        ..Endpoint::default()
     };
     assert!(!endpoint(None).is_remote());
     // The credentials rule stays loopback only: the key needs the opt-in

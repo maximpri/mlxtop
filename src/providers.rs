@@ -15,7 +15,7 @@ use std::{env, fs};
 #[path = "provider_llama.rs"]
 pub(crate) mod llama;
 #[path = "provider_native.rs"]
-mod native;
+pub(crate) mod native;
 #[path = "provider_splash.rs"]
 mod splash;
 use llama::LlamaRate;

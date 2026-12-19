@@ -22,13 +22,13 @@ pub(crate) use crate::report::*;
 pub(crate) use crate::sampler::*;
 pub(crate) use crate::terminal::*;
 pub(crate) use crate::theme::*;
-pub(crate) use crate::transport::*;
+pub(crate) use crate::http_client::*;
 pub(crate) use crate::{
     analysis, app, chart_navigation, chart_render, chart_scale, cli, collector, completion_log,
     config, diagnosis, domain, formatting, gpu, gpu_dashboard, history, host, json, logging,
     model_dashboard, omlx, operator_charts, operator_history, parsing, platform, process_memory,
     processes, providers, report, request_dashboard, request_history, sampler, swap_usage,
-    terminal, theme, transport, ui,
+    terminal, theme, http_client as transport, ui,
 };
 pub(crate) use crossterm::event;
 pub(crate) use crossterm::event::DisableMouseCapture;

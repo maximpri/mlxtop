@@ -11,7 +11,7 @@ use crate::logging::{diagnostics_log, log_field};
 use crate::model_facts::{mlx_facts, Engine, KvFormat, MlxModel, ModelFacts, ModelFiles};
 use crate::providers;
 use crate::runtime_diagnostics::{ProbeIssue, RuntimeReport};
-use crate::transport::{http_request, HttpResponse};
+use crate::http_client::{http_request_with, pooled_agent, HttpResponse};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket};
@@ -58,6 +58,18 @@ pub(crate) struct LlmTelemetryClient {
     pub(crate) files: Box<dyn Host>,
     /// What oMLX says about how it serves its models.
     pub(crate) models: OmlxModels,
+    /// Reusable HTTP agent for keep-alive connections across polls.
+    agent: ureq::Agent,
+    /// Cached API key keyed by `(home, configured_key, server_env_mtime, settings_json_mtime)`.
+    api_key_cache: std::cell::RefCell<
+        Option<(
+            Option<PathBuf>,
+            Option<String>,
+            Option<SystemTime>,
+            Option<SystemTime>,
+            Option<String>,
+        )>,
+    >,
 }
 
 impl LlmTelemetryClient {
@@ -99,7 +111,40 @@ impl LlmTelemetryClient {
             files: Box::new(crate::host::System),
             models: OmlxModels::default(),
             configured_endpoint,
+            agent: pooled_agent(),
+            api_key_cache: std::cell::RefCell::new(None),
         }
+    }
+
+    fn resolved_api_key(&self) -> Option<String> {
+        let env_mtime = self
+            .home
+            .as_deref()
+            .and_then(|h| fs::metadata(h.join(".config/omlx-coding/server.env")).ok())
+            .and_then(|m| m.modified().ok());
+        let settings_mtime = self
+            .home
+            .as_deref()
+            .and_then(|h| fs::metadata(h.join(".omlx/settings.json")).ok())
+            .and_then(|m| m.modified().ok());
+        if let Some((home, conf, e_mt, s_mt, key)) = self.api_key_cache.borrow().as_ref() {
+            if *home == self.home
+                && *conf == self.api_key
+                && *e_mt == env_mtime
+                && *s_mt == settings_mtime
+            {
+                return key.clone();
+            }
+        }
+        let key = omlx_api_key(self.home.as_deref(), self.api_key.as_deref());
+        *self.api_key_cache.borrow_mut() = Some((
+            self.home.clone(),
+            self.api_key.clone(),
+            env_mtime,
+            settings_mtime,
+            key.clone(),
+        ));
+        key
     }
 
     pub(crate) fn poll(&mut self, detected_provider: Option<&str>) -> Option<LlmTelemetry> {
@@ -135,8 +180,7 @@ impl LlmTelemetryClient {
             crate::runtime_diagnostics::safe_endpoint(&format!("http://{authority}:{}", self.port))
                 .unwrap_or_else(|| "<invalid endpoint>".into());
         self.runtime.remote = !is_local_host(&self.host);
-        self.runtime.credentials_present =
-            omlx_api_key(self.home.as_deref(), self.api_key.as_deref()).is_some();
+        self.runtime.credentials_present = self.resolved_api_key().is_some();
         self.runtime.begin();
         let telemetry = if self.runtime.endpoint == "<invalid endpoint>" {
             self.runtime
@@ -202,8 +246,9 @@ impl LlmTelemetryClient {
                 [only] => *only,
                 ports => {
                     let host = self.host.clone();
+                    let agent = self.agent.clone();
                     providers::first_answering_port(ports, |port| {
-                        http_request(&host, port, "GET", "/health", &[], None)
+                        http_request_with(&agent, &host, port, "GET", "/health", &[], None)
                             .map(|response| response.body)
                     })
                     .unwrap_or(ports[0])
@@ -232,8 +277,7 @@ impl LlmTelemetryClient {
     fn no_runtime(&mut self) -> Option<LlmTelemetry> {
         self.runtime = RuntimeReport {
             selection: "process detection",
-            credentials_present: omlx_api_key(self.home.as_deref(), self.api_key.as_deref())
-                .is_some(),
+            credentials_present: self.resolved_api_key().is_some(),
             attempted_at: Some(SystemTime::now()),
             succeeded_at: self.runtime.succeeded_at,
             ..RuntimeReport::default()
@@ -260,7 +304,7 @@ impl LlmTelemetryClient {
     ) -> Option<HttpResponse> {
         let response = self.runtime.record(
             path,
-            http_request(&self.host, self.port, method, path, headers, body),
+            http_request_with(&self.agent, &self.host, self.port, method, path, headers, body),
         )?;
         if response.status != 200 {
             self.runtime
@@ -528,7 +572,7 @@ impl LlmTelemetryClient {
                 || self.allow_remote_auth
                 || env::var("MLXTOP_ALLOW_REMOTE_AUTH").as_deref() == Ok("1"));
         let bearer = may_send
-            .then(|| omlx_api_key(self.home.as_deref(), self.api_key.as_deref()))
+            .then(|| self.resolved_api_key())
             .flatten()
             .map(|key| format!("Bearer {key}"));
         let headers: Vec<(&str, &str)> = bearer
@@ -558,7 +602,7 @@ impl LlmTelemetryClient {
         self.login_allowed
             && known.map_or_else(
                 || {
-                    omlx_api_key(self.home.as_deref(), self.api_key.as_deref()).is_none()
+                    self.resolved_api_key().is_none()
                         || matches!(self.login_refused_at, Some((_, ProbeIssue::NoServerKey)))
                 },
                 |(open, _)| open,
@@ -638,7 +682,7 @@ impl LlmTelemetryClient {
                 .record::<()>("/admin/api/login", Err(ProbeIssue::RemoteAuthBlocked));
             return;
         }
-        let Some(api_key) = omlx_api_key(self.home.as_deref(), self.api_key.as_deref()) else {
+        let Some(api_key) = self.resolved_api_key() else {
             self.runtime
                 .record::<()>("/admin/api/login", Err(ProbeIssue::CredentialsMissing));
             return;
@@ -669,7 +713,9 @@ impl LlmTelemetryClient {
             return;
         };
         if matches!(response.status, 401 | 403 | 429) {
-            // A wrong key, or oMLX's lockout after too many: wait a minute.
+            // A wrong key, or oMLX's lockout after too many: drop the cached
+            // key and wait a minute before retrying.
+            *self.api_key_cache.borrow_mut() = None;
             let issue = ProbeIssue::Http(response.status);
             self.login_refused_at = Some((Instant::now(), issue.clone()));
             self.runtime.record::<()>("/admin/api/login", Err(issue));

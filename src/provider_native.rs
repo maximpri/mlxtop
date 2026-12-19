@@ -4,212 +4,18 @@
 //! once per model.
 use crate::domain::{LlmTelemetry, RequestUsage, Sample, TelemetrySource};
 use crate::formatting::{bytes, compact_tokens};
+pub(crate) use crate::http_client::{never_asked, Endpoint, NEVER_ASKED};
 use crate::json::json_value;
 use crate::logging::{diagnostics_log, log_field};
 use crate::model_facts::ModelFacts;
 use crate::omlx::{is_local_host, is_loopback_host};
 use crate::providers::{counter, identifier};
 use crate::runtime_diagnostics::ProbeIssue;
-use crate::transport::MAX_HTTP_RESPONSE_BYTES;
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::env;
 use std::time::{Duration, Instant, SystemTime};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-
-/// Routes mlxtop asks no runtime for, whatever answers on the port: GETs
-/// that change state (SGLang's cache flush and its profiler, garbage
-/// collector, slow-down, memory and session routes; llama-swap's unload and
-/// its pass-through, which loads the model it names; KoboldCpp's shutdown;
-/// Foundry Local's load, unload and device choice; exo's benchmark) and
-/// SGLang's health check that generates a token. A route ending in `/` covers
-/// every path under it. SGLang's plain `/health` generates a token too, but
-/// llama.cpp and oMLX answer `/health` without one, so it is not listed: the
-/// SGLang adapter asks for `/metrics` alone.
-pub(super) const NEVER_ASKED: [&str; 18] = [
-    "/health_generate",
-    "/flush_cache",
-    "/start_profile",
-    "/stop_profile",
-    "/freeze_gc",
-    "/slow_down",
-    "/release_memory_occupation",
-    "/resume_memory_occupation",
-    "/open_session",
-    "/close_session",
-    "/unload",
-    "/upstream/",
-    "/api/extra/shutdown",
-    "/openai/load/",
-    "/openai/unload/",
-    "/openai/unloadall",
-    "/openai/setgpudevice/",
-    "/bench/",
-];
-
-/// Whether `path`, its query aside, is one of [`NEVER_ASKED`].
-pub(super) fn never_asked(path: &str) -> bool {
-    let path = path.split_once('?').map_or(path, |(path, _)| path);
-    NEVER_ASKED.iter().any(|route| {
-        if route.ends_with('/') {
-            path.starts_with(route)
-        } else {
-            path.strip_prefix(route)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        }
-    })
-}
-
-#[derive(Default)]
-pub(super) struct Endpoint {
-    pub url: Option<String>,
-    pub host: Option<String>,
-    pub api_key: Option<String>,
-    pub allow_remote_auth: bool,
-}
-
-impl Endpoint {
-    /// The endpoint from environment variables, falling back to `config.json`.
-    pub fn from_config(config: &crate::config::Config) -> Self {
-        let env_url = env::var("MLXTOP_PROVIDER_URL")
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
-        let url = env_url.or_else(|| config.provider_url().map(str::to_owned));
-        let host = if url.is_none() {
-            config.provider_host().map(str::to_owned)
-        } else {
-            None
-        };
-        Self {
-            url,
-            host,
-            api_key: env::var("MLXTOP_PROVIDER_API_KEY")
-                .ok()
-                .filter(|key| !key.trim().is_empty())
-                .or_else(|| config.api_key()),
-            allow_remote_auth: env::var("MLXTOP_ALLOW_REMOTE_AUTH").is_ok_and(|value| value == "1")
-                || config.allow_remote_auth(),
-        }
-    }
-
-    /// Whether the server runs on another machine, so its load is not this
-    /// machine's hardware.
-    pub fn is_remote(&self) -> bool {
-        !self.host_is(is_local_host)
-    }
-
-    /// Credentials go only to loopback unless remote authentication is
-    /// allowed, even to a server on another of this machine's addresses.
-    fn off_loopback(&self) -> bool {
-        !self.host_is(is_loopback_host)
-    }
-
-    /// `test` of the configured URL or host; true with neither (the default
-    /// is loopback) or a URL that does not parse.
-    fn host_is(&self, test: fn(&str) -> bool) -> bool {
-        if let Some(url) = self.url.as_deref() {
-            return url
-                .parse::<ureq::http::Uri>()
-                .ok()
-                .and_then(|uri| uri.host().map(test))
-                .unwrap_or(true);
-        }
-        self.host.as_deref().map(test).unwrap_or(true)
-    }
-
-    pub fn base_url(&self, port: u16) -> Result<String, ProbeIssue> {
-        let built = match (&self.url, &self.host) {
-            (Some(url), _) => url.clone(),
-            (None, Some(host)) => {
-                let authority = if host.contains(':') && !host.starts_with('[') {
-                    format!("[{host}]")
-                } else {
-                    host.clone()
-                };
-                format!("http://{authority}:{port}")
-            }
-            (None, None) => format!("http://127.0.0.1:{port}"),
-        };
-        let base = built.trim_end_matches('/');
-        crate::runtime_diagnostics::safe_endpoint(base).ok_or(ProbeIssue::InvalidEndpoint)
-    }
-
-    pub fn get(&self, port: u16, path: &str) -> Result<String, ProbeIssue> {
-        let body = self.request(port, path, None)?;
-        if path == OLLAMA_RUNNING {
-            // The poll asks only for the models Ollama runs; what each one is
-            // comes from `/api/show`, asked here on the same endpoint.
-            ShownModels::learn(self, port, &body);
-        }
-        Ok(body)
-    }
-
-    /// A GET, or with `json` a POST of that body; refused for a route in
-    /// [`NEVER_ASKED`].
-    fn request(&self, port: u16, path: &str, json: Option<&str>) -> Result<String, ProbeIssue> {
-        if never_asked(path) {
-            return Err(ProbeIssue::InvalidEndpoint);
-        }
-        let base = self.base_url(port)?;
-        if self.api_key.is_some() && self.off_loopback() && !self.allow_remote_auth {
-            return Err(ProbeIssue::RemoteAuthBlocked);
-        }
-        let authorization = match &self.api_key {
-            Some(key) if key.is_empty() || key.chars().any(char::is_control) => {
-                return Err(ProbeIssue::InvalidCredential)
-            }
-            key => key.as_ref().map(|key| format!("Bearer {key}")),
-        };
-        // Whatever is left of this poll's time, at most two seconds.
-        let budget = super::request_budget(Duration::from_secs(2)).ok_or(ProbeIssue::Timeout)?;
-        // No redirects or proxies: credentials stay at the configured endpoint.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(budget))
-            .timeout_connect(Some(budget.min(Duration::from_millis(500))))
-            .max_redirects(0)
-            .proxy(None)
-            .build()
-            .into();
-        let url = format!("{base}{path}");
-        let reply = match json {
-            None => {
-                let mut request = agent.get(url);
-                if let Some(value) = &authorization {
-                    request = request.header("Authorization", value.as_str());
-                }
-                request.call()
-            }
-            Some(json) => {
-                let mut request = agent.post(url).header("Content-Type", "application/json");
-                if let Some(value) = &authorization {
-                    request = request.header("Authorization", value.as_str());
-                }
-                request.send(json)
-            }
-        };
-        let mut response = reply.map_err(request_issue)?;
-        if response.status() != 200 {
-            return Err(ProbeIssue::Http(response.status().as_u16()));
-        }
-        response
-            .body_mut()
-            .with_config()
-            .limit(MAX_HTTP_RESPONSE_BYTES as u64)
-            .read_to_string()
-            .map_err(request_issue)
-    }
-}
-
-fn request_issue(error: ureq::Error) -> ProbeIssue {
-    match error {
-        ureq::Error::StatusCode(status) => ProbeIssue::Http(status),
-        ureq::Error::Timeout(_) => ProbeIssue::Timeout,
-        ureq::Error::BodyExceedsLimit(_) => ProbeIssue::ResponseTooLarge,
-        _ => ProbeIssue::Transport,
-    }
-}
 
 fn inventory(provider: &str, names: Vec<String>, kind: &str) -> LlmTelemetry {
     let mut names = names;
@@ -312,7 +118,7 @@ pub(super) fn ollama(value: &Value) -> Option<LlmTelemetry> {
 }
 
 /// The list of the models Ollama runs.
-const OLLAMA_RUNNING: &str = "/api/ps";
+pub(crate) const OLLAMA_RUNNING: &str = "/api/ps";
 
 /// What Ollama's `POST /api/show` said about each model it ran, by digest.
 ///
@@ -323,7 +129,7 @@ const OLLAMA_RUNNING: &str = "/api/ps";
 /// for `/api/ps` alone and hands its answer to [`ollama`], so the facts reach
 /// it through this table, kept on the sampler thread that polls.
 #[derive(Default)]
-struct ShownModels(VecDeque<(String, Shown)>);
+pub(crate) struct ShownModels(VecDeque<(String, Shown)>);
 
 enum Shown {
     Facts(Box<ModelFacts>),
@@ -369,7 +175,7 @@ impl ShownModels {
     /// After `/api/ps` answered `body`: ask `/api/show` about the model Ollama
     /// runs, when it runs one and its digest is new. Facts are only shown for
     /// a lone model, so nothing is asked while several run.
-    fn learn(endpoint: &Endpoint, port: u16, body: &str) {
+    pub(crate) fn learn(endpoint: &Endpoint, port: u16, body: &str) {
         let Ok(running) = serde_json::from_str::<Value>(body) else {
             return;
         };

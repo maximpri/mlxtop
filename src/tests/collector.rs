@@ -1166,22 +1166,24 @@ fn http_request_rejects_oversized_and_malformed_responses() {
             let _ = stream.read(&mut bytes);
             let _ = stream.write_all(&payload);
         });
-        let response = http_request("127.0.0.1", port, "GET", "/", &[], None);
+        let agent = crate::http_client::pooled_agent();
+        let response = crate::http_client::http_request_with(&agent, "127.0.0.1", port, "GET", "/", &[], None);
         server.join().unwrap();
         response
     };
     let mut huge = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
-    huge.resize(MAX_HTTP_RESPONSE_BYTES + 10, b'x');
+    huge.resize(huge.len() + MAX_HTTP_RESPONSE_BYTES + 10, b'x');
     assert!(respond(huge).is_err());
     assert!(respond(b"HTTP/1.1 200 OK\r\nno blank line".to_vec()).is_err());
     assert!(respond(b"HTTP/1.1 abc OK\r\n\r\n".to_vec()).is_err());
-    let response =
-        respond(b"HTTP/1.1 204 No Content\r\nX-Test: yes\r\nbad header\r\n\r\n".to_vec())
-            .expect("valid response");
+    assert!(respond(b"HTTP/1.1 204 No Content\r\nbad header\r\n\r\n".to_vec()).is_err());
+    let response = respond(b"HTTP/1.1 204 No Content\r\nX-Test: yes\r\n\r\n".to_vec())
+        .expect("valid response");
     assert_eq!(response.status, 204);
     assert_eq!(response.header("x-test"), Some("yes"));
     assert_eq!(response.header("missing"), None);
-    assert!(http_request("host.invalid.", 1, "GET", "/", &[], None).is_err());
+    let agent = crate::http_client::pooled_agent();
+    assert!(crate::http_client::http_request_with(&agent, "host.invalid.", 1, "GET", "/", &[], None).is_err());
 }
 
 #[test]
@@ -2023,7 +2025,8 @@ fn slow_responses_time_out_as_a_whole() {
         }
     });
     let started = Instant::now();
-    let reply = crate::transport::http_request("127.0.0.1", port, "GET", "/health", &[], None);
+    let agent = crate::http_client::pooled_agent();
+    let reply = crate::http_client::http_request_with(&agent, "127.0.0.1", port, "GET", "/health", &[], None);
     assert!(matches!(
         reply,
         Err(crate::runtime_diagnostics::ProbeIssue::Timeout)
@@ -2052,7 +2055,8 @@ fn a_complete_reply_on_a_kept_open_connection_is_read() {
         thread::sleep(Duration::from_millis(1500));
     });
     let started = Instant::now();
-    let reply = crate::transport::http_request("localhost", port, "GET", "/health", &[], None)
+    let agent = crate::http_client::pooled_agent();
+    let reply = crate::http_client::http_request_with(&agent, "localhost", port, "GET", "/health", &[], None)
         .expect("localhost reaches an IPv4-only server, and the reply ends at its length");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.body, r#"{"default_model":"q"}"#);
