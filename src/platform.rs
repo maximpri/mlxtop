@@ -161,19 +161,16 @@ pub(crate) fn parse_linux_meminfo(text: &str) -> LinuxMeminfo {
     }
 }
 
-pub(crate) fn parse_linux_vmstat_value(text: &str, key: &str) -> u64 {
-    text.lines()
-        .find(|line| line.starts_with(key))
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(0)
+fn parse_linux_vmstat_value(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        (fields.next()? == key).then_some(())?;
+        fields.next()?.parse().ok()
+    })
 }
 
-pub(crate) fn parse_linux_paging(text: &str) -> (u64, u64) {
-    (
-        parse_linux_vmstat_value(text, "pswpin"),
-        parse_linux_vmstat_value(text, "pswpout"),
-    )
+pub(crate) fn parse_linux_paging(text: &str) -> Option<(u64, u64)> {
+    parse_linux_vmstat_value(text, "pswpin").zip(parse_linux_vmstat_value(text, "pswpout"))
 }
 
 /// Stall average (`avg10`) of the `full` line in /proc/pressure/memory.
@@ -256,29 +253,14 @@ pub(crate) fn linux_thermal_label(hottest: Option<u64>) -> String {
 
 /// Paging counters from `/proc/vmstat`, or `None` when it could not be read:
 /// an unread counter must never become a zero baseline for the next rate.
-pub(crate) fn linux_counters_for_rates(host: &dyn Host, page_size: u64) -> Option<VmCounters> {
+pub(crate) fn linux_counters_for_rates(host: &dyn Host) -> Option<VmCounters> {
     let text = host.read_file(Path::new("/proc/vmstat"))?;
-    let (swapins, swapouts) = parse_linux_paging(&text);
-    // `pgpgin`/`pgpgout` are in KiB on Linux; convert to pages using the
-    // cached page size and subtract swap to isolate non-swap file paging.
-    let kb_field = |key: &str| -> u64 {
-        text.lines()
-            .find_map(|line| {
-                let mut parts = line.split_whitespace();
-                (parts.next() == Some(key))
-                    .then(|| parts.next()?.parse::<u64>().ok())
-                    .flatten()
-            })
-            .unwrap_or(0)
-    };
-    let page_kb = (page_size / 1024).max(1);
-    let pageins = (kb_field("pgpgin") / page_kb).saturating_sub(swapins);
-    let pageouts = (kb_field("pgpgout") / page_kb).saturating_sub(swapouts);
+    let (swapins, swapouts) = parse_linux_paging(&text)?;
     Some(VmCounters {
         swapins,
         swapouts,
-        pageins,
-        pageouts,
+        linux_io_kib: parse_linux_vmstat_value(&text, "pgpgin")
+            .zip(parse_linux_vmstat_value(&text, "pgpgout")),
         ..VmCounters::default()
     })
 }

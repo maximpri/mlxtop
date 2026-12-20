@@ -2207,6 +2207,16 @@ fn idle_proxy_retains_truncated_and_error_outcome_counters() {
     assert_eq!(result.extras.truncated_total, Some(4));
     assert_eq!(result.extras.errors_total, Some(2));
     assert_eq!(result.extras.aborts_total, Some(3));
+    assert_eq!(result.extras.http_4xx_total, Some(1));
+    assert_eq!(result.extras.http_5xx_total, Some(1));
+    let fresh = crate::proxy::State {
+        written_ms: state.written_ms,
+        ..Default::default()
+    };
+    let zero = proxied(None, &fresh, now);
+    assert_eq!(zero.extras.http_4xx_total, Some(0));
+    assert_eq!(zero.extras.errors_total, Some(0));
+    assert_eq!(zero.extras.truncated_total, Some(0));
 }
 
 #[test]

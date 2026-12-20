@@ -34,6 +34,9 @@ pub(crate) struct Run {
     /// Energy drawn while the model worked, in joules: the whole machine's
     /// where the OS reports it, else the GPUs'.
     pub(crate) joules: f64,
+    /// Only output measured over the same local intervals as the power.
+    energy_tokens: f64,
+    system_power: bool,
     /// Some of that energy is the GPUs' own power reading, where no reading
     /// of the whole machine exists (Linux and Windows).
     pub(crate) gpu_power: bool,
@@ -75,7 +78,7 @@ impl Run {
         } else if reading {
             self.prefilling += seconds;
         }
-        if writing || stalled || reading {
+        if !sample.llm_remote && (writing || stalled || reading) {
             // The whole machine where the OS reports it (macOS), else the
             // power the GPUs report: every card's, or none.
             let power = sample
@@ -87,6 +90,10 @@ impl Run {
             if let Some((milliwatts, gpu)) = power {
                 self.joules += milliwatts as f64 / 1000.0 * seconds;
                 self.gpu_power |= gpu;
+                self.system_power |= !gpu;
+                if writing {
+                    self.energy_tokens += sample.llm_generation_tps.unwrap_or_default() * seconds;
+                }
             }
         }
         if !insight.is_material_drop() {
@@ -110,7 +117,15 @@ impl Run {
 
     /// Joules per token written, when power was read.
     pub(crate) fn joules_per_token(&self) -> Option<f64> {
-        (self.joules > 0.0 && self.tokens >= 1.0).then(|| self.joules / self.tokens)
+        (self.joules > 0.0 && self.energy_tokens >= 1.0).then(|| self.joules / self.energy_tokens)
+    }
+
+    pub(crate) fn energy_scope(&self) -> &'static str {
+        match (self.system_power, self.gpu_power) {
+            (true, true) => "mixed",
+            (_, true) => "gpu",
+            _ => "system",
+        }
     }
 }
 
@@ -289,7 +304,9 @@ pub(crate) fn rows(run: &Run, requests: &History, sample: &Sample, saved: Option
             .gpus
             .iter()
             .any(|gpu| gpu.unified && gpu.vendor == crate::gpu::Vendor::Amd);
-        let scope = if !run.gpu_power {
+        let scope = if run.energy_scope() == "mixed" {
+            " · system and GPU readings"
+        } else if !run.gpu_power {
             ""
         } else if apu {
             " · APU power only"

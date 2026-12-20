@@ -94,10 +94,10 @@ mlxtop_swap_out_bytes_per_second 2097152
 # HELP mlxtop_swap_growth_bytes_per_second How fast swap use grows; negative while it shrinks
 # TYPE mlxtop_swap_growth_bytes_per_second gauge
 mlxtop_swap_growth_bytes_per_second 2097152
-# HELP mlxtop_file_paging_in_bytes_per_second Pages read from disk outside swap (macOS): model loads, and a full Mac's paging with swap off
+# HELP mlxtop_file_paging_in_bytes_per_second Disk reads outside swap (macOS pages or Linux I/O estimate)
 # TYPE mlxtop_file_paging_in_bytes_per_second gauge
 mlxtop_file_paging_in_bytes_per_second 524288
-# HELP mlxtop_file_paging_out_bytes_per_second Pages written to disk outside swap (macOS)
+# HELP mlxtop_file_paging_out_bytes_per_second Disk writes outside swap (macOS pages or Linux I/O estimate)
 # TYPE mlxtop_file_paging_out_bytes_per_second gauge
 mlxtop_file_paging_out_bytes_per_second 0
 # HELP mlxtop_memory_compressed_bytes_per_second Memory compressed, over the last interval (macOS)
@@ -295,9 +295,15 @@ mlxtop_llm_first_tokens_lost_to_model_loads_seconds 6.5
 # HELP mlxtop_llm_first_tokens_lost_to_overlap_seconds Estimate: seconds requests that started beside another writing waited for their first token beyond the median of those that started alone, once the overlap is told; 0 until then
 # TYPE mlxtop_llm_first_tokens_lost_to_overlap_seconds gauge
 mlxtop_llm_first_tokens_lost_to_overlap_seconds 40
+# HELP mlxtop_memory_reactivated_bytes_per_second Inactive memory brought back into use per second (macOS)
+# TYPE mlxtop_memory_reactivated_bytes_per_second gauge
+mlxtop_memory_reactivated_bytes_per_second 0
 # HELP mlxtop_llm_overlap_told Estimate: 1 once this session found that two requests at once gained no throughput and made first tokens wait longer; 0 until then
 # TYPE mlxtop_llm_overlap_told gauge
 mlxtop_llm_overlap_told 1
+# HELP mlxtop_limit_lost_seconds Estimate: seconds each limit cost this session, where measured
+# TYPE mlxtop_limit_lost_seconds gauge
+mlxtop_limit_lost_seconds{limit="lost_cache"} 124
 # HELP mlxtop_gpu_busy_ratio How busy the GPU is
 # TYPE mlxtop_gpu_busy_ratio gauge
 mlxtop_gpu_busy_ratio{gpu="0"} 0.96

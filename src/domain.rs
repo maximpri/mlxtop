@@ -825,6 +825,11 @@ pub(crate) struct EngineExtras {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) errors_total: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) http_4xx_total: Option<u64>,
+    /// Includes connection failures and dropped upstream responses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) http_5xx_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) rejections_total: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) aborts_total: Option<u64>,
@@ -1009,6 +1014,8 @@ pub(crate) struct Sample {
     /// The platform has no page-in/page-out counters (Windows), so paging
     /// rates are unknown rather than zero.
     pub(crate) paging_unavailable: bool,
+    /// Both Linux vmstat snapshots supplied file I/O counters.
+    pub(crate) linux_file_paging: bool,
     pub(crate) swap_in: u64,
     pub(crate) swap_out: u64,
     /// Pages read from and written to disk outside swap, in bytes per second
@@ -1407,6 +1414,7 @@ impl Default for Sample {
             swap_used: 0,
             swap_available: false,
             paging_unavailable: false,
+            linux_file_paging: false,
             swap_in: 0,
             swap_out: 0,
             page_in: 0,
@@ -1511,6 +1519,7 @@ pub(crate) struct VmCounters {
     /// File-backed and anonymous pages read from / written to disk outside swap.
     pub(crate) pageins: u64,
     pub(crate) pageouts: u64,
+    pub(crate) linux_io_kib: Option<(u64, u64)>,
     pub(crate) compressions: u64,
     pub(crate) decompressions: u64,
     pub(crate) reactivations: u64,

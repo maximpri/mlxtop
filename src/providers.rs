@@ -1344,16 +1344,22 @@ pub(crate) fn proxied(
         .map(str::to_owned)
         .or_else(|| result.model.clone())
         .unwrap_or_else(|| "unknown".into());
-    if state.truncated_total > 0 {
+    // A live proxy can report a real zero even on its first idle poll.
+    // Preserve native totals when the proxy has no failures of its own.
+    if alive || state.http_4xx_total > 0 || state.http_5xx_total > 0 {
+        result.extras.http_4xx_total = Some(state.http_4xx_total);
+        result.extras.http_5xx_total = Some(state.http_5xx_total);
+    }
+    if state.truncated_total > 0 || (alive && result.extras.truncated_total.is_none()) {
         result.extras.truncated_total = Some(state.truncated_total);
     }
     let proxy_errors = state
         .errors_total
         .max(state.http_4xx_total.saturating_add(state.http_5xx_total));
-    if proxy_errors > 0 {
+    if proxy_errors > 0 || (alive && result.extras.errors_total.is_none()) {
         result.extras.errors_total = Some(proxy_errors);
     }
-    if state.aborts_total > 0 {
+    if state.aborts_total > 0 || (alive && result.extras.aborts_total.is_none()) {
         result.extras.aborts_total = Some(state.aborts_total);
     }
     if running.is_empty() {

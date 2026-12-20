@@ -307,3 +307,20 @@ fn the_summary_draws_time_splits_as_bars_where_they_fit() {
         .collect();
     assert_eq!(starts, [17, 17]);
 }
+
+#[test]
+fn energy_only_counts_local_tokens_with_a_power_reading() {
+    let mut run = Run::default();
+    run.observe(&writing(0, 50.0));
+    let mut remote = writing(1, 50.0);
+    remote.llm_remote = true;
+    run.observe(&remote);
+    assert_eq!(run.joules, 0.0);
+    let mut missing = writing(2, 50.0);
+    missing.system_power_mw = None;
+    run.observe(&missing);
+    run.observe(&writing(3, 50.0));
+    assert_eq!(run.tokens, 150.0);
+    assert_eq!(run.joules, 60.0);
+    assert_eq!(run.joules_per_token(), Some(1.2));
+}

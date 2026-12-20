@@ -2777,3 +2777,34 @@ fn without_a_request_list_each_interval_is_its_own() {
     assert_eq!(stretch.observe(Some((1_000, 0)), Vec::new()), Some(0.0));
     assert_eq!(stretch.observe(Some((1_000, 500)), Vec::new()), Some(50.0));
 }
+
+#[test]
+fn linux_file_io_needs_two_valid_intervals_and_excludes_swap() {
+    let host = FakeHost::default()
+        .command("getconf PAGESIZE", "4096\n")
+        .file("/proc/vmstat", "pswpin 1\npswpout 2\n")
+        .file(
+            "/proc/vmstat",
+            "pswpin 2\npswpout 3\npgpgin 100\npgpgout 200\n",
+        )
+        .file(
+            "/proc/vmstat",
+            "pswpin 3\npswpout 5\npgpgin 112\npgpgout 208\n",
+        )
+        .file("/proc/vmstat", "pswpin 4\npswpout 6\npgpgin 5\npgpgout 6\n");
+    let mut collector = collector(host.clone(), Platform::Linux, None);
+    assert!(!collector.sample().linux_file_paging);
+    assert!(!collector.sample().linux_file_paging);
+    let measured = collector.sample();
+    assert!(measured.linux_file_paging);
+    assert!(measured.page_in > 0);
+    assert_eq!(measured.page_out, 0);
+    assert!(!collector.sample().linux_file_paging);
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|cmd| *cmd == "getconf PAGESIZE")
+            .count(),
+        1
+    );
+}

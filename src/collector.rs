@@ -44,6 +44,7 @@ pub(crate) struct PreviousCounters {
     pub(crate) swapouts: u64,
     pub(crate) pageins: u64,
     pub(crate) pageouts: u64,
+    linux_io_kib: Option<(u64, u64)>,
     pub(crate) compressions: u64,
     pub(crate) decompressions: u64,
     pub(crate) reactivations: u64,
@@ -554,7 +555,7 @@ impl Collector {
         let counters = match self.platform {
             // The memory reading already ran vm_stat: one call serves both.
             Platform::MacOs => sample.vm_counters.take().filter(|_| sample.vm_available),
-            Platform::Linux => linux_counters_for_rates(host, self.page_size),
+            Platform::Linux => linux_counters_for_rates(host),
             Platform::Windows => Some(VmCounters::default()),
         };
         let process_elapsed = self
@@ -591,6 +592,23 @@ impl Collector {
                 self.page_size,
                 elapsed,
             );
+            // Linux counts I/O in KiB and swap in pages. Subtract rates
+            // only after both sets of counters have a complete interval.
+            if let Some(((read, written), (old_read, old_written))) =
+                counters.linux_io_kib.zip(previous.linux_io_kib)
+            {
+                if read >= old_read
+                    && written >= old_written
+                    && counters.swapins >= previous.swapins
+                    && counters.swapouts >= previous.swapouts
+                {
+                    sample.linux_file_paging = true;
+                    sample.page_in =
+                        rate_bytes(read - old_read, 1024, elapsed).saturating_sub(sample.swap_in);
+                    sample.page_out = rate_bytes(written - old_written, 1024, elapsed)
+                        .saturating_sub(sample.swap_out);
+                }
+            }
             sample.compress = rate_bytes(
                 delta(counters.compressions, previous.compressions),
                 self.page_size,
@@ -615,6 +633,7 @@ impl Collector {
             swapouts: counters.swapouts,
             pageins: counters.pageins,
             pageouts: counters.pageouts,
+            linux_io_kib: counters.linux_io_kib,
             compressions: counters.compressions,
             decompressions: counters.decompressions,
             reactivations: counters.reactivations,

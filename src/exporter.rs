@@ -714,12 +714,12 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
     ),
     gauge(
         "mlxtop_file_paging_in_bytes_per_second",
-        "Pages read from disk outside swap (macOS): model loads, and a full Mac's paging with swap off",
+        "Disk reads outside swap (macOS pages or Linux I/O estimate)",
         |s| whole(s.host.memory.file_paging.in_bytes_per_s),
     ),
     gauge(
         "mlxtop_file_paging_out_bytes_per_second",
-        "Pages written to disk outside swap (macOS)",
+        "Disk writes outside swap (macOS pages or Linux I/O estimate)",
         |s| whole(s.host.memory.file_paging.out_bytes_per_s),
     ),
     gauge(
@@ -798,6 +798,11 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         "mlxtop_runtime_process_cpu_cores",
         "CPU the runtime's processes use, in cores",
         |s| s.host.runtime_process.cpu_cores,
+    ),
+    gauge(
+        "mlxtop_runtime_process_gpu_busy_ratio",
+        "Share of the last interval the largest runtime process spent on the Metal GPU",
+        |s| s.host.runtime_process.gpu_busy_ratio,
     ),
     gauge(
         "mlxtop_runtime_process_disk_read_bytes_per_second",
@@ -1011,6 +1016,16 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         "mlxtop_llm_requests_errors_total",
         "Failed requests reported by the runtime or proxy",
         |s| whole(s.runtime.outcomes.as_ref()?.errors_total),
+    ),
+    counter(
+        "mlxtop_llm_requests_http_4xx_total",
+        "Upstream HTTP 4xx responses observed by the proxy",
+        |s| whole(s.runtime.outcomes.as_ref()?.http_4xx_total),
+    ),
+    counter(
+        "mlxtop_llm_requests_http_5xx_total",
+        "Upstream HTTP 5xx responses and transport failures observed by the proxy",
+        |s| whole(s.runtime.outcomes.as_ref()?.http_5xx_total),
     ),
     counter(
         "mlxtop_llm_requests_rejected_total",
@@ -1242,6 +1257,31 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         |s| s.lost_before_first_tokens.as_ref().map(|lost| lost.overlap_s),
     ),
     gauge(
+        "mlxtop_energy_joules_per_token",
+        "Estimate: local system or GPU joules during work per output token, including prompt reads and stalls",
+        |s| s.run.as_ref()?.energy.as_ref()?.joules_per_token,
+    ),
+    gauge(
+        "mlxtop_energy_joules",
+        "Estimate: local system or GPU energy during prompt reads, generation and stalls, in joules",
+        |s| s.run.as_ref()?.energy.as_ref().map(|e| e.joules),
+    ),
+    gauge(
+        "mlxtop_ane_active",
+        "1 while the Apple Neural Engine reports an active power state",
+        |s| flag(s.host.ane_active),
+    ),
+    gauge(
+        "mlxtop_memory_reactivated_bytes_per_second",
+        "Inactive memory brought back into use per second (macOS)",
+        |s| whole(s.host.memory.reactivated_bytes_per_s),
+    ),
+    counter(
+        "mlxtop_llm_ssd_cache_disk_hit_tokens_total",
+        "Prompt tokens served from the runtime's disk cache, in its own totals",
+        |s| whole(s.runtime.cache.ssd_disk_hit_tokens),
+    ),
+    gauge(
         "mlxtop_llm_overlap_told",
         "Estimate: 1 once this session found that two requests at once gained no throughput and made first tokens wait longer; 0 until then",
         |s| flag(s.lost_before_first_tokens.as_ref().map(|lost| lost.overlap_told)),
@@ -1283,6 +1323,10 @@ pub(crate) const GPU_READINGS: &[Metric<Gpu>] = &[
         "The share of time a discrete GPU's memory controller was busy (0 to 1)",
         |g| g.memory_busy_ratio,
     ),
+    gauge("mlxtop_gpu_pcie_generation", "A card's PCIe link generation now", |g| g.pcie_gen.map(f64::from)),
+    gauge("mlxtop_gpu_pcie_generation_max", "Highest supported PCIe generation", |g| g.pcie_gen_max.map(f64::from)),
+    gauge("mlxtop_gpu_pcie_width_max", "Maximum PCIe width in lanes", |g| g.pcie_width_max.map(f64::from)),
+    gauge("mlxtop_gpu_pcie_width", "A card's PCIe link width (lanes) now", |g| g.pcie_width.map(f64::from)),
     gauge(
         "mlxtop_gpu_clock_hertz",
         "A GPU's clock: the Apple GPU's average while busy, a card's now",
@@ -1448,6 +1492,22 @@ fn readings(text: &mut Text, snapshot: &Snapshot) {
             metric.kind,
             metric.help,
             (metric.value)(snapshot),
+        );
+    }
+    if let Some(limits) = &snapshot.limits {
+        let samples: Vec<(String, f64)> = limits
+            .iter()
+            .filter_map(|limit| {
+                limit
+                    .lost_s
+                    .map(|lost| (format!("{{limit=\"{}\"}}", label(limit.id)), lost))
+            })
+            .collect();
+        text.family(
+            "mlxtop_limit_lost_seconds",
+            GAUGE,
+            "Estimate: seconds each limit cost this session, where measured",
+            &samples,
         );
     }
     for metric in GPU_READINGS {

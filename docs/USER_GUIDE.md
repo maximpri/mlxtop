@@ -2103,12 +2103,8 @@ rates are measured. `mlxtop stream` takes a first sample to start the rates,
 then writes a line every `--interval` seconds, or at the configured interval,
 as the dashboard does, until it is stopped. It ends with exit status 0 and
 says nothing when whatever reads it goes away (`mlxtop stream | head -3`) and
-on Ctrl-C, SIGTERM or SIGHUP. A line is about 2.8–4.3 KB: about 3.3 KB for
-a machine serving a model whose facts are known, about 3.9 KB while a slowdown
-and its request are named, and about 4.3 KB when the runtime also counts its
-KV room and draft, so decode efficiency and the context left are known too,
-and a session says what first tokens lost. Each finding in `limits` adds
-about 0.4 KB.
+on Ctrl-C, SIGTERM or SIGHUP. A typical line takes 3.5–5.7 KB. The size grows with
+the number of requests, GPUs, sessions and findings in the snapshot.
 Standard output carries only JSON; a config file that was ignored is
 said on standard error.
 
@@ -2116,7 +2112,7 @@ said on standard error.
 as the dashboard does, so their snapshots carry what only a session knows:
 the best decode reached here (`efficiency.best_bandwidth_share_ratio`), the
 note a healthy verdict gains near it (`verdict.next`), what first tokens
-lost (`lost_before_first_tokens`), and what limited the server (`limits`).
+lost (`lost_before_first_tokens`), what limited the server (`limits`) and energy during local work (`run.energy`).
 `--once --json` watches no session, so it has none of them.
 
 The layout carries a `schema_version`, now 1, and is **experimental through
@@ -2202,8 +2198,9 @@ Every field follows the same rules:
 | `host.memory.swap.in_bytes_per_s` | Swapped in |
 | `host.memory.swap.out_bytes_per_s` | Swapped out |
 | `host.memory.swap.growth_bytes_per_s` | How fast swap use grows (negative while it shrinks) |
-| `host.memory.file_paging.in_bytes_per_s` | Pages read from disk outside swap (macOS): model loads, and a full Mac's paging with swap off |
-| `host.memory.file_paging.out_bytes_per_s` | Pages written to disk outside swap (macOS) |
+| `host.memory.file_paging.in_bytes_per_s` | Disk reads outside swap. Linux estimates this from `pgpgin` less swap reads. macOS counts page-ins. |
+| `host.memory.file_paging.out_bytes_per_s` | Disk writes outside swap. Linux estimates this from `pgpgout` less swap writes. macOS counts page-outs. |
+| `host.memory.reactivated_bytes_per_s` | Inactive memory macOS brought back into use each second |
 | `host.memory.compression.compress_bytes_per_s` | Memory compressed (macOS) |
 | `host.memory.compression.decompress_bytes_per_s` | Memory decompressed (macOS) |
 | `host.memory.compression.logical_bytes` | Uncompressed bytes held inside the memory compressor (macOS) |
@@ -2223,11 +2220,16 @@ Every field follows the same rules:
 | `host.gpus[].clock_mhz` | Its clock: the Apple GPU's average while it worked (shown once it worked a fifth of the time), or a card's graphics clock now |
 | `host.gpus[].clock_max_mhz` | Its highest clock |
 | `host.gpus[].throttle` | Why the driver holds a card's clocks down: `thermal`, `power_brake`, `hardware_slowdown`, `power_cap` or `none` |
+| `host.gpus[].pcie_gen` | Current PCIe link generation |
+| `host.gpus[].pcie_gen_max` | Highest supported PCIe generation |
+| `host.gpus[].pcie_width` | PCIe lanes in use |
+| `host.gpus[].pcie_width_max` | Maximum supported lane count |
 | `host.thermal.level` | macOS's thermal pressure level: `nominal`, `moderate`, `heavy`, `trapping` or `sleeping` |
 | `host.thermal.limited` | macOS is holding the machine back for heat: pressure from `heavy` up, or a CPU speed limit |
 | `host.thermal.cpu_speed_limit_ratio` | The share of full CPU speed macOS allows (Intel Macs) |
 | `host.thermal.hottest_celsius` | The hottest temperature measured: thermal zones and GPUs on Linux, GPUs on Windows |
 | `host.system_power_w` | What the whole machine draws, where macOS reports it |
+| `host.ane_active` | Apple Neural Engine power state, active or idle, when available |
 | `host.cpu_clusters` | An Apple chip's CPU cores, one entry for each kind (empty elsewhere) |
 | `host.cpu_clusters[].kind` | `efficiency` or `performance` |
 | `host.cpu_clusters[].busy_ratio` | How busy the cores of that kind were since the last sample |
@@ -2238,6 +2240,7 @@ Every field follows the same rules:
 | `host.runtime_process.peak_bytes` | Its largest process's lifetime peak footprint (macOS) |
 | `host.runtime_process.growth_bytes_per_s` | How fast that footprint grows |
 | `host.runtime_process.cpu_cores` | CPU its processes use, in cores |
+| `host.runtime_process.gpu_busy_ratio` | Share of the interval the largest runtime process spent on the Metal GPU. The process name and PID stay private. |
 | `host.runtime_process.disk_read_bytes_per_s` | Its storage reads: a prompt cache on disk, or weights streamed from it (macOS) |
 | `host.runtime_process.disk_write_bytes_per_s` | Its storage writes (macOS) |
 | `host.runtime_process.disk_weights_bytes_per_s` | The part of its reads that was weights read while decoding: a model streamed from disk (macOS) |
@@ -2266,6 +2269,8 @@ Every field follows the same rules:
 | `runtime.gpu_time_ratio` | GPU execution time as a share of wall time (0 to 1) |
 | `runtime.latency` | Server- or proxy-reported tail latency percentiles (`ttft_p50_ms`, `ttft_p95_ms`, `itl_p50_ms`, `itl_p95_ms`, `queue_wait_ms`) |
 | `runtime.outcomes` | Structured outcome counters (`errors_total`, `rejections_total`, `aborts_total`, `truncated_total`, `restarts_total`) |
+| `runtime.outcomes.http_4xx_total` | Upstream 4xx responses the proxy saw |
+| `runtime.outcomes.http_5xx_total` | Upstream 5xx responses and transport failures. Both HTTP counters are included in the proxy’s error total. |
 | `runtime.model_facts` | What the model costs a pass, a token and a sequence, as mlxtop works it out from the model's own files (see [Model facts](#model-facts)); `null` when none of it is known |
 | `runtime.model_facts.source` | `estimate` |
 | `runtime.model_facts.weight_bytes_per_pass` | Weight bytes one forward pass reads for a token: the decoder layers and the output head; for MoE, the experts one token uses |
@@ -2310,16 +2315,20 @@ Every field follows the same rules:
 | `runtime.requests.list[].tok_per_s` | Its output speed: the latest interval's while it writes, its average once completed |
 | `runtime.requests.list[].first_token_ms` | Time to its first token |
 | `runtime.requests.list[].idle_s` | How long it has gone without a token, where the runtime says |
+| `runtime.requests.list[].reasoning_tokens` | Output tokens the engine counted as reasoning |
+| `runtime.requests.list[].first_visible_token_ms` | Time until the proxy saw the first non-reasoning output chunk, including tool calls |
+| `runtime.requests.list[].finish_reason` | The engine’s stop reason, such as `length` when the answer reached its token limit |
 | `runtime.cache.reuse_ratio` | The share of prompt tokens served from cache since the runtime started |
 | `runtime.cache.recent_reuse_ratio` | The same over the last interval |
 | `runtime.cache.prefix_hit_ratio` | Prefix-cache hits |
 | `runtime.cache.prompt_tokens_total` | Prompt tokens it was sent, its own total |
 | `runtime.cache.cached_tokens_total` | Of those, the ones served from cache |
-| `runtime.cache.ssd_used_bytes` | Its prompt cache on disk (oMLX) |
+| `runtime.cache.ssd_used_bytes` | Its prompt cache on disk (oMLX and Splash) |
 | `runtime.cache.ssd_capacity_bytes` | That cache's size |
 | `runtime.cache.ssd_loads` | Blocks restored from the disk cache |
 | `runtime.cache.ssd_saves` | Blocks saved to the disk cache |
 | `runtime.cache.ssd_evictions` | Blocks evicted from the disk cache |
+| `runtime.cache.ssd_disk_hit_tokens` | Prompt tokens the runtime served by restoring KV blocks from disk |
 | `runtime.draft.acceptance_ratio` | The share of drafted tokens accepted since the last poll (speculative decoding) |
 | `runtime.draft.tokens_per_pass` | Tokens one verify pass emitted since the last poll: the drafted tokens it accepted and the model's own |
 | `efficiency` | Decode per verify pass against the chip's published peak, as Diagnostics gives it (see [Decode efficiency](#decode-efficiency)): only while one request decodes alone on this machine and every input is known; else `null` |
@@ -2395,6 +2404,11 @@ Every field follows the same rules:
 | `limits[].informational` | `true` for a trade or a fact rather than something to change (`sharing`) |
 | `limits[].what` | What was measured, in a sentence or two with its numbers. It names the runtime's own work only: no process names |
 | `limits[].step` | The step the measurement supports |
+| `run` | Measurements accumulated by `stream` or `serve`. A single snapshot returns `null`. |
+| `run.energy` | Energy during local inference, or `null` before a power reading is available during work |
+| `run.energy.scope` | `system` for whole-machine readings, `gpu` for board power (including integrated CPU cores on an APU), or `mixed` if the source changed |
+| `run.energy.joules` | Estimated energy while reading prompts, writing answers and stalled. This includes other work on the measured hardware. |
+| `run.energy.joules_per_token` | Joules divided by output tokens over the same measured intervals. Remote inference and intervals with missing power are excluded. |
 
 ## Prometheus endpoint
 
@@ -2459,7 +2473,8 @@ Like the JSON, the names are **experimental through 3.4**. Each begins
 end in `_total`. A reading that is unknown is left out, never written as 0.
 Labels are few and bounded: `provider` and `model` on
 `mlxtop_llm_model_info`, `from` and `to` on `mlxtop_llm_runtime_update_info`,
-`limiter` on `mlxtop_bottleneck` and a GPU's index in `gpu`; never a request
+`limiter` on `mlxtop_bottleneck`, `limit` on `mlxtop_limit_lost_seconds`,
+`cluster` for CPU clusters and a GPU's index in `gpu`. Labels never include a request
 id or a process name. Help that begins
 `Estimate:` is mlxtop's own judgement, as `source` `estimate` is in the
 JSON. A runtime's speed is written under the name of its kind: measured over
@@ -2499,8 +2514,9 @@ the model it was measured for, join the info metric:
 | `mlxtop_swap_in_bytes_per_second` | gauge | Swapped in, over the last interval |
 | `mlxtop_swap_out_bytes_per_second` | gauge | Swapped out, over the last interval |
 | `mlxtop_swap_growth_bytes_per_second` | gauge | How fast swap use grows; negative while it shrinks |
-| `mlxtop_file_paging_in_bytes_per_second` | gauge | Pages read from disk outside swap (macOS): model loads, and a full Mac's paging with swap off |
-| `mlxtop_file_paging_out_bytes_per_second` | gauge | Pages written to disk outside swap (macOS) |
+| `mlxtop_file_paging_in_bytes_per_second` | gauge | Disk reads outside swap. Linux estimates this from `pgpgin` less swap reads. macOS counts page-ins. |
+| `mlxtop_file_paging_out_bytes_per_second` | gauge | Disk writes outside swap. Linux estimates this from `pgpgout` less swap writes. macOS counts page-outs. |
+| `mlxtop_memory_reactivated_bytes_per_second` | gauge | Inactive memory macOS brought back into use each second |
 | `mlxtop_memory_compressed_bytes_per_second` | gauge | Memory compressed, over the last interval (macOS) |
 | `mlxtop_memory_decompressed_bytes_per_second` | gauge | Memory decompressed, over the last interval (macOS) |
 | `mlxtop_memory_compression_ratio` | gauge | Uncompressed bytes stored per byte occupied in the memory compressor (macOS) |
@@ -2510,11 +2526,16 @@ the model it was measured for, join the info metric:
 | `mlxtop_cpu_speed_limit_ratio` | gauge | The share of full CPU speed macOS allows (Intel Macs) |
 | `mlxtop_hottest_temperature_celsius` | gauge | The hottest temperature measured: thermal zones and GPUs on Linux, GPUs on Windows |
 | `mlxtop_system_power_watts` | gauge | What the whole machine draws (macOS) |
+| `mlxtop_ane_active` | gauge | 1 when the Apple Neural Engine reports active, 0 when idle |
+| `mlxtop_energy_joules` | gauge | Estimated whole-system or GPU energy during local inference this run |
+| `mlxtop_energy_joules_per_token` | gauge | Estimated joules per output token including prompt reads and stalls, as in `run.energy` |
+| `mlxtop_limit_lost_seconds` | gauge | Estimated seconds lost to each measured cause this run, labelled by `limit` using the values in `limits[].id` |
 | `mlxtop_runtime_processes` | gauge | The runtime's processes |
 | `mlxtop_runtime_process_memory_bytes` | gauge | What the runtime holds: its largest process's footprint or all its processes' resident size, whichever is more |
 | `mlxtop_runtime_process_peak_bytes` | gauge | Its largest process's lifetime peak footprint (macOS) |
 | `mlxtop_runtime_process_growth_bytes_per_second` | gauge | How fast that footprint grows |
 | `mlxtop_runtime_process_cpu_cores` | gauge | CPU the runtime's processes use, in cores |
+| `mlxtop_runtime_process_gpu_busy_ratio` | gauge | Metal GPU time as a share of elapsed time for the largest runtime process |
 | `mlxtop_runtime_process_disk_read_bytes_per_second` | gauge | The runtime's storage reads (macOS) |
 | `mlxtop_runtime_process_disk_write_bytes_per_second` | gauge | The runtime's storage writes (macOS) |
 | `mlxtop_runtime_process_disk_weights_bytes_per_second` | gauge | The part of the runtime's storage reads attributed to model weights |
@@ -2554,6 +2575,8 @@ the model it was measured for, join the info metric:
 | `mlxtop_llm_itl_p95_seconds` | gauge | 95th percentile inter-token latency reported by the runtime or proxy |
 | `mlxtop_llm_queue_wait_seconds` | gauge | Mean request queue wait over the last interval |
 | `mlxtop_llm_requests_errors_total` | counter | Failed requests reported by the runtime or proxy |
+| `mlxtop_llm_requests_http_4xx_total` | counter | Upstream 4xx responses the proxy saw |
+| `mlxtop_llm_requests_http_5xx_total` | counter | Upstream 5xx responses and transport failures the proxy saw |
 | `mlxtop_llm_requests_rejected_total` | counter | Requests refused admission by the runtime |
 | `mlxtop_llm_requests_aborted_total` | counter | Requests cancelled or disconnected before completion |
 | `mlxtop_llm_requests_truncated_total` | counter | Requests stopped at the token limit (finish_reason length) |
@@ -2573,11 +2596,12 @@ the model it was measured for, join the info metric:
 | `mlxtop_llm_prefix_cache_hit_ratio` | gauge | Prefix-cache hits |
 | `mlxtop_llm_prompt_tokens_total` | counter | Prompt tokens the runtime was sent, by its own count since it started |
 | `mlxtop_llm_cached_prompt_tokens_total` | counter | Of those, the ones served from its cache |
-| `mlxtop_llm_ssd_cache_used_bytes` | gauge | The runtime's prompt cache on disk (oMLX) |
+| `mlxtop_llm_ssd_cache_used_bytes` | gauge | The runtime's prompt cache on disk (oMLX and Splash) |
 | `mlxtop_llm_ssd_cache_capacity_bytes` | gauge | The size of that cache |
 | `mlxtop_llm_ssd_cache_loads_total` | counter | Blocks restored from the runtime's disk cache |
 | `mlxtop_llm_ssd_cache_saves_total` | counter | Blocks written to the runtime's disk cache |
 | `mlxtop_llm_ssd_cache_evictions_total` | counter | Blocks evicted from the runtime's disk cache |
+| `mlxtop_llm_ssd_cache_disk_hit_tokens_total` | counter | Prompt tokens served by restoring KV blocks from disk |
 | `mlxtop_llm_draft_acceptance_ratio` | gauge | The share of drafted tokens accepted since the last poll (speculative decoding) |
 | `mlxtop_llm_tokens_per_verify_pass` | gauge | Tokens one verify pass emitted since the last poll: the drafted tokens accepted and the model's own (speculative decoding) |
 | `mlxtop_llm_decode_verify_passes_per_second` | gauge | Estimate: verify passes a second while one request decodes alone: generation speed over tokens per pass |
@@ -2617,6 +2641,10 @@ with its index, `gpu`:
 | `mlxtop_gpu_memory_busy_ratio` | gauge | The share of time a discrete GPU's memory controller was busy (0 to 1) |
 | `mlxtop_gpu_clock_hertz` | gauge | A GPU's clock: the Apple GPU's average while busy, a card's now |
 | `mlxtop_gpu_clock_max_hertz` | gauge | A GPU's highest clock |
+| `mlxtop_gpu_pcie_generation` | gauge | Current PCIe link generation |
+| `mlxtop_gpu_pcie_generation_max` | gauge | Highest supported PCIe generation |
+| `mlxtop_gpu_pcie_width` | gauge | PCIe lanes in use |
+| `mlxtop_gpu_pcie_width_max` | gauge | Maximum supported lane count |
 | `mlxtop_gpu_throttled` | gauge | 1 while the driver holds a card's clocks down: heat, power brake, hardware slowdown or power cap |
 
 On an Apple chip, each kind of CPU core is labelled `cluster`, `efficiency`
