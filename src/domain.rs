@@ -740,6 +740,12 @@ pub(crate) struct RequestRoster {
     pub(crate) in_flight_context: u64,
 }
 
+impl RequestRoster {
+    pub(crate) fn sole_reader(self, active: Option<u64>) -> bool {
+        self.prefilling == 1 && active.is_none_or(|n| n == self.running as u64)
+    }
+}
+
 /// One decoding sample: its speed, and whether weights came from disk.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DecodeRead {

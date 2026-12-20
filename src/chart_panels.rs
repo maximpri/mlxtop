@@ -87,13 +87,15 @@ impl App {
                 .map(|value| {
                     let rate = format!("{:.1} tok/s", value as f64 / 10.0);
                     if metric == ChartMetric::Prefill && sample.llm_fresh() {
-                        let readers = sample.request_roster().prefilling;
+                        let roster = sample.request_roster();
+                        let readers = roster.prefilling;
                         let measured = readers > 0
                             && self
                                 .lane_speeds(metric)
                                 .back()
                                 .is_some_and(|lanes| lanes.len() == readers);
-                        if readers > 1
+                        if readers > 0
+                            && !roster.sole_reader(sample.llm_active_requests)
                             && sample.llm_provider == "Splash"
                             && sample.llm_prefill_tps_live
                         {
@@ -338,6 +340,10 @@ impl App {
                     (Some(top), _)
                         if metric == ChartMetric::Prefill
                             && sample.llm_provider == "Splash"
+                            && (!sample.llm_prefill_tps_live
+                                || !sample
+                                    .request_roster()
+                                    .sole_reader(sample.llm_active_requests))
                             && area.width >= 38 =>
                     {
                         format!("0–{top} tok/s · request estimates")

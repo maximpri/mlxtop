@@ -428,8 +428,8 @@ pub(super) struct SplashHistory {
     holdups: Said,
     /// The latest prefill speed and when it was measured.
     prefill: Option<(f64, Instant)>,
-    /// When the prefills under way began to be seen.
-    prefilling_since: Option<Instant>,
+    /// A held engine speed only describes the same set of readers.
+    readers: Vec<String>,
     /// Running requests last seen, to report each one's speed and completion.
     tracked: Vec<Tracked>,
     /// The engine the tracked requests ran on: request IDs restart with it.
@@ -463,7 +463,6 @@ impl SplashHistory {
     /// last snapshot, so each capture is dated by its own age, and a capture already seen keeps the
     /// rates it gave.
     fn rates(&mut self, counters: Option<Counters>, prefilling: bool, now: Instant) -> Rates {
-        self.prefilling_since = prefilling.then(|| self.prefilling_since.unwrap_or(now));
         let Some(current) = counters else {
             self.previous = None;
             self.forget();
@@ -501,12 +500,12 @@ impl SplashHistory {
             return Rates::default();
         };
         let held = |at: Instant| now.saturating_duration_since(at) <= PREFILL_HOLD;
-        let prefill = match (self.prefill, self.prefilling_since) {
+        let prefill = match (self.prefill, prefilling) {
             // Between chunks of the prompts in prefill, their speed is the last chunk's; nothing
             // until their first chunk lands.
-            (Some((rate, at)), Some(since)) if at >= since => Some((rate, true)),
-            (_, Some(_)) => None,
-            (Some((rate, at)), None) if held(at) => Some((rate, false)),
+            (Some((rate, _)), true) => Some((rate, true)),
+            (None, true) => None,
+            (Some((rate, at)), false) if held(at) => Some((rate, false)),
             _ => Some((0.0, true)),
         };
         Rates {
@@ -698,6 +697,19 @@ impl SplashHistory {
             .unwrap_or(Duration::ZERO);
         let captured = now.checked_sub(age).unwrap_or(now);
         let counters = Counters::read(status, captured);
+        // Prompts can turn over between polls without an idle snapshot.
+        // Drop the old measurement before accepting any fresh timed chunk.
+        let mut readers: Vec<_> = requests
+            .into_iter()
+            .flatten()
+            .filter(|r| phase(r) == "prefill")
+            .filter_map(|r| identifier(r, "id"))
+            .collect();
+        readers.sort_unstable();
+        if prefilling > 0 && (readers != self.readers || readers.len() as u64 != prefilling) {
+            self.prefill = None;
+        }
+        self.readers = readers;
         let rates = self.rates(counters.clone(), prefilling > 0, now);
         let (kv_free_bytes, kv_free_tokens) = kv_room(status).unzip();
 

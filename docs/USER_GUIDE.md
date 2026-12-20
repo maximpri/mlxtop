@@ -351,7 +351,9 @@ server’s measured prefill speed. Each request’s estimate uses its own token
 progress and includes the time between chunk updates. An estimate can
 remain visible for up to five seconds without progress. Requests marks it
 with `≈`. The estimates cover different periods, so their sum can differ from
-the engine reading. Where two rows fit, the chart prints each rate under
+the engine reading. If the readers change, Splash waits for a fresh timed
+chunk before showing an engine speed. While the title says `measuring`,
+individual estimates can still appear. Where two rows fit, the chart prints each rate under
 the request number. A finished request keeps its history and loses its live
 reading.
 

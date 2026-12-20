@@ -95,8 +95,10 @@ shows lanes for overlapping requests. A missing rate leaves a gap only for
 the request missing that sample. A single known reader uses the runtime’s live prefill rate when available.
 With multiple readers or no live rate, use each prompt’s own progress between
 polls and exclude newly credited cache hits. When all readers have measurements,
-the title sums those same intervals for synchronized readings. Never sum
-independent Splash estimates when the engine rate is missing.
+the title sums those same intervals for providers with synchronized polls.
+For Splash, never add estimates from independent intervals. With no timed
+engine rate, show `measuring` and retain available lane estimates. Discard
+the held rate when the set of prefill request IDs changes.
 When the runtime provides only a combined rate, keep the aggregate chart
 and omit individual time estimates for concurrent prompts.
 

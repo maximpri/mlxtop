@@ -209,11 +209,7 @@ fn prefilling_speeds(
     if !sample.llm_fresh() || roster.prefilling == 0 {
         return vec![];
     }
-    if roster.prefilling == 1
-        && sample
-            .llm_active_requests
-            .is_none_or(|active| active == roster.running as u64)
-    {
+    if roster.sole_reader(sample.llm_active_requests) {
         let reader = sample
             .llm_requests
             .iter()
@@ -1181,18 +1177,17 @@ impl Collector {
         // Concurrent lanes use different wall-clock intervals and cannot
         // replace that measurement with a sum of their estimates.
         let measured = chart_rate_value(&sample, ChartMetric::Prefill);
-        let total =
-            if sample.llm_provider == "Splash" && (measured.is_some() || roster.prefilling > 1) {
-                measured
-            } else if !rates.is_empty() && roster.prefilling == rates.len() {
-                Some(
-                    rates
-                        .iter()
-                        .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate)),
-                )
-            } else {
-                measured
-            };
+        let total = if sample.llm_provider == "Splash" {
+            measured
+        } else if !rates.is_empty() && roster.prefilling == rates.len() {
+            Some(
+                rates
+                    .iter()
+                    .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate)),
+            )
+        } else {
+            measured
+        };
         let lanes = &mut self.view.request_history.prefill_requests;
         lanes.push_back(rates);
         while lanes.len() > self.history_limit {
