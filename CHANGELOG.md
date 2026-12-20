@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.10.0-rc.12 — 2026-12-19
+
+mlxtop now shows how much output a model spent thinking and when the first visible answer arrived. You can also see when an answer stopped at the token limit.
+
+### Highlights
+
+- **Follow a request from thinking to visible output.** The selected request and Journal show the thinking share and time to visible output when the proxy can measure them.
+- **Read short bursts of prompt work.** Blue bars rise from zero for each prefill sample. Idle gaps stay empty.
+- **See what the engine is doing.** Processes and Diagnostics show KV occupancy, batch width, request outcomes and joules per output token when available. Energy labels identify whole-system or GPU readings.
+- **Compare runs in other tools.** JSON snapshots include request finish reasons, reasoning tokens and first visible output times. Session snapshots and Prometheus also report energy and time lost to limits.
+
+### Also improved
+
+- Slowdown detection follows gradual speed losses and distinguishes longer contexts beyond 64k tokens.
+- JSON and Prometheus now report Apple GPU activity for the runtime process, Neural Engine state, PCIe link limits, memory reactivations and SSD cache hits where available.
+- SGLang shows live prefill speed when its prompt counters advance. The Settings header keeps the filename visible on long paths.
+
+### Fixed
+
+- The Journal records a request once when it finishes. Proxy outcome counters remain visible after the last request ends.
+- Splash now reports KV occupancy and the latest valid batch width, and uses the latest decode timing to show GPU time.
+- A slow redraw no longer replaces a newer sample with an older one. Prolonged pressure no longer teaches mlxtop that stressed readings are normal.
+- Linux reports unavailable process I/O as unknown and converts file paging rates to bytes per second.
+
 ## 3.10.0-rc.2 — 2026-12-19
 
 mlxtop 3.10.0-rc.2 adds per-process Metal GPU usage and Neural Engine power state on Apple Silicon, with no privileges and no unsafe code. Reports now also print structured runtime extras when provider text is absent.
