@@ -195,7 +195,7 @@ pub(crate) const FIELDS: &[Field] = &[
         key: "api_key",
         section: "Inference server",
         label: "API key",
-        help: "Credential sent to the monitored inference server (admin key or Bearer token). Kept in this file, readable by you only. MLXTOP_PROVIDER_API_KEY overrides it.",
+        help: "Paste the token alone. Host and Port are optional. MLXTOP_PROVIDER_API_KEY overrides it.",
         kind: Kind::Secret,
     },
     Field {
@@ -519,10 +519,10 @@ const BASELINES_HELP: &str = if cfg!(target_os = "macos") {
 /// What a stored credential shows as, whatever its length.
 const SECRET_SHOWN: &str = "••••••••";
 
-/// The longest text a field takes: a key or URL is longer than a number.
+/// Never silently shorten credentials. Limit the visible mask separately.
 const fn text_limit(kind: Kind) -> usize {
     match kind {
-        Kind::Secret => 512,
+        Kind::Secret => usize::MAX,
         Kind::Url => 256,
         _ => 64,
     }
@@ -532,6 +532,69 @@ const fn text_limit(kind: Kind) -> usize {
 fn mib(bytes: u64) -> String {
     let text = format!("{:.2}", bytes as f64 / MIB as f64);
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+fn valid_host(host: &str) -> bool {
+    if host.contains(':') {
+        let ip = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host);
+        return ip.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.split('.').count() == 4 && name.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return name.parse::<std::net::Ipv4Addr>().is_ok();
+    }
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+}
+
+fn valid_url(text: &str) -> bool {
+    let Some(base) = crate::runtime_diagnostics::safe_endpoint(text) else {
+        return false;
+    };
+    let Ok(uri) = base.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    let host = authority.host();
+    let Some(suffix) = authority.as_str().strip_prefix(host) else {
+        return false;
+    };
+    valid_host(host)
+        && (suffix.is_empty()
+            || suffix
+                .strip_prefix(':')
+                .and_then(|s| s.parse::<u16>().ok())
+                .is_some_and(|port| port > 0))
+}
+
+// Check only the endpoint the key will use. An explicit URL takes
+// precedence over Host and Port. None of the three is required.
+fn check_key_endpoint(config: &Config) -> Result<(), String> {
+    if let Some(url) = config.provider_url() {
+        if !valid_url(url) {
+            return Err("Check Endpoint URL or clear it for auto".into());
+        }
+    } else {
+        if config.provider_host().is_some_and(|host| !valid_host(host)) {
+            return Err("Check Host or clear it for auto".into());
+        }
+        if config.provider.as_ref().and_then(|p| p.port) == Some(0) {
+            return Err("Port must be 1–65535 or blank for auto".into());
+        }
+    }
+    Ok(())
 }
 
 impl Field {
@@ -629,18 +692,14 @@ impl Field {
                 _ => Err("Enter a port from 1 to 65535".into()),
             },
             Kind::Url => {
-                if !text.contains(char::is_whitespace)
-                    && crate::runtime_diagnostics::safe_endpoint(text).is_some()
-                {
+                if !text.contains(char::is_whitespace) && valid_url(text) {
                     Ok(Value::from(text.trim_end_matches('/')))
                 } else {
                     Err("Enter a full http:// or https:// URL without spaces".into())
                 }
             }
-            Kind::Host if !text.is_empty() && !text.contains(char::is_whitespace) => {
-                Ok(Value::from(text))
-            }
-            Kind::Host => Err("Enter a host name or address, without spaces".into()),
+            Kind::Host if valid_host(text) => Ok(Value::from(text)),
+            Kind::Host => Err("Enter a host name or IP without a scheme or port".into()),
             Kind::Secret
                 if !text.is_empty()
                     && !text.contains(|c: char| c.is_whitespace() || c.is_control()) =>
@@ -821,6 +880,9 @@ impl Settings {
         }
         let config = serde_json::from_value::<Config>(Value::Object(doc.clone()))
             .map_err(|error| format!("Not saved: {error}"))?;
+        if key == "api_key" && config.api_key.is_some() {
+            check_key_endpoint(&config)?;
+        }
         config.check_threshold_edit(key)?;
         self.write(&doc)
             .map_err(|error| format!("Not saved: {error}"))?;
@@ -857,6 +919,41 @@ impl Settings {
 }
 
 impl App {
+    /// Clipboard text is data. Never replay it as shortcuts or submit on a
+    /// copied newline. The API key row accepts a paste directly into the mask.
+    pub(crate) fn handle_paste(&mut self, input: &str) {
+        if self.compact.get()
+            || self.quit_prompt
+            || self.reset_prompt
+            || self.help
+            || self.summary_open
+            || self.limits_open
+            || self.diagnostics_open
+        {
+            return;
+        }
+        if self.tab == 4 {
+            if self.settings.field().kind == Kind::Secret {
+                if input.trim().is_empty() {
+                    return;
+                }
+                if self.settings.editing.is_none() {
+                    self.settings.start_editing();
+                }
+                if let Some(text) = self.settings.editing.as_mut() {
+                    text.push_str(input.trim());
+                }
+            } else if self.settings.editing.is_some() {
+                for c in input.trim().chars().filter(|c| !c.is_control()) {
+                    self.handle_settings_key(crossterm::event::KeyCode::Char(c));
+                }
+            }
+        } else if self.top_filtering {
+            self.top_filter
+                .extend(input.chars().filter(|c| !c.is_control()));
+        }
+    }
+
     /// Keys while the Settings view is open. Returns whether the key was used.
     pub(crate) fn handle_settings_key(&mut self, code: crossterm::event::KeyCode) -> bool {
         use crossterm::event::KeyCode;
@@ -867,6 +964,12 @@ impl App {
                 KeyCode::Enter => {
                     let text = text.clone();
                     let field = self.settings.field();
+                    if text.trim().is_empty()
+                        && matches!(field.kind, Kind::Host | Kind::Port | Kind::Url)
+                    {
+                        self.save_setting(field, None);
+                        return true;
+                    }
                     match field.in_unit(self.settings.unit()).parse(&text) {
                         Ok(value) => self.save_setting(field, Some(value)),
                         Err(message) => self.settings.status = Some(Status::Error(message)),
@@ -875,7 +978,9 @@ impl App {
                 KeyCode::Backspace => {
                     text.pop();
                 }
-                KeyCode::Char(c) if text.chars().count() < limit => text.push(c),
+                KeyCode::Char(c) if limit == usize::MAX || text.chars().count() < limit => {
+                    text.push(c)
+                }
                 _ => {}
             }
             return true;
@@ -1034,7 +1139,7 @@ impl App {
                 (true, Some(text)) => {
                     // A credential shows how much was typed, not what.
                     let shown = match field.kind {
-                        Kind::Secret => "•".repeat(text.chars().count().min(40)),
+                        Kind::Secret => "•".repeat(text.chars().take(40).count()),
                         _ => text.clone(),
                     };
                     let mut spans = vec![Span::styled(
@@ -1172,7 +1277,7 @@ impl App {
         }
         detail.push(Line::from(Span::styled(
             if settings.editing.is_some() && field.kind == Kind::Secret {
-                "Type or paste the key"
+                "Paste the token alone · Enter saves · Esc cancels"
             } else if settings.editing.is_some() {
                 "Editing value"
             } else if matches!(field.kind, Kind::Toggle { .. }) {
