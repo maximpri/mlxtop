@@ -272,14 +272,14 @@ pub(crate) const FIELDS: &[Field] = &[
         key: "gpu_temp_warm_c",
         section: "Thresholds · temperature",
         label: "GPU warm",
-        help: "The GPU temperature line turns yellow at this reading.",
+        help: "The GPU temperature marker turns yellow at this reading.",
         kind: Kind::Temperature { default: crate::config::GPU_TEMP_WARM_C, unit: Unit::Celsius },
     },
     Field {
         key: "gpu_temp_hot_c",
         section: "Thresholds · temperature",
         label: "GPU hot",
-        help: "The GPU temperature line turns red at this reading. Hardware limits are independent.",
+        help: "The GPU temperature marker turns red at this reading. Hardware limits are independent.",
         kind: Kind::Temperature { default: crate::config::GPU_TEMP_HOT_C, unit: Unit::Celsius },
     },
     Field {

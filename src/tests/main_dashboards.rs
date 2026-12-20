@@ -456,17 +456,12 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
             )
         })
         .unwrap();
-    for color in [GREEN, YELLOW, RED] {
-        assert!(
-            terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .any(|cell| cell.fg == color && cell.symbol() == "━"),
-            "missing GPU load band {color:?}"
-        );
+    let b = terminal.backend().buffer();
+    let screen = buffer_text(b);
+    for stat in ["low 60%", "avg 76%", "peak 95%"] {
+        assert!(screen.contains(stat), "{screen}");
     }
+    assert!(b.content.iter().any(|cell| cell.bg == CYAN));
 }
 
 #[test]
@@ -965,7 +960,7 @@ fn overview_uses_semantic_state_labels_instead_of_color_names() {
 }
 
 #[test]
-fn overview_renders_stepped_traces_instead_of_braille_points() {
+fn overview_renders_gpu_range_over_load_columns() {
     let mut app = test_app(0);
     app.collector.gpu_history = VecDeque::from([
         ChartPoint::new(Some(10), Tone::Green),
@@ -973,7 +968,10 @@ fn overview_renders_stepped_traces_instead_of_braille_points() {
     ]);
     let rendered = render_app(&app, 180, 50);
 
-    assert!(rendered.contains('━'));
+    assert!(
+        rendered.contains("low 10%") && rendered.contains("peak 100%"),
+        "{rendered}"
+    );
     assert!(!rendered.contains('⠁'));
 }
 
@@ -1317,7 +1315,7 @@ fn stepped_chart_uses_thin_trace_bars() {
 }
 
 #[test]
-fn percent_midpoint_trace_lines_up_with_its_tick_at_even_and_odd_heights() {
+fn gpu_half_load_fills_exactly_half_at_even_and_odd_heights() {
     let app = test_app(0);
     let history = VecDeque::from(vec![ChartPoint::new(Some(50), Tone::Cyan); 40]);
     for height in 6..12 {
@@ -1331,11 +1329,16 @@ fn percent_midpoint_trace_lines_up_with_its_tick_at_even_and_odd_heights() {
         let middle = 1 + (height - 3) / 2;
         let tick: String = (1..5).map(|x| buffer[(x, middle)].symbol()).collect();
         assert_eq!(tick.trim(), "50%");
+        let half = (height - 2) / 2;
         assert_eq!(
-            buffer[(38, middle)].symbol(),
-            "━",
-            "50% trace on row {middle} at height {height}"
+            (1..height - 1)
+                .filter(|y| buffer[(38, *y)].bg == CYAN)
+                .count(),
+            usize::from(half)
         );
+        if height % 2 == 1 {
+            assert_eq!(buffer[(38, middle)].symbol(), "▄");
+        }
     }
 }
 
@@ -2180,10 +2183,9 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 }
 
 #[test]
-fn memory_and_gpu_load_are_lines_token_rates_are_bars() {
+fn memory_is_a_line_load_and_rates_are_bars() {
     assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Line);
-    // A busy GPU's fill would read as a grey background.
-    assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
+    assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Bars);
     assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Bars);
     // Prefill arrives in bursts between answers, so standing bars read cleanly
     // without disconnected floating dashes or vertical step risers.
@@ -2324,7 +2326,7 @@ fn bars_keep_a_gap_between_samples_when_there_is_room_and_show_raw_heights() {
 }
 
 #[test]
-fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
+fn a_saturated_gpu_grades_only_its_latest_reading() {
     let mut app = test_app(0);
     app.collector.current.llm_status = "generating".into();
     app.collector.current.gpu_util = Some(99);
@@ -2354,18 +2356,11 @@ fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
     };
     assert!(buffer_rows(buffer)[0].contains("GPU load"));
     assert_eq!(colour_of("99%"), crate::theme::RED);
-    // No load word on the edge: the line's colour says it.
-    assert!(!buffer_rows(buffer)
-        .iter()
-        .any(|row| row.contains("saturated")));
-    let edge = (1..11)
-        .find(|y| buffer[(57, *y)].symbol() == "━")
-        .expect("GPU solid trace");
-    assert_eq!(buffer[(57, edge)].fg, crate::theme::RED);
+    assert_eq!(buffer[(57, 10)].bg, CYAN);
 }
 
 #[test]
-fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
+fn gpu_load_keeps_a_single_history_colour_across_thresholds() {
     for (load, tone) in [
         (74, Tone::Green),
         (75, Tone::Yellow),
@@ -2383,11 +2378,22 @@ fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
             40
         ]);
         let buffer = render_chart(ChartMetric::Gpu, &history, 50);
-        let edge = (1..11)
-            .find(|y| buffer[(47, *y)].symbol() == "━")
-            .expect("GPU solid trace");
-        assert_eq!(buffer[(47, edge)].fg, tone.color());
-        assert_eq!(buffer[(47, edge + 1)].bg, crate::theme::PANEL);
+        assert_eq!(buffer[(47, 10)].bg, CYAN);
+        let title = &buffer_rows(&buffer)[0];
+        let index = title.rfind(&format!("{load}%")).unwrap();
+        assert_eq!(
+            buffer[(title[..index].chars().count() as u16, 0)].fg,
+            tone.color()
+        );
+    }
+    let history = [100, 74, 100, 75, 100]
+        .into_iter()
+        .map(|v| ChartPoint::new(Some(v), ChartMetric::Gpu.tone(v, defaults())))
+        .collect();
+    let b = render_chart(ChartMetric::Gpu, &history, 50);
+    for x in [45, 47] {
+        assert_eq!(b[(x, 10)].bg, CYAN);
+        assert!((1..11).all(|y| ![RED, YELLOW, GREEN].contains(&b[(x, y)].fg)));
     }
 }
 
@@ -4470,13 +4476,7 @@ fn the_gpu_column_stacks_its_load_over_what_it_draws() {
     // No dots, no key, no clock: the power is a chart of its own.
     assert!(!text.contains('•') && !text.contains("busy ·"), "{text}");
     assert!(!text.contains("clock"), "{text}");
-    assert!(
-        !buffer
-            .content
-            .iter()
-            .any(|cell| cell.fg == RED && cell.symbol() != " "),
-        "{text}"
-    );
+    assert!((1..6).all(|y| (1..58).all(|x| buffer[(x, y)].bg != RED)));
     // The load keeps its grade: a saturated GPU is red on its own chart.
     assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Red);
     // The header gives no watts.
@@ -5856,7 +5856,7 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
     assert!(short.contains("44 W") && short.contains("68°C"), "{short}");
     app.collector.gpu_temperature_history[4] = ChartPoint::new(None, Tone::Muted);
     let gaps = render(&app, 60, 6);
-    assert!(gaps.contains("━━━━ ━━━"), "{gaps}");
+    assert!(gaps.contains("▆▆▆▆ ▆▆▆"), "{gaps}");
     app.collector.gpu_temperature_history[7] = ChartPoint::new(None, Tone::Muted);
     let stopped = render(&app, 60, 8);
     assert!(
@@ -5986,10 +5986,10 @@ fn small_temperature_moves_do_not_change_grade_or_jump_a_row() {
     let buffer = term.backend().buffer();
     let text = buffer_text(buffer);
     assert!(text.contains("75°C") && text.contains("85°C"), "{text}");
-    assert_eq!(buffer[(61, 2)].fg, buffer[(62, 2)].fg);
-    assert_eq!(buffer[(61, 2)].symbol(), "━");
-    assert_eq!(buffer[(62, 2)].symbol(), "━");
-    assert_eq!(buffer[(62, 3)].symbol(), " ");
+    assert!(text.contains("low 59°C · peak 61°C"), "{text}");
+    assert_eq!(buffer[(61, 3)].fg, BLUE);
+    assert_eq!(buffer[(62, 3)].fg, BLUE);
+    assert_eq!(buffer[(61, 3)].symbol(), buffer[(62, 3)].symbol());
     for c in [75, 85] {
         assert_eq!(
             Thresholds::default().gpu_temp_tone(c),
@@ -5999,7 +5999,7 @@ fn small_temperature_moves_do_not_change_grade_or_jump_a_row() {
 }
 
 #[test]
-fn gpu_temperature_marks_crossings_and_survives_an_idle_window() {
+fn gpu_temperature_uses_a_gauge_and_survives_an_idle_window() {
     let mut app = apple_gpu_app(0, 0, Some(1577));
     let render = |app: &App| {
         let mut term = Terminal::new(ratatui::backend::TestBackend::new(70, 6)).unwrap();
@@ -6013,7 +6013,7 @@ fn gpu_temperature_marks_crossings_and_survives_an_idle_window() {
         .map(|c| ChartPoint::new(Some(c), Thresholds::default().gpu_temp_tone(c)))
         .collect();
     let line = render(&app);
-    assert!(line.contains("━▲━▼"), "{line}");
+    assert!(line.contains("◆") && !line.contains(['▲', '▼']), "{line}");
     app.collector
         .gpu_temperature_history
         .extend((0..100).map(|_| ChartPoint::new(None, Tone::Muted)));
@@ -6034,7 +6034,7 @@ fn gpu_temperature_marks_crossings_and_survives_an_idle_window() {
 }
 
 #[test]
-fn gpu_temperature_without_watts_and_live_regrading_of_history() {
+fn gpu_temperature_without_watts_regrades_only_the_marker_and_reading() {
     let mut app = test_app(0);
     app.collector.gpu_temperature_seen = true;
     app.collector.gpu_temperature_history = [71, 71, 71]
@@ -6050,23 +6050,22 @@ fn gpu_temperature_without_watts_and_live_regrading_of_history() {
     app.thresholds.gpu_temp_warm_c = 70.0;
     app.thresholds.gpu_temp_hot_c = 72.0;
     app.collector.current.temperature_unit = crate::temperature::Unit::Fahrenheit;
-    let after = gpu_column(&app, 50, 12);
+    let after = gpu_column(&app, 50, 24);
     let text = buffer_text(&after);
     assert!(
         text.contains("158°F") && text.contains("161.6°F") && text.contains("160°F"),
         "{text}"
     );
-    for c in after
-        .content
-        .iter()
-        .filter(|c| c.symbol() == "━")
-        .rev()
-        .take(3)
-    {
-        assert_eq!(c.fg, Tone::Yellow.color());
-    }
     assert!(after
         .content
         .iter()
-        .any(|c| c.symbol() == "━" && c.fg == Tone::Yellow.color()));
+        .any(|c| c.symbol() == "◆" && c.fg == YELLOW));
+    assert_eq!(
+        after
+            .content
+            .iter()
+            .filter(|c| c.symbol() == "•" && c.fg == BLUE)
+            .count(),
+        3
+    );
 }

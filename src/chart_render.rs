@@ -55,19 +55,6 @@ pub(crate) fn draw_trace(
             tone: point.tone,
         };
         if let Some((previous_row, previous_tone)) = previous {
-            // A short GPU plot can round both sides of a threshold onto the
-            // same row. Mark the direction without inventing a full-row jump.
-            if metric == ChartMetric::Gpu
-                && previous_row == row
-                && previous_tone != point.tone
-                && matches!(previous_tone, Tone::Green | Tone::Yellow | Tone::Red)
-                && matches!(point.tone, Tone::Green | Tone::Yellow | Tone::Red)
-            {
-                cells[row][column].glyph = match (previous_tone, point.tone) {
-                    (Tone::Green, _) | (_, Tone::Red) => '▲',
-                    _ => '▼',
-                };
-            }
             trace_connector(
                 cells,
                 column,
@@ -142,15 +129,16 @@ pub(crate) fn axis_percent(value: u64, (low, high): (u64, u64)) -> u64 {
 pub(crate) enum ChartForm {
     /// A reading followed over time, drawn without shading beneath it.
     Line,
-    /// A per-interval rate or ratio that comes and goes in bursts: one bar per
-    /// sample standing on zero, with idle samples left empty.
+    /// Raw measurements from zero, one column per poll. Missing polls
+    /// leave gaps and measured zeroes can carry a baseline tick.
     Bars,
 }
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory | ChartMetric::Gpu => ChartForm::Line,
-        ChartMetric::Generation
+        ChartMetric::Memory => ChartForm::Line,
+        ChartMetric::Gpu
+        | ChartMetric::Generation
         | ChartMetric::Prefill
         | ChartMetric::Compression
         | ChartMetric::Swap

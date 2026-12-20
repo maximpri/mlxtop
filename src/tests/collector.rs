@@ -2330,9 +2330,9 @@ fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_tota
 }
 
 #[test]
-fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
+fn sustained_gpu_load_keeps_its_columns_and_graded_number_in_every_theme() {
     use crate::chart_navigation::Chart;
-    use crate::theme::{Theme, PANEL, RED};
+    use crate::theme::{Theme, CYAN, RED};
     use ratatui::{backend::TestBackend, Terminal};
 
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
@@ -2368,11 +2368,11 @@ fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
                 .unwrap();
             let x = area.right() - 2;
             let buffer = terminal.backend().buffer();
-            let y = (area.top() + 1..area.bottom() - 1)
-                .find(|y| buffer[(x, *y)].symbol() == "━")
-                .expect("sustained 99% trace");
-            assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
-            assert_eq!(buffer[(x, y + 1)].bg, theme.color(PANEL, true));
+            assert_eq!(buffer[(x, area.bottom() - 2)].bg, theme.color(CYAN, true));
+            assert!((area.left()..area.right()).any(|x| {
+                let c = &buffer[(x, area.top())];
+                c.symbol() == "%" && c.fg == theme.color(RED, false)
+            }));
         }
     }
 }

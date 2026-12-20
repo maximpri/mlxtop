@@ -1745,6 +1745,11 @@ impl App {
         let width = usize::from(area.width);
         let visible = self.charts.visible_samples(Chart::from(metric), width);
         let mut samples = chart_columns(history, visible);
+        if metric == ChartMetric::Gpu {
+            for point in &mut samples {
+                point.tone = Tone::Cyan;
+            }
+        }
         if metric == ChartMetric::Swap {
             // Grade before stretching. A wide bar at high zoom is still one poll.
             // Retain slowdown attribution even for a single interval.
@@ -1868,6 +1873,8 @@ impl App {
             .unwrap_or(Tone::Muted);
         let current_tone = if metric == ChartMetric::Memory {
             self.collector.current.pressure_tone
+        } else if metric == ChartMetric::Gpu && current_tone != Tone::Unusual {
+            current.map_or(Tone::Muted, |v| metric.tone(v, self.thresholds))
         } else {
             current_tone
         };
@@ -1989,12 +1996,28 @@ impl App {
         }
         // Whole metadata fields fit or disappear. Never clip a token rate,
         // unit, time window or PID to squeeze in lower-priority statistics.
-        let mut details = vec![window.clone()];
-        // Memory's history is RAM by kind: a share "resident" over it reads
-        // 98% beside a panel that says 31.7 of 36.0 GiB.
+        let mut details = Vec::new();
+        if self.charts.expanded {
+            details.push(window);
+        }
+        // Memory's history is RAM by kind. The GPU's live reading
+        // already describes a flat window, so skip duplicate figures.
         let by_kind =
             metric == ChartMetric::Memory && crate::memory_composition::segments(sample).is_some();
-        if average.is_some() && !by_kind {
+        let low = if metric == ChartMetric::Gpu {
+            history
+                .iter()
+                .rev()
+                .take(visible_count)
+                .filter_map(|p| p.value)
+                .min()
+        } else {
+            None
+        };
+        if average.is_some() && !by_kind && low != peak {
+            if let Some(low) = low {
+                details.push(format!("low {low}%"));
+            }
             details.extend([
                 format!("avg {}", chart_stat_label(metric, average)),
                 format!("peak {}", chart_stat_label(metric, peak)),
@@ -2013,7 +2036,7 @@ impl App {
         }
         // The Overview shares one window, shown once in the top bar; only an
         // expanded chart, which zooms on its own, names its window here.
-        if self.charts.expanded && area.width >= 38 {
+        if (self.charts.expanded || metric == ChartMetric::Gpu) && area.width >= 38 {
             for detail in details {
                 let span = Span::styled(format!(" · {detail}"), Style::default().fg(MUTED));
                 if title.width() + span.width() + reading_width <= room {
@@ -2447,8 +2470,7 @@ impl App {
         // ordering or colors; there is no future-sample smoothing.
         let form = chart_form(metric);
         let bars = form == ChartForm::Bars;
-        // Keep the raw token rates. Only memory and GPU load use a
-        // deadband to suppress small fluctuations.
+        // Bars retain raw samples, including brief dips in load.
         let points = if bars || rate_chart {
             chart_columns(history, visible_count)
         } else {
@@ -2488,12 +2510,14 @@ impl App {
 
         if bars {
             // With two or more columns per sample, the last one of each stays
-            // empty so neighbouring bars read as separate samples. Not GPU
-            // power: it is drawn under the GPU's unbroken load line, and a
-            // comb of gaps there reads as missing samples.
+            // empty for discrete bursts. Load, power and generation keep
+            // adjoining columns so gaps mean missing observations.
             let samples = points.len().max(1);
             let gaps = plot_width >= 2 * samples
-                && !matches!(metric, ChartMetric::GpuPower | ChartMetric::Generation);
+                && !matches!(
+                    metric,
+                    ChartMetric::Gpu | ChartMetric::GpuPower | ChartMetric::Generation
+                );
             for (column, point) in visible_points.iter().enumerate() {
                 let Some(value) = point.value else {
                     continue;
@@ -2529,6 +2553,9 @@ impl App {
                         }
                         (Some(split), Some(_)) => (glyph, split.lower_tone),
                         (Some(split), None) => (glyph, split.upper_tone),
+                        // Only the exact live number carries a load grade.
+                        // Near a threshold two samples may have identical heights.
+                        _ if metric == ChartMetric::Gpu => (glyph, Tone::Cyan),
                         _ => (glyph, point.tone),
                     };
                     cells[plot_height - 1 - height][column] = TraceCell { glyph, tone };
