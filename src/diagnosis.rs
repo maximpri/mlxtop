@@ -260,6 +260,9 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
                     .into()
             }
         },
+        CorrelationCause::None if sample.correlation.phase == crate::domain::Phase::Prefill => {
+            "Compare prompt depth and cache reuse with earlier requests.".into()
+        }
         // Judged per verify pass, how well the draft guesses is already
         // allowed for: the passes themselves ran slower.
         CorrelationCause::None if judged_per_pass(sample) => {

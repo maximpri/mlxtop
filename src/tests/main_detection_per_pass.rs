@@ -466,7 +466,7 @@ fn nothing_else_unusual_rules_out_the_text_only_when_judged_per_pass() {
     // A prompt is not read per verify pass.
     let mut prefill = per_pass.clone();
     prefill.correlation.phase = Phase::Prefill;
-    assert!(crate::diagnosis::slowdown_next_step(&prefill).contains("the text, the draft model"));
+    assert!(crate::diagnosis::slowdown_next_step(&prefill).contains("prompt depth"));
 }
 
 /// The draft's acceptance moves with the text being written, and speed

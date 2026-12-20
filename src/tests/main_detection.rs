@@ -2250,6 +2250,26 @@ fn a_slow_prefill_is_found_named_and_drawn_like_a_slow_answer() {
         sample
     };
     let swap = defaults().swap_warn_rate * 2;
+    // Gradual prefill changes alone should not paint an unexplained warning.
+    for (rate, traffic, warning) in [(370.0, 0, false), (370.0, swap, true), (250.0, 0, true)] {
+        let mut run: Vec<_> = (0..40).map(|second| reading(second, 407.5, 0)).collect();
+        run.extend((40..54).map(|second| reading(second, rate, traffic)));
+        observe_all(&mut CorrelationEngine::default(), &mut run);
+        let event = run[40..]
+            .iter()
+            .find(|sample| sample.correlation.is_material_drop());
+        assert_eq!(event.is_some(), warning, "{rate} tok/s with swap {traffic}");
+        if let Some(event) = event {
+            if traffic > 0 {
+                assert!(event
+                    .correlation
+                    .unusual
+                    .contains(&CorrelationCause::Paging));
+            } else {
+                assert!(!crate::diagnosis::slowdown_next_step(event).contains("draft model"));
+            }
+        }
+    }
     let mut samples: Vec<Sample> = (0..12).map(|second| reading(second, 180.0, 0)).collect();
     samples.extend((12..18).map(|second| reading(second, 70.0, swap)));
     let mut engine = CorrelationEngine::default();

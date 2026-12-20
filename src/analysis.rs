@@ -601,6 +601,9 @@ impl CorrelationEngine {
     fn interrupt_run(&mut self) {
         self.writers.clear();
         self.pending.clear();
+        if self.prompts {
+            self.cusum.reset();
+        }
         self.gpu_idle_before = false;
         if let Some(open) = &mut self.episode {
             open.back.clear();
@@ -725,7 +728,21 @@ impl CorrelationEngine {
             && expected.values().count() >= crate::anomaly::LEARN_SAMPLES
         {
             if let Some((level, spread)) = crate::stats::median_and_scaled_mad(expected.values()) {
-                if self.cusum.observe(speed, level, spread) {
+                // Prompt chunks can slow as the context grows. Only open a
+                // sub-threshold prefill episode with an accompanying signal.
+                // Keep brief evidence from pending polls, just as reasons are
+                // retained when an episode confirms below.
+                if self.cusum.observe(speed, level, spread)
+                    && (!self.prompts
+                        || self.episode.is_some()
+                        || !self
+                            .reasons(&current, thresholds, self.gpu_idle_before)
+                            .is_empty()
+                        || self
+                            .pending
+                            .iter()
+                            .any(|poll| !self.reasons(poll, thresholds, false).is_empty()))
+                {
                     low = Some(level);
                 }
             }
