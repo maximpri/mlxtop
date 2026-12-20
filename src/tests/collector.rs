@@ -2816,6 +2816,115 @@ fn linux_file_io_needs_two_valid_intervals_and_excludes_swap() {
 }
 
 #[test]
+fn one_prompt_uses_chunk_time_between_progress_updates() {
+    let mut c = collector(FakeHost::default(), Platform::MacOs, None);
+    let poll = |s: u64, done, rate: Option<f64>| {
+        let observed = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+        Sample {
+            updated: format!("00:00:{s:02}"),
+            llm_source: TelemetrySource::Live,
+            llm_provider: "Splash".into(),
+            llm_model: "m".into(),
+            llm_status: "prefilling".into(),
+            llm_active_requests: Some(1),
+            llm_observed_at: observed,
+            llm_prefill_tps: rate,
+            llm_prefill_tps_live: rate.is_some(),
+            llm_requests: vec![crate::domain::RequestUsage {
+                id: "long".into(),
+                provider: "Splash".into(),
+                model: "m".into(),
+                prompt: 104_246,
+                prefilled: Some(done),
+                observed_at: observed,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+    // Splash publishes a whole chunk every few polls. Its measured GPU
+    // time gives a rate both on the update and between updates.
+    c.conclude(poll(1, 20_480, None), Instant::now());
+    for second in 2..=8 {
+        let done = if second < 7 { 22_528 } else { 24_576 };
+        let tps = if second < 7 { 409.6 } else { 396.0 };
+        c.conclude(poll(second, done, Some(tps)), Instant::now());
+        let value = (tps * 10.0) as u64;
+        assert_eq!(c.view.prefill_history.back().unwrap().value, Some(value));
+        assert_eq!(
+            c.view
+                .request_history
+                .prefill_requests
+                .back()
+                .unwrap()
+                .as_slice(),
+            &[("long".to_owned(), value)]
+        );
+    }
+    let mut app = crate::tests::test_app(0);
+    app.collector = c.view.clone();
+    let card = crate::tests::render_view(166, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert!(
+        card.contains("79,670 remaining") && card.contains("ETA") && !card.contains("0.0 tok/s"),
+        "{card}"
+    );
+    let chart = crate::tests::render_view(43, 10, |f| {
+        app.render_indicator_chart(
+            f,
+            f.area(),
+            "prefill",
+            &app.collector.prefill_history,
+            ChartMetric::Prefill,
+        )
+    });
+    assert!(chart.contains("live 396.0 tok/s"), "{chart}");
+    // A user-sized three-row card keeps progress visible, even when
+    // another request starts waiting.
+    let mut layout = app.charts.arrangement.get();
+    layout.rows = Some([11., 3., 17., 6.]);
+    app.charts.arrangement.set(layout);
+    let overview = crate::tests::render_app(&app, 166, 42);
+    let strip = overview
+        .lines()
+        .skip_while(|row| !row.contains("requests & queue"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for piece in ["#1", "23%", "24,576 / 104,246", "left", "╰"] {
+        assert!(strip.contains(piece), "missing {piece} in {strip}");
+    }
+    assert!(!strip.contains("0 queued"));
+    app.collector.current.llm_waiting_requests = Some(1);
+    let queued = crate::tests::render_app(&app, 166, 42);
+    assert!(
+        queued.contains("1 queued") && queued.contains("24,576 / 104,246"),
+        "{queued}"
+    );
+    let old = poll(8, 24_576, Some(396.0));
+    let lanes = |sample: Sample| {
+        let mut reader = collector(FakeHost::default(), Platform::MacOs, None);
+        reader.conclude(old.clone(), Instant::now());
+        reader.conclude(sample, Instant::now());
+        reader
+            .view
+            .request_history
+            .prefill_requests
+            .pop_back()
+            .unwrap()
+    };
+    // Do not borrow another reader's rate or override an actual stop.
+    let mut next = poll(9, 24_576, Some(0.0));
+    assert_eq!(lanes(next.clone()), [("long".into(), 0)]);
+    next.llm_prefill_tps = Some(396.0);
+    next.llm_active_requests = Some(2);
+    assert_eq!(lanes(next.clone()), [("long".into(), 0)]);
+    next.llm_status = "stale".into();
+    assert!(lanes(next.clone()).is_empty());
+    // Runtimes without a live reading can still measure the counter.
+    assert_eq!(lanes(poll(9, 24_776, None)), [("long".into(), 2000)]);
+}
+
+#[test]
 fn parallel_prompts_have_independent_rates_and_remaining_times() {
     let mut c = collector(FakeHost::default(), Platform::MacOs, None);
     let reading = |id: &str, done| crate::domain::RequestUsage {

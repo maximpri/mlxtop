@@ -160,7 +160,7 @@ pub(crate) fn observed_output_speed(
 
 #[derive(Clone, Default)]
 pub(super) struct History {
-    /// Prompt counter deltas in tenths of a token/s, aligned with prefill_history.
+    /// Per-request prefill rates in tenths of a token/s, aligned with prefill_history.
     pub(crate) prefill_requests: VecDeque<Vec<(String, u64)>>,
     pub(crate) entries: VecDeque<Entry>,
     pub(crate) next_number: u64,

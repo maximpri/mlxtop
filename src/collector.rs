@@ -179,14 +179,34 @@ fn generating_speeds(sample: &Sample) -> Vec<(String, u64)> {
     speeds
 }
 
-// Use consecutive observations of the same prompt. A newly credited cache
-// prefix is not work performed during this interval.
-fn prefilling_speeds(sample: &Sample, previous: Option<&Sample>) -> Vec<(String, u64)> {
+// A single reader owns the live prefill measurement. In particular, Splash
+// times whole chunks. Dividing a chunk by one poll would alternate zeros
+// and spikes. Never assign the whole engine rate to one of several readers.
+fn prefilling_speeds(
+    sample: &Sample,
+    previous: Option<&Sample>,
+    roster: crate::domain::RequestRoster,
+) -> Vec<(String, u64)> {
+    if !sample.llm_fresh() || roster.prefilling == 0 {
+        return vec![];
+    }
+    if roster.prefilling == 1
+        && sample
+            .llm_active_requests
+            .is_none_or(|active| active == roster.running as u64)
+    {
+        let reader = sample
+            .llm_requests
+            .iter()
+            .find(|r| !r.completed && !r.queued && r.prefilled.is_some());
+        if let Some((reader, rate)) = reader.zip(chart_rate_value(sample, ChartMetric::Prefill)) {
+            return vec![(reader.id.clone(), rate)];
+        }
+    }
+    // With several readers or no live rate, use each prompt's own progress.
+    // A newly credited cache prefix is not work done during this interval.
     let Some(previous) = previous.filter(|p| {
-        p.llm_fresh()
-            && sample.llm_fresh()
-            && p.llm_model == sample.llm_model
-            && p.llm_provider == sample.llm_provider
+        p.llm_fresh() && p.llm_model == sample.llm_model && p.llm_provider == sample.llm_provider
     }) else {
         return vec![];
     };
@@ -1095,7 +1115,8 @@ impl Collector {
         // A rate chart restarts when a different runtime or model produces a
         // rate. A sample without one (idle, or a runtime briefly not found)
         // cannot clear it.
-        let rates = prefilling_speeds(&sample, previous.as_ref());
+        let roster = sample.request_roster();
+        let rates = prefilling_speeds(&sample, previous.as_ref(), roster);
         let identity = rate_identity(&sample).or_else(|| {
             (!rates.is_empty()).then(|| (sample.llm_provider.clone(), sample.llm_model.clone()))
         });
@@ -1126,9 +1147,8 @@ impl Collector {
         while self.view.generation_requests.len() > self.history_limit {
             self.view.generation_requests.pop_front();
         }
-        // The runtime may average over a different interval. Where all
-        // readers have deltas, use the same interval for bars, total and ETA.
-        let total = if !rates.is_empty() && sample.request_roster().prefilling == rates.len() {
+        // Keep the same measurements for the bars, total and estimates.
+        let total = if !rates.is_empty() && roster.prefilling == rates.len() {
             Some(
                 rates
                     .iter()
