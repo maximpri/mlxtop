@@ -1293,4 +1293,29 @@ fn processes_shows_who_holds_compressed_memory_and_sorts_by_it() {
     // says it.
     let narrow = crate::tests::render_app(&app, 80, 30);
     assert!(narrow.contains("COMPRESSED 283.0 MiB"), "{narrow}");
+
+    // Both optional memory columns appear on a Mac even in a 95-column terminal.
+    let process = &mut app.collector.current.llm_processes[0];
+    process.footprint = Some(421 * MIB);
+    process.gpu_percent = Some(80.0);
+    for width in [95, 100, 110, 149, 150] {
+        let screen = crate::tests::render_app(&app, width, 30);
+        let header = screen.lines().find(|line| line.contains("PID")).unwrap();
+        for column in [
+            "PROCESS",
+            "FOOTPRINT",
+            "COMPRESSED",
+            "PAGEIN/s",
+            "OS STATE",
+            "PROVIDER",
+        ] {
+            assert!(header.contains(column), "{width} columns: {header}");
+        }
+        assert_eq!(header.contains("GPU%"), width >= 150);
+        let row = screen.lines().find(|line| line.contains("60678")).unwrap();
+        assert!(
+            row.contains("283.0 MiB") && row.contains("421.0 MiB"),
+            "{row}"
+        );
+    }
 }

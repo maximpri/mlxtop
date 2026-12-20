@@ -292,13 +292,15 @@ impl App {
                     "PID", "PROCESS", "CPU", "RSS", "PAGEIN/s", "OS STATE", "PROVIDER",
                 ],
                 vec![
+                    // Leave space for both memory columns at 95 cells.
+                    // The process name takes any extra width.
                     Constraint::Length(7),
-                    Constraint::Min(20),
-                    Constraint::Length(8),
-                    Constraint::Length(12),
+                    Constraint::Min(12),
+                    Constraint::Length(7),
                     Constraint::Length(10),
-                    Constraint::Length(9),
-                    Constraint::Length(12),
+                    Constraint::Length(8),
+                    Constraint::Length(8),
+                    Constraint::Length(11),
                 ],
             ),
             _ => (
@@ -322,6 +324,7 @@ impl App {
             headers.insert(at, "GPU%");
             widths.insert(at, Constraint::Length(8));
         }
+        let memory_width = Constraint::Length(if table_mode == 1 { 10 } else { 12 });
         if footprints {
             // After RSS, which it is read against.
             let at = headers
@@ -329,7 +332,7 @@ impl App {
                 .position(|h| *h == "RSS")
                 .map_or(0, |i| i + 1);
             headers.insert(at, "FOOTPRINT");
-            widths.insert(at, Constraint::Length(12));
+            widths.insert(at, memory_width);
         }
         // How much of each process's memory the OS holds compressed, where
         // it says (macOS): after the sizes it is a part of.
@@ -341,7 +344,7 @@ impl App {
                 .position(|h| *h == if footprints { "FOOTPRINT" } else { "RSS" })
                 .map_or(0, |i| i + 1);
             headers.insert(at, "COMPRESSED");
-            widths.insert(at, Constraint::Length(12));
+            widths.insert(at, memory_width);
         }
         let table_rows = filtered
             .iter()
