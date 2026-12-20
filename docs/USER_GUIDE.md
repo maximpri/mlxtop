@@ -262,23 +262,30 @@ two dashboards have separate frames.
 
 Drag the bottom border up to make Requests smaller. At three rows the
 card shows one line of detail for the selected request. It includes a
-progress bar during prefill or a short trend of recent prompt sizes when
+progress percentage during prefill or a short trend of recent prompt sizes when
 idle, as space allows. Press `Enter` to see the full chart and `Esc` to
 return to your layout. Use `Shift-↑` and `Shift-↓` to browse requests.
 
-The queue strip stacks active requests in cyan and queued requests in
-amber. An active request can still be waiting for its first token. The
+When concurrency changes or requests wait, the queue strip stacks active
+requests in cyan and queued requests in amber. A steady queue with no wait
+uses one status line. An active request can still be waiting for its first token. The
 header shows that wait separately when space allows. TTFT is the median
 time to first token for requests that began answering. The worst time
 appears alongside it when the displayed values differ.
 
 At 1× the card shows up to eight requests ending at the selection. Each bar
-shows the prompt size in tokens. Green marks cached tokens. The rest of a
-live prompt is cyan. For finished prompts, blue marks computed tokens and
-grey means the cache split is unknown. Hatching marks a queued prompt.
-The legend follows the visible requests.
+shows the prompt size in tokens. During prefill, read the column from
+bottom to top. Green marks the cached prefix, cyan marks newly read tokens
+and light shading (░) marks what remains. The percentage in the live list
+measures progress through the **uncached** tokens. A large cache hit can
+therefore give a tall green base while prefill is still at 0%.
+Heavier shading (▒) marks a queued request. For finished prompts, blue
+marks computed tokens and grey means the cache split is unknown.
+Where space permits, match the request numbers above the columns to the
+live list. The legend follows the visible requests.
 
-An arrow marks a bar that exceeds the scale. The selected
+An arrow marks a bar that exceeds the scale. Its sections still show the
+proportions of the whole prompt. The selected
 request's exact size, change from its previous prompt and output or prefill
 progress appear above the bars. Press `Enter` to see a longer history.
 
@@ -341,7 +348,10 @@ The title gives the total. Where two rows fit, each lane shows the current
 rate under its name. A finished request keeps its history and loses its
 live reading.
 
-**GPU** is the GPU's busy share as a line on 0–100%, in its load's grade.
+**GPU load** shows the busy share in cyan columns on a fixed 0–100% scale.
+When load varies, the title adds the low, average and peak for the visible
+window as space permits. The live percentage changes colour at the configured
+thresholds. The history keeps one colour across those thresholds.
 On Apple Silicon it is the share of the poll the GPU spent working, from the
 same counters as its power: macOS's `Device Utilization %` is a moment's
 reading that swings from 0 to 100% several times a second, so one read a poll
@@ -387,7 +397,7 @@ the history recalculates these ranges. An axis's limits are display ranges,
 not hardware or model limits. See the [chart specification](CHART_SPEC.md)
 for the rules every chart shares.
 
-Memory and GPU load use stepped lines on the panel background.
+Memory uses a stepped line on the panel background.
 Generation bars rise from zero. A measured zero leaves a cyan tick.
 Missing readings leave gaps.
 Blue prefill bars show the speed of reading prompt tokens. With a single
@@ -441,7 +451,7 @@ between polls without producing a live rate sample; its server average
 remains available in the enlarged chart.
 
 Each sample keeps the colour recorded with it, so a later refresh cannot
-recolor history. Memory occupancy and GPU load use a deadband based on
+recolor history. Memory occupancy uses a deadband based on
 the chart's row resolution. Movement of at most a quarter-row is held at the
 prior plotted level, while larger changes pass through immediately, using
 only earlier samples. Bars show raw values. Headlines and statistics always
@@ -1202,7 +1212,7 @@ recorded once it worked a fifth of the time.
 With these readings, and eight rows in the column, the GPU column holds two
 charts:
 
-- **GPU:** the busy share on 0–100%, in its load's colour, as on any Mac.
+- **GPU load** shows the busy share on a 0–100% scale. The latest percentage carries the load colour.
 - **GPU power:** its watts as bars on an axis of their own: 0 to a round
   number of watts at or above the window's peak, never below 5 W, so an idle
   GPU stays near the bottom. The title gives the newest reading, `45 W`.
@@ -1210,23 +1220,23 @@ charts:
   the power bars of its samples as it does the generation chart's.
   A machine with NVIDIA or AMD cards gets the same chart from their board
   power, with their cap on its bottom edge.
-- **GPU temperature** appears beside GPU power. A stepped line tracks the
-  hottest measured GPU on a stable 0–100°C (32–212°F) scale. A higher
-  reading extends the scale to the next 10°C. By default the line changes from green
-  to amber at 75°C (167°F) and red at 85°C (185°F). These colours describe
-  the reading. They do not indicate throttling. Missing readings leave gaps.
-  On both GPU load and temperature, ▲ and ▼ mark a threshold crossing
-  when both readings fit on the same row. Short panels list the temperature
-  thresholds along the bottom. Taller panels draw dashed guides where both
-  labels fit. Select either chart and press Enter to enlarge both.
-  They zoom together.
+- **GPU temperature** appears beside GPU power. The diamond marks the
+  hottest measured GPU on a 0–100°C (32–212°F) gauge. Higher readings or
+  thresholds extend the scale to the next 10°C. The tick marks show the
+  warm and hot thresholds. The diamond and current value turn amber at
+  75°C (167°F) and red at 85°C (185°F) by default. These colours describe
+  the reading alone. The system reports throttling separately.
+  The blue history below uses the same time window as power. A short panel
+  shows a sparkline. Taller panels show individual samples as dots.
+  Missing readings leave gaps. Press Enter on either panel to enlarge
+  and zoom both together.
 
   On Apple silicon, mlxtop checks for a GPU sensor at startup, even when
   the GPU is asleep. On other platforms, the first temperature reading opens
   the panel. It stays in place through gaps. A dash means the latest reading
   is missing. **No reading** means the whole visible window is empty.
   With fewer than 36 columns, power
-  takes priority. A GPU that reports only temperature gets a full-width line.
+  takes priority. A GPU that reports only temperature gets a full-width gauge.
 - **clock held:** the clock is not drawn. While the GPU is at least 90% busy
   and its clock is below 90% of its highest, it is held back: the power
   chart's bottom edge says `clock held 1204/1578 MHz` in red, and its bars are
@@ -2023,7 +2033,7 @@ entered in MiB/s and stored in bytes per second.
 
 Use **PgUp** and **PgDn** to jump between sections. **Thresholds** groups
 temperature, load, cache and paging controls. Temperature edits update the
-entire visible temperature trace. Enter values in the unit shown next to
+gauge, threshold labels and current temperature grade. Enter values in the unit shown next to
 the cursor. If two levels conflict, Settings explains which to adjust
 before it writes the file.
 
@@ -2799,8 +2809,8 @@ you leave out keeps its built-in default.
 | `omx.port` | integer | 8000 | Legacy oMLX-only server port (honoured when `provider` is unset) |
 | `cpu_temp_warm_c` | number | 75 | CPU or host temperature in °C that turns the meter amber |
 | `cpu_temp_hot_c` | number | 85 | CPU or host temperature in °C that turns the meter red |
-| `gpu_temp_warm_c` | number | 75 | GPU temperature in °C that turns the line amber |
-| `gpu_temp_hot_c` | number | 85 | GPU temperature in °C that turns the line red |
+| `gpu_temp_warm_c` | number | 75 | GPU temperature in °C that turns the marker amber |
+| `gpu_temp_hot_c` | number | 85 | GPU temperature in °C that turns the marker red |
 | `cpu_warn_load` | integer | 75 | Runtime share of all logical CPUs (%) that turns the meter amber |
 | `cpu_critical_load` | integer | 90 | Runtime share of all logical CPUs (%) that turns the meter red |
 | `gpu_memory_warn` | integer | 90 | GPU memory in use (%) that turns the reading amber |
@@ -2974,12 +2984,9 @@ draw. One such request keeps a slot with `…` under it; two or more are a
 single count at the right, `+3 awaiting size`, marked `▲` while the selected
 request is one of them, instead of a row of empty slots.
 
-While the selected live request is still prefilling, its output line becomes
-a progress bar:
-
-```text
-prefill ▕████████░░░░░░░▏ 52% · 34,078 / 65,536 · 4m 12s left
-```
+While the selected live request is prefilling, its column fills as the
+runtime reads the prompt. The selected request shows the exact count
+and the estimated time left when a rate is available.
 
 The time left divides the remaining prompt tokens by the live prefill rate;
 narrow panels drop the counts first, then the time left. Progress comes from
@@ -3110,7 +3117,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
 | generation, prefill | cyan and blue bars from zero | live tok/s, or a labeled `last` reading |
-| GPU | line on 0–100% in the load's grade | utilization |
+| GPU | cyan columns on 0–100% with a graded live number | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | first token | one bar per request | the latest reported time in the visible window |
 
