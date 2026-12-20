@@ -56,8 +56,9 @@ the queue from active prompts waiting for a first token. When the engine
 reports progress, you can see how much of each prompt it has read.
 
 **Whether the GPU is the limit.** mlxtop shows GPU load on every platform.
-On Apple silicon it also shows the GPU's power and clock speed, without
-sudo. `clock held` means the GPU is busy but running below its top speed.
+Where sensors are available, you can compare load with power and temperature.
+On Apple silicon it also shows the GPU’s clock speed without sudo.
+`clock held` means the GPU is busy but running below its top speed.
 
 **What happens when agents share a model.** Compare the server's total
 generation speed with each answer's speed when the engine reports it.
@@ -134,7 +135,7 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 
 | View | What it shows |
 | --- | --- |
-| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; live requests, queue and prompt history; generation, prefill, GPU load and GPU power; recent events |
+| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; live requests, queue and prompt history; generation, prefill, GPU load, power and temperature; recent events |
 | **2 · Processes** | Model processes and the CPU, memory, compressed memory and page-ins each one uses |
 | **3 · Journal** | Requests and resource changes since mlxtop started |
 | **4 · Advisor** | What fits on this server for the loaded model (`quant × context × KV cache`), a 5-row arrow-key tuner and engine-specific parameter guidance across all 17 engines |
@@ -322,20 +323,21 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.9.2
+## What's new in 3.10.0
 
-- **Follow a request from queue to answer.** At 1×, Overview shows up to
-  eight prompts beside live requests. Select a bar to see its exact token
-  count and cache reuse. Press `Enter` for a longer history.
-- **Read the speed lines.** Blue shows how fast the model reads prompts.
-  Cyan shows how fast it writes answers. A short stroke is one reading,
-  a gap means no reading, and a line at zero means a measured stop.
-- **Make room for the chart you need.** Drag the divider inside the requests
-  card without changing the rows above or below. Double-click to reset it.
-  Press `m` when you want to select terminal text.
-- **Check memory at a glance.** The unshaded line shows how much room
-  remains before swapping on supported systems. Its colour tracks pressure.
-  The RAM meter above it shows what occupies memory now.
+- **Compare prompt and answer speeds.** Overview shows one blue chart for
+  prefill and one cyan chart for generation. Press `Enter` on either chart
+  to compare overlapping requests by number.
+- **Follow a prompt.** Each column in Requests shows how many tokens came
+  from cache, how many the model read and how many remain.
+- **Compare GPU load, power and temperature.** On wide terminals the three
+  charts line up on the right. Press `5` to adjust warning levels or switch
+  between Celsius and Fahrenheit.
+- **Check a slow first token.** Processes shows median and 95th percentile
+  latency where available. On Splash, compare the engine’s prefill speed
+  with each prompt’s estimated rate.
+- **Try the new layout.** Press `L` to give Requests and throughput equal
+  space at 166×42. Your saved layout stays in place until you reset it.
 
 Every release is in the [changelog](CHANGELOG.md).
 

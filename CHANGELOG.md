@@ -1,203 +1,35 @@
 # Changelog
 
-## 3.10.0-rc.26 — 2026-12-20
+## 3.10.0 — 2026-12-20
 
-Overview gives Requests and throughput equal space on a 166×42 terminal. Press L to restore the new layout.
-
-### Highlights
-
-- **See more live requests.** Requests used to stay at eight rows on tall screens. It now grows with the terminal and gives about 40% of its width to the live list.
-- **Read wider memory and generation charts.** Both get a wider first column. Your saved layout stays in place until you reset it.
-
-## 3.10.0-rc.24 — 2026-12-20
-
-Overview now separates Splash’s measured prefill speed from each concurrent prompt’s estimated speed.
+You can now follow several prompts through the same model and see which one is still waiting. Overview puts GPU load, power and temperature on the same timeline so you can compare them with generation speed.
 
 ### Highlights
 
-- **Follow concurrent prompts.** The prefill chart could show zero between chunks while the engine was busy. Its title now keeps the measured engine rate. Each prompt uses the elapsed time between its own updates.
-- **Check time remaining.** Requests marks estimated speeds with `≈`. Estimates disappear after five seconds without progress. A missing reader no longer gives another prompt the whole engine’s speed for its ETA.
-
-## 3.10.0-rc.23 — 2026-12-20
-
-Compare GPU load, power and temperature down the right side of Overview. The history now follows your thresholds.
-
-### Highlights
-
-- **Follow load changes.** Cyan columns used to hide the load bands. The trace now matches the live percentage. Readings just across a threshold land at different heights, even in short charts.
-- **Compare GPU readings.** At 144 columns or wider, a slim column can line up all three histories. On smaller screens the GPU stays in the throughput row. Requests keeps its saved height.
-- **Read temperature changes.** The history now uses your warm and hot limits. Missing samples leave gaps.
-- **Check prefill speed.** Splash could show zero while timing its first chunk. The chart now says `measuring` until it has a rate. Request totals also fit beside shorter histories.
-
-## 3.10.0-rc.22 — 2026-12-20
-
-Follow each prompt as it fills and compare GPU readings without a flat line changing colour.
-
-### Highlights
-
-- **Read prefill progress in the prompt column.** A separate progress bar used to repeat the selected prompt. Each live column now shows cached, newly read and unread tokens together. Request numbers link columns to the live list when space allows.
-- **See queue changes.** An unchanging queue used to fill a row. A quiet queue now takes one line, leaving more room for live requests and totals.
-- **Compare GPU load.** Readings on opposite sides of a threshold could share a line height. Cyan columns now show load, and the latest percentage carries the warning colour. Wider charts show the low, average and peak when load varies.
-- **Check GPU temperature.** A flat line could change colour without moving. A gauge now shows the temperature against the warm and hot marks. Blue history below it shows the trend and gaps.
-
-## 3.10.0-rc.21 — 2026-12-20
-
-GPU temperature now has a place on Overview even when you start mlxtop with an idle Apple GPU.
-
-### Highlights
-
-- **See the sensor at startup.** An idle GPU could leave the power chart alone until the first temperature arrived. On Apple silicon, mlxtop now detects the sensor before it reports a value. The panel shows “No reading” until a measurement arrives.
-
-## 3.10.0-rc.20 — 2026-12-20
-
-GPU temperature stays visible through idle periods. Settings gives you separate CPU and GPU temperature thresholds and more control over the other charts.
-
-### Highlights
-
-- **Keep GPU temperature in view.** The panel used to disappear when its last reading scrolled away. After the first reading it stays beside power and shows gaps when the sensor goes quiet. GPUs that report only temperature get a full-width line.
-- **See small threshold crossings.** On short charts two readings could share a row but have different colours. GPU load and temperature now mark those changes with an up or down arrow.
-- **Set the warm and hot levels.** The CPU meter and GPU chart used fixed temperatures. Edit each in Celsius or Fahrenheit under Settings. The temperature line and its guides update together.
-- **Adjust chart thresholds.** Settings now includes CPU load, GPU memory, cache reuse, prompt size and paging controls. Use Page Up and Page Down to jump between sections.
-
-## 3.10.0-rc.19 — 2026-12-20
-
-Overview keeps the layout steady, shows the speed of a long prompt between updates and marks GPU temperature thresholds.
-
-### Highlights
-
-- **Keep Requests in place.** Requests used to shrink when idle and push the charts down again when work arrived. It now opens at your saved height and stays there. Drag its border up to choose a compact three-row view.
-- **Follow a long prefill.** Splash reports progress in chunks. With one reader the chart and time estimate use the measured prefill speed, avoiding false stops and spikes. Concurrent prompts keep their own rates.
-- **See temperature changes.** GPU temperature now uses a line like GPU load. Short panels label the warm and hot thresholds along the bottom. Taller panels draw both guides beside the temperature scale.
-- **Read the queue accurately.** Stale readings no longer count as active work. An empty reply in the compact view no longer shows a zero average speed.
-- **Read process memory.** The footprint and compressed memory headings now fit together at 95 columns, where their final letters were cut off.
-- **Navigate the views.** The recent Journal gives the shortcut once and handles single events. Command-line help now lists Advisor on 4 and Settings on 5.
-
-## 3.10.0-rc.18 — 2026-12-20
-
-Overview gives more space to throughput and makes small GPU temperature changes easier to judge.
-
-### Highlights
-
-- **Fold idle requests.** An empty live list used to occupy a full chart. One line now shows the last request and recent prompt sizes. Press Enter for details. Saved heights return when work resumes.
-- **Follow GPU temperature.** A shifting scale made small changes look dramatic. Bars now start at 0°C or 32°F, with the visible range below and one colour below 75°C.
-- **Read activity once.** Requests shows first-token timing in one place. Speed charts drop repeated units. Runtime disk shows writes when only writing, where it previously showed a zero read rate.
-- **See more events.** Journal combines two headings into one, leaving two extra rows for events.
-- **Find the useful numbers.** Processes removes repeated cancellations and single-process totals. Advisor keeps hardware labels whole. Settings shows defaults alongside saved overrides without marking every unchanged row.
-
-## 3.10.0-rc.17 — 2026-12-20
-
-Overview separates GPU power and temperature and gives fewer warnings for small prefill dips.
-
-### Highlights
-
-- **Read GPU charts side by side.** Power bars and the temperature line now have separate plots, so they no longer cover each other. Both zoom and expand together.
-- **Keep the header focused.** GPU temperature and memory no longer repeat above their panels. CPU temperature, CPU usage and runtime memory remain visible.
-- **Reduce prefill warnings.** Small sustained speed changes alone could turn the chart yellow. They now need another unusual signal. Larger slowdowns still appear when their cause is unknown.
-
-## 3.10.0-rc.16 — 2026-12-20
-
-You can now compare GPU temperature and power over time in Overview.
-
-### Highlights
-
-- **Follow GPU temperature alongside watts.** The power chart now shows a temperature line when readings are available. Previously the header showed only the latest temperature.
-- **Compare the two histories.** Press Enter on GPU power to see separate plots with matching time windows when space allows. The temperature axis follows your Celsius or Fahrenheit setting.
-
-## 3.10.0-rc.15 — 2026-12-20
-
-Overview now gives CPU usage and each temperature their own meter.
-
-### Highlights
-
-- **Compare temperatures directly.** Separate GPU and CPU meters replace the shared grade that made it hard to tell which sensor was hotter.
-- **See CPU capacity at a glance.** The percentage still counts 100% per core. A new meter shows how much of the available CPU capacity the runtime uses.
-
-## 3.10.0-rc.14 — 2026-12-20
-
-You can now see how hot the machine is and choose the temperature unit you prefer.
-
-### Highlights
-
-- **See temperatures in Overview.** A five-step indicator shows the hottest available reading on macOS, Linux and Windows. Previously a Mac could say only that thermal pressure was normal.
-- **Choose Celsius or Fahrenheit.** Settings now changes the dashboard and text reports together. Previously all temperatures appeared in Celsius. JSON and Prometheus keep Celsius for compatibility.
-
-## 3.10.0-rc.13 — 2026-12-20
-
-This candidate gives the latest chart and request fixes their own version so you can distinguish it from earlier rc.12 builds.
-
-### Highlights
-
-- **Separate current swap traffic from earlier bursts.** The panel shows the latest rate, labels earlier peaks and lists occupied swap separately. A past spike no longer keeps the current warning active.
-- **Compare concurrent requests.** Generation and prefill use bars with matching request numbers. When every prompt has a measured speed, the prefill total uses the same intervals as the individual bars.
-
-### Fixed
-
-- The selected prompt shows remaining tokens and an estimate based on its own speed. Previously, the combined rate could make concurrent prompts look closer to finishing.
-- The Requests panel shows progress once and keeps output readings in the detail pane when the live row is hidden.
-
-## 3.10.0-rc.12 — 2026-12-19
-
-mlxtop now shows how much output a model spent thinking and when the first visible answer arrived. You can also see when an answer stopped at the token limit.
-
-### Highlights
-
-- **Tell a past swap burst from current activity.** The panel shows the latest rate, labels earlier peaks and keeps the amount in swap separate.
-- **Follow a request from thinking to visible output.** The selected request and Journal show the thinking share and time to visible output when the proxy can measure them.
-- **Compare concurrent requests.** Cyan generation bars and blue prefill bars share request numbers with the live list. The selected prompt shows remaining tokens and an ETA when its speed is known.
-- **See what the engine is doing.** Processes and Diagnostics show KV occupancy, batch width, request outcomes and joules per output token when available. Energy labels identify whole-system or GPU readings.
-- **Compare runs in other tools.** JSON snapshots include request finish reasons, reasoning tokens and first visible output times. Session snapshots and Prometheus also report energy and time lost to limits.
+- **Follow each prompt.** Overview gives prompt processing and generation one full-height chart each. Press `Enter` on either chart to compare overlapping requests by number. Each prompt column separates cached, newly processed and unread tokens.
+- **Check a long wait.** Select a prompt with Shift and the arrow keys to see the tokens left and an estimated finish time. On Splash, `engine` shows the measured prefill speed. The `≈` mark identifies estimates for concurrent prompts.
+- **Compare GPU readings.** Wide terminals stack GPU load, power and temperature on the right when sensors are available. Load and temperature change colour at the thresholds you set. Missing samples leave gaps.
+- **Make room for live requests.** Press `L` to restore the new layout. At 166×42, Requests and throughput each get ten rows. Your saved layout stays in place until you reset it.
+- **See where the first token went.** For supported engines, Processes shows median and 95th percentile latency. The proxy separates reasoning tokens from visible output and reports when a reply hits its token limit.
 
 ### Also improved
 
-- Slowdown detection follows gradual speed losses and distinguishes longer contexts beyond 64k tokens.
-- JSON and Prometheus now report Apple GPU activity for the runtime process, Neural Engine state, PCIe link limits, memory reactivations and SSD cache hits where available.
-- SGLang shows live prefill speed when its prompt counters advance. The Settings header keeps the filename visible on long paths.
+- Press `5` to choose Celsius or Fahrenheit and set separate CPU and GPU temperature limits. Page Up and Page Down move between groups of settings.
+- On macOS, wide Processes views show GPU time for each process when Metal reports it.
+- On Linux, mlxtop can show how much data the runtime reads and writes. File paging and swap traffic have separate labels.
+- JSON snapshots and Prometheus metrics include more latency, cache and batching measurements when the engine supplies them.
 
 ### Fixed
 
-- On Macs without whole-system power readings, mlxtop now uses the same GPU watts as the chart and labels the energy figure as GPU only.
-- The runtime disk chart keeps the complete rate and unit visible before adding its colour key. Live request speed stays visible in narrow panels.
-- The Journal records a request once when it finishes and keeps each reading with its unit on narrow screens. Proxy outcome counters remain visible after the last request ends.
-- Splash now reports KV occupancy and the latest valid batch width, and uses the latest decode timing to show GPU time.
-- A slow redraw no longer replaces a newer sample with an older one. Prolonged pressure no longer teaches mlxtop that stressed readings are normal.
-- Linux reports unavailable process I/O as unknown and converts file paging rates to bytes per second.
+- Prefill bars now touch between consecutive readings. A missing generation speed for one request no longer erases the others.
+- Splash prefill could appear to stop between chunks. The chart keeps the last measured engine speed and shows `measuring` before the first timed chunk.
+- A GPU going to sleep could make its temperature panel disappear. The panel now shows `No reading` until the sensor reports again.
+- A past swap burst could look like current activity. The heading now shows the latest rate and labels an idle interval.
+- Requests keeps its height when the queue empties, so you can compare the same charts before and after a request.
 
-## 3.10.0-rc.2 — 2026-12-19
+### Update
 
-mlxtop 3.10.0-rc.2 adds per-process Metal GPU usage and Neural Engine power state on Apple Silicon, with no privileges and no unsafe code. Reports now also print structured runtime extras when provider text is absent.
-
-### Highlights
-
-- **Per-process Metal GPU% on macOS.** The Processes view shows a **GPU%** column beside CPU on wide terminals, and includes GPU share in the selected-process line on narrower screens. Multiple Metal clients for the same process are summed, and counter resets stay blank instead of showing bogus spikes.
-- **Neural Engine power state.** On Apple Silicon, mlxtop reads `H11ANEIn` power state every few seconds and notes `ANE active` on the GPU summary when the Neural Engine wakes.
-- **Structured engine extras in static reports.** When a runtime leaves out a summary line, `--once` reports now include the same structured KV, batch, GPU-time, and outcome readings shown on screen.
-
-## 3.10.0-rc.1 — 2026-12-19
-
-mlxtop 3.10.0-rc.1 adds tail latency percentiles, reasoning and outcome tracking, Linux process I/O readings, and faster polling with cleaner slowdown detection. JSON snapshots and Prometheus metrics now carry these readings alongside full cache and GPU limit parity.
-
-### Highlights
-
-- **Tail latency percentiles across engines and proxy.** mlxtop now reads `p50` and `p95` first-token and inter-token latencies from vLLM, SGLang, Strata, and Basalt histograms. `mlxtop proxy` also reports live streaming inter-chunk jitter.
-- **Reasoning, truncation, and failure counts.** `mlxtop proxy` now separates thinking chunks from visible output and tracks `finish_reason`, truncated answers, and dropped requests. Splash, TensorFold, and Basalt also expose failure, refusal, abort, and restart counts.
-- **KV cache, batching, and scheduler depth.** mlxtop now surfaces KV occupancy, disk-cache block activity on standalone Splash, compaction counts, decode batch width, GPU execution share, and spilled experts. SGLang also reports live prefill speed and draft acceptance.
-- **Linux process disk I/O and file paging.** mlxtop now reads `/proc/<pid>/io`, peak memory, and Linux file paging rates without privileges. Linux hosts can now detect weights streamed from disk during generation.
-- **Richer JSON and Prometheus exports.** Snapshots and `/metrics` now include tail latencies, outcome counters, KV occupancy, batch width, GPU power caps, GPU memory busy share, compression ratio, disk-cache counters, and disk read splits.
-
-### Also improved
-
-- Polling reuses HTTP keep-alive connections across engines and oMLX and reads the local clock without spawning `/bin/date`.
-- llama.cpp parses `/metrics` once per sample instead of repeatedly, and Advisor caches its report between redraws.
-- Apple Silicon held GPU clocks and discrete GPU throttling now count as thermal limits in slowdown detection.
-- Slowdown detection no longer absorbs sustained pressure, thermal, paging, or KV-full signals into the healthy baseline after 30 seconds.
-
-### Fixed
-
-- Slow prompts read side by side with an empty queue now say `read at once` instead of `1 prompt waiting`.
-- Streamed n-gram table reads and benign decompression are no longer blamed as disk or compression slowdowns.
-- Stale non-live generation speeds no longer leak into disk-weight speed comparisons.
-- Busy screens always receive the newest sample instead of keeping a stale queued frame.
-- Replays now use each sample's recorded timestamp when runtime observation time is missing.
+Run `mlxtop update` for a script install or `brew upgrade maximpri/tap/mlxtop` for Homebrew.
 
 ## 3.9.2 — 2026-12-19
 
