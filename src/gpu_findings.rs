@@ -79,7 +79,7 @@ impl GpuIssue {
         }
     }
 
-    pub(crate) fn evidence(&self) -> String {
+    pub(crate) fn evidence(&self, unit: crate::temperature::Unit) -> String {
         match self {
             Self::Offload { offloaded, size } => format!(
                 "{}% of model on CPU · {} of {}",
@@ -96,7 +96,11 @@ impl GpuIssue {
             Self::Throttled {
                 cause, temperature, ..
             } => match temperature {
-                Some(celsius) => format!("Clocks limited by {} · {celsius}°C", cause.label()),
+                Some(celsius) => format!(
+                    "Clocks limited by {} · {}",
+                    cause.label(),
+                    unit.format(*celsius)
+                ),
                 None => format!("Clocks limited by {}", cause.label()),
             },
         }
@@ -225,7 +229,9 @@ pub(crate) fn evidence(sample: &Sample) -> Vec<String> {
                     Throttle::PowerCap if limits.power_mw.is_some() => {
                         parts.push(gpu::power_label(limits.power_mw, limits.power_cap_mw));
                     }
-                    Throttle::Thermal => parts.extend(gpu.temperature.map(|c| format!("{c}°C"))),
+                    Throttle::Thermal => {
+                        parts.extend(gpu.temperature.map(|c| sample.temperature_unit.format(c)))
+                    }
                     _ => {}
                 }
                 parts.extend(clock);
@@ -300,7 +306,7 @@ pub(crate) fn heat_step(sample: &Sample) -> String {
     let card = hot.map_or_else(|| "A GPU".to_owned(), |gpu| format!("GPU {}", gpu.index));
     let at = hot
         .and_then(|gpu| gpu.temperature)
-        .map(|celsius| format!(" at {celsius}°C"))
+        .map(|celsius| format!(" at {}", sample.temperature_unit.format(celsius)))
         .unwrap_or_default();
     format!("{card} slows its clocks for heat{at}: improve its cooling or airflow.")
 }

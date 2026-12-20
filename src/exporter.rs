@@ -768,7 +768,7 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
     ),
     gauge(
         "mlxtop_hottest_temperature_celsius",
-        "The hottest temperature measured: thermal zones and GPUs on Linux, GPUs on Windows",
+        "The hottest temperature measured across available Apple silicon sensors, Linux thermal zones and GPUs",
         |s| whole(s.host.thermal.hottest_celsius),
     ),
     gauge(

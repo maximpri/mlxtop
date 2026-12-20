@@ -1062,7 +1062,7 @@ fn assess_observation(sample: &Sample) -> Finding {
         context: format!(
             "Pressure {} · thermal {}",
             pressure_state_label(sample),
-            sample.thermal
+            sample.thermal_display()
         ),
         next: NO_BASELINE_YET.into(),
         actionable: false,
@@ -1101,7 +1101,7 @@ fn assess_observation(sample: &Sample) -> Finding {
             crate::gpu_findings::GpuIssue::Throttled { .. } => Verdict::GpuThrottled,
         };
         finding.title = issue.title();
-        finding.evidence = issue.evidence();
+        finding.evidence = issue.evidence(sample.temperature_unit);
         finding.next = issue.next().into();
         finding.actionable = true;
         finding.tone = Tone::Yellow;

@@ -795,7 +795,7 @@ impl Gpu {
             tiler_ratio: sample.metal.tiler_util.map(percent_ratio),
             memory_used_bytes: None,
             memory_total_bytes: None,
-            temperature_celsius: None,
+            temperature_celsius: sample.gpu_celsius,
             power_w: sample.soc.and_then(|soc| soc.gpu_mw).map(watts),
             power_cap_w: None,
             memory_busy_ratio: None,
@@ -855,8 +855,7 @@ pub(crate) struct Thermal {
     pub(crate) limited: Option<bool>,
     /// The share of full CPU speed macOS allows (Intel Macs).
     pub(crate) cpu_speed_limit_ratio: Option<f64>,
-    /// The hottest temperature measured: thermal zones and GPUs on Linux,
-    /// GPUs on Windows.
+    /// The hottest temperature measured across available Apple silicon sensors, Linux thermal zones and GPUs.
     pub(crate) hottest_celsius: Option<u64>,
 }
 
@@ -867,11 +866,7 @@ impl Thermal {
             level: state.level.map(|level| level.label()),
             limited: state.rank().map(|_| state.limited()),
             cpu_speed_limit_ratio: state.cpu_speed_limit.map(percent_ratio),
-            // Linux and Windows record the hottest reading in words.
-            hottest_celsius: sample
-                .thermal
-                .strip_suffix("°C measured")
-                .and_then(|degrees| degrees.parse().ok()),
+            hottest_celsius: sample.hottest_celsius(),
         }
     }
 }

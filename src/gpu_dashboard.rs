@@ -235,6 +235,7 @@ pub(crate) fn draw(
     devices: &[gpu::Device],
     selected: usize,
     thresholds: Thresholds,
+    unit: crate::temperature::Unit,
 ) {
     if area.width < 4 || area.height < 4 || devices.is_empty() {
         return;
@@ -380,7 +381,7 @@ pub(crate) fn draw(
                     cell,
                     device
                         .temperature
-                        .map(|n| format!("{n}°C"))
+                        .map(|n| unit.format(n))
                         .unwrap_or_else(|| "—".into()),
                     MUTED,
                 ),
@@ -391,7 +392,11 @@ pub(crate) fn draw(
 
 /// One line per card for the static report: identity, every reading the
 /// card gave, and its state. Readings it does not report are left out.
-pub(crate) fn static_lines(devices: &[gpu::Device], thresholds: Thresholds) -> Vec<String> {
+pub(crate) fn static_lines(
+    devices: &[gpu::Device],
+    thresholds: Thresholds,
+    unit: crate::temperature::Unit,
+) -> Vec<String> {
     devices
         .iter()
         .map(|device| {
@@ -415,7 +420,7 @@ pub(crate) fn static_lines(devices: &[gpu::Device], thresholds: Thresholds) -> V
                     "temperature {}",
                     device
                         .temperature
-                        .map(|n| format!("{n}°C"))
+                        .map(|n| unit.format(n))
                         .unwrap_or_else(|| "—".into())
                 ),
             ];

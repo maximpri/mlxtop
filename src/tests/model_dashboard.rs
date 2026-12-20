@@ -404,3 +404,34 @@ fn the_header_leaves_the_apple_gpu_s_power_and_clock_to_its_chart() {
     assert!(!screen.contains("GPU 21 W"), "{screen}");
     assert!(!screen.contains("1578 MHz"), "{screen}");
 }
+
+#[test]
+fn graded_temperature_uses_the_hottest_sensor_in_either_unit() {
+    let mut sample = live_sample();
+    sample.cpu_celsius = Some(54);
+    sample.gpu_celsius = Some(68);
+    assert_eq!(thermal_note(&sample).unwrap(), "CPU 54°C · GPU 68°C ▰▰▰▱▱");
+    sample.temperature_unit = crate::temperature::Unit::Fahrenheit;
+    assert_eq!(
+        thermal_note(&sample).unwrap(),
+        "CPU 129°F · GPU 154°F ▰▰▰▱▱"
+    );
+    assert!(machine(&sample, 12).to_string().contains("154°F"));
+    let diagnostics = crate::report::diagnostic_lines(&sample, None).join("\n");
+    assert_eq!(diagnostics.matches("CPU 129°F").count(), 1);
+    sample.thermal_state.level = Some(ThermalLevel::Heavy);
+    sample.thermal = sample.thermal_state.label();
+    assert!(thermal_note(&sample).unwrap().starts_with("thermal heavy"));
+    let mut pc = Sample {
+        thermal: "85°C measured".into(),
+        temperature_unit: sample.temperature_unit,
+        ..Default::default()
+    };
+    assert_eq!(thermal_note(&pc).unwrap(), "Host 185°F ▰▰▰▰▰");
+    pc.gpus = crate::gpu::parse("0, GPU-a, NVIDIA RTX 4090, 95, 1024, 24564, 85");
+    assert_eq!(thermal_note(&pc).unwrap(), "GPU 185°F ▰▰▰▰▰");
+    assert!(
+        crate::gpu_dashboard::static_lines(&pc.gpus, Default::default(), pc.temperature_unit)[0]
+            .contains("185°F")
+    );
+}

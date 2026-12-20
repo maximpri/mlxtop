@@ -123,6 +123,16 @@ pub(crate) const FIELDS: &[Field] = &[
         },
     },
     Field {
+        key: "temperature_unit",
+        section: "General",
+        label: "Temperature unit",
+        help: "Choose Celsius (°C) or Fahrenheit (°F) for the display and text reports. JSON and Prometheus always use Celsius.",
+        kind: Kind::Choice {
+            options: &["celsius", "fahrenheit"],
+            default: "celsius",
+        },
+    },
+    Field {
         key: "mouse",
         section: "General",
         label: "Mouse capture",

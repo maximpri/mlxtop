@@ -89,6 +89,7 @@ pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slo
     }
     sample.thermal_state = macos_thermal(host, sample.metal.architecture.as_deref());
     sample.thermal = sample.thermal_state.label();
+    (sample.cpu_celsius, sample.gpu_celsius) = host.apple_temperatures();
     // Power telemetry needs no privileges; desktops publish it too.
     sample.system_power_mw = host
         .command(

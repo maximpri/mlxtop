@@ -467,3 +467,17 @@ fn a_runtime_that_wants_a_key_opens_settings_once_to_ask_for_it() {
     down.record::<()>("/health", Err(ProbeIssue::Transport));
     assert_eq!(down.key_need(), None);
 }
+
+#[test]
+fn temperature_unit_changes_the_current_reading_and_persists() {
+    let dir = TempDir::new("temperature-unit");
+    let (mut app, _receiver) = settings_app(&dir);
+    app.collector.current.thermal = "71°C measured".into();
+    select(&mut app, "temperature_unit");
+    press(&mut app, &[KeyCode::Enter]);
+    assert_eq!(file(&dir)["temperature_unit"], "fahrenheit");
+    assert_eq!(app.collector.current.thermal_display(), "160°F measured");
+    assert_eq!(app.collector.current.hottest_celsius(), Some(71));
+    press(&mut app, &[KeyCode::Backspace]);
+    assert_eq!(app.collector.current.thermal_display(), "71°C measured");
+}

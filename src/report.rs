@@ -92,7 +92,7 @@ pub(crate) fn write_static(
         writeln!(out, "PAGING       —")?;
     }
     if sample.has_discrete_gpus() {
-        for line in gpu_dashboard::static_lines(&sample.gpus, thresholds) {
+        for line in gpu_dashboard::static_lines(&sample.gpus, thresholds, sample.temperature_unit) {
             writeln!(out, "{line}")?;
         }
         for line in crate::gpu_findings::evidence(sample) {
@@ -125,7 +125,7 @@ pub(crate) fn write_static(
     writeln!(
         out,
         "RUNTIME      thermal {} · LLM {} · footprint {} · Metal limit {}",
-        sample.thermal,
+        sample.thermal_display(),
         sample.llm_count,
         optional_bytes(sample.mlx.process_footprint),
         optional_bytes(sample.metal.resource_limit)
@@ -328,6 +328,11 @@ pub(crate) fn diagnostic_lines(
         );
     }
     lines.extend(insight.notes.iter().map(|note| format!("Unusual: {note}")));
+    if let Some((temperatures, _)) = sample.temperatures() {
+        if !lines.iter().any(|line| line.contains(&temperatures)) {
+            lines.push(temperatures);
+        }
+    }
     // What holds each card back, in words: never a finding of its own.
     lines.extend(crate::gpu_findings::evidence(sample));
     // GPU memory near its wired limit, unless the next step says it.

@@ -363,6 +363,7 @@ pub(crate) struct Collector {
     /// `collector.view.current`.
     pub(crate) view: CollectorView,
     pub(crate) history_limit: usize,
+    temperature_unit: crate::temperature::Unit,
     pub(crate) thresholds: Thresholds,
     /// The `provider` section the monitored inference server was resolved from.
     pub(crate) provider: Option<crate::config::ProviderConfig>,
@@ -510,6 +511,7 @@ impl Collector {
             },
             history_limit,
             thresholds: Thresholds::from_config(&config),
+            temperature_unit: crate::temperature::Unit::from_config(&config),
             provider: config.provider.clone(),
             omx: config.omx.clone(),
             api_key: config.api_key.clone(),
@@ -523,6 +525,7 @@ impl Collector {
     /// endpoint only when `omx` changed, so other edits keep runtime state.
     pub(crate) fn apply_config(&mut self, config: &Config) {
         self.thresholds = Thresholds::from_config(config);
+        self.temperature_unit = crate::temperature::Unit::from_config(config);
         self.journal = config.journal.clone().unwrap_or_default();
         self.compressed.apply(config);
         // A new provider, endpoint or key starts the client over: the old login
@@ -554,6 +557,7 @@ impl Collector {
         }
         let mut sample = Sample {
             sequence: self.current.sequence + 1,
+            temperature_unit: self.temperature_unit,
             total_memory: self.total_memory,
             metal: self.metal.clone(),
             ..Sample::default()
@@ -705,6 +709,8 @@ impl Collector {
                 } else {
                     sample.thermal = self.current.thermal.clone();
                     sample.thermal_state = self.current.thermal_state;
+                    sample.cpu_celsius = self.current.cpu_celsius;
+                    sample.gpu_celsius = self.current.gpu_celsius;
                     sample.system_power_mw = self.current.system_power_mw;
                     sample.ane_active = self.current.ane_active;
                 }

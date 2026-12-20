@@ -979,6 +979,7 @@ pub(crate) fn linux_workstation() -> Sample {
             ..MetalTelemetry::default()
         },
         thermal: "71°C measured".into(),
+        temperature_unit: crate::temperature::Unit::Fahrenheit,
         llm_provider: "llama.cpp".into(),
         llm_model: "qwen3-32b-q4_k_m.gguf".into(),
         llm_status: "last result".into(),

@@ -1543,7 +1543,7 @@ fn build_advice(
                 effect: "Restores full GPU clocks".into(),
                 reason: format!(
                     "Host thermal state is {}; sustained load is holding clocks back.",
-                    sample.thermal
+                    sample.thermal_display()
                 ),
             });
         }

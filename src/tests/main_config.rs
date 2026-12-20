@@ -116,6 +116,7 @@ fn every_config_field_reaches_the_resolved_settings() {
         alarms,
         baselines,
         theme,
+        temperature_unit,
         mouse,
         pointer_shapes,
         compressed_processes,
@@ -213,6 +214,8 @@ fn every_config_field_reaches_the_resolved_settings() {
         Some(app.theme),
         crate::theme::Theme::parse(&theme.expect("the fixture sets theme"))
     );
+    assert_eq!(temperature_unit.as_deref(), Some("fahrenheit"));
+    assert_eq!(app.temperature_unit, crate::temperature::Unit::Fahrenheit);
     assert_eq!(app.mouse_capture, mouse.expect("the fixture sets mouse"));
     assert_eq!(
         app.charts.pointer_shapes.get(),

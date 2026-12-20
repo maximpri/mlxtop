@@ -226,6 +226,9 @@ pub(crate) trait Host: Send {
     fn windows(&self) -> Option<WindowsReading> {
         None
     }
+    fn apple_temperatures(&self) -> (Option<u64>, Option<u64>) {
+        (None, None)
+    }
     /// The Apple chip's GPU energy and performance-state counters, from
     /// IOReport; `None` off Apple silicon or where they cannot be read.
     fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
@@ -304,6 +307,11 @@ impl Host for System {
         fs::read_dir(path)
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default()
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn apple_temperatures(&self) -> (Option<u64>, Option<u64>) {
+        crate::ioreport::temperatures()
     }
 
     #[cfg(target_os = "macos")]

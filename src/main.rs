@@ -82,6 +82,7 @@ mod settings;
 mod splash_log;
 mod stats;
 mod swap_usage;
+mod temperature;
 mod terminal;
 mod terminal_background;
 mod terminal_caps;

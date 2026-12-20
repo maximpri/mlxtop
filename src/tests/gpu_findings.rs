@@ -82,7 +82,9 @@ fn offload_needs_a_local_gpu_and_ignores_small_buffers() {
     if has_gpu {
         assert_eq!(expected.impact(), "CPU OFFLOAD");
         assert_eq!(expected.title(), "Model partly on CPU");
-        assert!(expected.evidence().starts_with("40% of model on CPU"));
+        assert!(expected
+            .evidence(Default::default())
+            .starts_with("40% of model on CPU"));
     }
     sample.llm_model_offloaded = Some(100);
     assert_eq!(detect(&sample, None), None, "1% is runtime buffers");
@@ -131,7 +133,7 @@ fn throttling_counts_only_faults_on_a_busy_card() {
     assert_eq!(issue.impact(), "GPU THROTTLED");
     assert_eq!(issue.title(), "GPU 0 thermal slowdown");
     assert_eq!(
-        issue.evidence(),
+        issue.evidence(Default::default()),
         "Clocks limited by thermal slowdown · 84°C"
     );
     // A power cap under load is the configured limit, not a fault.

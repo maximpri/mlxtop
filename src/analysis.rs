@@ -408,9 +408,11 @@ pub(crate) fn signal_summary(sample: &Sample) -> String {
             rate(sample.swap_in),
             signed_rate(sample.swap_growth)
         ),
-        "CPU OFFLOAD" | "VRAM FULL" | "GPU THROTTLED" if sample.gpu_issue.is_some() => {
-            sample.gpu_issue.as_ref().unwrap().evidence()
-        }
+        "CPU OFFLOAD" | "VRAM FULL" | "GPU THROTTLED" if sample.gpu_issue.is_some() => sample
+            .gpu_issue
+            .as_ref()
+            .unwrap()
+            .evidence(sample.temperature_unit),
         "GPU BUSY" if !sample.correlation.summary.is_empty() => sample.correlation.summary.clone(),
         // The speed beside the load only while it is measured live: the
         // server's lifetime average says nothing about this load.

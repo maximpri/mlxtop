@@ -973,6 +973,7 @@ impl App {
                 &self.collector.current.gpus,
                 self.gpu_selected,
                 self.thresholds,
+                self.temperature_unit,
             );
         }
         let host_row = panels.row(0);

@@ -80,6 +80,7 @@ pub(crate) struct Config {
     pub(crate) baselines: Option<bool>,
     /// The colour scheme: dark, light, contrast, colorblind or terminal.
     pub(crate) theme: Option<String>,
+    pub(crate) temperature_unit: Option<String>,
     /// Capture clicks, scrolling and border drags by default. With `false`
     /// the terminal handles text selection until the user presses `m`.
     pub(crate) mouse: Option<bool>,

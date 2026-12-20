@@ -1059,6 +1059,12 @@ pub(crate) struct Sample {
     /// The thermal state in words, as recorded and shown: macOS's pressure
     /// level or CPU speed limit, or a temperature measured elsewhere.
     pub(crate) thermal: String,
+    #[serde(skip)]
+    pub(crate) temperature_unit: crate::temperature::Unit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cpu_celsius: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_celsius: Option<u64>,
     /// What macOS says about heat. Recordings made before it was read have
     /// none: unknown, not nominal.
     #[serde(default)]
@@ -1447,6 +1453,9 @@ impl Default for Sample {
             mlx: MlxTelemetry::default(),
             model: Default::default(),
             thermal: "unavailable".into(),
+            temperature_unit: Default::default(),
+            cpu_celsius: None,
+            gpu_celsius: None,
             thermal_state: ThermalState::default(),
             system_power_mw: None,
             ane_active: None,

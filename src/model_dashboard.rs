@@ -143,8 +143,26 @@ fn rss(sample: &Sample) -> String {
     )
 }
 
-/// Thermal state only when it is news: normal is the default.
+/// Display bands only. Throttling is established independently by the OS.
+fn temperature_grade(c: u64) -> (&'static str, Color) {
+    match c {
+        0..=44 => ("▰▱▱▱▱", BLUE),
+        45..=59 => ("▰▰▱▱▱", BLUE),
+        60..=74 => ("▰▰▰▱▱", crate::theme::GREEN),
+        75..=84 => ("▰▰▰▰▱", YELLOW),
+        _ => ("▰▰▰▰▰", RED),
+    }
+}
+
 fn thermal_note(sample: &Sample) -> Option<String> {
+    if let Some((text, c)) = sample.temperatures() {
+        let grade = temperature_grade(c).0;
+        return Some(if sample.thermal_state.limited() {
+            format!("thermal {} · {text} {grade}", sample.thermal)
+        } else {
+            format!("{text} {grade}")
+        });
+    }
     sample
         .thermal_news()
         .then(|| format!("thermal {}", sample.thermal))
@@ -268,7 +286,10 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
     ));
     let bandwidth = crate::chip_facts::of_sample(sample)
         .map(|bandwidth| Span::styled(bandwidth.label(), Style::default().fg(MUTED)));
-    let news = thermal_note(sample).is_some();
+    let hottest = sample
+        .hottest_celsius()
+        .max(sample.gpus.iter().filter_map(|g| g.temperature).max());
+    let news = hottest.is_some() || sample.thermal_news();
     let thermal = thermal_reading(sample).map(|thermal| {
         let color = if sample
             .correlation
@@ -276,12 +297,30 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
             .is_some()
         {
             Tone::Unusual.color()
+        } else if sample.thermal_state.limited() {
+            YELLOW
+        } else if hottest.is_some() && gpu::heat_limited(&sample.gpus) {
+            RED
+        } else if let Some(c) = hottest {
+            temperature_grade(c).1
         } else if news {
             YELLOW
         } else {
             MUTED
         };
         Span::styled(thermal, Style::default().fg(color))
+    });
+    let compact = hottest.map(|c| {
+        let text = if sample.thermal_state.limited() {
+            format!("thermal {}", sample.thermal)
+        } else {
+            format!(
+                "{} {}",
+                sample.temperature_unit.format(c),
+                temperature_grade(c).0
+            )
+        };
+        Span::styled(text, thermal.as_ref().map(|s| s.style).unwrap_or_default())
     });
     let join = |fields: &[&Option<Span<'static>>]| {
         let mut line = Line::default();
@@ -303,6 +342,7 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
             vec![&chip, &bandwidth, &thermal],
             vec![&chip, &thermal],
             vec![&thermal],
+            vec![&compact],
         ]
     } else {
         vec![
@@ -370,7 +410,13 @@ fn strip(frame: &mut Frame, area: Rect, sample: &Sample, history: &request_histo
     let width = usize::from(area.width);
     // State and provenance are reserved before even a long model name.
     let status = state(sample);
-    let mut left_width = width.saturating_sub(status.width() + 3);
+    // Keep room for a compact reading alongside long model names.
+    let reserve = if width >= 100 && sample.temperatures().is_some() {
+        15
+    } else {
+        0
+    };
+    let mut left_width = width.saturating_sub(status.width() + 3 + reserve);
     let name = identity(sample, left_width.saturating_sub(1));
     let mut left = Line::from(Span::raw(" "));
     left.spans.extend(name.spans);
@@ -386,7 +432,7 @@ fn strip(frame: &mut Frame, area: Rect, sample: &Sample, history: &request_histo
             .filter(|part| !part.ends_with('—'))
         {
             let field = format!(" · {part}");
-            if left.width() + Line::from(field.as_str()).width() + 2 > width {
+            if left.width() + Line::from(field.as_str()).width() + 2 + reserve > width {
                 break;
             }
             left.spans

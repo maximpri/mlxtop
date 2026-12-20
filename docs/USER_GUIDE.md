@@ -42,7 +42,7 @@ output and context; with more it names no request and no session, since one
 request's counts would describe only one of them (the
 [sessions panel](#prompt-load-and-sessions) says who is doing what). The
 machine sits at the right edge: device, GPU cores, the chip's peak memory
-bandwidth, the thermal state (`thermal ok`) and the power the whole machine
+bandwidth, graded temperature or thermal state, and the power the whole machine
 draws (`23 W`).
 
 The bandwidth, for example `410 GB/s`, is the peak the chip's maker
@@ -1139,6 +1139,20 @@ provider; when none are available, it omits the allocator summary. The static
 report retains `—` for missing fields. RSS, GPU load and model memory are never
 substituted for allocator readings. mlxtop reads existing provider interfaces
 and operating-system metrics; it does not patch or restart serving runtimes.
+
+Choose **5 Settings → General → Temperature unit** and press Enter or Space
+to switch between Celsius (default) and Fahrenheit. This changes the current
+display and text reports. The saved key is `"temperature_unit": "fahrenheit"`.
+JSON, Prometheus and recorded measurements stay in Celsius.
+
+The Overview grades the hottest reading with one to five segments. A segment
+fills at 45, 60, 75 and 85°C (113, 140, 167 and 185°F). The grade is a visual
+guide. Only independent evidence of thermal limits affects the diagnosis.
+Apple silicon uses available CPU and GPU sensors from AppleSMC every five
+seconds. Sensor coverage varies by chip and power state. Linux includes thermal
+zones and supported GPUs, and Windows uses supported GPU readings. With multiple
+cards the strip shows the hottest GPU. Where sensors are unavailable the strip
+falls back to the OS thermal state if known.
 
 The thermal state on macOS is macOS's own thermal pressure level, read every
 five seconds with `notifyutil -g com.apple.system.thermalpressurelevel`:
@@ -2242,7 +2256,7 @@ Every field follows the same rules:
 | `host.thermal.level` | macOS's thermal pressure level: `nominal`, `moderate`, `heavy`, `trapping` or `sleeping` |
 | `host.thermal.limited` | macOS is holding the machine back for heat: pressure from `heavy` up, or a CPU speed limit |
 | `host.thermal.cpu_speed_limit_ratio` | The share of full CPU speed macOS allows (Intel Macs) |
-| `host.thermal.hottest_celsius` | The hottest temperature measured: thermal zones and GPUs on Linux, GPUs on Windows |
+| `host.thermal.hottest_celsius` | The hottest temperature measured across available Apple silicon sensors, Linux thermal zones and GPUs |
 | `host.system_power_w` | What the whole machine draws, where macOS reports it |
 | `host.ane_active` | Apple Neural Engine power state, active or idle, when available |
 | `host.cpu_clusters` | An Apple chip's CPU cores, one entry for each kind (empty elsewhere) |
@@ -2539,7 +2553,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_thermal_pressure_level` | gauge | macOS's thermal pressure: 0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping |
 | `mlxtop_thermal_limited` | gauge | 1 while macOS holds the machine back for heat |
 | `mlxtop_cpu_speed_limit_ratio` | gauge | The share of full CPU speed macOS allows (Intel Macs) |
-| `mlxtop_hottest_temperature_celsius` | gauge | The hottest temperature measured: thermal zones and GPUs on Linux, GPUs on Windows |
+| `mlxtop_hottest_temperature_celsius` | gauge | The hottest temperature measured across available Apple silicon sensors, Linux thermal zones and GPUs |
 | `mlxtop_system_power_watts` | gauge | What the whole machine draws (macOS) |
 | `mlxtop_ane_active` | gauge | 1 when the Apple Neural Engine reports active, 0 when idle |
 | `mlxtop_energy_joules` | gauge | Estimated whole-system or GPU energy during local inference this run |
