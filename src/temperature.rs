@@ -25,15 +25,18 @@ impl Unit {
     }
 }
 
+pub(crate) const WARM_C: u64 = 75;
+pub(crate) const HOT_C: u64 = 85;
+
 /// Shared display bands for sensor meters and history. Never used to infer throttling.
 pub(crate) fn grade(c: u64) -> (usize, crate::domain::Tone) {
     use crate::domain::Tone;
     match c {
         0..=44 => (1, Tone::Blue),
         45..=59 => (2, Tone::Blue),
-        60..=74 => (3, Tone::Green),
-        75..=84 => (4, Tone::Yellow),
-        _ => (5, Tone::Red),
+        HOT_C.. => (5, Tone::Red),
+        WARM_C.. => (4, Tone::Yellow),
+        _ => (3, Tone::Green),
     }
 }
 

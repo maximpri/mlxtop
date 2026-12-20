@@ -5848,7 +5848,7 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
     assert!(short.contains("44 W") && short.contains("68°C"), "{short}");
     app.collector.gpu_temperature_history[4] = ChartPoint::new(None, Tone::Muted);
     let gaps = render(&app, 60, 6);
-    assert!(gaps.contains("▆▆▆▆ ▆▆▆"), "{gaps}");
+    assert!(gaps.contains("━━━━ ━━━"), "{gaps}");
     app.collector.gpu_temperature_history[7] = ChartPoint::new(None, Tone::Muted);
     let stopped = render(&app, 60, 8);
     assert!(
@@ -5862,6 +5862,13 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
     let text = render(&app, 80, 24);
     let title = text.lines().next().unwrap();
     assert!(text.contains("32°F") && text.contains("212°F"), "{text}");
+    for guide in ["167°F", "185°F"] {
+        assert!(
+            text.lines()
+                .any(|row| row.contains(guide) && row.contains("┄┄┄")),
+            "{text}"
+        );
+    }
     for fact in ["GPU temperature", "154°F", "44 W"] {
         assert!(title.contains(fact), "{text}");
     }
@@ -5943,10 +5950,11 @@ fn small_temperature_moves_do_not_change_grade_or_jump_a_row() {
         .unwrap();
     let buffer = term.backend().buffer();
     let text = buffer_text(buffer);
-    assert!(text.contains("range 59°C–61°C"), "{text}");
+    assert!(text.contains("75°C") && text.contains("85°C"), "{text}");
     assert_eq!(buffer[(61, 2)].fg, buffer[(62, 2)].fg);
-    assert_eq!(buffer[(61, 2)].symbol(), "▃");
-    assert_eq!(buffer[(62, 2)].symbol(), "▄");
+    assert_eq!(buffer[(61, 2)].symbol(), "━");
+    assert_eq!(buffer[(62, 2)].symbol(), "━");
+    assert_eq!(buffer[(62, 3)].symbol(), " ");
     for c in [75, 85] {
         assert_eq!(
             crate::gpu_temperature::tone(c),
