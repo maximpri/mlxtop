@@ -144,19 +144,24 @@ fn rss(sample: &Sample) -> String {
 }
 
 /// Display bands only. Throttling is established independently by the OS.
-fn temperature_grade(c: u64) -> (&'static str, Color) {
+fn temperature_grade(c: u64) -> (usize, Color) {
     match c {
-        0..=44 => ("▰▱▱▱▱", BLUE),
-        45..=59 => ("▰▰▱▱▱", BLUE),
-        60..=74 => ("▰▰▰▱▱", crate::theme::GREEN),
-        75..=84 => ("▰▰▰▰▱", YELLOW),
-        _ => ("▰▰▰▰▰", RED),
+        0..=44 => (1, BLUE),
+        45..=59 => (2, BLUE),
+        60..=74 => (3, crate::theme::GREEN),
+        75..=84 => (4, YELLOW),
+        _ => (5, RED),
     }
+}
+
+fn compact_grade(c: u64) -> String {
+    let filled = temperature_grade(c).0;
+    format!("{}{}", "▰".repeat(filled), "▱".repeat(5 - filled))
 }
 
 fn thermal_note(sample: &Sample) -> Option<String> {
     if let Some((text, c)) = sample.temperatures() {
-        let grade = temperature_grade(c).0;
+        let grade = compact_grade(c);
         return Some(if sample.thermal_state.limited() {
             format!("thermal {} · {text} {grade}", sample.thermal)
         } else {
@@ -286,42 +291,18 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
     ));
     let bandwidth = crate::chip_facts::of_sample(sample)
         .map(|bandwidth| Span::styled(bandwidth.label(), Style::default().fg(MUTED)));
-    let hottest = sample
-        .hottest_celsius()
-        .max(sample.gpus.iter().filter_map(|g| g.temperature).max());
-    let news = hottest.is_some() || sample.thermal_news();
-    let thermal = thermal_reading(sample).map(|thermal| {
-        let color = if sample
-            .correlation
-            .impact(CorrelationCause::Thermal)
-            .is_some()
-        {
-            Tone::Unusual.color()
-        } else if sample.thermal_state.limited() {
-            YELLOW
-        } else if hottest.is_some() && gpu::heat_limited(&sample.gpus) {
-            RED
-        } else if let Some(c) = hottest {
-            temperature_grade(c).1
-        } else if news {
-            YELLOW
-        } else {
-            MUTED
-        };
-        Span::styled(thermal, Style::default().fg(color))
-    });
-    let compact = hottest.map(|c| {
-        let text = if sample.thermal_state.limited() {
-            format!("thermal {}", sample.thermal)
-        } else {
-            format!(
-                "{} {}",
-                sample.temperature_unit.format(c),
-                temperature_grade(c).0
-            )
-        };
-        Span::styled(text, thermal.as_ref().map(|s| s.style).unwrap_or_default())
-    });
+    let unusual = sample
+        .correlation
+        .impact(CorrelationCause::Thermal)
+        .is_some();
+    let news = sample.thermal_news();
+    let color = if unusual {
+        Tone::Unusual.color()
+    } else if news {
+        YELLOW
+    } else {
+        MUTED
+    };
     let join = |fields: &[&Option<Span<'static>>]| {
         let mut line = Line::default();
         for field in fields.iter().filter_map(|field| field.as_ref()) {
@@ -333,6 +314,83 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
         }
         line
     };
+    if let Some((_, hottest)) = sample.sensors().max_by_key(|(_, c)| *c) {
+        let mut meters = Line::default();
+        let limited = sample.thermal_state.limited();
+
+        // Keep CPU at the right edge directly over the CPU usage meter.
+        for (name, c) in sample.sensors().rev() {
+            if !meters.spans.is_empty() {
+                meters
+                    .spans
+                    .push(Span::styled(" · ", Style::default().fg(DIM)));
+            }
+            let (grade, band) = temperature_grade(c);
+            let tint = if unusual {
+                Tone::Unusual.color()
+            } else if name == "GPU" && gpu::heat_limited(&sample.gpus) {
+                RED
+            } else {
+                band
+            };
+            meters
+                .spans
+                .push(Span::styled(format!("{name} "), Style::default().fg(MUTED)));
+            meters.spans.push(Span::styled(
+                sample.temperature_unit.format(c),
+                Style::default().fg(tint),
+            ));
+            meters.spans.push(Span::raw(" "));
+            meters
+                .spans
+                .extend(stipple_meter(grade as f64 * 20.0, 5, tint));
+        }
+        let power = sample.system_power_mw.map(|mw| {
+            Span::styled(
+                format!("{:.0} W", mw as f64 / 1000.0),
+                Style::default().fg(MUTED),
+            )
+        });
+        let warning = limited.then(|| {
+            Span::styled(
+                format!("thermal {}", sample.thermal),
+                Style::default().fg(color),
+            )
+        });
+        for mut prefix in [
+            join(&[&chip, &bandwidth, &power, &warning]),
+            join(&[&chip, &power, &warning]),
+            join(&[&power, &warning]),
+            join(&[&warning]),
+        ] {
+            if !prefix.spans.is_empty() {
+                prefix
+                    .spans
+                    .push(Span::styled(" · ", Style::default().fg(DIM)));
+            }
+            if prefix.width() + meters.width() <= width {
+                prefix.spans.extend(meters.spans);
+                return prefix;
+            }
+        }
+        let compact = warning.unwrap_or_else(|| {
+            Span::styled(
+                format!(
+                    "{} {}",
+                    sample.temperature_unit.format(hottest),
+                    compact_grade(hottest)
+                ),
+                Style::default().fg(temperature_grade(hottest).1),
+            )
+        });
+        return if compact.width() <= width {
+            Line::from(compact)
+        } else {
+            Line::default()
+        };
+    }
+    let thermal =
+        thermal_reading(sample).map(|text| Span::styled(text, Style::default().fg(color)));
     // The fullest set that fits. Thermal news outranks everything; a normal
     // reading goes before the chip's bandwidth, which goes before the chip.
     // The bandwidth never shows without the chip it belongs to.
@@ -342,7 +400,6 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
             vec![&chip, &bandwidth, &thermal],
             vec![&chip, &thermal],
             vec![&thermal],
-            vec![&compact],
         ]
     } else {
         vec![
@@ -360,32 +417,81 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
         .unwrap_or_default()
 }
 
+/// The number counts one core as 100%. Only the meter uses total capacity.
+fn cpu_field(sample: &Sample, width: usize) -> Vec<Span<'static>> {
+    let impact = sample.correlation.impact(CorrelationCause::Cpu);
+    let mut field = match impact {
+        Some(note) => vec![Span::styled(
+            note.trim_start_matches("runtime ").to_owned(),
+            Style::default().fg(Tone::Unusual.color()),
+        )],
+        None => vec![
+            Span::styled("CPU ", Style::default().fg(MUTED)),
+            Span::styled(
+                format!("{:.0}%", sample.llm_cpu),
+                Style::default().fg(Color::White),
+            ),
+        ],
+    };
+    let Some(capacity) = sample.cpu_capacity.filter(|_| sample.llm_cpu.is_finite()) else {
+        return field;
+    };
+    let label = field.iter().map(Span::width).sum::<usize>();
+    if width < label + 6 {
+        return field;
+    }
+    let share = sample.llm_cpu / capacity.get() as f64;
+    let color = if impact.is_some() {
+        Tone::Unusual.color()
+    } else if share >= 90.0 {
+        RED
+    } else if share >= 75.0 {
+        YELLOW
+    } else {
+        CYAN
+    };
+    if impact.is_none() {
+        let value_width = sample
+            .cpu_celsius
+            .map(|c| sample.temperature_unit.format(c).chars().count())
+            .unwrap_or(4);
+        let padding = value_width
+            .saturating_sub(field[1].width())
+            .min(width - label - 6);
+        field[0].content.to_mut().push_str(&" ".repeat(padding));
+        field[1].style = Style::default().fg(color);
+    }
+    field.push(Span::raw(" "));
+    field.extend(stipple_meter(share, 5, color));
+    field
+}
+
 /// What the runtime uses of the machine, for the verdict row's right edge:
 /// GPU memory against its limit, the runtime's memory and its CPU.
 pub(crate) fn usage(sample: &Sample, width: usize) -> Line<'static> {
-    let insight = &sample.correlation;
     let mut fields: Vec<Vec<Span<'static>>> = gpu_memory_meter(sample).into_iter().collect();
     if sample.llm_count > 0 {
-        fields.push(vec![
+        let memory = vec![
             Span::styled("LLM ", Style::default().fg(MUTED)),
             Span::styled(
                 bytes(sample.runtime_memory()),
                 Style::default().fg(Color::White),
             ),
-        ]);
-        fields.push(match insight.impact(CorrelationCause::Cpu) {
-            Some(note) => vec![Span::styled(
-                note.trim_start_matches("runtime ").to_owned(),
-                Style::default().fg(Tone::Unusual.color()),
-            )],
-            None => vec![
-                Span::styled("CPU ", Style::default().fg(MUTED)),
-                Span::styled(
-                    format!("{:.0}%", sample.llm_cpu),
-                    Style::default().fg(Color::White),
-                ),
-            ],
-        });
+        ];
+        let gpu_width = fields.iter().flatten().map(Span::width).sum::<usize>();
+        let memory_width = memory.iter().map(Span::width).sum::<usize>();
+        let separator = if fields.is_empty() { 0 } else { 3 };
+        let room = width.saturating_sub(gpu_width + separator);
+        let full_cpu = cpu_field(sample, room);
+        let cpu_width = full_cpu.iter().map(Span::width).sum::<usize>();
+        // Keep both meters in a compact strip if the memory total won't fit between them.
+        if sample.cpu_capacity.is_some() && room >= cpu_width && room < memory_width + 3 + cpu_width
+        {
+            fields.push(full_cpu);
+        } else {
+            fields.push(memory);
+            fields.push(cpu_field(sample, room.saturating_sub(memory_width + 3)));
+        }
     }
     // The least telling field goes first: CPU, then the runtime's memory.
     let mut line = Line::default();
@@ -492,11 +598,11 @@ fn gpu_memory_meter(sample: &Sample) -> Option<Vec<Span<'static>>> {
         Style::default().fg(MUTED),
     )];
     // The memory panel's GPU bar, in small: stippled empty track.
-    spans.extend(stipple_meter(percent, 5, fill));
     spans.push(Span::styled(
-        format!(" {} / {}", bytes(used), bytes(total)),
+        format!("{} / {} ", bytes(used), bytes(total)),
         Style::default().fg(color),
     ));
+    spans.extend(stipple_meter(percent, 5, fill));
     Some(spans)
 }
 

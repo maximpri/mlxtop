@@ -1091,6 +1091,9 @@ pub(crate) struct Sample {
     pub(crate) disk: DiskActivity,
     pub(crate) ssd_cache: Option<SsdCache>,
     pub(crate) llm_cpu: f64,
+    /// Available logical processors at collection time, for the local usage meter.
+    #[serde(skip)]
+    pub(crate) cpu_capacity: Option<std::num::NonZeroUsize>,
     /// Process rows carry full command lines, which can hold paths and
     /// keys; they are shown on screen but never written to a recording.
     #[serde(skip)]
@@ -1468,6 +1471,7 @@ impl Default for Sample {
             disk: DiskActivity::default(),
             ssd_cache: None,
             llm_cpu: 0.0,
+            cpu_capacity: None,
             llm_processes: Vec::new(),
             largest_consumer: None,
             largest_other: None,

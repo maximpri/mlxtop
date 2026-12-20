@@ -35,22 +35,24 @@ impl Sample {
         self.measured().max(self.cpu_celsius).max(self.gpu_celsius)
     }
 
-    pub(crate) fn temperatures(&self) -> Option<(String, u64)> {
+    pub(crate) fn sensors(&self) -> impl DoubleEndedIterator<Item = (&'static str, u64)> {
         let gpu = self
             .gpu_celsius
             .max(self.gpus.iter().filter_map(|g| g.temperature).max());
-        let hottest = self.hottest_celsius().max(gpu)?;
-        let mut parts = Vec::new();
-        let mut add =
-            |name: &str, c| parts.push(format!("{name} {}", self.temperature_unit.format(c)));
-        if let Some(c) = self.cpu_celsius {
-            add("CPU", c);
-        } else if let Some(c) = self.measured().filter(|c| Some(*c) > gpu) {
-            add("Host", c);
-        }
-        if let Some(c) = gpu {
-            add("GPU", c);
-        }
+        let host = self.cpu_celsius.map(|c| ("CPU", c)).or_else(|| {
+            self.measured()
+                .filter(|c| Some(*c) > gpu)
+                .map(|c| ("Host", c))
+        });
+        [host, gpu.map(|c| ("GPU", c))].into_iter().flatten()
+    }
+
+    pub(crate) fn temperatures(&self) -> Option<(String, u64)> {
+        let hottest = self.sensors().map(|(_, c)| c).max()?;
+        let parts: Vec<_> = self
+            .sensors()
+            .map(|(name, c)| format!("{name} {}", self.temperature_unit.format(c)))
+            .collect();
         Some((parts.join(" · "), hottest))
     }
 

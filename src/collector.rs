@@ -363,6 +363,7 @@ pub(crate) struct Collector {
     /// `collector.view.current`.
     pub(crate) view: CollectorView,
     pub(crate) history_limit: usize,
+    cpu_capacity: Option<std::num::NonZeroUsize>,
     temperature_unit: crate::temperature::Unit,
     pub(crate) thresholds: Thresholds,
     /// The `provider` section the monitored inference server was resolved from.
@@ -511,6 +512,7 @@ impl Collector {
             },
             history_limit,
             thresholds: Thresholds::from_config(&config),
+            cpu_capacity: std::thread::available_parallelism().ok(),
             temperature_unit: crate::temperature::Unit::from_config(&config),
             provider: config.provider.clone(),
             omx: config.omx.clone(),
@@ -557,6 +559,7 @@ impl Collector {
         }
         let mut sample = Sample {
             sequence: self.current.sequence + 1,
+            cpu_capacity: self.cpu_capacity,
             temperature_unit: self.temperature_unit,
             total_memory: self.total_memory,
             metal: self.metal.clone(),

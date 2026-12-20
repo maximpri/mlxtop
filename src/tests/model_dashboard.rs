@@ -81,7 +81,7 @@ fn dense_sysinfo_preserves_state_work_and_hardware_at_supported_sizes() {
         .collect();
     assert!(
         usage_text.starts_with("GPU mem ")
-            && usage_text.ends_with("8.0 GiB / 16.0 GiB · LLM 16.0 GiB · CPU 1%"),
+            && usage_text.ends_with("8.0 GiB / 16.0 GiB ██▌░░ · LLM 16.0 GiB · CPU 1%"),
         "{usage_text}"
     );
     // Least important fields drop first on a narrow row.
@@ -434,4 +434,23 @@ fn graded_temperature_uses_the_hottest_sensor_in_either_unit() {
         crate::gpu_dashboard::static_lines(&pc.gpus, Default::default(), pc.temperature_unit)[0]
             .contains("185°F")
     );
+}
+
+#[test]
+fn header_aligns_independent_temperature_and_cpu_usage_meters() {
+    let mut sample = live_sample();
+    sample.cpu_celsius = Some(44);
+    sample.gpu_celsius = Some(60);
+    sample.cpu_capacity = std::num::NonZeroUsize::new(16);
+    sample.llm_cpu = 400.0;
+    let top = machine(&sample, 80).to_string();
+    let bottom = usage(&sample, 80).to_string();
+    assert!(top.ends_with("GPU 60°C ███░░ · CPU 44°C █░░░░"), "{top}");
+    assert!(bottom.ends_with("CPU 400% █▎░░░"), "{bottom}");
+    sample.llm_cpu = 0.0;
+    assert!(usage(&sample, 80).to_string().ends_with("CPU   0% ░░░░░"));
+    for width in 0..90 {
+        assert!(machine(&sample, width).width() <= width);
+        assert!(usage(&sample, width).width() <= width);
+    }
 }
