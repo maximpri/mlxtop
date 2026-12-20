@@ -71,7 +71,8 @@ pub(crate) fn sample_macos_memory(host: &dyn Host, sample: &mut Sample, page_siz
 
 /// The GPU's load and memory, every poll; thermal state and power only when
 /// `slow` is set, since they change over seconds and each costs a process.
-pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slow: bool) {
+/// Return whether this poll found a GPU temperature sensor, even if idle.
+pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slow: bool) -> bool {
     let ioreg = host
         .command(
             "/usr/sbin/ioreg",
@@ -85,11 +86,13 @@ pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slo
     sample.metal.renderer_util = live_metal.renderer_util;
     sample.metal.tiler_util = live_metal.tiler_util;
     if !slow {
-        return;
+        return false;
     }
     sample.thermal_state = macos_thermal(host, sample.metal.architecture.as_deref());
     sample.thermal = sample.thermal_state.label();
-    (sample.cpu_celsius, sample.gpu_celsius) = host.apple_temperatures();
+    let sensors = host.apple_temperatures();
+    sample.cpu_celsius = sensors.cpu;
+    sample.gpu_celsius = sensors.gpu;
     // Power telemetry needs no privileges; desktops publish it too.
     sample.system_power_mw = host
         .command(
@@ -103,6 +106,7 @@ pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slo
         .command("/usr/sbin/ioreg", &["-r", "-d", "1", "-c", "H11ANEIn"])
         .as_deref()
         .and_then(parse_ane_active);
+    sensors.gpu_sensor
 }
 
 // --- Linux sampling -------------------------------------------------------

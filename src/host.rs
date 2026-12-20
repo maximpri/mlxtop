@@ -6,6 +6,14 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
 use crate::logging::{diagnostics_log, log_field};
+/// A sleeping Apple GPU can expose its sensor key without a valid reading.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AppleTemperatures {
+    pub(crate) cpu: Option<u64>,
+    pub(crate) gpu: Option<u64>,
+    pub(crate) gpu_sensor: bool,
+}
+
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Programs whose start has failed and been logged since they last ran.
@@ -226,8 +234,8 @@ pub(crate) trait Host: Send {
     fn windows(&self) -> Option<WindowsReading> {
         None
     }
-    fn apple_temperatures(&self) -> (Option<u64>, Option<u64>) {
-        (None, None)
+    fn apple_temperatures(&self) -> AppleTemperatures {
+        AppleTemperatures::default()
     }
     /// The Apple chip's GPU energy and performance-state counters, from
     /// IOReport; `None` off Apple silicon or where they cannot be read.
@@ -310,7 +318,7 @@ impl Host for System {
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn apple_temperatures(&self) -> (Option<u64>, Option<u64>) {
+    fn apple_temperatures(&self) -> AppleTemperatures {
         crate::ioreport::temperatures()
     }
 

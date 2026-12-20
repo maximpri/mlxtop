@@ -3078,3 +3078,26 @@ fn the_gpu_temperature_panel_survives_sensor_sleep_and_history_rollover() {
         Some(52)
     );
 }
+
+#[test]
+fn an_idle_gpu_with_a_sensor_has_a_panel_from_the_first_poll() {
+    for present in [false, true] {
+        let mut host = macos_host();
+        host.temperatures = crate::host::AppleTemperatures {
+            cpu: Some(40),
+            gpu: None,
+            gpu_sensor: present,
+        };
+        let mut collector = collector(host, Platform::MacOs, None);
+        let sample = collector.sample();
+        assert_eq!(sample.cpu_celsius, Some(40));
+        assert_eq!(sample.hottest_gpu_celsius(), None);
+        assert_eq!(collector.view.gpu_temperature_seen, present);
+        assert_eq!(
+            collector.view.gpu_temperature_history.back().unwrap().value,
+            None
+        );
+        collector.reset();
+        assert_eq!(collector.view.gpu_temperature_seen, present);
+    }
+}

@@ -1221,9 +1221,11 @@ charts:
   labels fit. Select either chart and press Enter to enlarge both.
   They zoom together.
 
-  Once a GPU reports temperature, the panel stays in place even when the
-  sensor sleeps. A dash means the latest reading is missing. **No reading**
-  means the whole visible window is empty. With fewer than 36 columns, power
+  On Apple silicon, mlxtop checks for a GPU sensor at startup, even when
+  the GPU is asleep. On other platforms, the first temperature reading opens
+  the panel. It stays in place through gaps. A dash means the latest reading
+  is missing. **No reading** means the whole visible window is empty.
+  With fewer than 36 columns, power
   takes priority. A GPU that reports only temperature gets a full-width line.
 - **clock held:** the clock is not drawn. While the GPU is at least 90% busy
   and its clock is below 90% of its highest, it is held back: the power

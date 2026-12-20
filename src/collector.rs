@@ -713,7 +713,7 @@ impl Collector {
                 let slow = self
                     .slow_read_at
                     .is_none_or(|at| now.duration_since(at) >= SLOW_READ_INTERVAL);
-                sample_macos_gpu_thermal(host, &mut sample, slow);
+                self.view.gpu_temperature_seen |= sample_macos_gpu_thermal(host, &mut sample, slow);
                 // GPU power and clocks: one IOKit call a poll, compared with
                 // the counters of the poll before.
                 let soc = host.apple_soc();
@@ -2386,6 +2386,7 @@ impl Collector {
     /// machine, the runtime client and the settings stay.
     pub(crate) fn reset(&mut self) {
         self.view = CollectorView {
+            gpu_temperature_seen: self.view.gpu_temperature_seen,
             platform: self.platform,
             ..CollectorView::default()
         };

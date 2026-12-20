@@ -145,6 +145,7 @@ use std::sync::Arc;
 /// script counters that advance between samples.
 #[derive(Clone, Default)]
 pub(crate) struct FakeHost {
+    pub(crate) temperatures: crate::host::AppleTemperatures,
     state: Arc<Mutex<FakeState>>,
 }
 
@@ -328,6 +329,10 @@ impl Host for FakeHost {
         } else {
             queue.front().cloned()
         }
+    }
+
+    fn apple_temperatures(&self) -> crate::host::AppleTemperatures {
+        self.temperatures
     }
 
     fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
