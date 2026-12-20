@@ -37,6 +37,7 @@ fn configured_thresholds_replace_the_built_in_defaults() {
             swap_warn_exit: MIB,
             compression_warn_rate: 128 * MIB,
             compression_warn_exit: 64 * MIB,
+            ..Thresholds::default()
         }
     );
     assert_eq!(Thresholds::from_config(&Config::default()), defaults());
@@ -104,6 +105,20 @@ fn every_config_field_reaches_the_resolved_settings() {
         provider,
         omx,
         memory_warn_load,
+        cpu_temp_warm_c,
+        cpu_temp_hot_c,
+        gpu_temp_warm_c,
+        gpu_temp_hot_c,
+        cpu_warn_load,
+        cpu_critical_load,
+        gpu_memory_warn,
+        gpu_memory_critical,
+        cache_low_percent,
+        cache_good_percent,
+        cache_graded_prompt,
+        paging_active_rate,
+        tight_free_percent,
+        file_thrash_samples,
         memory_critical_load,
         gpu_warn_load,
         gpu_critical_load,
@@ -178,6 +193,20 @@ fn every_config_field_reaches_the_resolved_settings() {
         thresholds,
         Thresholds {
             memory_warn_load: memory_warn_load.expect("fixture"),
+            cpu_temp_warm_c: cpu_temp_warm_c.expect("fixture"),
+            cpu_temp_hot_c: cpu_temp_hot_c.expect("fixture"),
+            gpu_temp_warm_c: gpu_temp_warm_c.expect("fixture"),
+            gpu_temp_hot_c: gpu_temp_hot_c.expect("fixture"),
+            cpu_warn_load: cpu_warn_load.expect("fixture"),
+            cpu_critical_load: cpu_critical_load.expect("fixture"),
+            gpu_memory_warn: gpu_memory_warn.expect("fixture"),
+            gpu_memory_critical: gpu_memory_critical.expect("fixture"),
+            cache_low_percent: cache_low_percent.expect("fixture"),
+            cache_good_percent: cache_good_percent.expect("fixture"),
+            cache_graded_prompt: cache_graded_prompt.expect("fixture"),
+            paging_active_rate: paging_active_rate.expect("fixture"),
+            tight_free_percent: tight_free_percent.expect("fixture"),
+            file_thrash_samples: file_thrash_samples.expect("fixture"),
             memory_critical_load: memory_critical_load.expect("fixture"),
             gpu_warn_load: gpu_warn_load.expect("fixture"),
             gpu_critical_load: gpu_critical_load.expect("fixture"),
@@ -319,6 +348,89 @@ fn every_threshold_field_changes_an_observable_result() {
 
     let probes = [
         Probe {
+            field: "cpu_temp_warm_c",
+            config: r#"{"cpu_temp_warm_c":70}"#,
+            observe: |t| tone_name(t.cpu_grade(72).1),
+        },
+        Probe {
+            field: "cpu_temp_hot_c",
+            config: r#"{"cpu_temp_hot_c":80}"#,
+            observe: |t| tone_name(t.cpu_grade(81).1),
+        },
+        Probe {
+            field: "gpu_temp_warm_c",
+            config: r#"{"gpu_temp_warm_c":68}"#,
+            observe: |t| tone_name(t.gpu_temp_tone(72)),
+        },
+        Probe {
+            field: "gpu_temp_hot_c",
+            config: r#"{"gpu_temp_hot_c":82}"#,
+            observe: |t| tone_name(t.gpu_temp_tone(83)),
+        },
+        Probe {
+            field: "cpu_warn_load",
+            config: r#"{"cpu_warn_load":65}"#,
+            observe: |t| tone_name(t.cpu_tone(70.0)),
+        },
+        Probe {
+            field: "cpu_critical_load",
+            config: r#"{"cpu_critical_load":84}"#,
+            observe: |t| tone_name(t.cpu_tone(86.0)),
+        },
+        Probe {
+            field: "gpu_memory_warn",
+            config: r#"{"gpu_memory_warn":80}"#,
+            observe: |t| format!("{:?}", t.gpu_memory_tone(86.0)),
+        },
+        Probe {
+            field: "gpu_memory_critical",
+            config: r#"{"gpu_memory_critical":94}"#,
+            observe: |t| format!("{:?}", t.gpu_memory_tone(95.0)),
+        },
+        Probe {
+            field: "cache_low_percent",
+            config: r#"{"cache_low_percent":10}"#,
+            observe: |t| tone_name(ChartMetric::Cache.tone(15, t)),
+        },
+        Probe {
+            field: "cache_good_percent",
+            config: r#"{"cache_good_percent":60}"#,
+            observe: |t| tone_name(ChartMetric::Cache.tone(55, t)),
+        },
+        Probe {
+            field: "cache_graded_prompt",
+            config: r#"{"cache_graded_prompt":2048}"#,
+            observe: |t| tone_name(t.request_cache_tone(3000, 0, false)),
+        },
+        Probe {
+            field: "paging_active_rate",
+            config: r#"{"paging_active_rate":6291456}"#,
+            observe: |t| impact_after_classify(t, None, |s| s.swap_in = 5 * MIB),
+        },
+        Probe {
+            field: "tight_free_percent",
+            config: r#"{"tight_free_percent":12}"#,
+            observe: |t| {
+                Sample {
+                    availability: Some(11),
+                    chart_thresholds: t,
+                    ..Sample::default()
+                }
+                .memory_tight()
+                .to_string()
+            },
+        },
+        Probe {
+            field: "file_thrash_samples",
+            config: r#"{"file_thrash_samples":1}"#,
+            observe: |t| {
+                impact_after_classify(t, None, |s| {
+                    s.availability = Some(1);
+                    s.page_in = 40 * MIB;
+                })
+            },
+        },
+        Probe {
             field: "memory_warn_load",
             config: r#"{"memory_warn_load":55}"#,
             observe: |thresholds| tone_name(ChartMetric::Memory.tone(60, thresholds)),
@@ -398,6 +510,20 @@ fn every_threshold_field_changes_an_observable_result() {
 
     let Thresholds {
         memory_warn_load,
+        cpu_temp_warm_c,
+        cpu_temp_hot_c,
+        gpu_temp_warm_c,
+        gpu_temp_hot_c,
+        cpu_warn_load,
+        cpu_critical_load,
+        gpu_memory_warn,
+        gpu_memory_critical,
+        cache_low_percent,
+        cache_good_percent,
+        cache_graded_prompt,
+        paging_active_rate,
+        tight_free_percent,
+        file_thrash_samples,
         memory_critical_load,
         gpu_warn_load,
         gpu_critical_load,
@@ -410,6 +536,20 @@ fn every_threshold_field_changes_an_observable_result() {
     } = defaults();
     let all_fields = [
         memory_warn_load,
+        cpu_temp_warm_c as u64,
+        cpu_temp_hot_c as u64,
+        gpu_temp_warm_c as u64,
+        gpu_temp_hot_c as u64,
+        cpu_warn_load,
+        cpu_critical_load,
+        gpu_memory_warn,
+        gpu_memory_critical,
+        cache_low_percent,
+        cache_good_percent,
+        cache_graded_prompt,
+        paging_active_rate,
+        tight_free_percent,
+        file_thrash_samples,
         memory_critical_load,
         gpu_warn_load,
         gpu_critical_load,

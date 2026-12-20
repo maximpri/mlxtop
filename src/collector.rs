@@ -133,6 +133,8 @@ pub(crate) struct CollectorView {
     /// The Apple GPU's own power in mW, aligned with `gpu_history`: red
     /// where its clock was held back (`SocReading::held_clock`).
     pub(crate) gpu_power_history: VecDeque<ChartPoint>,
+    /// A parked sensor keeps its place even after history rolls over.
+    pub(crate) gpu_temperature_seen: bool,
     /// Hottest GPU sensor in Celsius. Missing samples keep the same time axis as power.
     pub(crate) gpu_temperature_history: VecDeque<ChartPoint>,
     pub(crate) signals: VecDeque<SignalEvent>,
@@ -1080,6 +1082,7 @@ impl Collector {
     /// recorded and logged, and becomes the current sample. Nothing here
     /// reads the machine, so a sample taken elsewhere goes the same way.
     pub(crate) fn conclude(&mut self, mut sample: Sample, sample_started: Instant) -> Sample {
+        sample.chart_thresholds = self.thresholds;
         let previous = if self.current.updated == "waiting" {
             None
         } else {
@@ -1381,11 +1384,12 @@ impl Collector {
         );
 
         let temperature = sample.hottest_gpu_celsius();
+        self.view.gpu_temperature_seen |= temperature.is_some();
         push_history_with_tone(
             &mut self.view.gpu_temperature_history,
             temperature,
             temperature
-                .map(crate::gpu_temperature::tone)
+                .map(|c| self.thresholds.gpu_temp_tone(c))
                 .unwrap_or(Tone::Muted),
             self.history_limit,
         );

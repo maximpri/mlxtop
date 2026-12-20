@@ -1166,9 +1166,12 @@ display and text reports. The saved key is `"temperature_unit": "fahrenheit"`.
 JSON, Prometheus and recorded measurements stay in Celsius.
 
 The Overview header grades CPU or host temperature. GPU temperature has its
-own chart beside GPU power, and GPU memory appears in the memory panel. A segment
-fills at 45, 60, 75 and 85°C (113, 140, 167 and 185°F). The grade is a visual
-guide. Only independent evidence of thermal limits affects the diagnosis.
+own chart beside GPU power, and GPU memory appears in the memory panel. By default,
+the CPU meter adds a segment at 45, 60, 75 and 85°C (113, 140, 167 and 185°F).
+In **5 Settings → Thresholds · temperature**, edit CPU and GPU warm and hot
+levels separately in your chosen unit. Keep the two levels at least 1°C
+(1.8°F) apart. The file stores both levels in Celsius. Changing units leaves
+them in place. The colours are a visual guide. Only independent evidence of thermal limits affects the diagnosis.
 Apple silicon uses available CPU and GPU sensors from AppleSMC every five
 seconds. Sensor coverage varies by chip and power state. Linux includes thermal
 zones and supported GPUs, and Windows uses supported GPU readings. With multiple
@@ -1209,14 +1212,19 @@ charts:
   power, with their cap on its bottom edge.
 - **GPU temperature** appears beside GPU power. A stepped line tracks the
   hottest measured GPU on a stable 0–100°C (32–212°F) scale. A higher
-  reading extends the scale to the next 10°C. The line changes from green
+  reading extends the scale to the next 10°C. By default the line changes from green
   to amber at 75°C (167°F) and red at 85°C (185°F). These colours describe
   the reading. They do not indicate throttling. Missing readings leave gaps.
-  Short panels list both thresholds along the bottom. Taller panels mark
-  them with dashed guides and show the visible range when it changes.
-  Select either chart and press Enter to enlarge both. They zoom together.
-  With fewer than 36 columns or no GPU temperature in view, power uses
-  the full width.
+  On both GPU load and temperature, ▲ and ▼ mark a threshold crossing
+  when both readings fit on the same row. Short panels list the temperature
+  thresholds along the bottom. Taller panels draw dashed guides where both
+  labels fit. Select either chart and press Enter to enlarge both.
+  They zoom together.
+
+  Once a GPU reports temperature, the panel stays in place even when the
+  sensor sleeps. A dash means the latest reading is missing. **No reading**
+  means the whole visible window is empty. With fewer than 36 columns, power
+  takes priority. A GPU that reports only temperature gets a full-width line.
 - **clock held:** the clock is not drawn. While the GPU is at least 90% busy
   and its clock is below 90% of its highest, it is held back: the power
   chart's bottom edge says `clock held 1204/1578 MHz` in red, and its bars are
@@ -2011,9 +2019,16 @@ in `config.json` appear in white with their defaults alongside. Unset values
 show the default once, in grey. Rates are
 entered in MiB/s and stored in bytes per second.
 
+Use **PgUp** and **PgDn** to jump between sections. **Thresholds** groups
+temperature, load, cache and paging controls. Temperature edits update the
+entire visible temperature trace. Enter values in the unit shown next to
+the cursor. If two levels conflict, Settings explains which to adjust
+before it writes the file.
+
 | Key | Action |
 | --- | --- |
 | `↑` / `↓` / `Home` / `End` | Select a setting |
+| `PgUp` / `PgDn` | Jump to the previous or next section |
 | `Enter` | Edit the value, toggle an on/off setting, or step to the next theme (`Space` too) |
 | `Enter` while editing | Check and save; an invalid value is refused with the reason |
 | `Esc` while editing | Cancel the edit |
@@ -2738,6 +2753,20 @@ you leave out keeps its built-in default.
     "port": 8000,
     "allow_remote_auth": false
   },
+  "cpu_temp_warm_c": 75,
+  "cpu_temp_hot_c": 85,
+  "gpu_temp_warm_c": 75,
+  "gpu_temp_hot_c": 85,
+  "cpu_warn_load": 75,
+  "cpu_critical_load": 90,
+  "gpu_memory_warn": 90,
+  "gpu_memory_critical": 97,
+  "cache_low_percent": 20,
+  "cache_good_percent": 50,
+  "cache_graded_prompt": 4096,
+  "paging_active_rate": 4194304,
+  "tight_free_percent": 10,
+  "file_thrash_samples": 3,
   "memory_warn_load": 70,
   "memory_critical_load": 85,
   "gpu_warn_load": 75,
@@ -2766,6 +2795,20 @@ you leave out keeps its built-in default.
 | `provider.allow_remote_auth` | boolean | false | `true` opts in to sending `api_key` to a non-loopback (remote) host; `MLXTOP_ALLOW_REMOTE_AUTH=1` overrides it |
 | `omx.host` | string | "127.0.0.1" | Legacy oMLX-only server host (honoured when `provider` is unset) |
 | `omx.port` | integer | 8000 | Legacy oMLX-only server port (honoured when `provider` is unset) |
+| `cpu_temp_warm_c` | number | 75 | CPU or host temperature in °C that turns the meter amber |
+| `cpu_temp_hot_c` | number | 85 | CPU or host temperature in °C that turns the meter red |
+| `gpu_temp_warm_c` | number | 75 | GPU temperature in °C that turns the line amber |
+| `gpu_temp_hot_c` | number | 85 | GPU temperature in °C that turns the line red |
+| `cpu_warn_load` | integer | 75 | Runtime share of all logical CPUs (%) that turns the meter amber |
+| `cpu_critical_load` | integer | 90 | Runtime share of all logical CPUs (%) that turns the meter red |
+| `gpu_memory_warn` | integer | 90 | GPU memory in use (%) that turns the reading amber |
+| `gpu_memory_critical` | integer | 97 | GPU memory in use (%) that turns the reading red |
+| `cache_low_percent` | integer | 20 | Reuse below this percentage is red |
+| `cache_good_percent` | integer | 50 | Reuse at or above this percentage is green |
+| `cache_graded_prompt` | integer | 4096 | Minimum prompt length in tokens for a graded Requests cache label. New conversations stay neutral |
+| `paging_active_rate` | integer | 4 MiB/s | Swap traffic that enters active paging, stored in bytes per second |
+| `tight_free_percent` | integer | 10 | Low available memory (%). Under normal pressure, also require heavy file traffic unless availability falls to half this level |
+| `file_thrash_samples` | integer | 3 | Consecutive heavy file reads under memory pressure before reporting heavy paging (1–255 samples) |
 | `memory_warn_load` | integer | 70 | Unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `memory_critical_load` | integer | 85 | Critical unavailable-memory threshold (%) for derived Linux pressure; macOS uses native pressure |
 | `gpu_warn_load` | integer | 75 | GPU load (%) that turns "GPU BUSY" on, shown in orange |
@@ -2807,7 +2850,7 @@ memory pressure are always recorded.
   and is recorded in the diagnostics log, so a typo in `config.json` cannot stop
   mlxtop from starting. The same value passed on the command line is still a hard
   error, because you can see the message straight away.
-- **Nonsensical thresholds are clamped, not rejected.** Percentages are held to
+- **mlxtop bounds thresholds loaded from a file.** Percentages are held to
   0–100, a critical level is never allowed below its warning level, and a
   hysteresis exit is never allowed above the level that turns the state on, so a
   stray value cannot silently remove a severity band. A config file that fails to

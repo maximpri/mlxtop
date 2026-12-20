@@ -119,7 +119,13 @@ impl App {
             } else if self.tab == 0 {
                 format!(
                     " {} · {}×",
-                    self.charts.focused.label(),
+                    if self.charts.focused == crate::chart_navigation::Chart::GpuPower
+                        && !self.shows_gpu_power()
+                    {
+                        "GPU temperature"
+                    } else {
+                        self.charts.focused.label()
+                    },
                     self.charts.zoom(self.charts.focused)
                 )
             } else if self.tab == 1 {
@@ -224,6 +230,7 @@ impl App {
                         },
                     ),
                     ("x", "default"),
+                    ("PgUp/Dn", "section"),
                     ("Tab", "view"),
                 ],
             }

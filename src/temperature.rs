@@ -11,7 +11,11 @@ pub(crate) enum Unit {
 
 impl Unit {
     pub(crate) fn from_config(config: &Config) -> Self {
-        match config.temperature_unit.as_deref() {
+        Self::from_name(config.temperature_unit.as_deref())
+    }
+
+    pub(crate) fn from_name(name: Option<&str>) -> Self {
+        match name {
             Some(s) if s.eq_ignore_ascii_case("fahrenheit") => Self::Fahrenheit,
             _ => Self::Celsius,
         }
@@ -23,20 +27,47 @@ impl Unit {
             Self::Fahrenheit => format!("{}°F", (u128::from(c) * 9 + 2) / 5 + 32),
         }
     }
+
+    pub(crate) fn suffix(self) -> &'static str {
+        match self {
+            Self::Celsius => "°C",
+            Self::Fahrenheit => "°F",
+        }
+    }
+    pub(crate) fn threshold_text(self, c: f64) -> String {
+        let value = match self {
+            Self::Celsius => c,
+            Self::Fahrenheit => c * 1.8 + 32.0,
+        };
+        format!("{value:.1}").trim_end_matches(".0").to_owned()
+    }
+    pub(crate) fn threshold(self, c: f64) -> String {
+        format!("{}{}", self.threshold_text(c), self.suffix())
+    }
 }
 
-pub(crate) const WARM_C: u64 = 75;
-pub(crate) const HOT_C: u64 = 85;
-
-/// Shared display bands for sensor meters and history. Never used to infer throttling.
-pub(crate) fn grade(c: u64) -> (usize, crate::domain::Tone) {
-    use crate::domain::Tone;
-    match c {
-        0..=44 => (1, Tone::Blue),
-        45..=59 => (2, Tone::Blue),
-        HOT_C.. => (5, Tone::Red),
-        WARM_C.. => (4, Tone::Yellow),
-        _ => (3, Tone::Green),
+impl crate::config::Thresholds {
+    /// These grades describe readings. The OS reports throttling separately.
+    pub(crate) fn cpu_grade(self, c: u64) -> (usize, crate::domain::Tone) {
+        use crate::domain::Tone;
+        if c as f64 >= self.cpu_temp_hot_c {
+            (5, Tone::Red)
+        } else if c as f64 >= self.cpu_temp_warm_c {
+            (4, Tone::Yellow)
+        } else if c >= 60 {
+            (3, Tone::Green)
+        } else if c >= 45 {
+            (2, Tone::Blue)
+        } else {
+            (1, Tone::Blue)
+        }
+    }
+    pub(crate) fn gpu_temp_tone(self, c: u64) -> crate::domain::Tone {
+        crate::config::load_tone(
+            c,
+            self.gpu_temp_warm_c.ceil() as u64,
+            self.gpu_temp_hot_c.ceil() as u64,
+        )
     }
 }
 

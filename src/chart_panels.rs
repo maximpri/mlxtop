@@ -7,7 +7,6 @@ use crate::app::App;
 use crate::cache_impact;
 use crate::chart_navigation::Chart;
 use crate::chart_render::chart_inactive_rate_label;
-use crate::config::PAGING_ACTIVE_ENTER_RATE;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
 use crate::formatting::*;
 use crate::swap_usage;
@@ -707,7 +706,7 @@ impl App {
                     // Match the assessment: "active" starts at the warning rate.
                     Paragraph::new(match current {
                         Some(0) => "No swapping",
-                        Some(rate) if rate >= PAGING_ACTIVE_ENTER_RATE => "Swapping",
+                        Some(rate) if rate >= self.thresholds.paging_active_rate => "Swapping",
                         Some(rate) if rate >= self.thresholds.swap_warn_rate => "Watch swapping",
                         Some(_) => "Light swapping · below warning",
                         None => "Swap traffic unavailable",

@@ -380,6 +380,7 @@ impl App {
                         });
                     self.collector = view;
                     self.collector.current.temperature_unit = self.temperature_unit;
+                    self.collector.current.chart_thresholds = self.thresholds;
                     self.sampler_disconnected = false;
                     self.last_view_at = Instant::now();
                     self.prompt_for_key();
@@ -1375,6 +1376,7 @@ impl App {
             _ => {}
         }
         self.thresholds = Thresholds::from_config(config);
+        self.collector.current.chart_thresholds = self.thresholds;
         self.sampler
             .send(SamplerCommand::SetConfig(Box::new(config.clone())));
     }

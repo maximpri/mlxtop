@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Shared observation and event types. Values remain independent of terminal widgets.
-use crate::config::{load_tone, Thresholds, TIGHT_FREE_PERCENT};
+use crate::config::{load_tone, Thresholds};
 use crate::{gpu, process_memory};
 use std::time::{Duration, SystemTime};
 pub(crate) const MIB: u64 = 1024 * 1024;
@@ -100,8 +100,8 @@ impl ChartMetric {
             // override the phase colour once the collector confirms them.
             Self::Generation => Tone::Cyan,
             Self::Prefill => Tone::Blue,
-            Self::Cache if value >= CACHE_GOOD_PERCENT => Tone::Green,
-            Self::Cache if value >= CACHE_LOW_PERCENT => Tone::Yellow,
+            Self::Cache if value >= thresholds.cache_good_percent => Tone::Green,
+            Self::Cache if value >= thresholds.cache_low_percent => Tone::Yellow,
             Self::Cache => Tone::Red,
             // Linux derives pressure from unavailable memory (MemAvailable),
             // using these bands. Resident RAM history records pressure from
@@ -582,10 +582,6 @@ pub(crate) struct DropEnd {
     pub(crate) reference: f64,
 }
 
-/// Cache reuse bands, shared by the cache chart and the prompt's CACHED share.
-pub(crate) const CACHE_GOOD_PERCENT: u64 = 50;
-pub(crate) const CACHE_LOW_PERCENT: u64 = 20;
-
 /// Slow samples in a row that begin a slowdown, and samples back at the
 /// usual speed that end one: a single jumpy poll does neither.
 pub(crate) const SLOW_SAMPLES: usize = 3;
@@ -1061,6 +1057,8 @@ pub(crate) struct Sample {
     pub(crate) thermal: String,
     #[serde(skip)]
     pub(crate) temperature_unit: crate::temperature::Unit,
+    #[serde(skip)]
+    pub(crate) chart_thresholds: Thresholds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cpu_celsius: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1355,15 +1353,15 @@ impl Sample {
     pub(crate) fn memory_tight(&self) -> bool {
         let little_free = self
             .availability
-            .is_some_and(|free| free <= TIGHT_FREE_PERCENT);
+            .is_some_and(|free| u64::from(free) <= self.chart_thresholds.tight_free_percent);
         match self.pressure.as_str() {
             "YELLOW" | "RED" => true,
             "GREEN" => {
-                self.availability
-                    .is_some_and(|free| free <= TIGHT_FREE_PERCENT / 2)
-                    || little_free
-                        && self.page_in.saturating_add(self.page_out)
-                            >= crate::config::SWAP_CRITICAL_RATE
+                self.availability.is_some_and(|free| {
+                    u64::from(free) <= self.chart_thresholds.tight_free_percent / 2
+                }) || little_free
+                    && self.page_in.saturating_add(self.page_out)
+                        >= self.chart_thresholds.swap_critical_rate
             }
             _ => little_free,
         }
@@ -1457,6 +1455,7 @@ impl Default for Sample {
             model: Default::default(),
             thermal: "unavailable".into(),
             temperature_unit: Default::default(),
+            chart_thresholds: Thresholds::default(),
             cpu_celsius: None,
             gpu_celsius: None,
             thermal_state: ThermalState::default(),

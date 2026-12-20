@@ -5827,6 +5827,7 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
     };
     assert!(!render(&app, 60, 8).contains('°'));
     app.collector.current.gpu_celsius = Some(68);
+    app.collector.gpu_temperature_seen = true;
     app.collector.gpu_temperature_history = (0..8)
         .map(|_| ChartPoint::new(Some(68), Tone::Green))
         .collect();
@@ -5974,9 +5975,10 @@ fn a_manually_reduced_request_strip_keeps_history_and_live_counts() {
 #[test]
 fn small_temperature_moves_do_not_change_grade_or_jump_a_row() {
     let mut app = apple_gpu_app(85, 44_000, Some(1577));
+    app.collector.gpu_temperature_seen = true;
     app.collector.gpu_temperature_history = [59, 61]
         .into_iter()
-        .map(|v| ChartPoint::new(Some(v), crate::gpu_temperature::tone(v)))
+        .map(|v| ChartPoint::new(Some(v), Thresholds::default().gpu_temp_tone(v)))
         .collect();
     let mut term = Terminal::new(ratatui::backend::TestBackend::new(64, 6)).unwrap();
     term.draw(|f| app.draw_gpu_power_chart(f, f.area()))
@@ -5990,8 +5992,81 @@ fn small_temperature_moves_do_not_change_grade_or_jump_a_row() {
     assert_eq!(buffer[(62, 3)].symbol(), " ");
     for c in [75, 85] {
         assert_eq!(
-            crate::gpu_temperature::tone(c),
-            crate::temperature::grade(c).1
+            Thresholds::default().gpu_temp_tone(c),
+            Thresholds::default().cpu_grade(c).1
         );
     }
+}
+
+#[test]
+fn gpu_temperature_marks_crossings_and_survives_an_idle_window() {
+    let mut app = apple_gpu_app(0, 0, Some(1577));
+    let render = |app: &App| {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(70, 6)).unwrap();
+        term.draw(|f| app.draw_gpu_power_chart(f, f.area()))
+            .unwrap();
+        buffer_text(term.backend().buffer())
+    };
+    app.collector.gpu_temperature_seen = true;
+    app.collector.gpu_temperature_history = [74, 75, 75, 74]
+        .into_iter()
+        .map(|c| ChartPoint::new(Some(c), Thresholds::default().gpu_temp_tone(c)))
+        .collect();
+    let line = render(&app);
+    assert!(line.contains("━▲━▼"), "{line}");
+    app.collector
+        .gpu_temperature_history
+        .extend((0..100).map(|_| ChartPoint::new(None, Tone::Muted)));
+    let idle = render(&app);
+    assert!(
+        idle.contains("GPU temperature") && idle.contains("No reading"),
+        "{idle}"
+    );
+    assert!(!idle.contains("74°C") && !idle.contains("━"), "{idle}");
+    app.collector
+        .gpu_temperature_history
+        .push_back(ChartPoint::new(Some(68), Tone::Green));
+    let resumed = render(&app);
+    assert!(
+        resumed.contains("68°C") && !resumed.contains("No reading"),
+        "{resumed}"
+    );
+}
+
+#[test]
+fn gpu_temperature_without_watts_and_live_regrading_of_history() {
+    let mut app = test_app(0);
+    app.collector.gpu_temperature_seen = true;
+    app.collector.gpu_temperature_history = [71, 71, 71]
+        .into_iter()
+        .map(|v| ChartPoint::new(Some(v), Tone::Green))
+        .collect();
+    let before = gpu_column(&app, 50, 12);
+    let text = buffer_text(&before);
+    assert!(
+        text.contains("GPU temperature") && text.contains("71°C") && !text.contains("GPU power"),
+        "{text}"
+    );
+    app.thresholds.gpu_temp_warm_c = 70.0;
+    app.thresholds.gpu_temp_hot_c = 72.0;
+    app.collector.current.temperature_unit = crate::temperature::Unit::Fahrenheit;
+    let after = gpu_column(&app, 50, 12);
+    let text = buffer_text(&after);
+    assert!(
+        text.contains("158°F") && text.contains("161.6°F") && text.contains("160°F"),
+        "{text}"
+    );
+    for c in after
+        .content
+        .iter()
+        .filter(|c| c.symbol() == "━")
+        .rev()
+        .take(3)
+    {
+        assert_eq!(c.fg, Tone::Yellow.color());
+    }
+    assert!(after
+        .content
+        .iter()
+        .any(|c| c.symbol() == "━" && c.fg == Tone::Yellow.color()));
 }

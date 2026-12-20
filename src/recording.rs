@@ -202,6 +202,7 @@ pub(crate) fn replay_with(
     };
     let mut previous: Option<Sample> = None;
     for sample in samples.iter_mut() {
+        sample.chart_thresholds = thresholds;
         sample.correlation = engine.observe(sample, thresholds);
         let insight = &sample.correlation;
         if sample.llm_generation_tps_live && sample.llm_generation_tps.is_some_and(|tps| tps > 0.0)

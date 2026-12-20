@@ -775,7 +775,7 @@ impl App {
                         ChartMetric::Disk,
                     ),
                     Chart::Gpu => {
-                        self.charts.gpu_power_split.set(self.shows_gpu_power());
+                        self.charts.gpu_power_split.set(self.shows_gpu_sensors());
                         (
                             self.gpu_chart_title(),
                             &self.collector.gpu_history,
@@ -1164,6 +1164,10 @@ impl App {
             .iter()
             .any(|point| point.value.is_some())
             || crate::cache_impact::weights(&self.collector.decode_reads).is_some()
+    }
+
+    fn shows_gpu_sensors(&self) -> bool {
+        self.collector.gpu_temperature_seen || self.shows_gpu_power()
     }
 
     /// Whether the GPU has a power reading anywhere in the history: the
@@ -1640,11 +1644,9 @@ impl App {
         crate::panels::Selection::from_value(self.settings.doc.get("panels"))
     }
 
-    /// The GPU column: its load, and under it what it draws while there is
-    /// a power reading and four rows for each chart. Otherwise the load
-    /// chart takes the column.
+    /// Keep at least four rows for load and four for the available sensors.
     pub(crate) fn draw_gpu_chart(&self, frame: &mut Frame, area: Rect) {
-        let split = self.shows_gpu_power() && area.height >= 8;
+        let split = self.shows_gpu_sensors() && area.height >= 8;
         self.charts.gpu_power_split.set(split);
         let (load, power) = if split {
             let [load, power] =
@@ -1670,39 +1672,46 @@ impl App {
 
     /// Two independent axes, one focus target and one time window.
     pub(crate) fn draw_gpu_power_chart(&self, frame: &mut Frame, area: Rect) {
+        let has_power = self.shows_gpu_power();
+        let pair = has_power
+            && self.collector.gpu_temperature_seen
+            && area.width >= 36
+            && area.height >= 4;
         // Leave the degree axis one extra cell for three-digit Fahrenheit values.
-        let left_width = area.width.saturating_sub(2) / 2;
-        let temperature = if left_width >= 17 && area.height >= 4 {
-            // The power panel reserves two margins and five cells for watts.
+        let mut power = area;
+        let mut temperature = area;
+        if pair {
+            power.width = (area.width - 2) / 2;
+            temperature.x = power.right() + 1;
+            temperature.width = area.right() - temperature.x;
+        }
+        if pair || !has_power {
+            // The two panels show the same polls, even after zooming.
+            let width = if pair {
+                power.width - 7
+            } else {
+                temperature.width.saturating_sub(8)
+            };
             let count = self
                 .charts
-                .visible_samples(Chart::GpuPower, usize::from(left_width - 7));
+                .visible_samples(Chart::GpuPower, usize::from(width));
             crate::gpu_temperature::Plot::new(
                 &self.collector.gpu_temperature_history,
                 count,
                 self.collector.current.temperature_unit,
+                self.thresholds,
             )
-        } else {
-            None
-        };
-        let mut power = area;
-        if let Some(plot) = temperature {
-            power.width = left_width;
-            let right = Rect::new(
-                power.right() + 1,
-                area.y,
-                area.width - left_width - 1,
-                area.height,
-            );
-            plot.draw(frame, right);
+            .draw(frame, temperature);
         }
-        self.render_indicator_chart(
-            frame,
-            power,
-            "GPU power",
-            &self.collector.gpu_power_history,
-            ChartMetric::GpuPower,
-        );
+        if has_power {
+            self.render_indicator_chart(
+                frame,
+                power,
+                "GPU power",
+                &self.collector.gpu_power_history,
+                ChartMetric::GpuPower,
+            );
+        }
         // Either half expands and zooms the pair together.
         self.charts.register(Chart::GpuPower, area);
     }

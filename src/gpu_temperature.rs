@@ -6,7 +6,7 @@ use crate::chart_render::{
 };
 use crate::config::Thresholds;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
-use crate::temperature::{Unit, HOT_C, WARM_C};
+use crate::temperature::Unit;
 use crate::theme::{draw_canvas_panel, heading_span, DIM, MUTED, RED, YELLOW};
 use ratatui::{
     layout::Rect,
@@ -16,40 +16,44 @@ use ratatui::{
 };
 use std::collections::VecDeque;
 
-/// The CPU meter uses cool shades to show fill. A chart changes colour
-/// only when it reaches the warm or hot band, so crossing 60°C stays quiet.
-pub(crate) fn tone(c: u64) -> Tone {
-    match crate::temperature::grade(c).1 {
-        Tone::Blue => Tone::Green,
-        grade => grade,
-    }
-}
-
 pub(crate) struct Plot<'a> {
     history: &'a VecDeque<ChartPoint>,
     count: usize,
-    range: (u64, u64),
+    thresholds: Thresholds,
     unit: Unit,
 }
 
 impl<'a> Plot<'a> {
-    pub(crate) fn new(history: &'a VecDeque<ChartPoint>, count: usize, unit: Unit) -> Option<Self> {
-        let mut readings = history.iter().rev().take(count).filter_map(|p| p.value);
-        let first = readings.next()?;
-        let (low, high) = readings.fold((first, first), |(lo, hi), c| (lo.min(c), hi.max(c)));
-        Some(Self {
+    pub(crate) fn new(
+        history: &'a VecDeque<ChartPoint>,
+        count: usize,
+        unit: Unit,
+        thresholds: Thresholds,
+    ) -> Self {
+        Self {
             history,
             count,
-            range: (low, high),
             unit,
-        })
+            thresholds,
+        }
     }
 
     pub(crate) fn draw(&self, frame: &mut Frame, area: Rect) {
+        let range = self
+            .history
+            .iter()
+            .rev()
+            .take(self.count)
+            .filter_map(|p| p.value)
+            .map(|v| (v, v))
+            .reduce(|(lo, hi), (v, _)| (lo.min(v), hi.max(v)));
         let (text, tone) = self
             .history
             .back()
-            .and_then(|p| p.value.map(|v| (self.unit.format(v), p.tone)))
+            .and_then(|p| {
+                p.value
+                    .map(|v| (self.unit.format(v), self.thresholds.gpu_temp_tone(v)))
+            })
             .unwrap_or_else(|| ("—".into(), Tone::Muted));
         let reading = Span::styled(
             text,
@@ -64,22 +68,36 @@ impl<'a> Plot<'a> {
         } else {
             "temp"
         };
-        let (min, max) = self.range;
+        let (min, max) = range.unwrap_or_default();
+        let warm = self.thresholds.gpu_temp_warm_c;
+        let hot = self.thresholds.gpu_temp_hot_c;
+        let warm_label = self.unit.threshold(warm);
+        let hot_label = self.unit.threshold(hot);
+        let warm = warm.ceil() as u64;
+        let hot = hot.ceil() as u64;
         // Keep the axis in physical units even when labels use Fahrenheit.
-        let high = max.max(100).div_ceil(10).saturating_mul(10);
+        let high = max.max(100).max(hot).div_ceil(10).saturating_mul(10);
         // In the short Overview plot both guides can round onto the same
         // row as a healthy reading. Put the key in the border instead.
-        let guides = area.height >= 11;
+        let rows = usize::from(area.height.saturating_sub(2));
+        let row = |value| trace_point(axis_percent(value, (0, high)), rows).map(|p| p.0);
+        let guides = area.height >= 11
+            && row(hot) != row(high)
+            && row(hot) != row(warm)
+            && row(warm) != row(0)
+            && warm_label.chars().count() <= 5
+            && hot_label.chars().count() <= 5;
         let edge = if !guides {
-            let wide = area.width >= 27;
+            let wide = warm_label.chars().count() + hot_label.chars().count() + 16
+                <= usize::from(area.width);
             Some(Line::from(vec![
                 Span::styled(if wide { "warm " } else { "" }, Style::default().fg(MUTED)),
-                Span::styled(self.unit.format(WARM_C), Style::default().fg(YELLOW)),
+                Span::styled(warm_label.clone(), Style::default().fg(YELLOW)),
                 Span::styled(
                     if wide { " · hot " } else { " · " },
                     Style::default().fg(MUTED),
                 ),
-                Span::styled(self.unit.format(HOT_C), Style::default().fg(RED)),
+                Span::styled(hot_label.clone(), Style::default().fg(RED)),
             ]))
         } else {
             (min != max).then(|| {
@@ -110,13 +128,13 @@ impl<'a> Plot<'a> {
         if plot.is_empty() {
             return;
         }
-        let mut mark = |value, color, stroke: &str| {
+        let mut mark = |value, label: String, color, stroke: &str| {
             let Some((row, _)) = trace_point(axis_percent(value, (0, high)), plot.height.into())
             else {
                 return;
             };
             let y = plot.y + row as u16;
-            let label = self.unit.format(value);
+
             let buffer = frame.buffer_mut();
             buffer.set_string(
                 inner.x,
@@ -133,13 +151,29 @@ impl<'a> Plot<'a> {
                 );
             }
         };
-        mark(high, DIM, "");
-        mark(0, DIM, "─");
+        mark(high, self.unit.format(high), DIM, "");
+        mark(0, self.unit.format(0), DIM, "─");
         if guides {
-            mark(WARM_C, YELLOW, "┄");
-            mark(HOT_C, RED, "┄");
+            mark(warm, warm_label, YELLOW, "┄");
+            mark(hot, hot_label, RED, "┄");
         } else if plot.height % 2 == 1 {
-            mark(high / 2, DIM, "┄");
+            mark(high / 2, self.unit.format(high / 2), DIM, "┄");
+        }
+
+        if range.is_none() {
+            let label = if plot.width >= 10 {
+                "No reading"
+            } else {
+                "—"
+            };
+            let x = plot.x + plot.width.saturating_sub(label.len() as u16) / 2;
+            frame.buffer_mut().set_string(
+                x,
+                plot.y + plot.height / 2,
+                label,
+                Style::default().fg(MUTED),
+            );
+            return;
         }
 
         // Use GPU load's stepped line and grade connectors at the same
@@ -147,11 +181,14 @@ impl<'a> Plot<'a> {
         let mut points =
             stretch_chart_columns(&chart_columns(self.history, self.count), plot.width.into());
         for point in &mut points {
-            point.value = point.value.map(|c| axis_percent(c, (0, high)));
+            if let Some(c) = point.value {
+                point.tone = self.thresholds.gpu_temp_tone(c);
+                point.value = Some(axis_percent(c, (0, high)));
+            }
         }
         let thresholds = Thresholds {
-            gpu_warn_load: (WARM_C * 100).div_ceil(high),
-            gpu_critical_load: (HOT_C * 100).div_ceil(high),
+            gpu_warn_load: (warm * 100).div_ceil(high),
+            gpu_critical_load: (hot * 100).div_ceil(high),
             ..Thresholds::default()
         };
         let mut cells = vec![vec![TraceCell::EMPTY; plot.width.into()]; plot.height.into()];

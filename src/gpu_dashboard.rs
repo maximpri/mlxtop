@@ -4,7 +4,6 @@ use crate::config::Thresholds;
 use crate::domain::ChartMetric;
 use crate::formatting::{bytes, compact_label};
 use crate::gpu;
-use crate::gpu_findings::VRAM_FULL_ENTER;
 use crate::theme::{
     draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, MUTED, PANEL, SELECTED_ROW, YELLOW,
 };
@@ -302,12 +301,10 @@ pub(crate) fn draw(
             .utilization
             .map(|n| ChartMetric::Gpu.tone(u64::from(n), thresholds).color())
             .unwrap_or(MUTED);
-        // Memory occupancy is capacity information, not GPU compute load; it
-        // turns yellow only where the next allocation may spill or fail. A
-        // GPU's share of RAM is no finding at all.
-        let full = device
+        let memory_color = device
             .memory_percent()
-            .is_some_and(|percent| percent >= VRAM_FULL_ENTER);
+            .and_then(|percent| thresholds.gpu_memory_tone(f64::from(percent)))
+            .map(crate::domain::Tone::color);
         let limits = &device.limits;
         for (cell, column) in columns(row_area, &plan).into_iter().zip(&plan) {
             match column {
@@ -339,13 +336,13 @@ pub(crate) fn draw(
                     frame,
                     cell,
                     device.memory_percent(),
-                    if full { YELLOW } else { BLUE },
+                    memory_color.unwrap_or(BLUE),
                 ),
                 Column::Memory => text(
                     frame,
                     cell,
                     memory_label(device),
-                    if full { YELLOW } else { Color::White },
+                    memory_color.unwrap_or(Color::White),
                 ),
                 Column::Power => text(
                     frame,
@@ -383,7 +380,10 @@ pub(crate) fn draw(
                         .temperature
                         .map(|n| unit.format(n))
                         .unwrap_or_else(|| "—".into()),
-                    MUTED,
+                    device
+                        .temperature
+                        .map(|n| thresholds.gpu_temp_tone(n).color())
+                        .unwrap_or(MUTED),
                 ),
             }
         }

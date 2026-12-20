@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crate::config::Thresholds;
 use crate::domain::{ChartMetric, Sample};
-
-/// Prompts smaller than this keep a neutral CACHED color.
-const CACHE_GRADED_PROMPT: u64 = 4096;
 use crate::formatting::token_count as exact;
 use crate::formatting::{
     compact_label, compact_tokens, duration_label, progress_percent, telemetry_age, time_left_label,
@@ -19,6 +16,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::time::SystemTime;
+
+impl Thresholds {
+    pub(crate) fn request_cache_tone(self, prompt: u64, cached: u64, opens: bool) -> domain::Tone {
+        if prompt < self.cache_graded_prompt || opens {
+            return domain::Tone::Cyan;
+        }
+        ChartMetric::Cache.tone((u128::from(cached) * 100 / u128::from(prompt)) as u64, self)
+    }
+}
 
 /// Local time when the offset is known, matching Journal; otherwise labeled UTC.
 fn clock_stamp(at: SystemTime, utc_offset: Option<i32>) -> String {
@@ -993,7 +999,10 @@ fn draw_request_strip(
             append_detail(
                 &mut line,
                 format!("{:.0}% cached", cached as f64 * 100.0 / usage.prompt as f64),
-                GREEN,
+                sample
+                    .chart_thresholds
+                    .request_cache_tone(usage.prompt, cached, history.opens_conversation(usage))
+                    .color(),
                 width,
             );
         }
@@ -1431,12 +1440,9 @@ fn draw_prompt_body(
     // The cache chart's bands; reuse barely matters for small prompts.
     let cache_color = match cached {
         None => MUTED,
-        Some(_) if entry.usage.prompt < CACHE_GRADED_PROMPT || opens => CYAN,
-        Some(n) => ChartMetric::Cache
-            .tone(
-                (u128::from(n) * 100 / u128::from(entry.usage.prompt)) as u64,
-                Thresholds::default(),
-            )
+        Some(n) => sample
+            .chart_thresholds
+            .request_cache_tone(entry.usage.prompt, n, opens)
             .color(),
     };
     let cache_span = Span::styled(cache_label, Style::default().fg(cache_color));

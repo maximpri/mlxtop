@@ -7,7 +7,7 @@ use crate::formatting::{
     signed_rate, telemetry_age, telemetry_source,
 };
 use crate::theme::{
-    card_block, llm_status_tone, stipple_meter, tone_badge, BLUE, CYAN, DIM, MUTED, RED, YELLOW,
+    card_block, llm_status_tone, stipple_meter, tone_badge, BLUE, DIM, MUTED, YELLOW,
 };
 use crate::{gpu, request_history};
 use ratatui::layout::Rect;
@@ -144,19 +144,23 @@ fn rss(sample: &Sample) -> String {
 }
 
 /// Display bands only. Throttling is established independently by the OS.
-fn temperature_grade(c: u64) -> (usize, Color) {
-    let (count, tone) = crate::temperature::grade(c);
-    (count, tone.color())
-}
-
-fn compact_grade(c: u64) -> String {
-    let filled = temperature_grade(c).0;
+fn compact_grade(filled: usize) -> String {
     format!("{}{}", "▰".repeat(filled), "▱".repeat(5 - filled))
 }
 
 fn thermal_note(sample: &Sample) -> Option<String> {
     if let Some((text, c)) = sample.temperatures() {
-        let grade = compact_grade(c);
+        let t = sample.chart_thresholds;
+        let filled = if sample.hottest_gpu_celsius() == Some(c) {
+            match t.gpu_temp_tone(c) {
+                Tone::Red => 5,
+                Tone::Yellow => 4,
+                _ => 3,
+            }
+        } else {
+            t.cpu_grade(c).0
+        };
+        let grade = compact_grade(filled);
         return Some(if sample.thermal_state.limited() {
             format!("thermal {} · {text} {grade}", sample.thermal)
         } else {
@@ -311,8 +315,12 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
     };
     if let Some((name, c)) = sample.host_sensor() {
         let limited = sample.thermal_state.limited();
-        let (grade, band) = temperature_grade(c);
-        let tint = if unusual { Tone::Unusual.color() } else { band };
+        let (grade, band) = sample.chart_thresholds.cpu_grade(c);
+        let tint = if unusual {
+            Tone::Unusual.color()
+        } else {
+            band.color()
+        };
         let mut meters = Line::from(vec![
             Span::styled(format!("{name} "), Style::default().fg(MUTED)),
             Span::styled(sample.temperature_unit.format(c), Style::default().fg(tint)),
@@ -351,7 +359,11 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
         }
         let compact = warning.unwrap_or_else(|| {
             Span::styled(
-                format!("{} {}", sample.temperature_unit.format(c), compact_grade(c)),
+                format!(
+                    "{} {}",
+                    sample.temperature_unit.format(c),
+                    compact_grade(grade)
+                ),
                 Style::default().fg(tint),
             )
         });
@@ -431,12 +443,8 @@ fn cpu_field(sample: &Sample, width: usize) -> Vec<Span<'static>> {
     let share = sample.llm_cpu / capacity.get() as f64;
     let color = if impact.is_some() {
         Tone::Unusual.color()
-    } else if share >= 90.0 {
-        RED
-    } else if share >= 75.0 {
-        YELLOW
     } else {
-        CYAN
+        sample.chart_thresholds.cpu_tone(share).color()
     };
     if impact.is_none() {
         let value_width = sample

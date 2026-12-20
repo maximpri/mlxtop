@@ -51,7 +51,9 @@ fn every_config_key_has_a_field_and_every_field_round_trips() {
     // Each field's key must be one the config reads: a typo would save a key nothing uses.
     for field in FIELDS {
         let value = match field.kind {
-            Kind::Number { default, .. } | Kind::Rate { default } => Value::from(default),
+            Kind::Temperature { default, .. }
+            | Kind::Number { default, .. }
+            | Kind::Rate { default } => Value::from(default),
             Kind::Toggle { default } => Value::from(!default),
             Kind::Url => Value::from("https://10.0.0.2:9000"),
             Kind::Host => Value::from("10.0.0.2"),
@@ -485,4 +487,101 @@ fn temperature_unit_changes_the_current_reading_and_persists() {
     assert_eq!(app.collector.current.hottest_celsius(), Some(71));
     press(&mut app, &[KeyCode::Backspace]);
     assert_eq!(app.collector.current.thermal_display(), "71°C measured");
+}
+
+#[test]
+fn temperature_edits_use_the_visible_unit_and_keep_the_two_sensors_independent() {
+    let dir = TempDir::new("thermal-thresholds");
+    let (mut app, _commands) = settings_app(&dir);
+    select(&mut app, "temperature_unit");
+    press(&mut app, &[KeyCode::Enter]);
+    select(&mut app, "gpu_temp_warm_c");
+    let screen = render_app(&app, 100, 30);
+    assert!(
+        screen.contains("GPU warm") && screen.contains("167°F"),
+        "{screen}"
+    );
+    press(&mut app, &[KeyCode::Enter]);
+    type_text(&mut app, "155");
+    press(&mut app, &[KeyCode::Enter]);
+    let c = file(&dir)["gpu_temp_warm_c"].as_f64().unwrap();
+    assert!((c - 68.3333333333).abs() < 0.000001);
+    let t = app.collector.current.chart_thresholds;
+    assert_eq!(t.gpu_temp_tone(68), crate::domain::Tone::Green);
+    assert_eq!(t.gpu_temp_tone(69), crate::domain::Tone::Yellow);
+    assert_eq!(t.cpu_grade(69).1, crate::domain::Tone::Green);
+    press(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.settings.editing.as_deref(), Some("155"));
+    press(&mut app, &[KeyCode::Esc]);
+    select(&mut app, "gpu_temp_hot_c");
+    press(&mut app, &[KeyCode::Enter]);
+    type_text(&mut app, "150");
+    press(&mut app, &[KeyCode::Enter]);
+    assert!(matches!(app.settings.status, Some(Status::Error(_))));
+    assert!(file(&dir).get("gpu_temp_hot_c").is_none());
+    press(&mut app, &[KeyCode::Esc]);
+    select(&mut app, "temperature_unit");
+    press(&mut app, &[KeyCode::Enter]);
+    select(&mut app, "gpu_temp_warm_c");
+    let screen = render_app(&app, 100, 30);
+    assert!(
+        screen.contains("68.3°C") && screen.contains("default 75°C"),
+        "{screen}"
+    );
+    press(&mut app, &[KeyCode::Char('x')]);
+    assert_eq!(app.thresholds.gpu_temp_warm_c, 75.0);
+    assert!(file(&dir).get("gpu_temp_warm_c").is_none());
+}
+
+#[test]
+fn threshold_edits_check_ranges_and_order_before_writing() {
+    let dir = TempDir::new("threshold-order");
+    let (mut app, _commands) = settings_app(&dir);
+    for (key, text) in [
+        ("cpu_temp_warm_c", "85"),
+        ("gpu_temp_hot_c", "72"),
+        ("cpu_temp_hot_c", "500"),
+        ("gpu_temp_warm_c", "NaN"),
+        ("cpu_warn_load", "92"),
+        ("gpu_memory_critical", "85"),
+        ("cache_good_percent", "10"),
+        ("cache_graded_prompt", "0"),
+        ("paging_active_rate", "1"),
+        ("file_thrash_samples", "256"),
+    ] {
+        select(&mut app, key);
+        press(&mut app, &[KeyCode::Enter]);
+        type_text(&mut app, text);
+        press(&mut app, &[KeyCode::Enter]);
+        assert!(
+            matches!(app.settings.status, Some(Status::Error(_))),
+            "{key}"
+        );
+        press(&mut app, &[KeyCode::Esc]);
+    }
+    assert!(!dir.0.join("mlxtop/config.json").exists());
+}
+
+#[test]
+fn page_keys_reach_threshold_groups_with_the_whole_group_in_view() {
+    let dir = TempDir::new("threshold-navigation");
+    let (mut app, _commands) = settings_app(&dir);
+    select(&mut app, "journal.thermal");
+    for (key, label) in [
+        ("cpu_temp_warm_c", "GPU hot"),
+        ("cpu_warn_load", "Memory critical"),
+        ("cache_low_percent", "Grade prompts from"),
+        ("tight_free_percent", "Heavy file paging after"),
+    ] {
+        press(&mut app, &[KeyCode::PageDown]);
+        assert_eq!(app.settings.field().key, key);
+        let screen = render_app(&app, 100, 26);
+        assert!(
+            screen.contains(app.settings.field().section) && screen.contains(label),
+            "{screen}"
+        );
+    }
+    press(&mut app, &[KeyCode::PageUp]);
+    assert_eq!(app.settings.field().key, "cache_low_percent");
+    assert!(!dir.0.join("mlxtop/config.json").exists());
 }

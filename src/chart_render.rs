@@ -55,6 +55,19 @@ pub(crate) fn draw_trace(
             tone: point.tone,
         };
         if let Some((previous_row, previous_tone)) = previous {
+            // A short GPU plot can round both sides of a threshold onto the
+            // same row. Mark the direction without inventing a full-row jump.
+            if metric == ChartMetric::Gpu
+                && previous_row == row
+                && previous_tone != point.tone
+                && matches!(previous_tone, Tone::Green | Tone::Yellow | Tone::Red)
+                && matches!(point.tone, Tone::Green | Tone::Yellow | Tone::Red)
+            {
+                cells[row][column].glyph = match (previous_tone, point.tone) {
+                    (Tone::Green, _) | (_, Tone::Red) => '▲',
+                    _ => '▼',
+                };
+            }
             trace_connector(
                 cells,
                 column,

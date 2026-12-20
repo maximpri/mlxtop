@@ -3045,3 +3045,36 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
         "{short}"
     );
 }
+
+#[test]
+fn the_gpu_temperature_panel_survives_sensor_sleep_and_history_rollover() {
+    let mut collector = collector(macos_host(), Platform::MacOs, None);
+    collector.history_limit = 2;
+    assert!(!collector.view.gpu_temperature_seen);
+    for c in [Some(76), None, None, None] {
+        collector.conclude(
+            Sample {
+                gpu_celsius: c,
+                ..Sample::default()
+            },
+            Instant::now(),
+        );
+        assert!(collector.view.gpu_temperature_seen);
+    }
+    assert!(collector
+        .view
+        .gpu_temperature_history
+        .iter()
+        .all(|p| p.value.is_none()));
+    collector.conclude(
+        Sample {
+            gpu_celsius: Some(52),
+            ..Sample::default()
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        collector.view.gpu_temperature_history.back().unwrap().value,
+        Some(52)
+    );
+}

@@ -23,7 +23,7 @@ pub(crate) use work_model::{Speeds, Work};
 
 use crate::anomaly::{median, Usual, WINDOW};
 use crate::baseline_store::{Baselines, BelowEarlier, Follow};
-use crate::config::{Thresholds, PAGING_ACTIVE_ENTER_RATE};
+use crate::config::Thresholds;
 use crate::domain::{
     CorrelationCause, CorrelationInsight, CorrelationKey, DiskActivity, DropEnd, DropEpisode,
     Phase, Sample, TelemetrySource, ThermalState, ThroughputDirection, Tone, MIB, SLOW_SAMPLES,
@@ -217,6 +217,7 @@ pub(crate) fn threshold_with_hysteresis(
 }
 
 pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, thresholds: Thresholds) {
+    sample.chart_thresholds = thresholds;
     // Swap always counts; file paging counts while memory is tight.
     let swap_churn = sample.paging_churn();
     let llm = llm_is_observed(sample);
@@ -233,7 +234,7 @@ pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, threshold
     let paging_active = threshold_with_hysteresis(
         swap_churn,
         was_paging,
-        PAGING_ACTIVE_ENTER_RATE,
+        thresholds.paging_active_rate,
         thresholds.swap_warn_exit,
     );
     // Compression is memory being squeezed, once it is heavy: at the
@@ -259,7 +260,7 @@ pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, threshold
     } else {
         0
     };
-    let file_thrashing = sample.file_thrash_samples >= crate::config::FILE_THRASH_SAMPLES;
+    let file_thrashing = u64::from(sample.file_thrash_samples) >= thresholds.file_thrash_samples;
     let heavy_paging = sample.swap_out >= 2 * swap_critical_rate
         || sample.swap_growth >= (2 * swap_critical_rate) as i64
         || file_thrashing;
@@ -1254,7 +1255,7 @@ impl CorrelationEngine {
         if let Some(disk) = current.disk_label() {
             weigh(Signal::Disk, disk);
         }
-        if current.paging_rate >= PAGING_ACTIVE_ENTER_RATE {
+        if current.paging_rate >= thresholds.paging_active_rate {
             weigh(
                 Signal::Paging,
                 format!("paging {}", rate(current.paging_rate)),
