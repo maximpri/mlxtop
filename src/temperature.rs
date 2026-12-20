@@ -43,7 +43,7 @@ impl Sample {
             .max(self.gpus.iter().filter_map(|g| g.temperature).max())
     }
     // Linux and Windows also store this aggregate in older recordings.
-    fn measured(&self) -> Option<u64> {
+    pub(crate) fn measured(&self) -> Option<u64> {
         self.thermal.strip_suffix("°C measured")?.parse().ok()
     }
 
@@ -51,14 +51,21 @@ impl Sample {
         self.measured().max(self.cpu_celsius).max(self.gpu_celsius)
     }
 
-    pub(crate) fn sensors(&self) -> impl DoubleEndedIterator<Item = (&'static str, u64)> {
-        let gpu = self.hottest_gpu_celsius();
-        let host = self.cpu_celsius.map(|c| ("CPU", c)).or_else(|| {
+    pub(crate) fn host_sensor(&self) -> Option<(&'static str, u64)> {
+        self.cpu_celsius.map(|c| ("CPU", c)).or_else(|| {
             self.measured()
-                .filter(|c| Some(*c) > gpu)
+                .filter(|c| Some(*c) > self.hottest_gpu_celsius())
                 .map(|c| ("Host", c))
-        });
-        [host, gpu.map(|c| ("GPU", c))].into_iter().flatten()
+        })
+    }
+
+    fn sensors(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        [
+            self.host_sensor(),
+            self.hottest_gpu_celsius().map(|c| ("GPU", c)),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     pub(crate) fn temperatures(&self) -> Option<(String, u64)> {

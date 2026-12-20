@@ -309,37 +309,18 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
         }
         line
     };
-    if let Some((_, hottest)) = sample.sensors().max_by_key(|(_, c)| *c) {
-        let mut meters = Line::default();
+    if let Some((name, c)) = sample.host_sensor() {
         let limited = sample.thermal_state.limited();
-
-        // Keep CPU at the right edge directly over the CPU usage meter.
-        for (name, c) in sample.sensors().rev() {
-            if !meters.spans.is_empty() {
-                meters
-                    .spans
-                    .push(Span::styled(" · ", Style::default().fg(DIM)));
-            }
-            let (grade, band) = temperature_grade(c);
-            let tint = if unusual {
-                Tone::Unusual.color()
-            } else if name == "GPU" && gpu::heat_limited(&sample.gpus) {
-                RED
-            } else {
-                band
-            };
-            meters
-                .spans
-                .push(Span::styled(format!("{name} "), Style::default().fg(MUTED)));
-            meters.spans.push(Span::styled(
-                sample.temperature_unit.format(c),
-                Style::default().fg(tint),
-            ));
-            meters.spans.push(Span::raw(" "));
-            meters
-                .spans
-                .extend(stipple_meter(grade as f64 * 20.0, 5, tint));
-        }
+        let (grade, band) = temperature_grade(c);
+        let tint = if unusual { Tone::Unusual.color() } else { band };
+        let mut meters = Line::from(vec![
+            Span::styled(format!("{name} "), Style::default().fg(MUTED)),
+            Span::styled(sample.temperature_unit.format(c), Style::default().fg(tint)),
+            Span::raw(" "),
+        ]);
+        meters
+            .spans
+            .extend(stipple_meter(grade as f64 * 20.0, 5, tint));
         let power = sample.system_power_mw.map(|mw| {
             Span::styled(
                 format!("{:.0} W", mw as f64 / 1000.0),
@@ -370,12 +351,8 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
         }
         let compact = warning.unwrap_or_else(|| {
             Span::styled(
-                format!(
-                    "{} {}",
-                    sample.temperature_unit.format(hottest),
-                    compact_grade(hottest)
-                ),
-                Style::default().fg(temperature_grade(hottest).1),
+                format!("{} {}", sample.temperature_unit.format(c), compact_grade(c)),
+                Style::default().fg(tint),
             )
         });
         return if compact.width() <= width {
@@ -384,8 +361,24 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
             Line::default()
         };
     }
-    let thermal =
-        thermal_reading(sample).map(|text| Span::styled(text, Style::default().fg(color)));
+    // On GPU-only systems the legacy measured field also holds the GPU temperature.
+    let thermal = if sample.measured().is_some()
+        || (sample.gpu_celsius.is_some() && !sample.thermal_state.limited())
+    {
+        sample.system_power_mw.map(|mw| {
+            Span::styled(
+                format!("{:.0} W", mw as f64 / 1000.0),
+                Style::default().fg(MUTED),
+            )
+        })
+    } else if sample.thermal_state.limited() {
+        Some(Span::styled(
+            format!("thermal {}", sample.thermal),
+            Style::default().fg(color),
+        ))
+    } else {
+        thermal_reading(sample).map(|text| Span::styled(text, Style::default().fg(color)))
+    };
     // The fullest set that fits. Thermal news outranks everything; a normal
     // reading goes before the chip's bandwidth, which goes before the chip.
     // The bandwidth never shows without the chip it belongs to.
@@ -461,47 +454,27 @@ fn cpu_field(sample: &Sample, width: usize) -> Vec<Span<'static>> {
     field
 }
 
-/// What the runtime uses of the machine, for the verdict row's right edge:
-/// GPU memory against its limit, the runtime's memory and its CPU.
+/// Keep the runtime footprint and CPU together. GPU readings have their own panels.
 pub(crate) fn usage(sample: &Sample, width: usize) -> Line<'static> {
-    let mut fields: Vec<Vec<Span<'static>>> = gpu_memory_meter(sample).into_iter().collect();
-    if sample.llm_count > 0 {
-        let memory = vec![
-            Span::styled("LLM ", Style::default().fg(MUTED)),
-            Span::styled(
-                bytes(sample.runtime_memory()),
-                Style::default().fg(Color::White),
-            ),
-        ];
-        let gpu_width = fields.iter().flatten().map(Span::width).sum::<usize>();
-        let memory_width = memory.iter().map(Span::width).sum::<usize>();
-        let separator = if fields.is_empty() { 0 } else { 3 };
-        let room = width.saturating_sub(gpu_width + separator);
-        let full_cpu = cpu_field(sample, room);
-        let cpu_width = full_cpu.iter().map(Span::width).sum::<usize>();
-        // Keep both meters in a compact strip if the memory total won't fit between them.
-        if sample.cpu_capacity.is_some() && room >= cpu_width && room < memory_width + 3 + cpu_width
-        {
-            fields.push(full_cpu);
-        } else {
-            fields.push(memory);
-            fields.push(cpu_field(sample, room.saturating_sub(memory_width + 3)));
-        }
+    if sample.llm_count == 0 {
+        return Line::default();
     }
-    // The least telling field goes first: CPU, then the runtime's memory.
-    let mut line = Line::default();
-    for field in fields {
-        let separator = usize::from(!line.spans.is_empty()) * 3;
-        let field_width: usize = field.iter().map(Span::width).sum();
-        if line.width() + separator + field_width > width {
-            break;
-        }
-        if separator > 0 {
-            line.spans
-                .push(Span::styled(" · ", Style::default().fg(DIM)));
-        }
-        line.spans.extend(field);
+    let cpu = Line::from(cpu_field(sample, width));
+    if cpu.width() > width {
+        return Line::default();
     }
+    let mut line = Line::from(vec![
+        Span::styled("LLM ", Style::default().fg(MUTED)),
+        Span::styled(
+            bytes(sample.runtime_memory()),
+            Style::default().fg(Color::White),
+        ),
+        Span::styled(" · ", Style::default().fg(DIM)),
+    ]);
+    if line.width() + cpu.width() > width {
+        return cpu;
+    }
+    line.spans.extend(cpu.spans);
     line
 }
 
@@ -512,7 +485,7 @@ fn strip(frame: &mut Frame, area: Rect, sample: &Sample, history: &request_histo
     // State and provenance are reserved before even a long model name.
     let status = state(sample);
     // Keep room for a compact reading alongside long model names.
-    let reserve = if width >= 100 && sample.temperatures().is_some() {
+    let reserve = if width >= 100 && sample.host_sensor().is_some() {
         15
     } else {
         0
@@ -553,52 +526,6 @@ fn strip(frame: &mut Frame, area: Rect, sample: &Sample, history: &request_histo
             Rect::new(area.right() - right_width, area.y, right_width - 1, 1),
         );
     }
-}
-
-/// GPU memory against its limit as a small meter, graded as it nears full:
-/// the Metal working set filling up is what slows generation.
-fn gpu_memory_meter(sample: &Sample) -> Option<Vec<Span<'static>>> {
-    // Against the limit the memory legend marks, not the driver's current
-    // allocation, which grows with use and would read near full.
-    let (used, total) = if sample.has_discrete_gpus() {
-        gpu::memory_totals(&sample.gpus)?
-    } else {
-        (
-            sample.gpu_in_use?,
-            crate::memory_composition::gpu_limit(sample)?,
-        )
-    };
-    if total == 0 {
-        return None;
-    }
-    let percent = used as f64 * 100.0 / total as f64;
-    let color = if percent >= 97.0 {
-        RED
-    } else if percent >= 90.0 {
-        YELLOW
-    } else {
-        CYAN
-    };
-    let fill = if color == CYAN && !sample.has_discrete_gpus() {
-        crate::memory_headroom::gpu_fill()
-    } else {
-        color
-    };
-    let mut spans = vec![Span::styled(
-        if sample.has_discrete_gpus() {
-            "VRAM "
-        } else {
-            "GPU mem "
-        },
-        Style::default().fg(MUTED),
-    )];
-    // The memory panel's GPU bar, in small: stippled empty track.
-    spans.push(Span::styled(
-        format!("{} / {} ", bytes(used), bytes(total)),
-        Style::default().fg(color),
-    ));
-    spans.extend(stipple_meter(percent, 5, fill));
-    Some(spans)
 }
 
 pub(super) fn draw(

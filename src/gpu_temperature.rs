@@ -1,132 +1,127 @@
 // SPDX-License-Identifier: MIT
-//! A second scale for GPU power. Both series use the same poll columns.
-use crate::chart_render::{chart_columns, draw_trace, stretch_chart_columns, TraceCell};
+//! Temperature beside GPU power, with the same poll window and its own axis.
+use crate::chart_render::{
+    chart_columns, draw_trace, paint_trace, stretch_chart_columns, TraceCell,
+};
 use crate::config::Thresholds;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
 use crate::temperature::Unit;
-use crate::theme::{DIM, MUTED, PANEL};
-use ratatui::{layout::Rect, style::Style, text::Span, Frame};
+use crate::theme::{draw_canvas_panel, heading_span, DIM};
+use ratatui::{
+    layout::Rect,
+    style::{Modifier, Style},
+    text::{Line, Span},
+    Frame,
+};
 use std::collections::VecDeque;
-
-pub(crate) const AXIS: usize = 7;
 
 pub(crate) struct Plot<'a> {
     history: &'a VecDeque<ChartPoint>,
     count: usize,
-    ceiling: u64,
+    scale: (u64, u64),
     unit: Unit,
 }
 
 impl<'a> Plot<'a> {
     pub(crate) fn new(history: &'a VecDeque<ChartPoint>, count: usize, unit: Unit) -> Option<Self> {
-        let peak = history
-            .iter()
-            .rev()
-            .take(count)
-            .filter_map(|p| p.value)
-            .max()?;
+        let mut readings = history.iter().rev().take(count).filter_map(|p| p.value);
+        let first = readings.next()?;
+        let (low, high) = readings.fold((first, first), |(lo, hi), c| (lo.min(c), hi.max(c)));
+        // Round outward in 5°C steps with headroom on both sides so that
+        // a small change in a steady reading never fills the whole panel.
+        let floor = low.saturating_sub(8) / 5 * 5;
+        let ceiling = high
+            .saturating_add(8)
+            .div_ceil(5)
+            .saturating_mul(5)
+            .max(floor.saturating_add(20));
         Some(Self {
             history,
             count,
+            scale: (floor, ceiling),
             unit,
-            ceiling: peak.max(100).div_ceil(10).saturating_mul(10),
         })
     }
 
-    pub(crate) fn reading(&self) -> Span<'static> {
+    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect, thresholds: Thresholds) {
         let (text, tone) = self
             .history
             .back()
             .and_then(|p| p.value.map(|v| (self.unit.format(v), p.tone)))
             .unwrap_or_else(|| ("—".into(), Tone::Muted));
-        Span::styled(text, Style::default().fg(tone.color()))
-    }
-
-    /// Reserve a second lane when expanded. Otherwise draw over the bars.
-    /// Both areas start after the same watts labels and end before the degree axis.
-    pub(crate) fn layout(power: &mut Rect, expanded: bool, label: usize) -> Rect {
-        let mut lane = *power;
-        if expanded && power.height >= 9 {
-            power.height = (power.height - 1) / 2;
-            lane.y = power.bottom();
-            lane.height -= power.height;
-        }
-        lane.x += label as u16;
-        lane.width -= label as u16 + AXIS as u16;
-        lane
-    }
-
-    pub(crate) fn draw(
-        &self,
-        frame: &mut Frame,
-        mut lane: Rect,
-        power: Rect,
-        thresholds: Thresholds,
-    ) {
-        let split = lane.y == power.bottom();
-        if split {
-            let buffer = frame.buffer_mut();
-            buffer.set_string(
-                lane.x,
-                lane.y,
-                "GPU temperature",
-                Style::default().fg(MUTED),
-            );
-            let reading = self.reading();
-            buffer.set_string(
-                lane.right() - reading.width() as u16,
-                lane.y,
-                reading.content,
-                reading.style,
-            );
-            lane.y += 1;
-            lane.height -= 1;
-        }
-        if lane.is_empty() {
+        let reading = Span::styled(
+            text,
+            Style::default()
+                .fg(tone.color())
+                .add_modifier(Modifier::BOLD),
+        );
+        let title = if area.width >= 28 {
+            "GPU temperature"
+        } else if area.width >= 21 {
+            "GPU temp"
+        } else {
+            "temp"
+        };
+        let inner = draw_canvas_panel(
+            frame,
+            area,
+            Line::from(heading_span(title)),
+            Some(Line::from(reading)),
+            None,
+        );
+        if inner.is_empty() {
             return;
         }
+        let (low, high) = self.scale;
+        let axis = 6;
+        let plot = Rect::new(
+            inner.x + axis,
+            inner.y,
+            inner.width.saturating_sub(axis),
+            inner.height,
+        );
+        if plot.is_empty() {
+            return;
+        }
+        let buffer = frame.buffer_mut();
+        for row in 0..plot.height {
+            let tick = if row == 0 {
+                high
+            } else if row + 1 == plot.height {
+                low
+            } else if row * 2 + 1 == plot.height {
+                low + (high - low) / 2
+            } else {
+                continue;
+            };
+            let y = plot.y + row;
+            let label = self.unit.format(tick);
+            buffer.set_string(
+                inner.x,
+                y,
+                format!("{label:>width$}", width = usize::from(axis - 1)),
+                Style::default().fg(DIM),
+            );
+            if row != 0 {
+                buffer.set_string(
+                    plot.x,
+                    y,
+                    if tick == low { "─" } else { "┄" }.repeat(plot.width.into()),
+                    Style::default().fg(DIM),
+                );
+            }
+        }
         let points =
-            stretch_chart_columns(&chart_columns(self.history, self.count), lane.width.into());
-        let mut cells = vec![vec![TraceCell::EMPTY; lane.width.into()]; lane.height.into()];
-        // The power renderer also maps a linear scale and preserves captured tones.
+            stretch_chart_columns(&chart_columns(self.history, self.count), plot.width.into());
+        let mut cells = vec![vec![TraceCell::EMPTY; plot.width.into()]; plot.height.into()];
+        // The linear power scale preserves each sensor sample's captured grade.
         draw_trace(
             &mut cells,
             &points,
             ChartMetric::GpuPower,
-            (0, self.ceiling),
+            self.scale,
             thresholds,
         );
-        let buffer = frame.buffer_mut();
-        for (row, line) in cells.iter().enumerate() {
-            let y = lane.y + row as u16;
-            let tick = if row == 0 {
-                Some(self.ceiling)
-            } else if row + 1 == cells.len() {
-                Some(0)
-            } else if row == (cells.len() - 1) / 2 && cells.len() >= 3 {
-                Some(self.ceiling / 2)
-            } else {
-                None
-            };
-            if let Some(c) = tick {
-                buffer.set_string(
-                    lane.right() + 1,
-                    y,
-                    self.unit.format(c),
-                    Style::default().fg(DIM),
-                );
-            }
-            for (x, point) in line.iter().enumerate() {
-                let cell = &mut buffer[(lane.x + x as u16, y)];
-                if point.glyph != ' ' {
-                    // A cool blue trace still needs contrast crossing a blue bar.
-                    cell.set_symbol(point.glyph.encode_utf8(&mut [0; 4]))
-                        .set_fg(point.tone.color())
-                        .set_bg(PANEL);
-                } else if split && tick.is_some() {
-                    cell.set_symbol("┄").set_fg(DIM);
-                }
-            }
-        }
+        paint_trace(frame, plot, &cells);
     }
 }

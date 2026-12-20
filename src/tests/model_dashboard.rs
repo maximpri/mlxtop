@@ -74,26 +74,8 @@ fn dense_sysinfo_preserves_state_work_and_hardware_at_supported_sizes() {
         assert!(!screen.contains("GPU mem"), "{screen}");
     }
     assert!(render(&sample, &history, 180, 1).contains("out 256"));
-    let usage_text: String = usage(&sample, 120)
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-    assert!(
-        usage_text.starts_with("GPU mem ")
-            && usage_text.ends_with("8.0 GiB / 16.0 GiB ██▌░░ · LLM 16.0 GiB · CPU 1%"),
-        "{usage_text}"
-    );
-    // Least important fields drop first on a narrow row.
-    let narrow: String = usage(&sample, 40)
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-    assert!(
-        narrow.contains("8.0 GiB / 16.0 GiB") && !narrow.contains("CPU"),
-        "{narrow}"
-    );
+    assert_eq!(usage(&sample, 120).to_string(), "LLM 16.0 GiB · CPU 1%");
+    assert_eq!(usage(&sample, 10).to_string(), "CPU 1%");
     for (width, height) in [(80, 5), (100, 5), (180, 5)] {
         let screen = render(&sample, &history, width, height);
         for label in [
@@ -371,11 +353,10 @@ fn the_chips_bandwidth_sits_beside_it_and_is_the_first_field_to_go() {
     assert_eq!(text(&short), all.replace(" · thermal ok", ""));
     let shorter = machine(&sample, short.width() - 1);
     assert_eq!(text(&shorter), "Apple M4 Max · 32 GPU cores");
-    // The Overview strip at 80 columns has no room for it; the GPU memory
-    // is on the verdict row.
+    // The Overview strip at 80 columns has no room for bandwidth.
     let strip = render(&sample, &request_history::History::default(), 80, 1);
     assert!(!strip.contains("GB/s"), "{strip}");
-    assert!(text(&usage(&sample, 80)).contains("8.0 GiB / 16.0 GiB"));
+    assert!(!text(&usage(&sample, 80)).contains("GPU mem"));
     // Too narrow for the chip's own name: no figure without the chip it is
     // for, and a normal thermal reading alone is not worth the room.
     assert_eq!(text(&machine(&sample, 12)), "");
@@ -416,7 +397,7 @@ fn graded_temperature_uses_the_hottest_sensor_in_either_unit() {
         thermal_note(&sample).unwrap(),
         "CPU 129°F · GPU 154°F ▰▰▰▱▱"
     );
-    assert!(machine(&sample, 12).to_string().contains("154°F"));
+    assert!(machine(&sample, 12).to_string().contains("129°F"));
     let diagnostics = crate::report::diagnostic_lines(&sample, None).join("\n");
     assert_eq!(diagnostics.matches("CPU 129°F").count(), 1);
     sample.thermal_state.level = Some(ThermalLevel::Heavy);
@@ -430,6 +411,7 @@ fn graded_temperature_uses_the_hottest_sensor_in_either_unit() {
     assert_eq!(thermal_note(&pc).unwrap(), "Host 185°F ▰▰▰▰▰");
     pc.gpus = crate::gpu::parse("0, GPU-a, NVIDIA RTX 4090, 95, 1024, 24564, 85");
     assert_eq!(thermal_note(&pc).unwrap(), "GPU 185°F ▰▰▰▰▰");
+    assert!(!machine(&pc, 100).to_string().contains("185°F"));
     assert!(
         crate::gpu_dashboard::static_lines(&pc.gpus, Default::default(), pc.temperature_unit)[0]
             .contains("185°F")
@@ -437,7 +419,7 @@ fn graded_temperature_uses_the_hottest_sensor_in_either_unit() {
 }
 
 #[test]
-fn header_aligns_independent_temperature_and_cpu_usage_meters() {
+fn overview_header_keeps_cpu_meters_and_leaves_gpu_readings_to_charts() {
     let mut sample = live_sample();
     sample.cpu_celsius = Some(44);
     sample.gpu_celsius = Some(60);
@@ -445,7 +427,9 @@ fn header_aligns_independent_temperature_and_cpu_usage_meters() {
     sample.llm_cpu = 400.0;
     let top = machine(&sample, 80).to_string();
     let bottom = usage(&sample, 80).to_string();
-    assert!(top.ends_with("GPU 60°C ███░░ · CPU 44°C █░░░░"), "{top}");
+    assert!(top.ends_with("CPU 44°C █░░░░"), "{top}");
+    assert!(!top.contains("60°C") && !bottom.contains("GPU mem"));
+    assert!(bottom.contains("LLM 16.0 GiB"));
     assert!(bottom.ends_with("CPU 400% █▎░░░"), "{bottom}");
     sample.llm_cpu = 0.0;
     assert!(usage(&sample, 80).to_string().ends_with("CPU   0% ░░░░░"));

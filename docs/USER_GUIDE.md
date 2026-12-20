@@ -42,8 +42,8 @@ output and context; with more it names no request and no session, since one
 request's counts would describe only one of them (the
 [sessions panel](#prompt-load-and-sessions) says who is doing what). The
 machine sits at the right edge: device, GPU cores, the chip's peak memory
-bandwidth, graded temperature or thermal state, and the power the whole machine
-draws (`23 W`).
+bandwidth, CPU or host temperature, and whole-machine power (`23 W`).
+Where temperature is unavailable, the strip can show the OS thermal state.
 
 The bandwidth, for example `410 GB/s`, is the peak the chip's maker
 publishes, and it bounds generation, which reads every weight for each token.
@@ -58,9 +58,8 @@ it on the `METAL` line.
 Below it, the **verdict** takes two rows and leads with an icon: ✓ for
 `Healthy · no bottleneck`, ● for a calm state worth knowing (a prompt being
 read, sessions sharing the model), ▲ for a condition to inspect, ✖ for a
-critical one. What the runtime uses sits at the right of its first row: a GPU
-memory meter graded at 90% and 97%, the runtime's memory (`LLM 26.1 GiB`) and
-its CPU usage. The number counts 100% per core. The meter shows the runtime's
+critical one. The right side of its first row shows the runtime's memory
+(`LLM 26.1 GiB`) and CPU usage. The number counts 100% per core. The meter shows the runtime's
 share of the logical processors available to mlxtop at startup. For example,
 400% fills a quarter of the meter on a 16-core machine. It turns amber at 75%
 of capacity and red at 90%. With less space the memory total or meter drops
@@ -104,8 +103,7 @@ bar:
   is the cap and a GPU limit is known, a muted line under it gives the
   limit's larger room (`GPU limit allows 6.2 GiB`): a model can still grow
   that far, but past free memory and cache only by macOS compressing and
-  swapping other apps. How near GPU memory is to its limit is the header's
-  GPU meter. On Linux the GPU's part is what an AMD APU holds (its BIOS
+  swapping other apps. On Linux the GPU's part is what an AMD APU holds (its BIOS
   carve-out and GTT), or what the processes on an integrated NVIDIA GPU hold
   (`nvidia-smi --query-compute-apps`).
 - Under it, how much more context that room holds: the tokens each request
@@ -1149,14 +1147,14 @@ to switch between Celsius (default) and Fahrenheit. This changes the current
 display and text reports. The saved key is `"temperature_unit": "fahrenheit"`.
 JSON, Prometheus and recorded measurements stay in Celsius.
 
-The Overview grades each available temperature separately. A compact strip
-shows only the hottest reading when both meters cannot fit. A segment
+The Overview header grades CPU or host temperature. GPU temperature has its
+own chart beside GPU power, and GPU memory appears in the memory panel. A segment
 fills at 45, 60, 75 and 85°C (113, 140, 167 and 185°F). The grade is a visual
 guide. Only independent evidence of thermal limits affects the diagnosis.
 Apple silicon uses available CPU and GPU sensors from AppleSMC every five
 seconds. Sensor coverage varies by chip and power state. Linux includes thermal
 zones and supported GPUs, and Windows uses supported GPU readings. With multiple
-cards the strip shows the hottest GPU. Where sensors are unavailable the strip
+cards the chart shows the hottest GPU. Where sensors are unavailable the strip
 falls back to the OS thermal state if known.
 
 The thermal state on macOS is macOS's own thermal pressure level, read every
@@ -1191,13 +1189,14 @@ charts:
   the power bars of its samples as it does the generation chart's.
   A machine with NVIDIA or AMD cards gets the same chart from their board
   power, with their cap on its bottom edge.
-- **GPU temperature:** when the GPU reports a temperature, a graded line
-  overlays the power bars. Read watts on the left and degrees on the right.
-  With several cards, watts are summed and the line follows the hottest GPU.
-  Missing readings leave gaps. With no GPU temperature in view or less than
-  36 columns the chart shows power alone. Press Enter on the chart for two
-  synchronized plots when space permits. Both use the same zoom. The
-  temperature axis follows the Celsius or Fahrenheit setting.
+- **GPU temperature:** the power bars sit on the left and a temperature line
+  on the right. Each chart has its own reading and scale. The temperature
+  axis follows the visible range in your selected unit, with at least 20°C
+  (36°F) between the bottom and top. With several cards the bars show total
+  watts and the line follows the hottest GPU. Missing readings leave gaps.
+  Select either chart and press Enter to enlarge both. They zoom together.
+  With fewer than 36 columns or no GPU temperature in view, power uses
+  the full width.
 - **clock held:** the clock is not drawn. While the GPU is at least 90% busy
   and its clock is below 90% of its highest, it is held back: the power
   chart's bottom edge says `clock held 1204/1578 MHz` in red, and its bars are

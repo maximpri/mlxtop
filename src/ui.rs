@@ -821,11 +821,7 @@ impl App {
                             ChartMetric::Gpu,
                         )
                     }
-                    Chart::GpuPower => (
-                        "GPU power",
-                        &self.collector.gpu_power_history,
-                        ChartMetric::GpuPower,
-                    ),
+                    Chart::GpuPower => return self.draw_gpu_power_chart(frame, area),
                     Chart::Memory => ("memory", &self.collector.load_history, ChartMetric::Memory),
                     Chart::Paging => {
                         self.draw_paging_charts(frame, area);
@@ -1717,15 +1713,43 @@ impl App {
         }
     }
 
-    /// What the GPU draws, in watts on its own scale.
+    /// Two independent axes, one focus target and one time window.
     pub(crate) fn draw_gpu_power_chart(&self, frame: &mut Frame, area: Rect) {
+        // Leave the degree axis one extra cell for three-digit Fahrenheit values.
+        let left_width = area.width.saturating_sub(2) / 2;
+        let temperature = if left_width >= 17 && area.height >= 4 {
+            // The power panel reserves two margins and five cells for watts.
+            let count = self
+                .charts
+                .visible_samples(Chart::GpuPower, usize::from(left_width - 7));
+            crate::gpu_temperature::Plot::new(
+                &self.collector.gpu_temperature_history,
+                count,
+                self.collector.current.temperature_unit,
+            )
+        } else {
+            None
+        };
+        let mut power = area;
+        if let Some(plot) = temperature {
+            power.width = left_width;
+            let right = Rect::new(
+                power.right() + 1,
+                area.y,
+                area.width - left_width - 1,
+                area.height,
+            );
+            plot.draw(frame, right, self.thresholds);
+        }
         self.render_indicator_chart(
             frame,
-            area,
+            power,
             "GPU power",
             &self.collector.gpu_power_history,
             ChartMetric::GpuPower,
         );
+        // Either half expands and zooms the pair together.
+        self.charts.register(Chart::GpuPower, area);
     }
 
     /// `clock held 1204/1578 MHz` in red, while the GPU is at least 90%
@@ -1896,24 +1920,6 @@ impl App {
         }
         .min(area.width.saturating_sub(2) as usize);
         let plot_width = (area.width.saturating_sub(2) as usize).saturating_sub(label_width);
-        let temperature = if metric == ChartMetric::GpuPower && area.width >= 36 && area.height >= 4
-        {
-            let count = self
-                .charts
-                .visible_samples(Chart::GpuPower, plot_width - crate::gpu_temperature::AXIS);
-            crate::gpu_temperature::Plot::new(
-                &self.collector.gpu_temperature_history,
-                count,
-                sample.temperature_unit,
-            )
-        } else {
-            None
-        };
-        let plot_width = if temperature.is_some() {
-            plot_width - crate::gpu_temperature::AXIS
-        } else {
-            plot_width
-        };
         let visible_count = self.charts.visible_samples(Chart::from(metric), plot_width);
         let visible_missing = history
             .iter()
@@ -1986,25 +1992,6 @@ impl App {
         } else {
             current_label
         };
-        // A separate lane names its own reading below the watts.
-        let degrees = temperature
-            .as_ref()
-            .filter(|_| !(self.charts.expanded && area.height >= 13))
-            .map(|plot| plot.reading());
-        let paired_label = degrees
-            .as_ref()
-            .map(|temp| format!("{current_label} · {}", temp.content));
-        let name = if let Some(pair) = paired_label.as_ref() {
-            if fits("GPU power & temperature", pair) {
-                "GPU power & temperature"
-            } else if fits("GPU power & temp", pair) {
-                "GPU power & temp"
-            } else {
-                name
-            }
-        } else {
-            name
-        };
         let crowded = |name: &str| !fits(name, &current_label);
         let name = if metric == ChartMetric::Generation && crowded(name) {
             "gen"
@@ -2014,6 +2001,12 @@ impl App {
             "disk"
         } else if metric == ChartMetric::Gpu && name == "GPU" && !crowded("GPU load") {
             "GPU load"
+        } else if metric == ChartMetric::GpuPower && crowded(name) {
+            if crowded("power") {
+                "W"
+            } else {
+                "power"
+            }
         } else if metric == ChartMetric::Memory && area.width < 20 {
             "RAM"
         } else {
@@ -2023,7 +2016,7 @@ impl App {
         // Which colour or shade is which source, where the edge holds it.
         let legend = chart_legend(metric, history, visible_count);
         let legend_width: usize = legend.iter().map(Span::width).sum();
-        let reading_width = Line::from(paired_label.as_deref().unwrap_or(&current_label)).width();
+        let reading_width = Line::from(current_label.as_str()).width();
         if !legend.is_empty() && title.width() + 2 + legend_width + reading_width <= room {
             title.spans.push(Span::raw("  "));
             title.spans.extend(legend);
@@ -2068,19 +2061,12 @@ impl App {
         } else {
             " "
         };
-        let mut reading = Line::from(Span::styled(
-            current_label,
+        let reading = Line::from(Span::styled(
+            format!("{current_label}{end}"),
             Style::default()
                 .fg(current_tone.color())
                 .add_modifier(Modifier::BOLD),
         ));
-        if let Some(temp) = degrees {
-            reading
-                .spans
-                .push(Span::styled(" · ", Style::default().fg(DIM)));
-            reading.spans.push(temp);
-        }
-        reading.spans.push(Span::raw(end));
         let summary = self
             .chart_summary(area, history, metric)
             .map(|summary| whole_fields(&summary, usize::from(area.width.saturating_sub(4))));
@@ -2476,12 +2462,6 @@ impl App {
                 }
             }
         }
-        let temperature_lane = temperature.as_ref().map(|plot| {
-            (
-                plot,
-                crate::gpu_temperature::Plot::layout(&mut inner, self.charts.expanded, label_width),
-            )
-        });
         let plot_height = inner.height as usize;
         // Render the newest sample at the right edge and let older samples
         // leave from the left. Every displayed column maps to one captured
@@ -2638,9 +2618,6 @@ impl App {
             lines.push(Line::from(spans));
         }
         frame.render_widget(Paragraph::new(Text::from(lines)), inner);
-        if let Some((plot, lane)) = temperature_lane {
-            plot.draw(frame, lane, inner, self.thresholds);
-        }
         // An idle disk panel keeps its baseline: the rows above it say what
         // the cache holds, and a sentence would cover them.
         // An idle paging panel keeps its baseline too: "no paging" is

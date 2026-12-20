@@ -5786,32 +5786,45 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
         .map(|_| ChartPoint::new(Some(68), Tone::Green))
         .collect();
     let text = render(&app, 60, 8);
-    for fact in [
-        "GPU power & temperature",
-        "44 W",
-        "68°C",
-        "100°C",
-        "50°C",
-        "0°C",
-        "━",
-    ] {
-        assert!(text.contains(fact), "{fact} missing in {text}");
+    let (left, right): (Vec<String>, Vec<String>) = text
+        .lines()
+        .map(|line| {
+            (
+                line.chars().take(30).collect(),
+                line.chars().skip(30).collect(),
+            )
+        })
+        .unzip();
+    let (left, right) = (left.join("\n"), right.join("\n"));
+    for fact in ["GPU power", "44 W", "50 W"] {
+        assert!(left.contains(fact), "{text}");
     }
+    for fact in ["GPU temperature", "68°C", "━"] {
+        assert!(right.contains(fact), "{text}");
+    }
+    assert!(!left.contains('°') && !right.contains(" W"), "{text}");
+    assert_eq!(app.charts.at(48, 3), Some(Chart::GpuPower));
+    assert_eq!(app.charts.at(8, 3), Some(Chart::GpuPower));
     assert!(!render(&app, 31, 6).contains('°'));
+    let short = render(&app, 38, 4);
+    assert!(short.contains("44 W") && short.contains("68°C"), "{short}");
     app.collector.gpu_temperature_history[4] = ChartPoint::new(None, Tone::Muted);
     let gaps = render(&app, 60, 8);
     assert!(gaps.contains("━━━━ ━━━"), "{gaps}");
     app.collector.gpu_temperature_history[7] = ChartPoint::new(None, Tone::Muted);
     let stopped = render(&app, 60, 8);
     assert!(
-        stopped.contains("44 W · —") && !stopped.contains("68°C"),
+        stopped.contains("44 W") && !stopped.contains("68°C"),
         "{stopped}"
     );
     app.collector.gpu_temperature_history[7] = ChartPoint::new(Some(68), Tone::Green);
     app.collector.current.temperature_unit = crate::temperature::Unit::Fahrenheit;
+    app.charts.focused = Chart::GpuPower;
     app.charts.expanded = true;
     let text = render(&app, 80, 24);
-    for fact in ["GPU temperature", "154°F", "212°F", "32°F", "44 W"] {
-        assert!(text.contains(fact), "{fact} missing in {text}");
+    let title = text.lines().next().unwrap();
+    for fact in ["GPU temperature", "154°F", "44 W"] {
+        assert!(title.contains(fact), "{text}");
     }
+    assert!(!text.contains("°C"));
 }
