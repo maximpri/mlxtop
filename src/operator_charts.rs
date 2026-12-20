@@ -796,26 +796,17 @@ pub(crate) fn draw_live_and_queue_pane(
 
     if show_queue {
         let queue_y = area.bottom() - 2;
-        let active_color = if active.is_some_and(|n| n > 0) {
-            CYAN
-        } else {
-            MUTED
-        };
-        let wait_color = if waiting.is_some_and(|n| n > 0) {
-            YELLOW
-        } else {
-            MUTED
-        };
+        // Current counts are in the panel title. Key the timeline by colour.
         let header = Line::from(vec![
             Span::styled("queue  ", Style::default().fg(DIM)),
+            Span::styled("▪ active  ", Style::default().fg(CYAN)),
             Span::styled(
-                format!("{} active", count(active)),
-                Style::default().fg(active_color),
-            ),
-            Span::styled(" · ", Style::default().fg(DIM)),
-            Span::styled(
-                format!("{} queued", count(waiting)),
-                Style::default().fg(wait_color),
+                if waiting == Some(0) {
+                    "▪ 0 queued"
+                } else {
+                    "▪ queued"
+                },
+                Style::default().fg(YELLOW),
             ),
         ]);
         frame.render_widget(

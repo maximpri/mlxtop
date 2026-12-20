@@ -559,14 +559,16 @@ fn a_slowdown_draws_its_usual_speed_and_its_samples_in_the_anomaly_colour() {
         .iter()
         .position(|row| row.trim_start_matches('│').trim_start().starts_with("50 "))
         .unwrap() as u16;
-    let slow = rows.iter().position(|row| row.contains("┗━━━━━")).unwrap() as u16;
+    let slow = (1..9)
+        .find(|y| "▁▂▃▄▅▆▇".contains(buffer[(58, *y)].symbol()) || buffer[(58, *y)].bg == UNUSUAL)
+        .unwrap();
     assert!(slow > usual, "{text}");
     assert!(
         (54..59).all(|x| buffer[(x, usual)].symbol() == "━" && buffer[(x, usual)].fg == UNUSUAL)
     );
     assert!((43..53).all(|x| buffer[(x, usual)].fg == GREEN));
     assert!((53..59).all(|x| buffer[(x, slow)].fg == UNUSUAL));
-    assert!((43..59).all(|x| buffer[(x, 8)].bg == PANEL));
+    assert!((43..59).all(|x| buffer[(x, 8)].bg == if x < 53 { GREEN } else { UNUSUAL }));
 
     // A chart whose signal was usual carries no mark at all.
     let gpu = history_with_drop(99, 40, Tone::Green);
@@ -1651,7 +1653,11 @@ fn requests_sharing_the_model_get_a_lane_each() {
     assert!(!text.contains("#1 ") && !text.contains("cccccc"), "{text}");
     // The footer gives the shared axis. Each active lane has its own rate.
     assert!(!text.contains("   60 "), "{text}");
-    assert!(!text.contains('┄') && text.contains('━'), "{text}");
+    assert!(!text.contains('┄') && !text.contains('━'), "{text}");
+    assert!(
+        [4, 8].into_iter().all(|y| buffer[(58, y)].bg == GREEN),
+        "{text}"
+    );
     assert!(rows[0].contains("total 50.0 tok/s"), "{text}");
     assert_eq!(text.matches("25.0 ").count(), 2, "{text}");
     // A reused lane must not connect request #1 to #3.
@@ -1719,7 +1725,7 @@ fn session_lanes(samples: &[&[(&str, u64)]], height: u16) -> Vec<String> {
             &history,
             &speeds,
             samples.len(),
-            defaults(),
+            ChartMetric::Generation,
             &|key| {
                 (
                     key.strip_prefix(crate::lane_chart::CONVERSATION_KEY)
@@ -1928,9 +1934,9 @@ fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
     assert!(!text.contains('▼'), "{text}");
     // The slow sample alone is in the anomaly colour.
     assert_eq!(buffer[(55, 6)].fg, UNUSUAL);
-    assert_eq!(buffer[(55, 6)].symbol(), "┗");
-    assert!((43..59).all(|x| buffer[(x, usual as u16)].fg == GREEN));
-    assert!((43..59).all(|x| buffer[(x, 8)].bg == PANEL));
+    assert_eq!(buffer[(55, 6)].symbol(), "▅");
+    assert_eq!(buffer[(55, usual as u16)].symbol(), "┄");
+    assert!((43..59).all(|x| buffer[(x, 8)].bg == if x == 55 { UNUSUAL } else { GREEN }));
 
     // A narrow panel keeps the unit and lets the usual value go.
     let narrow = buffer_rows(&chart_buffer(

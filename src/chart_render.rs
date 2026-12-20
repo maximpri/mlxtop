@@ -136,8 +136,9 @@ pub(crate) enum ChartForm {
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Generation => ChartForm::Line,
-        ChartMetric::Prefill
+        ChartMetric::Memory | ChartMetric::Gpu => ChartForm::Line,
+        ChartMetric::Generation
+        | ChartMetric::Prefill
         | ChartMetric::Compression
         | ChartMetric::Swap
         | ChartMetric::FileIo

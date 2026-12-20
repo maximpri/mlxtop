@@ -109,7 +109,12 @@ const TOTALS_MIN_WIDTH: u16 = 21;
 const TOTALS_GAP: u16 = 3;
 pub(crate) const UNIFIED_MIN_WIDTH: u16 = 76;
 
-fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
+fn size_summary(
+    history: &History,
+    index: usize,
+    width: u16,
+    shown: Option<usize>,
+) -> Line<'static> {
     let current = &history.entries[index].usage;
     let mut sizes: Vec<_> = history
         .entries
@@ -134,7 +139,9 @@ fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
         format!("median {median} tokens"),
         Style::default().fg(MUTED),
     ));
-    append_detail(&mut line, format!("recent {}", sizes.len()), MUTED, width);
+    if shown != Some(sizes.len()) {
+        append_detail(&mut line, format!("recent {}", sizes.len()), MUTED, width);
+    }
     line
 }
 
@@ -277,6 +284,9 @@ fn repeats_generation_rate(entry: &Entry, sample: &Sample) -> bool {
 /// rate. A prefill reads only what the prefix cache does not hold, so the
 /// time is over the new tokens. `None` without a live rate.
 fn prefill_left(usage: &domain::RequestUsage, sample: &Sample) -> Option<f64> {
+    if sample.request_roster().prefilling > 1 {
+        return None;
+    }
     let done = usage.prefilled.filter(|done| *done < usage.prompt)?;
     let cached = usage.cached.unwrap_or(0).min(done);
     let (done, prompt) = (done - cached, (usage.prompt - cached).max(1));
@@ -468,7 +478,13 @@ impl PromptPhase {
 /// A live request still prefilling: how far its prompt has got as a bar,
 /// with the time left at the current prefill rate. Other requests show their
 /// output instead.
-fn progress_or_output(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Line<'static> {
+fn progress_or_output(
+    entry: &Entry,
+    live: bool,
+    sample: &Sample,
+    width: u16,
+    rates: Option<&[(String, u64)]>,
+) -> Line<'static> {
     let usage = &entry.usage;
     if pending_size(usage) {
         return Line::default();
@@ -484,6 +500,34 @@ fn progress_or_output(entry: &Entry, live: bool, sample: &Sample, width: u16) ->
     // 98% before any work is done.
     let cached = usage.cached.unwrap_or(0).min(done);
     let (done, prompt) = (done - cached, (usage.prompt - cached).max(1));
+    // The adjacent live list already gives the bar and percentage.
+    if let Some(rates) = rates {
+        let remaining = prompt - done;
+        let mut line = Line::from(Span::styled(
+            format!("{} remaining", exact(remaining)),
+            Style::default().fg(CYAN),
+        ));
+        let rate = rates
+            .iter()
+            .find(|(id, _)| *id == usage.id)
+            .map(|(_, v)| *v as f64 / 10.0);
+        if let Some(tps) = rate {
+            append_detail(&mut line, format!("{tps:.1} tok/s"), BLUE, width);
+        }
+        let eta = match rate {
+            Some(tps) => (tps > 0.0).then(|| remaining as f64 / tps),
+            None => prefill_left(usage, sample),
+        };
+        if let Some(seconds) = eta {
+            append_detail(
+                &mut line,
+                format!("ETA {}", time_left_label(seconds)),
+                CYAN,
+                width,
+            );
+        }
+        return line;
+    }
     let percent = progress_percent(done, prompt);
     let left = prefill_left(usage, sample).map(time_left_label);
     let left = left
@@ -913,7 +957,14 @@ pub(super) fn draw_unified(
         prompt_legend(&mut title, title_budget, history, sample, window);
     }
     let mut footer = selected
-        .map(|index| size_summary(history, index, inner_w))
+        .map(|index| {
+            size_summary(
+                history,
+                index,
+                inner_w,
+                window.filter(|_| summarize).map(|(_, count, _)| count),
+            )
+        })
         .unwrap_or_default();
     for note in crate::operator_charts::extra_footer_notes(operator_history) {
         if footer.spans.is_empty() {
@@ -951,6 +1002,7 @@ pub(super) fn draw_unified(
     let right = Rect::new(divider_x + 2, inner.y, right_w, inner.height);
     draw_prompt_body(
         frame, right, history, sample, selected, window, ceiling, live, cached, zoom, summarize,
+        true,
     );
     Some([left, right])
 }
@@ -1029,13 +1081,14 @@ pub(super) fn draw(
             window,
         );
     }
-    let footer = selected.map(|index| size_summary(history, index, area.width.saturating_sub(2)));
+    let footer =
+        selected.map(|index| size_summary(history, index, area.width.saturating_sub(2), None));
     let inner = draw_canvas_panel(frame, area, title, None, footer);
     if inner.is_empty() {
         return;
     }
     draw_prompt_body(
-        frame, inner, history, sample, selected, window, ceiling, live, cached, zoom, false,
+        frame, inner, history, sample, selected, window, ceiling, live, cached, zoom, false, false,
     );
 }
 
@@ -1052,7 +1105,15 @@ fn draw_prompt_body(
     cached: Option<u64>,
     zoom: u16,
     summarize: bool,
+    unified: bool,
 ) {
+    let rates = unified.then(|| {
+        history
+            .prefill_requests
+            .back()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    });
     let Some(index) = selected else {
         // Nothing to chart yet: one line says why, and the Overview gives
         // this panel no more rows than that line needs.
@@ -1142,6 +1203,10 @@ fn draw_prompt_body(
     };
     let cache_span = Span::styled(cache_label, Style::default().fg(cache_color));
     // Plain `#16` request numbering across all panels — no letter-matching.
+    let progress = entry
+        .usage
+        .prefilled
+        .filter(|done| unified && live && !entry.usage.queued && *done < entry.usage.prompt);
     let mut headline = Line::from(vec![
         Span::styled("#", Style::default().fg(color).add_modifier(Modifier::BOLD)),
         Span::styled(
@@ -1151,12 +1216,21 @@ fn draw_prompt_body(
         Span::styled(
             if pending_size(&entry.usage) {
                 "Awaiting prompt size".into()
+            } else if let Some(done) = progress {
+                format!("{} / {} tokens", exact(done), exact(entry.usage.prompt))
             } else {
                 format!("{} tokens", exact(entry.usage.prompt))
             },
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" · {state}"), Style::default().fg(color)),
+        Span::styled(
+            if progress.is_some() {
+                String::new()
+            } else {
+                format!(" · {state}")
+            },
+            Style::default().fg(color),
+        ),
     ]);
     // Cache and observation age outrank the clock on narrow primary panels.
     // Reserve cache space before adding optional metadata to the headline.
@@ -1220,7 +1294,9 @@ fn draw_prompt_body(
         inner.width
     };
     let comparison = compact_comparison(&entry.usage, previous, conversation_letter.as_deref());
-    let mut details = if other_runtime {
+    let mut details = if progress.is_some() && !other_runtime {
+        Line::default()
+    } else if other_runtime {
         let cache_width = if cache_in_header {
             0
         } else {
@@ -1256,7 +1332,7 @@ fn draw_prompt_body(
             details_room,
         );
     }
-    let metadata_height = if one_row {
+    let metadata_height = if one_row || (progress.is_some() && details.width() == 0) {
         // The output leads: it is what moves while the request runs. It
         // keeps the row's width less what the details after it take.
         let mut taken = match details.width() {
@@ -1274,7 +1350,7 @@ fn draw_prompt_body(
             taken = 0;
         }
         let room = inner.width - taken;
-        let mut output = progress_or_output(entry, live, sample, room);
+        let mut output = progress_or_output(entry, live, sample, room, rates);
         if !clock_in_header {
             append_detail(&mut output, timestamp, MUTED, room);
             append_detail(
@@ -1302,7 +1378,7 @@ fn draw_prompt_body(
             Paragraph::new(details),
             Rect::new(inner.x, inner.y + 1, inner.width, 1),
         );
-        let mut output = progress_or_output(entry, live, sample, inner.width);
+        let mut output = progress_or_output(entry, live, sample, inner.width, rates);
         if !clock_in_header {
             append_detail(&mut output, timestamp, MUTED, inner.width);
             append_detail(
@@ -1318,7 +1394,7 @@ fn draw_prompt_body(
         );
         3
     } else {
-        let mut output = progress_or_output(entry, live, sample, inner.width);
+        let mut output = progress_or_output(entry, live, sample, inner.width, rates);
         if other_runtime {
             append_detail(
                 &mut output,

@@ -544,7 +544,7 @@ fn recent_sizes_keep_model_boundaries_and_ignore_future_requests() {
     for (i, prompt) in [20000, 21000, 20500, 20055, 40000].into_iter().enumerate() {
         history.observe(&[usage(&i.to_string(), prompt)]);
     }
-    let summary = size_summary(&history, 3, 100).to_string();
+    let summary = size_summary(&history, 3, 100, None).to_string();
     assert!(summary.contains("recent 4"));
     assert!(summary.contains("median 20,278 tokens"));
     assert!(
@@ -556,7 +556,7 @@ fn recent_sizes_keep_model_boundaries_and_ignore_future_requests() {
     other.model = "different".into();
     history.observe(&[other]);
     assert_eq!(
-        size_summary(&history, 5, 100).to_string(),
+        size_summary(&history, 5, 100, None).to_string(),
         "",
         "one request has no typical size"
     );
@@ -1723,7 +1723,9 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     assert!(screen.contains("261.9k▲"), "{screen}");
     // It opens a session of its own, so there is no previous to compare.
     assert!(
-        screen.contains("86% · 225,280 / 261,889 · 30s left"),
+        screen.contains("225,280 / 261,889 tokens")
+            && screen.contains("36,609 remaining · ETA 30s")
+            && screen.matches("86%").count() == 1,
         "{screen}"
     );
     assert!(!screen.contains("(+392.3%)"), "{screen}");

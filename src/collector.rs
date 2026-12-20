@@ -180,6 +180,44 @@ fn generating_speeds(sample: &Sample) -> Vec<(String, u64)> {
     speeds
 }
 
+// Use consecutive observations of the same prompt. A newly credited cache
+// prefix is not work performed during this interval.
+fn prefilling_speeds(sample: &Sample, previous: Option<&Sample>) -> Vec<(String, u64)> {
+    let Some(previous) = previous.filter(|p| {
+        p.llm_fresh()
+            && sample.llm_fresh()
+            && p.llm_model == sample.llm_model
+            && p.llm_provider == sample.llm_provider
+    }) else {
+        return vec![];
+    };
+    let Some(dt) = sample
+        .observed_at()
+        .zip(previous.observed_at())
+        .and_then(|(now, then)| now.duration_since(then).ok())
+        .filter(|d| !d.is_zero() && d.as_secs_f64() <= 10.0)
+    else {
+        return vec![];
+    };
+    sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed && !r.queued)
+        .filter_map(|r| {
+            let old = previous.llm_requests.iter().find(|old| {
+                !old.completed && !old.queued && request_history::same_request(r, old)
+            })?;
+            let done = r.prefilled?;
+            let start = old.prefilled?.max(r.cached.unwrap_or(0));
+            let delta = done.checked_sub(start)?;
+            Some((
+                r.id.clone(),
+                (delta as f64 * 10.0 / dt.as_secs_f64()).round() as u64,
+            ))
+        })
+        .collect()
+}
+
 impl CollectorView {
     pub(crate) fn recovery_line(&self) -> Option<String> {
         let recovery = self.stall_recovery.as_ref()?;
@@ -1049,7 +1087,11 @@ impl Collector {
         // A rate chart restarts when a different runtime or model produces a
         // rate. A sample without one (idle, or a runtime briefly not found)
         // cannot clear it.
-        if let Some(identity) = rate_identity(&sample) {
+        let rates = prefilling_speeds(&sample, previous.as_ref());
+        let identity = rate_identity(&sample).or_else(|| {
+            (!rates.is_empty()).then(|| (sample.llm_provider.clone(), sample.llm_model.clone()))
+        });
+        if let Some(identity) = identity {
             if self
                 .rate_identity
                 .as_ref()
@@ -1058,6 +1100,7 @@ impl Collector {
                 self.view.generation_history.clear();
                 self.view.generation_requests.clear();
                 self.view.prefill_history.clear();
+                self.view.request_history.prefill_requests.clear();
             }
             self.rate_identity = Some(identity);
         }
@@ -1075,9 +1118,22 @@ impl Collector {
         while self.view.generation_requests.len() > self.history_limit {
             self.view.generation_requests.pop_front();
         }
+        let total = chart_rate_value(&sample, ChartMetric::Prefill).or_else(|| {
+            let count = sample.request_roster().prefilling;
+            (count > 0 && count == rates.len()).then(|| {
+                rates
+                    .iter()
+                    .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate))
+            })
+        });
+        let lanes = &mut self.view.request_history.prefill_requests;
+        lanes.push_back(rates);
+        while lanes.len() > self.history_limit {
+            lanes.pop_front();
+        }
         push_history(
             &mut self.view.prefill_history,
-            chart_rate_value(&sample, ChartMetric::Prefill),
+            total,
             ChartMetric::Prefill,
             self.history_limit,
             self.thresholds,

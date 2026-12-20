@@ -7,9 +7,7 @@
 //! Each disk lane is a bar chart on its own baseline, named at its left
 //! with its own scale, so neither has to be read upside down or against
 //! the other's axis. A lane with nothing in the window keeps one line.
-use crate::chart_render::{
-    chart_axis_label, chart_columns, draw_trace, stretch_chart_columns, RenderPoint, TraceCell,
-};
+use crate::chart_render::{chart_axis_label, chart_columns, stretch_chart_columns, TraceCell};
 use crate::domain::{ChartMetric, ChartPoint, Split, Tone};
 use crate::theme::{DIM, MUTED};
 use ratatui::layout::Rect;
@@ -358,7 +356,7 @@ fn lanes_top(samples: &[(Tone, &Vec<(String, u64)>)]) -> u64 {
     crate::chart_scale::ceiling(peak, 10)
 }
 
-/// Generation as a lane per request while more than one shared the model
+/// Token rates as a lane per request while more than one shared the model
 /// in the window, every lane on one scale: the request getting less of the
 /// model is the shorter lane, where the summed speed hides it. A request
 /// that starts after another ended takes its lane, so there are as many
@@ -369,7 +367,7 @@ fn lanes_top(samples: &[(Tone, &Vec<(String, u64)>)]) -> u64 {
 /// colour (`name` gives a lane's label and colour from its key), and the
 /// conversations' lanes are in the order of their letters.
 ///
-/// Every lane drawn is the same height, so two lines the same height are the
+/// Every lane drawn is the same height, so two bars the same height are the
 /// same speed whichever lanes they are in; rows left over stay empty above
 /// them. Short of a row each, the lanes that wrote most recently are drawn
 /// and [`requests_hidden`] counts the rest.
@@ -383,7 +381,7 @@ pub(crate) fn requests(
     history: &VecDeque<ChartPoint>,
     speeds: &VecDeque<Vec<(String, u64)>>,
     visible: usize,
-    thresholds: crate::config::Thresholds,
+    metric: ChartMetric,
     name: &dyn Fn(&str) -> (String, ratatui::style::Color),
 ) -> bool {
     let Some(plan) = plan(history, speeds, visible) else {
@@ -417,64 +415,48 @@ pub(crate) fn requests(
             label
         };
         labels[label_row] = (padded, color);
-        let mut previous = None;
-        let mut points = Vec::with_capacity(width);
-        for column in 0..width {
-            let reading = (column * columns / width)
-                .checked_sub(padding)
-                .and_then(|index| samples.get(index))
-                .and_then(|(tone, speeds)| {
-                    speeds
-                        .iter()
-                        .find(|(id, _)| occupants.contains(&id.as_str()))
-                        .map(|(id, speed)| (id.as_str(), *speed, *tone))
-                });
-            let id = reading.map(|(id, _, _)| id);
-            let point = RenderPoint {
-                value: reading.map(|(_, speed, _)| speed),
-                tone: reading.map_or(Tone::Muted, |(_, _, tone)| tone),
-                break_before: id != previous,
-                split: None,
-            };
-            points.push(point);
-            previous = id;
-        }
-        // Never put the last speed of a finished request beside a live one.
-        let current = points[width - 1];
-        if let Some(speed) = current.value.filter(|_| lane_rows >= 2) {
-            let rate = format!("{:.1} ", speed as f64 / 10.0);
-            if rate.len() <= label_width {
-                labels[label_row + 1] = (rate, current.tone.color());
-            }
-        }
-        if lane_rows < 3 {
-            // One row of eighth blocks keeps eight speed levels even when
-            // a stepped trace would have only one or two.
-            for (column, point) in points.iter().enumerate() {
-                if let Some(speed) = point.value {
-                    bar(
-                        &mut cells,
-                        column,
-                        bottom,
-                        1,
-                        eighths(speed, top, 1),
-                        point.tone,
-                    );
-                }
-            }
-        } else {
-            // Separate each request's zero line from the next trace.
+        // Reserve a separator so a tall bar never merges with the lane above.
+        let rows = lane_rows.saturating_sub(1).max(1);
+        if lane_rows >= 3 {
             cells[bottom].fill(TraceCell {
                 glyph: '─',
                 ..TraceCell::EMPTY
             });
-            draw_trace(
-                &mut cells[first..=bottom],
-                &points,
-                ChartMetric::Generation,
-                (0, top),
-                thresholds,
-            );
+        }
+        for column in 0..width {
+            let Some((tone, rates)) = (column * columns / width)
+                .checked_sub(padding)
+                .and_then(|index| samples.get(index))
+            else {
+                continue;
+            };
+            let Some((_, speed)) = rates
+                .iter()
+                .find(|(id, _)| occupants.contains(&id.as_str()))
+            else {
+                continue;
+            };
+            if *speed > 0 || metric == ChartMetric::Generation {
+                bar(
+                    &mut cells,
+                    column,
+                    bottom,
+                    rows,
+                    eighths(*speed, top, rows),
+                    *tone,
+                );
+            }
+            if column + 1 == width && lane_rows >= 2 {
+                let tps = *speed as f64 / 10.0;
+                let rate = if tps >= 1000.0 {
+                    format!("{tps:.0} ")
+                } else {
+                    format!("{tps:.1} ")
+                };
+                if rate.len() <= label_width {
+                    labels[label_row + 1] = (rate, tone.color());
+                }
+            }
         }
         first += lane_rows;
     }

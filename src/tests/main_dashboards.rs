@@ -333,7 +333,7 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
             );
         } else {
             assert!(!screen.contains('●'), "{screen}");
-            assert_eq!(screen.contains('━'), last.is_some(), "{screen}");
+            assert!(!screen.contains('━'), "{screen}");
         }
         if last.is_none() {
             assert!(!screen.contains("window avg"));
@@ -2169,11 +2169,11 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 }
 
 #[test]
-fn memory_token_rates_and_gpu_load_are_lines() {
+fn memory_and_gpu_load_are_lines_token_rates_are_bars() {
     assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Line);
     // A busy GPU's fill would read as a grey background.
     assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
-    assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Line);
+    assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Bars);
     // Prefill arrives in bursts between answers, so standing bars read cleanly
     // without disconnected floating dashes or vertical step risers.
     for metric in [
@@ -2187,7 +2187,7 @@ fn memory_token_rates_and_gpu_load_are_lines() {
 }
 
 #[test]
-fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
+fn token_rate_bars_keep_phase_colours_and_gaps_at_every_zoom() {
     let metric = ChartMetric::Generation;
     let color = CYAN;
     let mut history = VecDeque::new();
@@ -2211,11 +2211,14 @@ fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
             let mut mark = None;
             for y in 1..11 {
                 let cell = &buffer[(x, y)];
-                assert_ne!(cell.bg, color);
-                if cell.fg == color {
-                    assert_eq!(cell.symbol(), "━", "rate at {zoom}×, column {x}");
-                    assert!(mark.is_none(), "a flat trace only needs one cell");
-                    mark = Some(y);
+                if cell.bg == color || (cell.fg == color && "▁▂▃▄▅▆▇█".contains(cell.symbol()))
+                {
+                    mark.get_or_insert(y);
+                } else {
+                    assert!(
+                        mark.is_none(),
+                        "bar must reach baseline at {zoom}× column {x}"
+                    );
                 }
             }
             marks.push(mark);

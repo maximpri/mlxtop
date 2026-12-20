@@ -26,7 +26,7 @@ impl App {
     /// while two or more requests write and the runtime gives every answer's own
     /// speed; otherwise nothing rather than a guess.
     pub(crate) fn conversation_speeds(&self) -> Option<String> {
-        let speeds = self.generation_lane_speeds();
+        let speeds = self.lane_speeds(ChartMetric::Generation);
         let latest = speeds.back()?;
         if latest.len() < 2 {
             return None;
@@ -66,6 +66,17 @@ impl App {
             ChartMetric::Generation | ChartMetric::Prefill => current
                 .map(|value| {
                     let rate = format!("{:.1} tok/s", value as f64 / 10.0);
+                    if metric == ChartMetric::Prefill
+                        && sample.llm_fresh()
+                        && sample.request_roster().prefilling > 1
+                        && (sample.llm_prefill_tps_live
+                            || self
+                                .lane_speeds(metric)
+                                .back()
+                                .is_some_and(|lanes| !lanes.is_empty()))
+                    {
+                        return format!("total {rate}");
+                    }
                     if area.width < 38 {
                         rate
                     } else {
@@ -77,10 +88,9 @@ impl App {
                         if live {
                             // With room for the individual readings in the lanes,
                             // the title needs only the aggregate.
-                            if metric == ChartMetric::Generation
-                                && area.height >= 6
+                            if area.height >= 6
                                 && self
-                                    .generation_lane_speeds()
+                                    .lane_speeds(metric)
                                     .back()
                                     .is_some_and(|speeds| speeds.len() > 1)
                             {
@@ -223,16 +233,26 @@ impl App {
             .rev()
             .take(visible)
             .any(|point| point.value.is_some());
+        let lanes = matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
+            && area.height >= 5
+            && crate::lane_chart::shows_requests(
+                history,
+                self.lane_speeds(metric),
+                visible,
+                usize::from(area.height.saturating_sub(2)),
+            );
         match metric {
             ChartMetric::Generation
-                if self.charts.expanded
+                if !lanes
+                    && self.charts.expanded
                     && sample.llm_generation_tps.is_some()
                     && !sample.llm_generation_tps_live =>
             {
                 Some(llm_generation_rate_label(sample))
             }
             ChartMetric::Prefill
-                if self.charts.expanded
+                if !lanes
+                    && self.charts.expanded
                     && sample.llm_prefill_tps.is_some()
                     && !sample.llm_prefill_tps_live =>
             {
@@ -241,7 +261,7 @@ impl App {
             // While a prefill runs, its position replaces the unit: the rate is already in the title,
             // and 40.9k / 61.5k tells you how long the wait is.
             // With nothing plotted there is no axis for a unit to label.
-            ChartMetric::Prefill => llm_prefill_progress_label(sample)
+            ChartMetric::Prefill if !lanes => llm_prefill_progress_label(sample)
                 .or_else(|| {
                     if history.back()?.value != Some(0) || !sample.llm_prefill_tps_live {
                         return None;
@@ -256,25 +276,14 @@ impl App {
                 .or_else(|| sampled.then(|| "tok/s".into())),
             // oMLX and Splash report generation summed over running requests;
             // say so when there are several, since each gets only its share.
-            ChartMetric::Generation => {
+            ChartMetric::Generation | ChartMetric::Prefill => {
                 // Request lanes share one scale: their names are in the
                 // gutter, and the scale is said here, once.
                 // Below three plot rows the chart uses the aggregate
                 // sparkline. A per-request ceiling would understate it.
-                let lanes = area.height >= 5
-                    && crate::lane_chart::shows_requests(
-                        history,
-                        &self.generation_lane_speeds(),
-                        visible,
-                        usize::from(area.height.saturating_sub(2)),
-                    );
                 let lanes_top = lanes
                     .then(|| {
-                        crate::lane_chart::requests_top(
-                            history,
-                            &self.generation_lane_speeds(),
-                            visible,
-                        )
+                        crate::lane_chart::requests_top(history, self.lane_speeds(metric), visible)
                     })
                     .flatten()
                     .map(|top| crate::chart_render::chart_axis_label(metric, top));
@@ -298,7 +307,7 @@ impl App {
                 let hidden = if lanes {
                     crate::lane_chart::requests_hidden(
                         history,
-                        &self.generation_lane_speeds(),
+                        self.lane_speeds(metric),
                         visible,
                         usize::from(area.height.saturating_sub(2)),
                     )
@@ -307,6 +316,9 @@ impl App {
                 };
                 if hidden > 0 {
                     unit.push_str(&format!(" · +{hidden} more"));
+                }
+                if metric == ChartMetric::Prefill {
+                    return Some(unit);
                 }
                 // What speculative decoding earns: often the largest reason
                 // one answer runs faster than another on a healthy machine.

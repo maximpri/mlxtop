@@ -1875,12 +1875,12 @@ impl App {
         window_columns(&self.collector.gpu_memory_history, visible, width)
     }
 
-    /// Each sample's answer speeds for the generation lanes, keyed by request id
-    /// so every chart names requests consistently as `#1`, `#2`, ….
-    pub(crate) fn generation_lane_speeds(
-        &self,
-    ) -> std::borrow::Cow<'_, VecDeque<Vec<(String, u64)>>> {
-        std::borrow::Cow::Borrowed(&self.collector.generation_requests)
+    pub(crate) fn lane_speeds(&self, metric: ChartMetric) -> &VecDeque<Vec<(String, u64)>> {
+        if metric == ChartMetric::Prefill {
+            &self.collector.request_history.prefill_requests
+        } else {
+            &self.collector.generation_requests
+        }
     }
 
     /// A generation lane's label and colour: the request's plain `#N` name.
@@ -2394,15 +2394,15 @@ impl App {
             crate::lane_chart::draw(frame, inner, history, visible_count, label_width, floor);
             return;
         }
-        // Several answers at once: a lane each, while they fit.
-        if metric == ChartMetric::Generation
+        // Several requests at once: a lane each, while they fit.
+        if rate_chart
             && crate::lane_chart::requests(
                 frame,
                 inner,
                 history,
-                &self.generation_lane_speeds(),
+                self.lane_speeds(metric),
                 visible_count,
-                self.thresholds,
+                metric,
                 &|key| self.generation_lane_name(key),
             )
         {
@@ -2520,7 +2520,8 @@ impl App {
             // power: it is drawn under the GPU's unbroken load line, and a
             // comb of gaps there reads as missing samples.
             let samples = points.len().max(1);
-            let gaps = plot_width >= 2 * samples && metric != ChartMetric::GpuPower;
+            let gaps = plot_width >= 2 * samples
+                && !matches!(metric, ChartMetric::GpuPower | ChartMetric::Generation);
             for (column, point) in visible_points.iter().enumerate() {
                 let Some(value) = point.value else {
                     continue;

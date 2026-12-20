@@ -2808,3 +2808,92 @@ fn linux_file_io_needs_two_valid_intervals_and_excludes_swap() {
         1
     );
 }
+
+#[test]
+fn parallel_prompts_have_independent_rates_and_remaining_times() {
+    let mut c = collector(FakeHost::default(), Platform::MacOs, None);
+    let reading = |id: &str, done| crate::domain::RequestUsage {
+        provider: "Splash".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt: 23_353,
+        prefilled: Some(done),
+        ..Default::default()
+    };
+    let poll = |second, a, b| Sample {
+        updated: format!("00:00:{second:02}"),
+        llm_provider: "Splash".into(),
+        llm_model: "m".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: "prefilling".into(),
+        llm_active_requests: Some(2),
+        llm_prefill_tps_live: true,
+        llm_prefill_tps: Some(400.0),
+        llm_observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(second)),
+        llm_requests: vec![reading("a", a), reading("b", b)],
+        ..Default::default()
+    };
+    let first = poll(1, 20_000, 22_584);
+    let rates = |sample| {
+        let mut reader = collector(FakeHost::default(), Platform::MacOs, None);
+        reader.conclude(first.clone(), Instant::now());
+        reader.conclude(sample, Instant::now());
+        reader
+            .view
+            .request_history
+            .prefill_requests
+            .pop_back()
+            .unwrap()
+    };
+    let mut next = poll(3, 20_600, 22_784);
+    next.llm_requests[0].cached = Some(20_400);
+    next.llm_requests[1].prefilled = Some(400);
+    assert_eq!(rates(next.clone()), vec![("a".to_owned(), 1000)]);
+    next.llm_requests[0].queued = true;
+    assert!(rates(next).is_empty());
+    assert!(rates(first.clone()).is_empty());
+    c.conclude(first, Instant::now());
+    let mut app = crate::tests::test_app(0);
+    app.collector = c.view.clone();
+    let before =
+        crate::tests::render_view(166, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert!(
+        !before.contains("ETA") && !before.contains("s left"),
+        "{before}"
+    );
+    c.conclude(poll(3, 20_600, 22_784), Instant::now());
+    app.collector = c.view.clone();
+    let screen =
+        crate::tests::render_view(166, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert_eq!(screen.matches("2 active").count(), 1, "{screen}");
+    assert!(
+        screen.contains("569 remaining") && screen.contains("100.0 tok/s"),
+        "{screen}"
+    );
+    for width in [100, 166] {
+        let card =
+            crate::tests::render_view(width, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+        assert_eq!(card.matches("97%").count(), 1, "{card}");
+        assert!(
+            card.lines().nth(2).unwrap().contains("569 remaining"),
+            "{card}"
+        );
+        assert_ne!(
+            card.contains("recent 2"),
+            card.contains("2 requests shown"),
+            "{card}"
+        );
+    }
+    let chart = crate::tests::render_view(43, 10, |f| {
+        app.render_indicator_chart(
+            f,
+            f.area(),
+            "prefill",
+            &app.collector.prefill_history,
+            ChartMetric::Prefill,
+        )
+    });
+    for word in ["#1", "#2", "300.0", "100.0", "total 400.0 tok/s"] {
+        assert!(chart.contains(word), "{chart}");
+    }
+}

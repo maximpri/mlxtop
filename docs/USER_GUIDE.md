@@ -309,7 +309,7 @@ The JSON's `sessions[]` gives each one's `kind` and `tools`.
 These take the height the other rows leave, since they move with every
 request.
 
-The cyan **Generation** line shows how fast the model writes answers.
+The cyan **Generation** bars show how fast the model writes answers.
 Each blue **Prefill** bar shows how fast it processed a burst of prompt tokens.
 The charts have independent scales
 in tokens per second starting at zero. Read the value in the title
@@ -323,8 +323,13 @@ With speculative decoding the edge also gives the share of draft tokens
 accepted, and on a panel 52 columns or wider its trend: `draft 39%
 ▃▃▄▅▅▄▃▃▂▃`, the last ten intervals that drafted, oldest first, each bar on
 0–100%. The share moves with the text being written, and speed with it.
-When more than one request writes at once, generation draws a lane per
-request, or per session where sessions are known, all on one scale.
+When requests overlap, **Generation** and **Prefill** show separate bars
+for each request with a measured speed. Match each lane to the live list
+by its request number. All lanes in one chart use the same scale.
+Prefill speed comes from the change in processed tokens between polls,
+excluding newly credited cache hits. The selected prompt shows the tokens
+remaining and an ETA when its speed is known. A combined speed alone
+cannot tell you how long each of two concurrent prompts will take.
 The title gives the total. Where two rows fit, each lane shows the current
 rate under its name. A finished request keeps its history and loses its
 live reading.
@@ -375,8 +380,8 @@ the history recalculates these ranges. An axis's limits are display ranges,
 not hardware or model limits. See the [chart specification](CHART_SPEC.md)
 for the rules every chart shares.
 
-Memory, GPU load and generation use stepped lines on the panel
-background. A single generation reading appears as a short horizontal stroke.
+Memory and GPU load use stepped lines on the panel background.
+Generation bars rise from zero. A measured zero leaves a cyan tick.
 Missing readings leave gaps.
 Blue prefill bars rise from zero only while the server reads prompt tokens.
 During decoding a measured pause leaves the baseline clear and the footer
@@ -1817,9 +1822,7 @@ Time it waited comes first, `waited 34s → prompt 2s → answer 2s`: the
 runtime's queue, and the prompt phase while no token of the prompt was read.
 mlxtop numbers requests as they arrive, `#1` onwards, and every panel names
 a request by that number: prompt load's headline, the enlarged sessions
-panel's list, the generation lanes and Journal. With two sessions or more
-the number carries the [session](#operator-charts)'s letter: `A·16` is request
-16 of session A; a side call keeps `#16`. The engine's own id stays in exports.
+panel's list, both token rate charts and Journal. The engine's own id stays in exports.
 A long prompt or answer stands out by its place. Requests are not written
 as they start: prompt load and the sessions panel show them while they run.
 
@@ -3018,7 +3021,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | requests | stacked active and queued counts over time, plus one size bar per prompt | the selected request and any first-token waits among active requests |
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
-| generation, prefill | cyan and blue lines from zero | live tok/s, or a labeled `last` reading |
+| generation, prefill | cyan and blue bars from zero | live tok/s, or a labeled `last` reading |
 | GPU | line on 0–100% in the load's grade | utilization |
 | GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
 | first token | one bar per request | the latest reported time in the visible window |
@@ -3126,21 +3129,8 @@ in one turn (a very large file read into it) starts a new one too, under a
 new letter; and one conversation overtaking another's size can be joined to
 it.
 
-Once a second session has had a lane of its own, every panel names a request
-by its session too, and each session keeps one colour (violet, pink, sand,
-ice, then round again; none of them a warning colour):
-
-- requests are `A·16`, not `#16`: prompt load's headline, the Journal, the
-  enlarged sessions list and the generation lanes;
-- prompt load writes the letter before each bar's size (`A 63.9k`);
-- the generation chart draws a lane per session, named by its letter, and
-  its title gives each session's own speed beside the total (`live 177.3
-  tok/s · A 92 · B 85`) when the runtime gives every answer's speed;
-- the header names no session: with several requests in the server it
-  leaves one request's prompt and output out, and this panel says what each
-  session is doing.
-
-With one conversation the letter would say nothing, so requests stay `#16`.
+The rate charts keep the same request numbers as the live list, even
+when several inferred sessions are active.
 
 The timelines start in one column, past the widest words, and keep a
 dozen columns at least on a narrow panel. When the rows do not all fit, the

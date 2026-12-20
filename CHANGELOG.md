@@ -7,7 +7,7 @@ mlxtop now shows how much output a model spent thinking and when the first visib
 ### Highlights
 
 - **Follow a request from thinking to visible output.** The selected request and Journal show the thinking share and time to visible output when the proxy can measure them.
-- **Read short bursts of prompt work.** Blue prefill bars rise from zero while the server reads prompt tokens. During decoding the baseline stays clear and the footer keeps the latest rate in view.
+- **Compare concurrent requests.** Cyan generation bars and blue prefill bars share request numbers with the live list. The selected prompt shows remaining tokens and an ETA when its speed is known.
 - **See what the engine is doing.** Processes and Diagnostics show KV occupancy, batch width, request outcomes and joules per output token when available. Energy labels identify whole-system or GPU readings.
 - **Compare runs in other tools.** JSON snapshots include request finish reasons, reasoning tokens and first visible output times. Session snapshots and Prometheus also report energy and time lost to limits.
 
