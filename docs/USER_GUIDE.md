@@ -348,10 +348,18 @@ The title gives the total. Where two rows fit, each lane shows the current
 rate under its name. A finished request keeps its history and loses its
 live reading.
 
-**GPU load** shows the busy share in cyan columns on a fixed 0–100% scale.
-When load varies, the title adds the low, average and peak for the visible
-window as space permits. The live percentage changes colour at the configured
-thresholds. The history keeps one colour across those thresholds.
+At 144 columns or wider, **Overview** can group GPU load, power and
+temperature down the right side. Read straight down to compare them at the
+same moment. The column needs 21 rows across the main charts, a throughput
+panel and a power or temperature sensor. The saved Requests height stays in
+place. Smaller layouts keep the GPU in the throughput row.
+
+**GPU load** shows a stepped trace on a fixed 0–100% scale. Each sample and
+the current percentage follow the same limits in **Settings → Thresholds**.
+Even in a short chart, 74% and 75% occupy different heights at the default
+limits. The chart adds low, average and peak readings when load varies and
+space permits. Use a terminal font with Unicode Braille glyphs for the
+fine steps.
 On Apple Silicon it is the share of the poll the GPU spent working, from the
 same counters as its power: macOS's `Device Utilization %` is a moment's
 reading that swings from 0 to 100% several times a second, so one read a poll
@@ -403,11 +411,13 @@ Missing readings leave gaps.
 Blue prefill bars show the speed of reading prompt tokens. With a single
 reader the chart and time estimate use the engine’s live prefill rate.
 Splash times each chunk, so the rate holds between progress updates.
+Until a rate is available, the chart says `measuring`. An unchanged counter
+before the first timed chunk leaves a gap. A reported zero still counts.
 With overlapping prompts or no live rate, each prompt uses the change in
 its own processed tokens, excluding newly cached tokens.
 During decoding a measured pause leaves the baseline clear and the footer
-shows the last positive prefill rate still in view. Paging lanes, GPU power
-and the cache interval use bars with a coloured baseline tick for measured
+shows the last positive prefill rate still in view. Paging lanes, compact
+GPU power and the cache interval use bars with a coloured baseline tick for measured
 zero. Missing samples leave the column empty. Rate panels too
 short for axes draw a sparkline of recent samples. Newest samples are at the
 right, and every Overview time series shares one trailing window of samples
@@ -1176,7 +1186,7 @@ display and text reports. The saved key is `"temperature_unit": "fahrenheit"`.
 JSON, Prometheus and recorded measurements stay in Celsius.
 
 The Overview header grades CPU or host temperature. GPU temperature has its
-own chart beside GPU power, and GPU memory appears in the memory panel. By default,
+own chart, and GPU memory appears in the memory panel. By default,
 the CPU meter adds a segment at 45, 60, 75 and 85°C (113, 140, 167 and 185°F).
 In **5 Settings → Thresholds · temperature**, edit CPU and GPU warm and hot
 levels separately in your chosen unit. Keep the two levels at least 1°C
@@ -1209,33 +1219,27 @@ calls, not Apple's private IOReport library. The power is the GPU's alone, an
 average since the last sample. The clock is the average while the GPU worked,
 recorded once it worked a fifth of the time.
 
-With these readings, and eight rows in the column, the GPU column holds two
-charts:
+The GPU charts share a time window.
 
-- **GPU load** shows the busy share on a 0–100% scale. The latest percentage carries the load colour.
-- **GPU power:** its watts as bars on an axis of their own: 0 to a round
-  number of watts at or above the window's peak, never below 5 W, so an idle
-  GPU stays near the bottom. The title gives the newest reading, `45 W`.
-  Its point is to line up with speed: a slowdown put on the GPU colours
-  the power bars of its samples as it does the generation chart's.
-  A machine with NVIDIA or AMD cards gets the same chart from their board
-  power, with their cap on its bottom edge.
-- **GPU temperature** appears beside GPU power. The diamond marks the
-  hottest measured GPU on a 0–100°C (32–212°F) gauge. Higher readings or
-  thresholds extend the scale to the next 10°C. The tick marks show the
-  warm and hot thresholds. The diamond and current value turn amber at
-  75°C (167°F) and red at 85°C (185°F) by default. These colours describe
-  the reading alone. The system reports throttling separately.
-  The blue history below uses the same time window as power. A short panel
-  shows a sparkline. Taller panels show individual samples as dots.
-  Missing readings leave gaps. Press Enter on either panel to enlarge
-  and zoom both together.
+- **GPU load** shows the busy share on a 0–100% scale. The trace and
+  current percentage use your busy and saturated thresholds.
+- **GPU power** shows the Apple GPU’s own watts or the combined board
+  power of discrete cards. Its scale starts at zero and reaches at least
+  5 W. The wide column uses a trace. The compact and expanded views use
+  bars. The bottom edge shows the cards’ power cap when available.
+- **GPU temperature** tracks the hottest measured GPU on a scale of
+  0–100°C (32–212°F). Higher readings or thresholds extend the scale to
+  the next 10°C. The reading and trace turn amber at 75°C (167°F) and
+  red at 85°C (185°F) by default. The system reports throttling separately.
+  In the compact and expanded layouts, a diamond above the trace marks
+  the current temperature against the two limits. Missing readings leave
+  gaps. Press Enter on power or temperature to enlarge both together.
 
   On Apple silicon, mlxtop checks for a GPU sensor at startup, even when
   the GPU is asleep. On other platforms, the first temperature reading opens
   the panel. It stays in place through gaps. A dash means the latest reading
   is missing. **No reading** means the whole visible window is empty.
-  With fewer than 36 columns, power
+  In a side-by-side layout with fewer than 36 columns, power
   takes priority. A GPU that reports only temperature gets a full-width gauge.
 - **clock held:** the clock is not drawn. While the GPU is at least 90% busy
   and its clock is below 90% of its highest, it is held back: the power
@@ -1554,8 +1558,8 @@ press `m` to restore dragging. To start in text selection mode, turn off
 
 Drag between the host, requests, throughput and recent Journal rows to
 change their heights. Memory and generation share a column, as do KV cache
-and prefill, and paging and GPU. Drag a column edge to resize the cards
-that share it. The divider inside **requests** moves independently. With
+and prefill. When the GPU has its own column, prefill also uses the
+space under paging. Drag a column edge to resize the cards that share it. The divider inside **requests** moves independently. With
 that card selected, `Ctrl` or `Alt` with `←` or `→` moves its divider one cell.
 You can also resize stacked pairs such as KV cache and runtime disk, paging
 and compression, or GPU load and GPU power.
@@ -3117,8 +3121,8 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
 | generation, prefill | cyan and blue bars from zero | live tok/s, or a labeled `last` reading |
-| GPU | cyan columns on 0–100% with a graded live number | utilization |
-| GPU power | bars from zero on a watts axis (at least 5 W), one colour | the newest watts; `clock held` in red while held |
+| GPU | graded trace and current percentage on 0–100% | utilization |
+| GPU power | trace in the wide column or bars on a zero-based watts axis (at least 5 W) | the newest watts; `clock held` in red while held |
 | first token | one bar per request | the latest reported time in the visible window |
 
 All time-series panels share a visible sample window and zoom in Overview;
