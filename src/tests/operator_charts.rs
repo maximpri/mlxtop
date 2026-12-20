@@ -617,7 +617,7 @@ fn a_short_wait_is_said_without_the_warning_colour() {
 }
 
 #[test]
-fn a_prompt_being_read_shows_progress_bar_and_percentage() {
+fn a_prompt_being_read_shows_tokens_left_and_percentage() {
     let mut history = one_waiting(0.0);
     history.observe(
         &doing(&[
@@ -763,7 +763,7 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     assert!(rows[3].contains("○ QUEUED  #3    8.2k in"), "{text}");
     assert!(rows[2].ends_with("25.8 tok/s│"), "{text}");
 
-    // Narrow: the number drops first; phase, bar and speed stay legible.
+    // Narrow: the number drops first; phase, remaining tokens and speed stay legible.
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(28, 16)).unwrap();
     terminal
         .draw(|frame| {
@@ -780,7 +780,7 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     let buffer = terminal.backend().buffer();
     let line = |y: u16| (0..28).map(|x| buffer[(x, y)].symbol()).collect::<String>();
     assert!(
-        line(1).starts_with("│◐ PREFILL 35.6k") && line(1).ends_with("99%│"),
+        line(1).starts_with("│◐ PREFILL 12 left") && line(1).ends_with("99%│"),
         "{}",
         line(1)
     );

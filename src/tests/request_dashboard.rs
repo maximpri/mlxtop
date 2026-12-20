@@ -585,17 +585,15 @@ fn cache_metadata_does_not_inflate_short_bars() {
                 frame,
                 Rect::new(75, 3, 1, 3),
                 &history.entries[0].usage,
-                BLUE,
-                TREND_CEILING,
                 true,
+                TREND_CEILING,
             );
             draw_bar(
                 frame,
                 Rect::new(82, 3, 1, 3),
                 &history.entries[1].usage,
-                BLUE,
-                TREND_CEILING,
                 true,
+                TREND_CEILING,
             );
         })
         .unwrap();
@@ -731,7 +729,7 @@ fn full_cell_stacks_preserve_both_segments_and_timestamp_rollover_is_explicit() 
     request.cached = Some(TREND_CEILING * 3 / 4);
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(1, 3)).unwrap();
     terminal
-        .draw(|f| draw_bar(f, f.area(), &request, BLUE, TREND_CEILING, true))
+        .draw(|f| draw_bar(f, f.area(), &request, false, TREND_CEILING))
         .unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(0, 0)].fg, GREEN);
@@ -989,11 +987,11 @@ fn queued_requests_are_hatched_and_labelled_until_they_run() {
     // Newest (the queued one) is selected first.
     let screen = render(0);
     assert!(screen.contains("1,024 tokens · queued"), "{screen}");
-    assert!(screen.contains('░'), "a queued bar is hatched\n{screen}");
+    assert!(screen.contains('▒'), "a queued bar is hatched\n{screen}");
     let running = render(1);
     assert!(running.contains("1,024 tokens · live"), "{running}");
     // Selecting the running one shows the history up to it: solid, no hatch.
-    assert!(!running.contains('░'), "{running}");
+    assert!(!running.contains('▒'), "{running}");
 }
 
 #[test]
@@ -1041,7 +1039,10 @@ fn a_prefilling_request_shows_its_progress_and_the_time_left() {
         wide.contains("51% · 34,078 / 65,536 · 4m 12s left"),
         "{wide}"
     );
-    assert!(wide.contains('█'), "a progress bar\n{wide}");
+    assert!(
+        wide.contains("░ unread") && !wide.contains("██"),
+        "progress inside the column\n{wide}"
+    );
     assert!(!wide.contains("speed —"), "{wide}");
     // Narrow: counts drop before the percentage and time left.
     let narrow = render(&sample, 40);
@@ -1287,7 +1288,7 @@ fn one_huge_prompt_is_cut_at_the_top_and_the_others_keep_their_heights() {
     assert_eq!(bar_rows(&buffer, *arrow, plot.clone()), 6, "{screen}");
     assert!(arrow.abs_diff(big) <= 6, "{screen}");
     let top = &buffer[(*arrow, 3)];
-    assert_eq!((top.fg, top.bg), (PANEL, CYAN));
+    assert_eq!((top.fg, top.bg), (CYAN, EDGE));
     assert!(rows[usize::from(labels)].contains("261.9k▲"), "{screen}");
     // The session's prompts stand nearly as tall, not a sliver each: 53.2k
     // of 60,000 is more than five rows of six. The small ones stay small.
@@ -1350,7 +1351,7 @@ fn a_queued_prompt_above_the_scale_keeps_its_hatching_and_its_mark() {
     assert_eq!(top, 3, "{}", rows.join("\n"));
     assert_eq!(buffer[(arrow_x, top)].bg, PANEL);
     assert_ne!(buffer[(arrow_x, top)].fg, PANEL);
-    assert_eq!(buffer[(arrow_x, top + 1)].symbol(), "░");
+    assert_eq!(buffer[(arrow_x, top + 1)].symbol(), "▒");
 }
 
 #[test]
@@ -1889,4 +1890,28 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
             && text.contains("median tok/s 80.0"),
         "{partial}"
     );
+}
+
+#[test]
+fn reading_progress_occupies_the_prompt_column_even_above_scale() {
+    let mut req = usage("reading", 32_000);
+    req.cached = Some(8_000);
+    req.prefilled = Some(20_000);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(3, 4)).unwrap();
+    for ceiling in [32_000, 10_000] {
+        terminal
+            .draw(|f| draw_bar(f, f.area(), &req, true, ceiling))
+            .unwrap();
+        let b = terminal.backend().buffer();
+        assert_eq!(b[(0, 3)].bg, GREEN);
+        assert_eq!(b[(0, 2)].bg, CYAN);
+        assert_eq!(b[(0, 1)].symbol(), "▄");
+        assert_eq!(b[(0, 0)].symbol(), "░");
+        assert_eq!(b[(1, 0)].symbol() == "↑", ceiling < req.prompt);
+    }
+    // Historical prefill counters do not imply a request is still running.
+    terminal
+        .draw(|f| draw_bar(f, f.area(), &req, false, 32_000))
+        .unwrap();
+    assert_eq!(terminal.backend().buffer()[(0, 0)].bg, BLUE);
 }
