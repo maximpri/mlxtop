@@ -2842,6 +2842,19 @@ fn one_prompt_uses_chunk_time_between_progress_updates() {
             ..Default::default()
         }
     };
+    // An unchanged counter before Splash publishes its first timed chunk
+    // cannot establish a zero rate, even if older prompts have history.
+    let mut cold = collector(FakeHost::default(), Platform::MacOs, None);
+    cold.conclude(poll(1, 18_144, None), Instant::now());
+    cold.conclude(poll(2, 18_144, None), Instant::now());
+    let mut cold_app = crate::tests::test_app(0);
+    cold_app.collector = cold.view.clone();
+    let cold_view = crate::tests::render_app(&cold_app, 166, 42);
+    assert!(
+        !cold_view.contains("0.0 tok/s") && cold_view.contains("measuring"),
+        "{cold_view}"
+    );
+    assert_eq!(cold.view.prefill_history.back().unwrap().value, None);
     // Splash publishes a whole chunk every few polls. Its measured GPU
     // time gives a rate both on the update and between updates.
     c.conclude(poll(1, 20_480, None), Instant::now());

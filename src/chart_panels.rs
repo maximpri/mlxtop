@@ -53,6 +53,27 @@ impl App {
         let sample = &self.collector.current;
         let current = history.back().and_then(|point| point.value);
         match metric {
+            // Keep older bars in view without attributing the previous
+            // prompt's speed to a new reader awaiting its first sample.
+            ChartMetric::Prefill
+                if current.is_none()
+                    && sample.llm_fresh()
+                    && sample.request_roster().prefilling > 0 =>
+            {
+                "measuring".into()
+            }
+            ChartMetric::Generation
+                if current == Some(0)
+                    && sample.llm_fresh()
+                    && sample.request_roster().generating == 0 =>
+            {
+                match sample.llm_status.as_str() {
+                    "prefilling" => "prefill active".into(),
+                    "idle" | "last result" => "idle".into(),
+                    "waiting" => "waiting".into(),
+                    _ => "0.0 tok/s".into(),
+                }
+            }
             ChartMetric::Prefill if current == Some(0) && sample.llm_prefill_tps_live => {
                 match sample.llm_status.as_str() {
                     "generating" => "decoding".into(),

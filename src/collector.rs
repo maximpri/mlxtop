@@ -231,6 +231,12 @@ fn prefilling_speeds(
             let done = r.prefilled?;
             let start = old.prefilled?.max(r.cached.unwrap_or(0));
             let delta = done.checked_sub(start)?;
+            // Splash only updates progress at chunk boundaries. Before
+            // the first timed chunk, two identical counters tell us
+            // nothing about speed. An explicit live zero is still valid.
+            if delta == 0 && !sample.llm_prefill_tps_live && sample.llm_provider == "Splash" {
+                return None;
+            }
             Some((
                 r.id.clone(),
                 (delta as f64 * 10.0 / dt.as_secs_f64()).round() as u64,

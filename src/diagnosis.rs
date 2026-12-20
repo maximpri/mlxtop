@@ -940,7 +940,21 @@ fn assess_now(view: &crate::collector::CollectorView) -> Finding {
     // The prefill speed, named: beside a live generation speed "current
     // speed" read as that one.
     if !sample.llm_prefill_tps_live {
-        details.push("prefill speed not reported".into());
+        // Match the selected request's own counter estimate. The runtime
+        // may have supplied progress without providing a timed rate.
+        let estimated = prefill.and_then(|r| {
+            view.request_history
+                .prefill_requests
+                .back()?
+                .iter()
+                .find(|(id, _)| id == &r.id)
+                .map(|(_, rate)| *rate)
+        });
+        details.push(match estimated {
+            Some(rate) if rate > 0 => format!("estimated {:.1} tok/s", rate as f64 / 10.0),
+            Some(_) => "no new prompt tokens this poll".into(),
+            None => "prefill speed not reported".into(),
+        });
     }
     finding.next = details.join(" · ");
     finding
