@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.10.0-rc.16 — 2026-12-20
+
+You can now compare GPU temperature and power over time in Overview.
+
+### Highlights
+
+- **Follow GPU temperature alongside watts.** The power chart now shows a temperature line when readings are available. Previously the header showed only the latest temperature.
+- **Compare the two histories.** Press Enter on GPU power to see separate plots with matching time windows when space allows. The temperature axis follows your Celsius or Fahrenheit setting.
+
 ## 3.10.0-rc.15 — 2026-12-20
 
 Overview now gives CPU usage and each temperature their own meter.
