@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.10.0-rc.26 — 2026-12-20
+
+Overview gives Requests and throughput equal space on a 166×42 terminal. Press L to restore the new layout.
+
+### Highlights
+
+- **See more live requests.** Requests used to stay at eight rows on tall screens. It now grows with the terminal and gives about 40% of its width to the live list.
+- **Read wider memory and generation charts.** Both get a wider first column. Your saved layout stays in place until you reset it.
+
 ## 3.10.0-rc.24 — 2026-12-20
 
 Overview now separates Splash’s measured prefill speed from each concurrent prompt’s estimated speed.
