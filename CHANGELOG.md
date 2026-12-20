@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.10.0-rc.20 — 2026-12-20
+
+GPU temperature stays visible through idle periods. Settings gives you separate CPU and GPU temperature thresholds and more control over the other charts.
+
+### Highlights
+
+- **Keep GPU temperature in view.** The panel used to disappear when its last reading scrolled away. After the first reading it stays beside power and shows gaps when the sensor goes quiet. GPUs that report only temperature get a full-width line.
+- **See small threshold crossings.** On short charts two readings could share a row but have different colours. GPU load and temperature now mark those changes with an up or down arrow.
+- **Set the warm and hot levels.** The CPU meter and GPU chart used fixed temperatures. Edit each in Celsius or Fahrenheit under Settings. The temperature line and its guides update together.
+- **Adjust chart thresholds.** Settings now includes CPU load, GPU memory, cache reuse, prompt size and paging controls. Use Page Up and Page Down to jump between sections.
+
 ## 3.10.0-rc.19 — 2026-12-20
 
 Overview keeps the layout steady, shows the speed of a long prompt between updates and marks GPU temperature thresholds.
