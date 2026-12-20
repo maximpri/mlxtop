@@ -1722,7 +1722,9 @@ fn help_text_names_every_view_and_the_runtime_variables() {
     let help = crate::cli::help_text(Platform::MacOs);
     for word in [
         "2 processes",
-        "4 settings",
+        "3 journal",
+        "4 advisor",
+        "5 settings",
         "p pause",
         "r reset",
         "MLXTOP_PROVIDER",
