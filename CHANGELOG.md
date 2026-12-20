@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.10.0-rc.18 — 2026-12-20
+
+Overview gives more space to throughput and makes small GPU temperature changes easier to judge.
+
+### Highlights
+
+- **Fold idle requests.** An empty live list used to occupy a full chart. One line now shows the last request and recent prompt sizes. Press Enter for details. Saved heights return when work resumes.
+- **Follow GPU temperature.** A shifting scale made small changes look dramatic. Bars now start at 0°C or 32°F, with the visible range below and one colour below 75°C.
+- **Read activity once.** Requests shows first-token timing in one place. Speed charts drop repeated units. Runtime disk shows writes when only writing, where it previously showed a zero read rate.
+- **See more events.** Journal combines two headings into one, leaving two extra rows for events.
+- **Find the useful numbers.** Processes removes repeated cancellations and single-process totals. Advisor keeps hardware labels whole. Settings shows defaults alongside saved overrides without marking every unchanged row.
+
 ## 3.10.0-rc.17 — 2026-12-20
 
 Overview separates GPU power and temperature and gives fewer warnings for small prefill dips.
