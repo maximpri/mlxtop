@@ -975,13 +975,16 @@ impl App {
             let last = detail.len() - 1;
             detail[..last].rotate_right(1);
         }
+        let mut path = settings.display_path();
+        if Line::from(path.as_str()).width() > usize::from(detail_area.width.saturating_sub(4)) {
+            if let Some(name) = settings.path.file_name() {
+                path = format!("…{}{}", std::path::MAIN_SEPARATOR, name.to_string_lossy());
+            }
+        }
         let detail_inner = draw_canvas_panel(
             frame,
             detail_area,
-            Line::from(Span::styled(
-                settings.display_path(),
-                Style::default().fg(MUTED),
-            )),
+            Line::from(Span::styled(path, Style::default().fg(MUTED))),
             None,
             None,
         );

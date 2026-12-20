@@ -292,6 +292,9 @@ fn the_view_lists_every_setting_and_shows_the_file() {
         "and the default it replaces"
     );
     assert!(screen.contains("config.json"));
+    // A long parent directory should never push the file name off screen.
+    app.settings = Settings::new(dir.0.join("long".repeat(35)).join("mlxtop/config.json"));
+    assert!(render_app(&app, 100, 32).contains("config.json"));
     // A short terminal scrolls the list to keep the selection visible.
     app.settings.selected = FIELDS.len() - 1;
     let screen = render_app(&app, 80, 24);
