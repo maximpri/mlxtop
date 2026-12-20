@@ -188,20 +188,11 @@ pub(crate) struct Tally {
 impl Tally {
     /// Count one sample, with the request history as of it.
     pub(crate) fn observe(&mut self, sample: &Sample, requests: &History) {
-        let now = sample.observed_at().unwrap_or_else(SystemTime::now);
-        let seconds = self
-            .last
-            .replace(now)
-            .and_then(|last| now.duration_since(last).ok())
-            .map_or(0.0, |gap| gap.as_secs_f64());
-        let limit = MAX_GAP_SECONDS.max(2.0 * self.cadence);
-        if seconds > 0.0 {
-            self.cadence = seconds;
-        }
+        let (now, dt) = sample.advance_tick(&mut self.last, &mut self.cadence, MAX_GAP_SECONDS);
         self.gpu_trail.record(sample, now);
-        if seconds <= 0.0 || seconds > limit {
+        let Some(seconds) = dt else {
             return;
-        }
+        };
         self.observe_answering(sample, seconds);
         self.observe_waiting(sample, requests, seconds);
         self.observe_memory(sample, seconds);
@@ -210,17 +201,13 @@ impl Tally {
 
     /// An answering second: its speed, by whether weights came from disk.
     fn observe_answering(&mut self, sample: &Sample, seconds: f64) {
-        let Some(speed) = sample
-            .llm_generation_tps
-            .filter(|speed| speed.is_finite() && *speed > 0.0)
-            .filter(|_| sample.llm_generation_tps_live && sample.disk.read.is_some())
-        else {
+        let Some(read) = sample.decode_read() else {
             return;
         };
-        if sample.disk.weights > 0 {
-            self.from_disk.add(speed, seconds);
+        if read.from_disk {
+            self.from_disk.add(read.speed, seconds);
         } else {
-            self.in_memory.add(speed, seconds);
+            self.in_memory.add(read.speed, seconds);
         }
     }
 

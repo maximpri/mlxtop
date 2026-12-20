@@ -1986,6 +1986,7 @@ impl CorrelationObservation {
 
     pub(crate) fn from_sample(sample: &Sample) -> Self {
         // Runtimes report prefill progress only while a prompt is being read.
+        let roster = sample.request_roster();
         let running: Vec<_> = sample
             .llm_requests
             .iter()
@@ -2032,8 +2033,8 @@ impl CorrelationObservation {
             metal_alloc: sample.gpu_alloc,
             active_requests: sample.llm_active_requests,
             waiting_requests: sample.llm_waiting_requests,
-            prefilling: prefilling.len() as u64,
-            generating: (running.len() - prefilling.len()) as u64,
+            prefilling: roster.prefilling as u64,
+            generating: roster.generating as u64,
             prefill_prompt: prefilling.iter().map(|r| r.prompt).max(),
             at: sample.observed_at().or_else(|| Some(SystemTime::now())),
             stalled_for: generating

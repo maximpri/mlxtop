@@ -837,3 +837,39 @@ fn an_address_this_machine_holds_is_local_and_others_are_not() {
     assert!(is_local_host(&held.to_string()));
     assert!(is_local_host(&format!("[{held}]")));
 }
+
+#[test]
+fn omlx_stats_populates_loading_ttl_backpressure_and_memory_pressure_extras() {
+    let stats = serde_json::json!({
+        "active_models": {
+            "models": [{
+                "id": "qwen-4",
+                "is_loading": true,
+                "loading_remaining_seconds_estimate": 14.5,
+                "ttl_remaining_seconds": 240,
+                "gdn_staging": {"backpressure_ms": 18.0},
+                "active_requests": 0,
+                "waiting_requests": 0
+            }],
+            "memory_pressure": {
+                "soft_bytes": 1000,
+                "hard_bytes": 4000
+            }
+        }
+    });
+    let health = serde_json::json!({"engine_pool": {"current_model_memory": 1500}});
+    let parsed = parse_omlx_telemetry(&health, Some(&stats));
+    assert_eq!(parsed.extras.loading_remaining_s, Some(14.5));
+    assert_eq!(parsed.extras.engine_ttl_remaining_s, Some(240));
+    assert_eq!(parsed.model_memory_max, Some(4000));
+    assert!(parsed
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("GDN backpressure 18 ms")));
+    assert!(parsed
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("above oMLX soft memory limit")));
+}

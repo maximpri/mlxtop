@@ -2544,3 +2544,89 @@ fn strata_fills_request_history_from_its_json_metrics() {
     assert!(request.completed);
     assert_eq!(result.request_timings[0].prefill_tps, Some(2000.0));
 }
+
+#[test]
+fn ollama_expires_at_and_vllm_basalt_finished_reasons_populate_extras() {
+    let future = (jiff::Timestamp::now() + jiff::SignedDuration::from_secs(300)).to_string();
+    let ps = json!({
+        "models": [{
+            "name": "llama3:8b",
+            "size": 8_000_000_000_u64,
+            "size_vram": 8_000_000_000_u64,
+            "expires_at": future
+        }]
+    });
+    let ol = ollama(&ps).unwrap();
+    let ttl = ol.extras.engine_ttl_remaining_s.expect("ttl parsed");
+    assert!((250..=305).contains(&ttl), "{ttl}");
+
+    let mut history = MetricsHistory::default();
+    let t0 = Instant::now();
+    let v1 = "\
+vllm:num_requests_running 1
+vllm:num_requests_waiting 2
+vllm:num_requests_waiting_by_reason{reason=\"kv_cache\"} 2
+vllm:request_success_total{finished_reason=\"length\"} 3
+vllm:request_success_total{finished_reason=\"abort\"} 1
+vllm:requests_finished_total{finished_reason=\"error\"} 2
+vllm:time_to_first_token_seconds_sum 1.0
+vllm:time_to_first_token_seconds_count 2
+";
+    let v2 = "\
+vllm:num_requests_running 1
+vllm:num_requests_waiting 2
+vllm:num_requests_waiting_by_reason{reason=\"kv_cache\"} 2
+vllm:request_success_total{finished_reason=\"length\"} 3
+vllm:request_success_total{finished_reason=\"abort\"} 1
+vllm:requests_finished_total{finished_reason=\"error\"} 2
+vllm:time_to_first_token_seconds_sum 2.5
+vllm:time_to_first_token_seconds_count 4
+";
+    let _ = history.observe("vLLM", v1, t0).unwrap();
+    let res = history
+        .observe("vLLM", v2, t0 + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(res.extras.truncated_total, Some(3));
+    assert_eq!(res.extras.aborts_total, Some(1));
+    assert_eq!(res.extras.errors_total, Some(2));
+    assert!((res.extras.mean_ttft_ms.unwrap() - 750.0).abs() < 1e-6);
+    assert!(res
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("waiting (kv_cache: 2)")));
+
+    let mut b_hist = MetricsHistory::default();
+    let b1 = "\
+basalt_requests_running 1
+basalt_requests_finished_total{finished_reason=\"length\"} 5
+basalt_request_duration_seconds_sum 2.0
+basalt_request_duration_seconds_count 1
+basalt_gpu_memory_used_bytes 16000000000
+basalt_gpu_utilization 0.85
+";
+    let b2 = "\
+basalt_requests_running 1
+basalt_requests_finished_total{finished_reason=\"length\"} 6
+basalt_request_duration_seconds_sum 6.0
+basalt_request_duration_seconds_count 3
+basalt_gpu_memory_used_bytes 16000000000
+basalt_gpu_utilization 0.85
+";
+    let _ = b_hist.observe("Basalt", b1, t0).unwrap();
+    let b_res = b_hist
+        .observe("Basalt", b2, t0 + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(b_res.extras.truncated_total, Some(6));
+    assert_eq!(b_res.model_memory, Some(16_000_000_000));
+    assert!(b_res
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("mean request 2.0 s")));
+    assert!(b_res
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("runtime GPU 85%")));
+}

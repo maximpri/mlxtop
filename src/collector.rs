@@ -1099,19 +1099,11 @@ impl Collector {
             },
             self.history_limit,
         );
-        if let Some(speed) = sample
-            .llm_generation_tps
-            .filter(|speed| speed.is_finite() && *speed > 0.0)
-            .filter(|_| sample.llm_generation_tps_live && sample.disk.read.is_some())
-        {
+        if let Some(read) = sample.decode_read() {
             while self.view.decode_reads.len() >= self.history_limit.max(1) {
                 self.view.decode_reads.pop_front();
             }
-            self.view.decode_reads.push_back(crate::domain::DecodeRead {
-                speed,
-                from_disk: sample.disk.weights > 0,
-                from_table: sample.disk.table > 0,
-            });
+            self.view.decode_reads.push_back(read);
         }
         push_history_with_tone(
             &mut self.view.load_history,

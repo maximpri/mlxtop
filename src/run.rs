@@ -57,22 +57,11 @@ impl Run {
     pub(crate) fn observe(&mut self, sample: &Sample) {
         self.decode.observe(sample);
         self.loads.observe(sample);
-        let now = sample.observed_at().unwrap_or_else(SystemTime::now);
+        let (now, dt) = sample.advance_tick(&mut self.last, &mut self.cadence, MAX_GAP_SECONDS);
         self.started.get_or_insert(now);
-        let seconds = self
-            .last
-            .replace(now)
-            .and_then(|last| now.duration_since(last).ok())
-            .map_or(0.0, |gap| gap.as_secs_f64());
-        // A gap longer than the cadence allows was not watched (a pause, a
-        // suspended machine); the limit follows the interval.
-        let limit = MAX_GAP_SECONDS.max(2.0 * self.cadence);
-        if seconds > 0.0 {
-            self.cadence = seconds;
-        }
-        if seconds <= 0.0 || seconds > limit {
+        let Some(seconds) = dt else {
             return;
-        }
+        };
         let insight = &sample.correlation;
         let writing = sample.llm_generation_tps_live
             && sample.llm_generation_tps.is_some_and(|tps| tps > 0.0);

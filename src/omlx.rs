@@ -1197,6 +1197,41 @@ pub(crate) fn parse_omlx_telemetry(health: &Value, stats: Option<&Value>) -> Llm
         )
         .map(|value| (value * 100.0).clamp(0.0, 100.0));
     }
+    // Structured oMLX engine extras: loading countdown, idle TTL, GDN staging
+    // backpressure, and soft/hard memory pressure thresholds.
+    if let Some(model) = headline {
+        telemetry.extras.loading_remaining_s =
+            json_f64(model, &["loading_remaining_seconds_estimate"])
+                .filter(|s| s.is_finite() && *s > 0.0);
+        telemetry.extras.engine_ttl_remaining_s =
+            json_u64(model, &["ttl_remaining_seconds"]).filter(|s| *s > 0);
+        if let Some(bp) = json_f64(model, &["gdn_staging", "backpressure_ms"])
+            .or_else(|| json_f64(stats, &["gdn_staging", "backpressure_ms"]))
+            .filter(|ms| ms.is_finite() && *ms > 0.0)
+        {
+            telemetry
+                .extras
+                .notes
+                .push(format!("GDN backpressure {bp:.0} ms"));
+        }
+    }
+    if let Some(hard) =
+        json_u64(stats, &["active_models", "memory_pressure", "hard_bytes"]).filter(|b| *b > 0)
+    {
+        if telemetry.model_memory_max.is_none() {
+            telemetry.model_memory_max = Some(hard);
+        }
+    }
+    if let Some(soft) =
+        json_u64(stats, &["active_models", "memory_pressure", "soft_bytes"]).filter(|b| *b > 0)
+    {
+        if telemetry.model_memory.is_some_and(|used| used >= soft) {
+            telemetry
+                .extras
+                .notes
+                .push("above oMLX soft memory limit".into());
+        }
+    }
     telemetry
 }
 

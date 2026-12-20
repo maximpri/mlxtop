@@ -717,6 +717,15 @@ pub(crate) struct DiskActivity {
     pub(crate) table_unmoved_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RequestRoster {
+    pub(crate) running: usize,
+    pub(crate) generating: usize,
+    pub(crate) prefilling: usize,
+    pub(crate) queued: usize,
+    pub(crate) in_flight_context: u64,
+}
+
 /// One decoding sample: its speed, and whether weights came from disk.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DecodeRead {
@@ -888,6 +897,7 @@ impl EngineExtras {
         if let Some(spilled) = self.experts_spilled.filter(|n| *n > 0) {
             parts.push(format!("{spilled} experts spilled"));
         }
+        parts.extend(self.notes.iter().cloned());
         parts
     }
 }
@@ -1163,6 +1173,66 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
+    /// Advance a per-sample wall clock (`last`, `cadence`), returning the
+    /// sample's timestamp and the elapsed seconds when within `max_gap` (or
+    /// `2 * cadence`), avoiding duplicate gap/cadence logic across `Run` and
+    /// `limits::Tally`.
+    pub(crate) fn advance_tick(
+        &self,
+        last: &mut Option<SystemTime>,
+        cadence: &mut f64,
+        max_gap: f64,
+    ) -> (SystemTime, Option<f64>) {
+        let now = self.observed_at().unwrap_or_else(SystemTime::now);
+        let seconds = last
+            .replace(now)
+            .and_then(|prev| now.duration_since(prev).ok())
+            .map_or(0.0, |gap| gap.as_secs_f64());
+        let limit = max_gap.max(2.0 * *cadence);
+        if seconds > 0.0 {
+            *cadence = seconds;
+        }
+        let dt = (seconds > 0.0 && seconds <= limit).then_some(seconds);
+        (now, dt)
+    }
+
+    /// Canonical live-decode weights-read classification shared by
+    /// `CollectorView::decode_reads` and `limits::Tally::observe_answering`.
+    pub(crate) fn decode_read(&self) -> Option<DecodeRead> {
+        let speed = self
+            .llm_generation_tps
+            .filter(|speed| speed.is_finite() && *speed > 0.0)
+            .filter(|_| self.llm_generation_tps_live && self.disk.read.is_some())?;
+        Some(DecodeRead {
+            speed,
+            from_disk: self.disk.weights > 0,
+            from_table: self.disk.table > 0,
+        })
+    }
+
+    /// Single-pass partition of in-flight requests for analytics, limits, and
+    /// collector ledgers.
+    pub(crate) fn request_roster(&self) -> RequestRoster {
+        let mut roster = RequestRoster::default();
+        for request in &self.llm_requests {
+            if request.completed {
+                continue;
+            }
+            if request.queued {
+                roster.queued += 1;
+                continue;
+            }
+            roster.running += 1;
+            roster.in_flight_context = roster.in_flight_context.saturating_add(request.prompt);
+            if request.prefilled.is_some() {
+                roster.prefilling += 1;
+            } else {
+                roster.generating += 1;
+            }
+        }
+        roster
+    }
+
     /// What the runtime holds: the footprint of its largest process where
     /// the OS reports it (on Apple Silicon resident size leaves out memory
     /// the GPU holds for it), else the resident size of its processes.

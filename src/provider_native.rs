@@ -103,6 +103,15 @@ pub(super) fn ollama_with_shown(value: &Value, shown_models: &ShownModels) -> Op
             context_configured: counter(model, &["context_length"]).filter(|n| *n > 0),
             ..shown.unwrap_or_default()
         };
+        // Ollama reports `expires_at` (RFC 3339) when an idle unload timer is set.
+        if let Some(expires) = text(model, &["expires_at"]) {
+            if let Ok(ts) = expires.parse::<jiff::Timestamp>() {
+                let remaining = ts.as_second() - jiff::Timestamp::now().as_second();
+                if remaining > 0 {
+                    result.extras.engine_ttl_remaining_s = Some(remaining as u64);
+                }
+            }
+        }
         // A model with an n-gram table: what is on the CPU may be that table,
         // which is meant to stay off the GPU. Said as it is, not as a problem.
         if result.model_offloaded.is_some_and(|bytes| bytes > 0)
@@ -1080,6 +1089,44 @@ impl MetricsHistory {
                 }
                 if provider == "Basalt" {
                     result.extras.experts_spilled = metrics.count("basalt_experts_spilled");
+                    collect_finished_reasons(
+                        &metrics,
+                        "basalt_requests_finished_total",
+                        &mut result.extras,
+                    );
+                    if let Some(interval) = interval {
+                        if let Some(mean) = metrics
+                            .mean_since(interval.previous, "basalt_time_to_first_token_seconds")
+                        {
+                            result.extras.mean_ttft_ms = Some(mean * 1000.0);
+                        }
+                        if let Some(mean) =
+                            metrics.mean_since(interval.previous, "basalt_request_duration_seconds")
+                        {
+                            result
+                                .extras
+                                .notes
+                                .push(format!("mean request {}", wait(mean)));
+                        }
+                    }
+                }
+                // Remote self-reported GPU/RAM memory on Strata/Basalt when
+                // local host counters don't see the remote server.
+                if result.model_memory.is_none() {
+                    result.model_memory = metrics
+                        .count("basalt_gpu_memory_used_bytes")
+                        .or_else(|| metrics.count("strata_gpu_memory_used_bytes"))
+                        .or_else(|| metrics.count("vllm:gpu_memory_used_bytes"))
+                        .filter(|bytes| *bytes > 0);
+                }
+                if let Some(util) = metrics
+                    .max_fraction("basalt_gpu_utilization")
+                    .or_else(|| metrics.max_fraction("strata_gpu_utilization"))
+                {
+                    result
+                        .extras
+                        .notes
+                        .push(format!("runtime GPU {:.0}%", util * 100.0));
                 }
             }
             _ => {}
@@ -1154,6 +1201,35 @@ fn latency_from_histograms(
     })
 }
 
+/// Extract truncated (`length`), aborted (`abort`), and failed (`error`) request
+/// counters from a `*_finished_total` or `vllm:request_success_total` series.
+fn collect_finished_reasons(
+    metrics: &Metrics,
+    metric_name: &str,
+    extras: &mut crate::domain::EngineExtras,
+) {
+    let by_reason = |target: &str| {
+        metrics
+            .sum_by(metric_name, |labels| {
+                labels
+                    .get("finished_reason")
+                    .or_else(|| labels.get("reason"))
+                    .is_some_and(|r| r.eq_ignore_ascii_case(target))
+            })
+            .filter(|v| v.is_finite() && *v > 0.0 && *v < u64::MAX as f64)
+            .map(|v| v.round() as u64)
+    };
+    if let Some(n) = by_reason("length") {
+        extras.truncated_total = Some(extras.truncated_total.unwrap_or(0).saturating_add(n));
+    }
+    if let Some(n) = by_reason("abort") {
+        extras.aborts_total = Some(extras.aborts_total.unwrap_or(0).saturating_add(n));
+    }
+    if let Some(n) = by_reason("error") {
+        extras.errors_total = Some(extras.errors_total.unwrap_or(0).saturating_add(n));
+    }
+}
+
 /// What vLLM's own series add: requests preempted for KV room, the KV room
 /// left and the format the cache is stored in, and for the work since the
 /// last poll, the tokens a verify pass emitted with a draft, the share of
@@ -1173,6 +1249,25 @@ fn vllm_attribution(
         "vllm:time_to_first_token_seconds",
         "vllm:inter_token_latency_seconds",
     );
+    collect_finished_reasons(metrics, "vllm:request_success_total", &mut result.extras);
+    collect_finished_reasons(metrics, "vllm:requests_finished_total", &mut result.extras);
+    if let Some(series) = metrics.values.get("vllm:num_requests_waiting_by_reason") {
+        let mut by_reason: Vec<String> = series
+            .iter()
+            .filter(|(_, count)| count.is_finite() && **count >= 1.0)
+            .filter_map(|(labels, count)| {
+                let reason = labels.get("reason")?;
+                Some(format!("{reason}: {}", *count as u64))
+            })
+            .collect();
+        by_reason.sort();
+        if !by_reason.is_empty() {
+            result
+                .extras
+                .notes
+                .push(format!("waiting ({})", by_reason.join(", ")));
+        }
+    }
     // An engine registers its draft counters at start exactly when it has a
     // draft; one without them that names its usage gauge as vLLM's V1 engine
     // does has none.
@@ -1203,6 +1298,9 @@ fn vllm_attribution(
         .map(|(drafts, accepted)| 1.0 + accepted / drafts);
     if let Some(mean) = metrics.mean_since(interval.previous, "vllm:request_queue_time_seconds") {
         result.extras.queue_wait_ms = Some(mean * 1000.0);
+    }
+    if let Some(mean) = metrics.mean_since(interval.previous, "vllm:time_to_first_token_seconds") {
+        result.extras.mean_ttft_ms = Some(mean * 1000.0);
     }
     if let Some(mean) = metrics.mean_since(interval.previous, "vllm:inter_token_latency_seconds") {
         result.extras.mean_itl_ms = Some(mean * 1000.0);
@@ -1381,6 +1479,11 @@ fn sglang_attribution(
     if let Some(interval) = interval {
         if let Some(mean) = metrics.mean_since(interval.previous, "sglang:queue_time_seconds") {
             result.extras.queue_wait_ms = Some(mean * 1000.0);
+        }
+        if let Some(mean) =
+            metrics.mean_since(interval.previous, "sglang:time_to_first_token_seconds")
+        {
+            result.extras.mean_ttft_ms = Some(mean * 1000.0);
         }
         if let Some(mean) =
             metrics.mean_since(interval.previous, "sglang:inter_token_latency_seconds")
