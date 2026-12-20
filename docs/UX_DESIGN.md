@@ -190,7 +190,7 @@ Use the existing palette; do not introduce per-widget color schemes.
 | Resident RAM | Bytes and percentage; the PRESSURE label and the history's ribbon carry OS pressure severity |
 | RAM composition | Wired blue, app cyan, compressed and cache two greys of different lightness, free empty; softened toward the panel in the history |
 | GPU utilization | Green/orange/red configured load bands with a numeric reading and load label (`within target`, `busy`, `saturated`) |
-| Throughput | Cyan for generation and blue for prefill. A single reading starts with a short horizontal stroke. Missing readings leave gaps. |
+| Throughput | Generation uses a cyan line, with a short stroke for an isolated reading. Prefill uses blue bars from zero. Missing readings leave gaps. |
 | Impact | Yellow, on every time chart, and used for nothing else: the samples of a slowdown or stall on the generation chart, and the readings unusual beside it on their own charts. People react to colour, so a reading that is unusual while the model keeps its speed is not painted |
 | Cache reuse | Green from 50%, orange from 20%, red below 20% (prompt CACHED share from 4,096 tokens) |
 | Queue waiting series | Orange only while requests wait in view; muted at zero |

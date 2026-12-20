@@ -541,6 +541,9 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
         format!("out {count}"),
         Style::default().fg(CYAN),
     ));
+    for note in entry.usage.output_notes() {
+        append_detail(&mut line, note, CYAN, width);
+    }
     if !(live_duplicate && speed.as_ref().is_some_and(|(_, state)| *state == "live")) {
         append_detail(
             &mut line,
@@ -1246,10 +1249,20 @@ fn draw_prompt_body(
     let metadata_height = if one_row {
         // The output leads: it is what moves while the request runs. It
         // keeps the row's width less what the details after it take.
-        let taken = match details.width() {
+        let mut taken = match details.width() {
             0 => 0,
             width => width as u16 + 3,
         };
+        // Leave room for a reported cutoff and thinking share before
+        // comparing this prompt with the one before it.
+        if inner.width.saturating_sub(taken) < 42
+            && (entry.usage.at_token_limit() || entry.usage.reasoning_tokens.is_some_and(|n| n > 0))
+            && !other_runtime
+            && cache_in_header
+        {
+            details = Line::default();
+            taken = 0;
+        }
         let room = inner.width - taken;
         let mut output = progress_or_output(entry, live, sample, room);
         if !clock_in_header {

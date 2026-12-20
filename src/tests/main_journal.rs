@@ -1880,3 +1880,58 @@ fn both_journals_draw_request_bars_wide_and_words_narrow() {
         "{narrow}"
     );
 }
+
+#[test]
+fn proxy_completion_reaches_the_journal_once_while_retained() {
+    let mut collector = journal_collector();
+    let running = decoding(11, 50.0, 100, 0.0, 99);
+    let mut finished = decoding(12, 50.0, 200, 0.0, 99);
+    let request = &mut finished.llm_requests[0];
+    request.completed = true;
+    request.reasoning_tokens = Some(150);
+    request.first_visible_token_ms = Some(840);
+    request.finish_reason = Some("length".into());
+    let words = request.journal_line();
+    for field in ["75% thinking", "token limit", "visible 840 ms"] {
+        assert!(words.contains(field), "{words}");
+    }
+    collector.record_journal_events(None, &running);
+    collector.record_journal_events(Some(&running), &finished);
+    let rows = |collector: &Collector| {
+        collector
+            .signals
+            .iter()
+            .filter(|event| matches!(event.state.as_str(), "DONE" | "PROMPT"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let results = rows(&collector);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].preview);
+    let tail = &results[0].request.as_ref().unwrap().tail;
+    for field in ["200 out", "75% thinking", "token limit"] {
+        assert!(tail.contains(field), "{tail}");
+        assert!(results[0].summary.contains(field));
+    }
+    collector.record_journal_events(Some(&finished), &finished);
+    collector.record_journal_events(Some(&finished), &Sample::default());
+    assert_eq!(rows(&collector).len(), 1);
+}
+
+#[test]
+fn journal_never_guesses_thinking_or_cutoffs_from_output_size() {
+    let mut request = domain::RequestUsage {
+        output: Some(128),
+        reasoning_tokens: Some(129),
+        finish_reason: Some("stop".into()),
+        ttft_ms: Some(200),
+        first_visible_token_ms: Some(200),
+        ..Default::default()
+    };
+    assert!(request.output_notes().is_empty());
+    request.reasoning_tokens = Some(1);
+    request.finish_reason = Some("max_tokens".into());
+    assert_eq!(request.output_notes(), ["token limit", "<1% thinking"]);
+    request.output = None;
+    assert_eq!(request.output_notes(), ["token limit"]);
+}

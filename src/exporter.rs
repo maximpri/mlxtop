@@ -979,7 +979,7 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
     ),
     gauge(
         "mlxtop_llm_decode_batch_width",
-        "Active or running-average decode batch width",
+        "Latest or running-average decode batch width",
         |s| s.runtime.decode_batch_width,
     ),
     gauge(
@@ -1039,7 +1039,7 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
     ),
     counter(
         "mlxtop_llm_requests_truncated_total",
-        "Requests stopped at the token limit (finish_reason length)",
+        "Requests stopped at the output token limit",
         |s| whole(s.runtime.outcomes.as_ref()?.truncated_total),
     ),
     counter(

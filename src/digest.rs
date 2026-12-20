@@ -829,6 +829,22 @@ impl App {
         lines.extend(conversation_lines);
         lines.push(fitted(self.digest_memory(width), width));
         lines.push(fitted(self.digest_host(), width));
+        if left > 0 {
+            let readings = self
+                .collector
+                .run
+                .engine_readings(&self.collector.current, false);
+            let fields: Vec<_> = readings
+                .into_iter()
+                .enumerate()
+                .filter(|(_, part)| Line::from(part.as_str()).width() <= width)
+                .map(|(index, part)| Field::text(" · ", index as u8, part, CYAN))
+                .collect();
+            if !fields.is_empty() {
+                lines.push(fitted(fields, width));
+                left -= 1;
+            }
+        }
 
         // The small histories: side by side where there is width, else
         // generation, and the GPU under it where rows allow.

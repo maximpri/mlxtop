@@ -139,16 +139,9 @@ impl App {
             .llm_latency
             .map(|latency| latency.readings())
             .unwrap_or_default();
-        let base_details = details
-            .map(str::to_owned)
-            .or_else(|| {
-                let parts = sample.llm_extras.summary_parts();
-                (!parts.is_empty()).then(|| parts.join(" · "))
-            })
-            .or_else(|| (!readings.is_empty()).then(String::new));
+        let activity = self.collector.run.engine_readings(sample, true).join(" · ");
         let pairs: Vec<(f64, Option<f64>)> = readings.iter().map(|(_, pair, _)| *pair).collect();
         let ranges: Vec<Line> = latency_cells(&pairs, room)
-            .filter(|_| base_details.is_some())
             .map(|cells| {
                 readings
                     .iter()
@@ -157,18 +150,32 @@ impl App {
             })
             .unwrap_or_default();
         // The line of readings, without those the ranges show.
-        let details = base_details.map(|text| {
-            readings
-                .iter()
-                .filter(|_| !ranges.is_empty())
-                .fold(text, |text, (_, _, words)| without_reading(&text, words))
-        });
-        let strip = match &details {
-            Some(text) => {
-                // Top border/header + detail/range rows + bottom border/footer.
-                2 + u16::from(!text.is_empty()) + ranges.len() as u16
-            }
-            None => 0,
+        let details = details
+            .map(|text| {
+                readings
+                    .iter()
+                    .filter(|_| !ranges.is_empty())
+                    .fold(text.to_owned(), |text, (_, _, words)| {
+                        without_reading(&text, words)
+                    })
+            })
+            .unwrap_or_default();
+        let mut engine_lines: Vec<_> = [details, activity]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .map(|text| {
+                Line::from(Span::styled(
+                    whole_readings(&text, room),
+                    Style::default().fg(CYAN),
+                ))
+            })
+            .collect();
+        let has_ranges = !ranges.is_empty();
+        engine_lines.extend(ranges);
+        let strip = if engine_lines.is_empty() {
+            0
+        } else {
+            2 + engine_lines.len() as u16
         };
         let table_needs = (filtered.len() as u16).saturating_add(3).max(6);
         let spare = area
@@ -225,16 +232,8 @@ impl App {
         let total_rss = filtered.iter().map(|p| p.rss).sum::<u64>();
         // An empty f64 sum is -0.0; adding 0.0 keeps the title at "0.0%".
         let total_cpu = filtered.iter().map(|p| p.cpu).sum::<f64>() + 0.0;
-        if let Some(text) = &details {
-            let mut lines = Vec::new();
-            if !text.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    whole_readings(text, room),
-                    Style::default().fg(CYAN),
-                )));
-            }
-            lines.extend(ranges);
-            let footer = (!lines.is_empty() && !readings.is_empty()).then(|| {
+        if !engine_lines.is_empty() {
+            let footer = has_ranges.then(|| {
                 Line::from(Span::styled(
                     "log scale, 1 ms to 100 s",
                     Style::default().fg(MUTED),
@@ -250,7 +249,7 @@ impl App {
                 None,
                 footer,
             );
-            frame.render_widget(Paragraph::new(lines), inner);
+            frame.render_widget(Paragraph::new(engine_lines), inner);
         }
         let selected = self.top_selected.min(filtered.len().saturating_sub(1));
         let visible = rows[1].height.saturating_sub(3).max(1) as usize;

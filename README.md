@@ -177,19 +177,23 @@ what each engine adds.
 
 | Engine | Speed | Queue | Cache reuse | Engine memory | Also shows |
 | --- | :---: | :---: | :---: | :---: | --- |
-| [Ollama](https://github.com/ollama/ollama) | 🟢 proxy | ✅ proxy | ✅ proxy | ✅ | Loaded models, CPU/GPU placement, quantization, context size |
+| [Ollama](https://github.com/ollama/ollama) | 🟢 proxy | ✅ proxy | ✅ proxy | ✅ | Loaded models, time to unload, CPU/GPU placement, quantization, context size |
 | [LM Studio](https://lmstudio.ai) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Loaded instances, quantization, context size, parallel requests |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | 🟢 live | ✅ | ✅ | — | Active slots; queue, cache and averages need `--metrics` |
-| [vLLM](https://github.com/vllm-project/vllm) | 🟢 live | ✅ | ✅ | — | KV-cache room, preemptions, draft tokens per pass, first-token time |
-| [SGLang](https://github.com/sgl-project/sglang) | 🟢 live | ✅ | ✅ | — | KV-cache room, retractions, where the scheduler's time goes |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | 🟢 live | ✅ | ✅ | — | Active slots, decode batch width, queue and cache readings with `--metrics` |
+| [vLLM](https://github.com/vllm-project/vllm) | 🟢 live | ✅ | ✅ | — | KV-cache occupancy, preemptions, draft tokens per pass, p50/p95 latency |
+| [SGLang](https://github.com/sgl-project/sglang) | 🟢 live | ✅ | ✅ | — | Live prefill, draft acceptance, p50/p95 latency, KV-cache room and retractions |
 | [oMLX](https://github.com/jundot/omlx) | 🟢 live | ✅ | ✅ | ✅ | Requests with prefill progress; follows oMLX serving through Splash |
 | [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Model catalogue |
 | [KoboldCpp](https://github.com/LostRuins/koboldcpp) | 🟡 last request | ✅ | — | — | Model name, the last request's token counts |
-| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request live speed, prefill progress, DFlash acceptance, first-token time, quant, Engram table and loop adapter |
+| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request speed, prefill, draft acceptance, latency, KV occupancy, SSD cache and decode batches |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | 🟢 live | ✅ | ✅ | ✅ | Each running request's own speed (mlx-serve needs `--metrics`) |
 | [TensorFold](https://github.com/ashhart/TensorFold) | 🟢 live | ✅ | ✅ | ✅ | Draft tokens per pass, preemptions, refused requests |
-| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, first-token time, each finished request's prompt and cache share |
-| [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | First-token time; loading, asleep and unloaded models |
+| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, p50/p95 latency, each finished request's prompt and cache share |
+| [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | p50/p95 latency, spilled experts and model state |
+
+When the engine reports reasoning tokens, select a request to see how much
+of the output went to thinking. The Journal marks answers that hit the token
+limit. Processes and Diagnostics show energy per token during local inference.
 
 - 🟢 **live**: the speed while a request runs.
 - 🟢 **proxy**: live, once you run `mlxtop proxy`. See

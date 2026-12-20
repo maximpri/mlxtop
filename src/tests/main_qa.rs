@@ -89,6 +89,26 @@ fn cases() -> Vec<Case> {
         populate_dashboard_fixture(&mut app);
         app
     };
+    let mut proxy = healthy();
+    let proxy_sample = &mut proxy.collector.current;
+    proxy_sample.llm_extras.kv_occupancy_ratio = Some(0.875);
+    proxy_sample.llm_extras.decode_batch_width = Some(4.0);
+    proxy_sample.llm_extras.truncated_total = Some(2);
+    proxy_sample.llm_extras.errors_total = Some(10);
+    proxy_sample.llm_extras.rejections_total = Some(50);
+    let request = domain::RequestUsage {
+        provider: proxy_sample.llm_provider.clone(),
+        model: proxy_sample.llm_model.clone(),
+        prompt: 8192,
+        output: Some(800),
+        completed: true,
+        id: "completed-proxy".into(),
+        reasoning_tokens: Some(600),
+        first_visible_token_ms: Some(6123),
+        finish_reason: Some("length".into()),
+        ..Default::default()
+    };
+    proxy.collector.request_history.observe(&[request]);
     let mut prefill = healthy();
     prefill.collector.current.llm_status = "prefilling".into();
     prefill.collector.current.llm_prefill_tokens_done = Some(12_000);
@@ -110,6 +130,11 @@ fn cases() -> Vec<Case> {
     let mut windows = healthy();
     windows.collector.platform = Platform::Windows;
     let more = vec![
+        Case {
+            name: "proxy-completion",
+            impact: false,
+            app: proxy,
+        },
         Case {
             name: "processes",
             impact: false,

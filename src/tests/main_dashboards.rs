@@ -5632,3 +5632,83 @@ fn cache_keeps_a_small_computed_share_and_one_marker_per_poll_when_zoomed() {
     assert_eq!(screen.matches('●').count(), 1, "{screen}");
     assert!(screen.contains("avg 95% cached"), "{screen}");
 }
+
+#[test]
+fn selected_request_shows_thinking_and_a_reported_token_limit() {
+    let mut app = test_app(0);
+    let request = domain::RequestUsage {
+        id: "proxy-1".into(),
+        provider: "mlx-lm".into(),
+        model: "local".into(),
+        prompt: 960,
+        output: Some(200),
+        reasoning_tokens: Some(150),
+        first_visible_token_ms: Some(840),
+        finish_reason: Some("length".into()),
+        completed: true,
+        observed_at: Some(SystemTime::now()),
+        ..Default::default()
+    };
+    app.collector
+        .current
+        .llm_provider
+        .clone_from(&request.provider);
+    app.collector.current.llm_model.clone_from(&request.model);
+    app.collector.request_history.observe(&[request]);
+    for (width, height) in [(170, 52), (100, 30)] {
+        let screen = render_app(&app, width, height);
+        assert!(screen.contains("token limit"), "{screen}");
+        assert!(screen.contains("75% thinking"), "{screen}");
+    }
+    app.charts.focused = Chart::Prompt;
+    app.charts.expanded = true;
+    let screen = render_app(&app, 170, 52);
+    assert!(screen.contains("visible 840 ms"), "{screen}");
+}
+
+#[test]
+fn engine_readings_and_energy_reach_processes_diagnostics_and_summary() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let sample = &mut app.collector.current;
+    sample.llm_details = Some("server online".into());
+    sample.llm_extras.kv_occupancy_ratio = Some(0.625);
+    sample.llm_extras.decode_batch_width = Some(3.0);
+    sample.llm_extras.errors_total = Some(2);
+    sample.llm_extras.rejections_total = Some(4);
+    sample.llm_generation_tps = Some(50.0);
+    sample.llm_generation_tps_live = true;
+    sample.system_power_mw = Some(25_000);
+    let mut work = sample.clone();
+    work.llm_observed_at = Some(SystemTime::UNIX_EPOCH);
+    app.collector.run.observe(&work);
+    work.llm_observed_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+    app.collector.run.observe(&work);
+    let digest = render_app(&app, 65, 20);
+    assert!(
+        digest.contains("0.50 J/tok") && digest.contains("KV occupancy 62.5%"),
+        "{digest}"
+    );
+    for (tab, diagnostics, summary) in [(1, false, false), (0, true, false), (0, false, true)] {
+        app.tab = tab;
+        app.diagnostics_open = diagnostics;
+        app.summary_open = summary;
+        let screen = render_app(&app, 170, 52);
+        for label in [
+            "KV occupancy 62.5%",
+            "batch 3",
+            "2 errors",
+            "4 refused",
+            if summary {
+                "0.50 J per token"
+            } else {
+                "0.50 J/tok"
+            },
+        ] {
+            assert!(screen.contains(label), "missing {label}: {screen}");
+        }
+        if !summary {
+            assert!(screen.contains("server online"), "{screen}");
+        }
+    }
+}

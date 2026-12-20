@@ -1463,6 +1463,12 @@ fn sglang_attribution(
             if prefill_toks > 0.0 && interval.elapsed > 0.0 {
                 result.prefill_tps = Some(prefill_toks / interval.elapsed);
                 result.prefill_tps_live = true;
+                details[0] = match (counter, gauge) {
+                    (true, _) => "throughput: live decode tokens, live prefill",
+                    (_, Some(_)) => "throughput: engine decode gauge, live prefill",
+                    _ => "throughput: decode at completion, live prefill",
+                }
+                .into();
             }
         }
     }

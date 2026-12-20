@@ -2630,3 +2630,17 @@ basalt_gpu_utilization 0.85
         .iter()
         .any(|n| n.contains("runtime GPU 85%")));
 }
+
+#[test]
+fn sglang_names_live_computed_prefill_separately_from_cached_tokens() {
+    let computed = SGLANG_1.replace(
+        "mode=\"prefill_compute\"} 900000.0",
+        "mode=\"prefill_compute\"} 901200.0",
+    );
+    let (_, sample) = scrapes("SGLang", SGLANG_0, &computed, 2);
+    assert!(sample.prefill_tps_live);
+    assert_eq!(sample.prefill_tps, Some(600.0));
+    let details = sample.details.unwrap();
+    assert!(details.contains("live prefill"), "{details}");
+    assert!(!details.contains("prefill at completion"));
+}

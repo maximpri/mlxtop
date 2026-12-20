@@ -310,7 +310,8 @@ These take the height the other rows leave, since they move with every
 request.
 
 The cyan **Generation** line shows how fast the model writes answers.
-The blue **Prefill** line shows how fast it processes prompt tokens. Each line has its own scale
+Each blue **Prefill** bar shows how fast it processed a burst of prompt tokens.
+The charts have independent scales
 in tokens per second starting at zero. Read the value in the title
 (`live 104.4 tok/s`, `last 1420.5 tok/s · 2s old`, `idle`).
 On narrow cards, `gen` and `pref` stand for generation and prefill.
@@ -374,10 +375,10 @@ the history recalculates these ranges. An axis's limits are display ranges,
 not hardware or model limits. See the [chart specification](CHART_SPEC.md)
 for the rules every chart shares.
 
-Memory, GPU load, generation and prefill use stepped lines on the panel
-background. A single speed reading appears as a short horizontal stroke.
+Memory, GPU load and generation use stepped lines on the panel
+background. A single generation reading appears as a short horizontal stroke.
 Missing readings leave gaps.
-Paging lanes, GPU power and the cache interval are bars
+Prefill, paging lanes, GPU power and the cache interval are bars
 from zero, one per sample as measured; a measured zero is a coloured tick on
 the baseline, while a missing sample leaves the column empty. Rate panels too
 short for axes draw a sparkline of recent samples. Newest samples are at the
@@ -1705,12 +1706,24 @@ a dashed line, named on the bottom edge (`┄ peak 30.5 GiB`), where the axis
 reaches it. With the chart shown, the selected process's line gives the
 footprint and the peak and leaves the growth to the chart.
 
-A runtime that reports latency percentiles (Splash) has them drawn under its
-**ENGINE** line as ranges, one row each:
+The **engine** panel and Diagnostics (`d`) show KV occupancy, decode batch
+width and nonzero outcome counts when reported. Occupancy measures how much
+of the KV pool is in use. The cache hit rate measures how much prompt work
+was reused. Splash keeps the latest valid batch width while idle. A fractional
+batch width is an average. The outcome counts
+cover the runtime or proxy’s lifetime. The energy figure covers this run.
+
+Splash, vLLM, SGLang, Strata and Basalt can report first-token and inter-token
+latency. Processes draws each available pair of percentiles as a range.
+In this example, a first token usually arrives in 451 ms, while the slowest
+5% take at least 4.4 seconds.
+
 `first token  ·····●━━━━━━┥·····  p50 451 ms · p95 4.4 s`. The dot is the
 median, the bar reaches the 95th percentile, and every row is on one log
 scale from 1 ms to 100 s, so a long bar is a long tail and the rows compare.
-The line above leaves those readings out; Diagnostics keeps them in words.
+For a streamed request the proxy measures the gaps between output chunks.
+A chunk can carry several tokens. With concurrent streams the display uses
+the median of the streams’ p50 values and the median of their p95 values.
 Provider-wide model/state telemetry is labeled **RUNTIME** in the details;
 it is never assigned to every process row. Remote telemetry does not imply
 that a corresponding process exists on the machine running mlxtop.
@@ -1740,7 +1753,10 @@ is printed when mlxtop exits, if the model did any work. Energy is the whole
 machine's power where macOS reports it; on Linux and Windows it is the power
 every GPU reports (none if one card gives no reading), labelled `GPU power
 only`, or `APU power only` for an AMD APU, whose reading covers its CPU cores
-too.
+too. The summary includes the latest engine readings when available.
+Energy per output token includes prompt processing and stalls. It counts
+only local intervals with power readings, including any other work on the
+same hardware.
 
 A model load lasts while the runtime's live telemetry names the same model;
 it ends when another model is named or the runtime goes away, and is kept
@@ -2265,7 +2281,7 @@ Every field follows the same rules:
 | `runtime.kv_free_bytes` | KV-cache room it reports left, in bytes: what Splash's memory plan has left, or SGLang's free tokens at the bytes a token costs |
 | `runtime.preemptions_total` | Requests it preempted (vLLM, TensorFold), retracted (SGLang) or suspended (Splash) for want of KV cache, its own count since it started |
 | `runtime.kv_occupancy_ratio` | KV-cache occupancy share reported by the runtime (0 to 1) |
-| `runtime.decode_batch_width` | Active or running-average decode batch width |
+| `runtime.decode_batch_width` | Latest or running-average decode batch width |
 | `runtime.gpu_time_ratio` | GPU execution time as a share of wall time (0 to 1) |
 | `runtime.latency` | Server- or proxy-reported tail latency percentiles (`ttft_p50_ms`, `ttft_p95_ms`, `itl_p50_ms`, `itl_p95_ms`, `queue_wait_ms`) |
 | `runtime.outcomes` | Structured outcome counters (`errors_total`, `rejections_total`, `aborts_total`, `truncated_total`, `restarts_total`) |
@@ -2567,7 +2583,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_llm_kv_free_bytes` | gauge | KV-cache room the runtime reports left, in bytes: Splash's memory plan, or SGLang's free tokens at its bytes a token |
 | `mlxtop_llm_preemptions_total` | counter | Requests the runtime preempted, retracted or suspended for want of KV cache, by its own count since it started |
 | `mlxtop_llm_kv_occupancy_ratio` | gauge | KV-cache occupancy share reported by the runtime (0 to 1) |
-| `mlxtop_llm_decode_batch_width` | gauge | Active or running-average decode batch width |
+| `mlxtop_llm_decode_batch_width` | gauge | Latest or running-average decode batch width |
 | `mlxtop_llm_gpu_time_ratio` | gauge | GPU execution time as a share of wall time (0 to 1) |
 | `mlxtop_llm_ttft_p50_seconds` | gauge | Median time to first token reported by the runtime or proxy |
 | `mlxtop_llm_ttft_p95_seconds` | gauge | 95th percentile time to first token reported by the runtime or proxy |
@@ -2579,7 +2595,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_llm_requests_http_5xx_total` | counter | Upstream 5xx responses and transport failures the proxy saw |
 | `mlxtop_llm_requests_rejected_total` | counter | Requests refused admission by the runtime |
 | `mlxtop_llm_requests_aborted_total` | counter | Requests cancelled or disconnected before completion |
-| `mlxtop_llm_requests_truncated_total` | counter | Requests stopped at the token limit (finish_reason length) |
+| `mlxtop_llm_requests_truncated_total` | counter | Requests stopped at the token limit (`length` or `max_tokens`) |
 | `mlxtop_llm_restarts_total` | counter | Engine restarts reported by the runtime |
 | `mlxtop_llm_weight_bytes_per_pass` | gauge | Estimate: weight bytes one forward pass reads for a token |
 | `mlxtop_llm_bits_per_weight` | gauge | Estimate: bits per parameter a pass reads, scales and biases included |
@@ -2841,6 +2857,13 @@ first (`prefill ████ 86% · 225,280 / 261,889 · 30s left · Δ +208,689
 (+392.3%) vs previous`), which leaves the bars a row more; a narrower panel
 gives each its row. The width alone decides, so the bars do not move as a
 request goes from its prompt to its answer.
+
+For a selected request, `out 200 · token limit · 75% thinking` means the
+engine stopped at its output limit and counted 150 reasoning tokens.
+The Journal keeps those details when the request finishes. A proxy reading
+such as `visible 840 ms` measures time to the first visible text or tool call.
+It appears when that differs from the first token or the first-token time is
+unknown. Expand with `Enter` if the row is too narrow.
 
 The rows under the bars are named at the plot's left edge: `prompt` (each
 request's size), `tok/s` (the speed its answer was written at) and `out`
@@ -3355,7 +3378,9 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   step: live, and zero through a stall. An SGLang without it falls back to its
   `gen_throughput` gauge (the speed of its last few dozen decode steps), and one
   with neither to completion averages, kept out of live rate charts and slowdown
-  detection. Its prefill rate stays a completion average.
+  detection. When `realtime_tokens_total{mode="prefill_compute"}` advances,
+  mlxtop shows the rate of newly computed prompt tokens. Otherwise it can
+  show a completion average. Cached tokens do not contribute to live prefill.
   Processes shows maximum reported KV occupancy across engines and cumulative mean
   TTFT. Aggregate latency is never inserted into individual request history.
   No per-request prompt counts or IDs are inferred from aggregate counters.
@@ -3560,7 +3585,7 @@ What the proxy does with a request:
 - It forwards every request, not only completions. Completions are counted:
   `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`,
   `/api/chat` and `/api/generate`.
-- It keeps counts and timings only. A prompt and its answer pass through
+- It keeps counts, timings and the engine’s stop reason. A prompt and its answer pass through
   memory and are never stored, logged or sent anywhere but the engine.
 - It adds `stream_options.include_usage` to a streaming OpenAI request that
   sets no stream options, because most engines send no token counts without

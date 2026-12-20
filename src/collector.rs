@@ -1585,17 +1585,20 @@ impl Collector {
         let listed_running = |request: &crate::domain::RequestUsage| {
             previous.is_some_and(|previous| {
                 previous.llm_requests.iter().any(|earlier| {
-                    !earlier.completed && request_history::same_request(earlier, request)
+                    !earlier.completed
+                        && !earlier.queued
+                        && request_history::same_request(earlier, request)
                 })
             })
         };
-        for request in sample
-            .llm_requests
-            .iter()
-            .filter(|r| r.completed && !listed_running(r))
-        {
+        for request in sample.llm_requests.iter().filter(|r| r.completed) {
             if let Some(summary) = providers::new_request_summary(&mut self.seen_requests, request)
             {
+                // Remember the completion even when DONE below owns its row.
+                // The proxy retains this record for many more polls.
+                if listed_running(request) {
+                    continue;
+                }
                 let history = &self.view.request_history;
                 let summary = match history.entry_for(request) {
                     Some(entry) => {
@@ -1776,14 +1779,20 @@ impl Collector {
             // A runtime that lists its requests gets a PROMPT row for each,
             // with its size, so a bare "request started" would repeat it.
             let lists_requests = !sample.llm_requests.is_empty();
-            // Requests the runtime listed last time and no longer does have
-            // finished: one row each, with what they produced.
-            for done in previous.llm_requests.iter().filter(|request| {
-                !request.queued
-                    && !sample
-                        .llm_requests
-                        .iter()
-                        .any(|now| now.id == request.id && now.provider == request.provider)
+            // A final usage record settles a live request immediately.
+            // If the runtime only drops it from the list, use the last sighting.
+            for done in previous.llm_requests.iter().filter_map(|request| {
+                if request.queued || request.completed {
+                    return None;
+                }
+                match sample
+                    .llm_requests
+                    .iter()
+                    .find(|now| request_history::same_request(now, request))
+                {
+                    Some(now) => now.completed.then_some(now),
+                    None => Some(request),
+                }
             }) {
                 let history = &self.view.request_history;
                 let timing = history.timing(done);
@@ -2646,7 +2655,7 @@ pub(crate) fn stands_out(
         crate::conversations::median(earlier_totals)
             .is_some_and(|median| median > 0.0 && timing.total() >= 2.0 * median)
     });
-    no_answer || waited || long || slowdown
+    done.at_token_limit() || no_answer || waited || long || slowdown
 }
 
 /// A finished request's row: what it was (its number, as every panel names
@@ -2675,13 +2684,16 @@ pub(crate) fn done_summary(
 
 /// What a finished request wrote, as its row says it after the prompt.
 pub(crate) fn done_tail(done: &crate::domain::RequestUsage) -> String {
-    match done.output.filter(|out| *out > 0) {
+    let output = match done.output.filter(|out| *out > 0) {
         Some(out) => format!("{} out", compact_tokens(out)),
         // Last seen reading its prompt: the answer may have come and gone
         // between two polls, so this says what was seen, not that it was cut off.
         None if done.prefilled.is_some() => "no answer seen".into(),
         None => "no output".into(),
-    }
+    };
+    let mut parts = vec![output];
+    parts.extend(done.output_notes());
+    parts.join(" · ")
 }
 
 /// A request's time in order: `waited 34s → prompt 2s → answer 12s`. Parts

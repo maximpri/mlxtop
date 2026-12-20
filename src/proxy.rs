@@ -150,7 +150,7 @@ pub(crate) struct State {
     /// whose engine said both; `None` until one has.
     pub(crate) prompt_tokens_total: Option<u64>,
     pub(crate) cached_tokens_total: Option<u64>,
-    /// Requests ending with `finish_reason == "length"`.
+    /// Requests stopped by the output token limit.
     pub(crate) truncated_total: u64,
     /// Requests that failed with an upstream 4xx, 5xx, or connection error.
     pub(crate) errors_total: u64,
@@ -395,7 +395,7 @@ impl Ledger {
             }
             Outcome::Other => None,
         };
-        if counts.and_then(|c| c.finish_reason.as_deref()) == Some("length") {
+        if crate::domain::token_limit(counts.and_then(|c| c.finish_reason.as_deref())) {
             self.truncated_total = self.truncated_total.saturating_add(1);
         }
         if let Some((prompt, cached)) = counts

@@ -866,20 +866,18 @@ impl EngineExtras {
         *self == Self::default()
     }
 
-    /// Render a concise ` · `-separated summary line for diagnostics/details.
-    pub(crate) fn summary_parts(&self) -> Vec<String> {
+    /// Occupancy and work now, followed by the runtime's outcome counters.
+    pub(crate) fn activity_parts(&self) -> Vec<String> {
         let mut parts = Vec::new();
         if let Some(occ) = self.kv_occupancy_ratio {
             parts.push(format!("KV occupancy {:.1}%", occ * 100.0));
         }
-        if let Some(width) = self.decode_batch_width {
-            parts.push(format!("batch {width:.1}"));
-        }
-        if let Some(ratio) = self.gpu_time_ratio {
-            parts.push(format!("GPU time {:.0}%", ratio * 100.0));
+        if let Some(width) = self.decode_batch_width.filter(|n| *n > 0.0) {
+            parts.push(format!("batch {width:.1}").trim_end_matches(".0").into());
         }
         if let Some(err) = self.errors_total.filter(|n| *n > 0) {
-            parts.push(format!("{err} errors"));
+            let noun = if err == 1 { "error" } else { "errors" };
+            parts.push(format!("{err} {noun}"));
         }
         if let Some(rej) = self.rejections_total.filter(|n| *n > 0) {
             parts.push(format!("{rej} refused"));
@@ -889,6 +887,14 @@ impl EngineExtras {
         }
         if let Some(trunc) = self.truncated_total.filter(|n| *n > 0) {
             parts.push(format!("{trunc} truncated"));
+        }
+        parts
+    }
+
+    pub(crate) fn summary_parts(&self) -> Vec<String> {
+        let mut parts = self.activity_parts();
+        if let Some(ratio) = self.gpu_time_ratio {
+            parts.push(format!("GPU time {:.0}%", ratio * 100.0));
         }
         if let Some(ttl) = self.engine_ttl_remaining_s {
             parts.push(format!(
@@ -1523,6 +1529,11 @@ pub(crate) struct VmCounters {
     pub(crate) compressions: u64,
     pub(crate) decompressions: u64,
     pub(crate) reactivations: u64,
+}
+
+/// OpenAI and Anthropic use different reasons for the same output limit.
+pub(crate) fn token_limit(reason: Option<&str>) -> bool {
+    matches!(reason, Some("length" | "max_tokens"))
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]

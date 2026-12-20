@@ -127,6 +127,31 @@ impl Run {
             _ => "system",
         }
     }
+
+    /// Use the same session denominator in every panel. Only the details
+    /// views also show the provider's own prose beside these readings.
+    pub(crate) fn engine_readings(&self, sample: &Sample, with_details: bool) -> Vec<String> {
+        let mut parts = if with_details {
+            let details = sample.llm_details.as_deref().unwrap_or_default();
+            let mut extras = sample.llm_extras.summary_parts();
+            extras.retain(|part| {
+                !details.split(" · ").any(|shown| {
+                    shown == part
+                        || (part.starts_with("KV occupancy ")
+                            && shown.starts_with("KV occupancy max "))
+                })
+            });
+            extras
+        } else {
+            sample.llm_extras.activity_parts()
+        };
+        if let Some(energy) = self.joules_per_token() {
+            let scope = self.energy_scope();
+            let scope = if scope == "gpu" { "GPU" } else { scope };
+            parts.insert(0, format!("run {energy:.2} J/tok ({scope})"));
+        }
+        parts
+    }
 }
 
 /// A summary line that is parts of a whole, for the bar the screen draws
@@ -208,6 +233,10 @@ pub(crate) fn rows(run: &Run, requests: &History, sample: &Sample, saved: Option
         for (cause, seconds) in lost {
             lines.push(format!("  {:<26} {}", cause, duration_label(seconds)));
         }
+    }
+    let activity = sample.llm_extras.activity_parts();
+    if !activity.is_empty() {
+        lines.push(format!("Engine · {}", activity.join(" · ")));
     }
     lines.extend(crate::request_findings::summary(&run.request_findings));
     lines.extend(run.decode.summary());

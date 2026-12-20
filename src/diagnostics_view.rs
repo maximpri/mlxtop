@@ -227,6 +227,13 @@ impl App {
         );
         let inner = block.inner(area);
         let mut lines = diagnostic_lines(&self.collector.current, Some(&self.collector.run.decode));
+        let readings = self
+            .collector
+            .run
+            .engine_readings(&self.collector.current, true);
+        if !readings.is_empty() {
+            lines.insert(2, format!("Engine · {}", readings.join(" · ")));
+        }
         if let Some(pos) = lines.iter().position(|line| line == "CONNECTION") {
             lines.insert(
                 pos + 1,
