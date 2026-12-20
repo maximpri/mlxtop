@@ -344,9 +344,14 @@ Prefill speed comes from the change in processed tokens between polls,
 excluding newly credited cache hits. The selected prompt shows the tokens
 remaining and an ETA when its speed is known. A combined speed alone
 cannot tell you how long each of two concurrent prompts will take.
-The title gives the total. Where two rows fit, each lane shows the current
-rate under its name. A finished request keeps its history and loses its
-live reading.
+The title gives the total. With concurrent Splash prompts, `engine` is the
+server’s measured prefill speed. Each request’s estimate uses its own token
+progress and includes the time between chunk updates. An estimate can
+remain visible for up to five seconds without progress. Requests marks it
+with `≈`. The estimates cover different periods, so their sum can differ from
+the engine reading. Where two rows fit, the chart prints each rate under
+the request number. A finished request keeps its history and loses its live
+reading.
 
 At 144 columns or wider, **Overview** can group GPU load, power and
 temperature down the right side. Read straight down to compare them at the

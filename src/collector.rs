@@ -181,6 +181,29 @@ fn generating_speeds(sample: &Sample) -> Vec<(String, u64)> {
     speeds
 }
 
+// Splash publishes prompt progress once per chunk. Keep the elapsed
+// interval separate for each reader and discard it as soon as the
+// request leaves prefill, changes identity or resets its counter.
+#[derive(Default)]
+struct PrefillChunk {
+    elapsed: Duration,
+    rate: Option<u64>,
+}
+
+impl PrefillChunk {
+    fn advance(&mut self, delta: u64, dt: Duration) -> Option<u64> {
+        self.elapsed = self.elapsed.saturating_add(dt);
+        let seconds = self.elapsed.as_secs_f64();
+        if delta > 0 {
+            self.rate = Some((delta as f64 * 10.0 / seconds).round() as u64);
+            self.elapsed = Duration::ZERO;
+        } else if seconds >= request_history::WAITING_AFTER {
+            self.rate = None;
+        }
+        self.rate
+    }
+}
+
 // A single reader owns the live prefill measurement. In particular, Splash
 // times whole chunks. Dividing a chunk by one poll would alternate zeros
 // and spikes. Never assign the whole engine rate to one of several readers.
@@ -188,7 +211,9 @@ fn prefilling_speeds(
     sample: &Sample,
     previous: Option<&Sample>,
     roster: crate::domain::RequestRoster,
+    chunks: &mut std::collections::HashMap<String, PrefillChunk>,
 ) -> Vec<(String, u64)> {
+    let mut prior_chunks = std::mem::take(chunks);
     if !sample.llm_fresh() || roster.prefilling == 0 {
         return vec![];
     }
@@ -231,11 +256,13 @@ fn prefilling_speeds(
             let done = r.prefilled?;
             let start = old.prefilled?.max(r.cached.unwrap_or(0));
             let delta = done.checked_sub(start)?;
-            // Splash only updates progress at chunk boundaries. Before
-            // the first timed chunk, two identical counters tell us
-            // nothing about speed. An explicit live zero is still valid.
-            if delta == 0 && !sample.llm_prefill_tps_live && sample.llm_provider == "Splash" {
-                return None;
+            if sample.llm_provider == "Splash" {
+                // An engine-wide observation cannot be assigned to any
+                // one reader. Count time even on polls between chunks.
+                let mut chunk = prior_chunks.remove(&r.id).unwrap_or_default();
+                let rate = chunk.advance(delta, dt);
+                chunks.insert(r.id.clone(), chunk);
+                return rate.map(|value| (r.id.clone(), value));
             }
             Some((
                 r.id.clone(),
@@ -342,6 +369,7 @@ pub(crate) struct Collector {
     /// Each prefilling request's progress when first seen: the tokens the
     /// prefix cache restored, or what was read before mlxtop looked.
     pub(crate) prefill_starts: Vec<(String, u64)>,
+    prefill_chunks: std::collections::HashMap<String, PrefillChunk>,
     pub(crate) correlation: CorrelationEngine,
     pub(crate) previous: Option<PreviousCounters>,
     pub(crate) previous_llm_cache: Option<CacheCounters>,
@@ -515,6 +543,7 @@ impl Collector {
             metal,
             seen_requests: VecDeque::new(),
             prefill_starts: Vec::new(),
+            prefill_chunks: Default::default(),
             correlation: CorrelationEngine::default(),
             previous: None,
             previous_llm_cache: None,
@@ -1125,7 +1154,7 @@ impl Collector {
         // rate. A sample without one (idle, or a runtime briefly not found)
         // cannot clear it.
         let roster = sample.request_roster();
-        let rates = prefilling_speeds(&sample, previous.as_ref(), roster);
+        let rates = prefilling_speeds(&sample, previous.as_ref(), roster, &mut self.prefill_chunks);
         let identity = rate_identity(&sample).or_else(|| {
             (!rates.is_empty()).then(|| (sample.llm_provider.clone(), sample.llm_model.clone()))
         });
@@ -1156,15 +1185,20 @@ impl Collector {
         while self.view.generation_requests.len() > self.history_limit {
             self.view.generation_requests.pop_front();
         }
-        // Keep the same measurements for the bars, total and estimates.
-        let total = if !rates.is_empty() && roster.prefilling == rates.len() {
+        // Splash measures the engine over its own timed prefill work.
+        // Concurrent lanes use different wall-clock intervals and cannot
+        // replace that measurement with a sum of their estimates.
+        let measured = chart_rate_value(&sample, ChartMetric::Prefill);
+        let total = if sample.llm_provider == "Splash" && measured.is_some() {
+            measured
+        } else if !rates.is_empty() && roster.prefilling == rates.len() {
             Some(
                 rates
                     .iter()
                     .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate)),
             )
         } else {
-            chart_rate_value(&sample, ChartMetric::Prefill)
+            measured
         };
         let lanes = &mut self.view.request_history.prefill_requests;
         lanes.push_back(rates);

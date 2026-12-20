@@ -2931,7 +2931,7 @@ fn one_prompt_uses_chunk_time_between_progress_updates() {
     assert_eq!(lanes(next.clone()), [("long".into(), 0)]);
     next.llm_prefill_tps = Some(396.0);
     next.llm_active_requests = Some(2);
-    assert_eq!(lanes(next.clone()), [("long".into(), 0)]);
+    assert!(lanes(next.clone()).is_empty());
     next.llm_status = "stale".into();
     assert!(lanes(next.clone()).is_empty());
     // Runtimes without a live reading can still measure the counter.
@@ -3028,9 +3028,37 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
             ChartMetric::Prefill,
         )
     });
-    for word in ["#1", "#2", "300.0", "100.0", "total 400.0 tok/s"] {
+    for word in ["#1", "#2", "300.0", "100.0", "engine 342.1 tok/s"] {
         assert!(chart.contains(word), "{chart}");
     }
+    // The engine reports a timed rate every poll, while each request
+    // advances only at its own chunk boundary.
+    let mut chunks = collector(FakeHost::default(), Platform::MacOs, None);
+    let mut tick = |second, a, b| {
+        chunks.conclude(poll(second, a, b), Instant::now());
+        assert_eq!(
+            chunks.view.prefill_history.back().unwrap().value,
+            Some(3421)
+        );
+        chunks
+            .view
+            .request_history
+            .prefill_requests
+            .back()
+            .unwrap()
+            .clone()
+    };
+    assert!(tick(1, 0, 0).is_empty());
+    assert!(tick(2, 0, 0).is_empty());
+    assert_eq!(tick(3, 600, 0), [("a".into(), 3000)]);
+    let expected = [("a".to_owned(), 3000), ("b".to_owned(), 1000)];
+    assert_eq!(tick(4, 600, 300), expected);
+    assert_eq!(tick(5, 600, 300), expected);
+    assert_eq!(tick(6, 1500, 300), expected);
+    assert_eq!(tick(9, 1500, 300), [("a".into(), 3000)]);
+    assert!(tick(11, 1500, 300).is_empty());
+    assert!(tick(12, 0, 0).is_empty());
+    assert!(tick(13, 0, 0).is_empty());
     for second in [4, 5] {
         let mut generated = poll(second, 0, 0);
         generated.llm_status = "generating".into();

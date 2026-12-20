@@ -93,6 +93,12 @@ impl App {
                                 .lane_speeds(metric)
                                 .back()
                                 .is_some_and(|lanes| lanes.len() == readers);
+                        if readers > 1
+                            && sample.llm_provider == "Splash"
+                            && sample.llm_prefill_tps_live
+                        {
+                            return format!("engine {rate}");
+                        }
                         if readers > 1 && (sample.llm_prefill_tps_live || measured) {
                             return format!("total {rate}");
                         }
@@ -329,6 +335,13 @@ impl App {
                     n => n,
                 };
                 let mut unit = match (lanes_top, writers) {
+                    (Some(top), _)
+                        if metric == ChartMetric::Prefill
+                            && sample.llm_provider == "Splash"
+                            && area.width >= 38 =>
+                    {
+                        format!("0–{top} tok/s · request estimates")
+                    }
                     (Some(top), _) if area.width >= 38 => format!("0–{top} tok/s per request"),
                     (Some(top), _) => format!("0–{top} tok/s"),
                     (None, n) if n > 1 && area.width >= 38 => {

@@ -289,7 +289,12 @@ fn repeats_generation_rate(entry: &Entry, sample: &Sample) -> bool {
 /// rate. A prefill reads only what the prefix cache does not hold, so the
 /// time is over the new tokens. `None` without a live rate.
 fn prefill_left(usage: &domain::RequestUsage, sample: &Sample) -> Option<f64> {
-    if sample.request_roster().prefilling > 1 {
+    let roster = sample.request_roster();
+    if roster.prefilling > 1
+        || sample
+            .llm_active_requests
+            .is_some_and(|n| n > roster.running as u64)
+    {
         return None;
     }
     let done = usage.prefilled.filter(|done| *done < usage.prompt)?;
@@ -518,7 +523,13 @@ fn progress_or_output(
             .find(|(id, _)| *id == usage.id)
             .map(|(_, v)| *v as f64 / 10.0);
         if let Some(tps) = rate {
-            append_detail(&mut line, format!("{tps:.1} tok/s"), BLUE, width);
+            let prefix =
+                if sample.llm_provider == "Splash" && sample.request_roster().prefilling > 1 {
+                    "≈"
+                } else {
+                    ""
+                };
+            append_detail(&mut line, format!("{prefix}{tps:.1} tok/s"), BLUE, width);
         }
         let eta = match rate {
             Some(tps) => (tps > 0.0).then(|| remaining as f64 / tps),
