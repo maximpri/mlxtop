@@ -133,6 +133,8 @@ pub(crate) struct CollectorView {
     /// The Apple GPU's own power in mW, aligned with `gpu_history`: red
     /// where its clock was held back (`SocReading::held_clock`).
     pub(crate) gpu_power_history: VecDeque<ChartPoint>,
+    /// Hottest GPU sensor in Celsius. Missing samples keep the same time axis as power.
+    pub(crate) gpu_temperature_history: VecDeque<ChartPoint>,
     pub(crate) signals: VecDeque<SignalEvent>,
     pub(crate) request_history: request_history::History,
     pub(crate) operator_history: operator_history::History,
@@ -1358,6 +1360,15 @@ impl Collector {
             self.history_limit,
         );
 
+        let temperature = sample.hottest_gpu_celsius();
+        push_history_with_tone(
+            &mut self.view.gpu_temperature_history,
+            temperature,
+            temperature
+                .map(|c| crate::temperature::grade(c).1)
+                .unwrap_or(Tone::Muted),
+            self.history_limit,
+        );
         self.mark_unusual(&sample);
         self.record_journal_events(previous.as_ref(), &sample);
         // The request history met this poll's new requests just above. A

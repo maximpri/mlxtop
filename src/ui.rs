@@ -1896,6 +1896,24 @@ impl App {
         }
         .min(area.width.saturating_sub(2) as usize);
         let plot_width = (area.width.saturating_sub(2) as usize).saturating_sub(label_width);
+        let temperature = if metric == ChartMetric::GpuPower && area.width >= 36 && area.height >= 4
+        {
+            let count = self
+                .charts
+                .visible_samples(Chart::GpuPower, plot_width - crate::gpu_temperature::AXIS);
+            crate::gpu_temperature::Plot::new(
+                &self.collector.gpu_temperature_history,
+                count,
+                sample.temperature_unit,
+            )
+        } else {
+            None
+        };
+        let plot_width = if temperature.is_some() {
+            plot_width - crate::gpu_temperature::AXIS
+        } else {
+            plot_width
+        };
         let visible_count = self.charts.visible_samples(Chart::from(metric), plot_width);
         let visible_missing = history
             .iter()
@@ -1968,6 +1986,25 @@ impl App {
         } else {
             current_label
         };
+        // A separate lane names its own reading below the watts.
+        let degrees = temperature
+            .as_ref()
+            .filter(|_| !(self.charts.expanded && area.height >= 13))
+            .map(|plot| plot.reading());
+        let paired_label = degrees
+            .as_ref()
+            .map(|temp| format!("{current_label} · {}", temp.content));
+        let name = if let Some(pair) = paired_label.as_ref() {
+            if fits("GPU power & temperature", pair) {
+                "GPU power & temperature"
+            } else if fits("GPU power & temp", pair) {
+                "GPU power & temp"
+            } else {
+                name
+            }
+        } else {
+            name
+        };
         let crowded = |name: &str| !fits(name, &current_label);
         let name = if metric == ChartMetric::Generation && crowded(name) {
             "gen"
@@ -1986,7 +2023,7 @@ impl App {
         // Which colour or shade is which source, where the edge holds it.
         let legend = chart_legend(metric, history, visible_count);
         let legend_width: usize = legend.iter().map(Span::width).sum();
-        let reading_width = Line::from(current_label.as_str()).width();
+        let reading_width = Line::from(paired_label.as_deref().unwrap_or(&current_label)).width();
         if !legend.is_empty() && title.width() + 2 + legend_width + reading_width <= room {
             title.spans.push(Span::raw("  "));
             title.spans.extend(legend);
@@ -2031,12 +2068,19 @@ impl App {
         } else {
             " "
         };
-        let reading = Line::from(Span::styled(
-            format!("{current_label}{end}"),
+        let mut reading = Line::from(Span::styled(
+            current_label,
             Style::default()
                 .fg(current_tone.color())
                 .add_modifier(Modifier::BOLD),
         ));
+        if let Some(temp) = degrees {
+            reading
+                .spans
+                .push(Span::styled(" · ", Style::default().fg(DIM)));
+            reading.spans.push(temp);
+        }
+        reading.spans.push(Span::raw(end));
         let summary = self
             .chart_summary(area, history, metric)
             .map(|summary| whole_fields(&summary, usize::from(area.width.saturating_sub(4))));
@@ -2432,6 +2476,12 @@ impl App {
                 }
             }
         }
+        let temperature_lane = temperature.as_ref().map(|plot| {
+            (
+                plot,
+                crate::gpu_temperature::Plot::layout(&mut inner, self.charts.expanded, label_width),
+            )
+        });
         let plot_height = inner.height as usize;
         // Render the newest sample at the right edge and let older samples
         // leave from the left. Every displayed column maps to one captured
@@ -2588,6 +2638,9 @@ impl App {
             lines.push(Line::from(spans));
         }
         frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+        if let Some((plot, lane)) = temperature_lane {
+            plot.draw(frame, lane, inner, self.thresholds);
+        }
         // An idle disk panel keeps its baseline: the rows above it say what
         // the cache holds, and a sentence would cover them.
         // An idle paging panel keeps its baseline too: "no paging" is

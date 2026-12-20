@@ -2473,6 +2473,12 @@ fn the_apple_gpu_s_power_and_clock_come_from_two_polls_of_its_counters() {
     // The GPU chart's power line gets a point each poll, empty before the
     // first comparison; at its top clock the GPU is not held back.
     let power = &collector.view.gpu_power_history;
+    assert_eq!(collector.view.gpu_temperature_history.len(), power.len());
+    assert!(collector
+        .view
+        .gpu_temperature_history
+        .iter()
+        .all(|p| p.value.is_none()));
     assert_eq!(
         power.iter().map(|point| point.value).collect::<Vec<_>>(),
         [None, Some(8_500)]

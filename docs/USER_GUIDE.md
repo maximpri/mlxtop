@@ -1191,6 +1191,13 @@ charts:
   the power bars of its samples as it does the generation chart's.
   A machine with NVIDIA or AMD cards gets the same chart from their board
   power, with their cap on its bottom edge.
+- **GPU temperature:** when the GPU reports a temperature, a graded line
+  overlays the power bars. Read watts on the left and degrees on the right.
+  With several cards, watts are summed and the line follows the hottest GPU.
+  Missing readings leave gaps. With no GPU temperature in view or less than
+  36 columns the chart shows power alone. Press Enter on the chart for two
+  synchronized plots when space permits. Both use the same zoom. The
+  temperature axis follows the Celsius or Fahrenheit setting.
 - **clock held:** the clock is not drawn. While the GPU is at least 90% busy
   and its clock is below 90% of its highest, it is held back: the power
   chart's bottom edge says `clock held 1204/1578 MHz` in red, and its bars are

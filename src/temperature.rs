@@ -25,7 +25,23 @@ impl Unit {
     }
 }
 
+/// Shared display bands for sensor meters and history. Never used to infer throttling.
+pub(crate) fn grade(c: u64) -> (usize, crate::domain::Tone) {
+    use crate::domain::Tone;
+    match c {
+        0..=44 => (1, Tone::Blue),
+        45..=59 => (2, Tone::Blue),
+        60..=74 => (3, Tone::Green),
+        75..=84 => (4, Tone::Yellow),
+        _ => (5, Tone::Red),
+    }
+}
+
 impl Sample {
+    pub(crate) fn hottest_gpu_celsius(&self) -> Option<u64> {
+        self.gpu_celsius
+            .max(self.gpus.iter().filter_map(|g| g.temperature).max())
+    }
     // Linux and Windows also store this aggregate in older recordings.
     fn measured(&self) -> Option<u64> {
         self.thermal.strip_suffix("°C measured")?.parse().ok()
@@ -36,9 +52,7 @@ impl Sample {
     }
 
     pub(crate) fn sensors(&self) -> impl DoubleEndedIterator<Item = (&'static str, u64)> {
-        let gpu = self
-            .gpu_celsius
-            .max(self.gpus.iter().filter_map(|g| g.temperature).max());
+        let gpu = self.hottest_gpu_celsius();
         let host = self.cpu_celsius.map(|c| ("CPU", c)).or_else(|| {
             self.measured()
                 .filter(|c| Some(*c) > gpu)

@@ -145,13 +145,8 @@ fn rss(sample: &Sample) -> String {
 
 /// Display bands only. Throttling is established independently by the OS.
 fn temperature_grade(c: u64) -> (usize, Color) {
-    match c {
-        0..=44 => (1, BLUE),
-        45..=59 => (2, BLUE),
-        60..=74 => (3, crate::theme::GREEN),
-        75..=84 => (4, YELLOW),
-        _ => (5, RED),
-    }
+    let (count, tone) = crate::temperature::grade(c);
+    (count, tone.color())
 }
 
 fn compact_grade(c: u64) -> String {

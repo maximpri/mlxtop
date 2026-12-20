@@ -5769,3 +5769,49 @@ fn swap_spike_stays_in_history_without_claiming_current_pressure() {
     let busy = render_app(&app, 166, 42);
     assert!(busy.contains("swapping 13.2 MiB/s"), "{busy}");
 }
+
+#[test]
+fn gpu_power_pairs_watts_with_real_gpu_temperature() {
+    let mut app = apple_gpu_app(85, 44_000, Some(1577));
+    app.collector.current.cpu_celsius = Some(93);
+    let render = |app: &App, width, height| {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        term.draw(|frame| app.draw_gpu_power_chart(frame, frame.area()))
+            .unwrap();
+        buffer_text(term.backend().buffer())
+    };
+    assert!(!render(&app, 60, 8).contains('°'));
+    app.collector.current.gpu_celsius = Some(68);
+    app.collector.gpu_temperature_history = (0..8)
+        .map(|_| ChartPoint::new(Some(68), Tone::Green))
+        .collect();
+    let text = render(&app, 60, 8);
+    for fact in [
+        "GPU power & temperature",
+        "44 W",
+        "68°C",
+        "100°C",
+        "50°C",
+        "0°C",
+        "━",
+    ] {
+        assert!(text.contains(fact), "{fact} missing in {text}");
+    }
+    assert!(!render(&app, 31, 6).contains('°'));
+    app.collector.gpu_temperature_history[4] = ChartPoint::new(None, Tone::Muted);
+    let gaps = render(&app, 60, 8);
+    assert!(gaps.contains("━━━━ ━━━"), "{gaps}");
+    app.collector.gpu_temperature_history[7] = ChartPoint::new(None, Tone::Muted);
+    let stopped = render(&app, 60, 8);
+    assert!(
+        stopped.contains("44 W · —") && !stopped.contains("68°C"),
+        "{stopped}"
+    );
+    app.collector.gpu_temperature_history[7] = ChartPoint::new(Some(68), Tone::Green);
+    app.collector.current.temperature_unit = crate::temperature::Unit::Fahrenheit;
+    app.charts.expanded = true;
+    let text = render(&app, 80, 24);
+    for fact in ["GPU temperature", "154°F", "212°F", "32°F", "44 W"] {
+        assert!(text.contains(fact), "{fact} missing in {text}");
+    }
+}
