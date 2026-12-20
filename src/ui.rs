@@ -29,8 +29,6 @@ use std::time::Instant;
 // between a floor and a ceiling.
 /// Short terminals keep each rate in its title; Enter expands the history.
 const RATES_COMPACT_HEIGHT: u16 = 4;
-/// Prompt bars and Journal stop growing once more rows add no information.
-const REQUEST_MAX_HEIGHT: u16 = 12;
 const JOURNAL_MAX_HEIGHT: u16 = 14;
 /// The host row: never less than this, on short terminals the floor it
 /// borrows throughput's rows for.
@@ -45,76 +43,39 @@ const HOST_MAX_HEIGHT: u16 = 16;
 /// and 41 terminal rows, one short of that.
 const HOST_HELD_FROM: u16 = 35;
 const HOST_HELD_HEIGHT: u16 = 11;
-/// The floors the prompt row and the Journal give rows down to.
-const REQUEST_MIN_HEIGHT: u16 = 9;
 const JOURNAL_MIN_HEIGHT: u16 = 4;
-/// SYSINFO strip, then the borderless two-row assessment beneath it.
 /// The runtime strip: one row, no box.
 const OVERVIEW_INFO_HEIGHT: u16 = 1;
 
-/// The Overview's four rows by default, in cells: host (memory, KV cache,
-/// paging), requests (prompt load, sessions), throughput (generation,
-/// prefill, GPU) and the recent Journal, out of `available` rows.
-///
-/// Supporting rows grow with the terminal and stop where more height adds
-/// nothing: the host row (about three tenths), prompt bars and a few
-/// Journal events. Throughput takes every remaining row, sized as if
-/// requests had arrived, so their arrival moves only the prompt row's lower
-/// edge and the host row's; until then (`requests` false) the host row keeps
-/// the rows prompt load does not need. From `HOST_HELD_FROM` rows the host
-/// row holds `HOST_HELD_HEIGHT`, taking from the prompt row first, then the
-/// Journal, never from throughput.
-pub(crate) fn default_rows(
-    available: u16,
-    compact: bool,
-    devices: bool,
-    requests: bool,
-) -> [u16; 4] {
-    let mut journal = if compact {
+/// Allocate host, requests, throughput and Journal from terminal space
+/// alone. Neither the first prompt nor a change of queue depth may move a
+/// border, including the ones above and below the Requests panel.
+pub(crate) fn default_rows(available: u16, compact: bool) -> [u16; 4] {
+    let journal = if compact {
         0
     } else {
         (available * 18 / 100).clamp(JOURNAL_MIN_HEIGHT, JOURNAL_MAX_HEIGHT)
     };
-    // The prompt row once requests have arrived.
-    let mut live_request = match (compact, devices) {
-        (true, true) => 6,
-        (true, false) => 7,
-        _ => (available * 28 / 100).clamp(REQUEST_MIN_HEIGHT, REQUEST_MAX_HEIGHT),
+    let full = !compact && available >= HOST_HELD_FROM;
+    let requests = if full {
+        8
+    } else if available >= 17 {
+        7
+    } else {
+        6
     };
-    // Short terminals: the host row keeps about two fifths and throughput
-    // the rest, rather than the host row taking every spare row while the
-    // speeds keep two.
     let share = if compact { 40 } else { 30 };
-    let mut host = (available * share / 100).clamp(HOST_MIN_HEIGHT, HOST_MAX_HEIGHT);
-    if !compact && available >= HOST_HELD_FROM && host < HOST_HELD_HEIGHT {
-        let mut need = HOST_HELD_HEIGHT - host;
-        let from_request = need.min(live_request.saturating_sub(REQUEST_MIN_HEIGHT));
-        live_request -= from_request;
-        need -= from_request;
-        let from_journal = need.min(journal.saturating_sub(JOURNAL_MIN_HEIGHT));
-        journal -= from_journal;
-        need -= from_journal;
-        host = HOST_HELD_HEIGHT - need;
-    }
-    let mut rates = available
-        .saturating_sub(journal + live_request + host)
-        .max(RATES_COMPACT_HEIGHT);
-    // With no requests yet, prompt load is one line: the row hugs what
-    // compression and the sessions need but still scales with the terminal,
-    // like the Journal, instead of pinning six rows on every screen size.
-    let request = match (requests, compact) {
-        (true, _) => live_request,
-        (false, true) => 6,
-        (false, false) => (available * 20 / 100).clamp(5, 12).min(live_request),
+    let host_min = if full {
+        HOST_HELD_HEIGHT
+    } else {
+        HOST_MIN_HEIGHT
     };
-    let mut host = available.saturating_sub(journal + request + rates);
-    // Very short terminals keep a readable host row before throughput.
-    if host < HOST_MIN_HEIGHT {
-        let borrowed = (HOST_MIN_HEIGHT - host).min(rates.saturating_sub(3));
-        rates -= borrowed;
-        host += borrowed;
-    }
-    [host, request, rates, journal]
+    let preferred = (available * share / 100).clamp(host_min, HOST_MAX_HEIGHT);
+    let remaining = available.saturating_sub(journal + requests);
+    let host = preferred
+        .min(remaining.saturating_sub(RATES_COMPACT_HEIGHT))
+        .max(HOST_MIN_HEIGHT);
+    [host, requests, remaining.saturating_sub(host), journal]
 }
 
 /// The subtle close glyph drawn on a dashboard's top-right border when hovered.
@@ -888,12 +849,7 @@ impl App {
             panels.row_shown(3),
         ];
         let [mut host_height, mut request_height, mut rates_height, mut journal_height] =
-            default_rows(
-                available,
-                compact,
-                devices,
-                self.collector.request_history.len() > 0,
-            );
+            default_rows(available, compact);
         // Rows the user arranged keep their shares at any size, each at
         // least its minimum; compact terminals keep their own rows.
         if let Some(shares) = self.charts.arrangement.get().rows.filter(|_| !compact) {
@@ -906,29 +862,6 @@ impl App {
                 [host_height, request_height, rates_height, journal_height],
                 shown,
             );
-        // Temporarily lend idle rows to throughput, even with a saved
-        // layout. Browsing history restores the complete chart immediately.
-        let mut folded_rows = 0;
-        if area.width >= request_dashboard::UNIFIED_MIN_WIDTH
-            && request_row.len() == 2
-            && self.request_scroll == 0
-            && self.charts.zoom(Chart::Prompt) == 1
-            && shown[2]
-        {
-            let needed = operator_charts::request_rows(
-                &self.collector.operator_history,
-                &self.collector.current,
-                request_height,
-            );
-            if needed == 3 || self.charts.arrangement.get().rows.is_none() {
-                let spare = request_height.saturating_sub(needed);
-                request_height -= spare;
-                rates_height += spare;
-                if needed == 3 {
-                    folded_rows = spare;
-                }
-            }
-        }
         // A dashboard turned off is not drawn, and so not focusable: its
         // charts leave the regions the pointer and the arrow keys walk.
         self.charts
@@ -1003,7 +936,6 @@ impl App {
         // Only register column edges that survived panel merging and hiding.
         let mut geometry = self.charts.geometry.get();
         geometry.rows = (!compact).then_some([rows[3], rows[4], rows[5], rows[6]]);
-        geometry.folded_rows = folded_rows;
         geometry.columns = Some(grid);
         geometry.grid_borders = [grid[1].x, grid[2].x].map(|edge| {
             [rows[3], rows[4], rows[5]].map(|row| {

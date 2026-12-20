@@ -872,14 +872,15 @@ fn draw_request_totals(frame: &mut Frame, area: Rect, shown: &[(usize, &Entry)])
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// One line for the last request while nothing is running. Enter, zoom
-/// and history navigation still use the full prompt chart.
-fn draw_idle(
+/// A manually reduced three-row card still follows the selected request.
+fn draw_request_strip(
     frame: &mut Frame,
     area: Rect,
     history: &History,
     operator: &crate::operator_history::History,
     sample: &Sample,
+    scroll: usize,
+    zoom: u16,
 ) {
     let mut title = Line::from(heading_span("requests & queue"));
     let status = crate::operator_charts::live_status_summary(
@@ -888,8 +889,13 @@ fn draw_idle(
         usize::from(area.width.saturating_sub(28)),
     );
     let room = area.width.saturating_sub(status.width() as u16 + 7);
+    let index = history.len().saturating_sub(scroll.saturating_add(1));
+    let selected = history.entries.get(index);
+    let current = selected.filter(|entry| is_live(entry, sample));
     let count = operator.stretches.len();
-    if count > 0 {
+    if let Some(entry) = current {
+        append_detail(&mut title, history.entry_name(entry), CYAN, room);
+    } else if count > 0 {
         append_detail(&mut title, format!("{count} in 10m"), MUTED, room);
         let waited = operator
             .stretches
@@ -903,9 +909,48 @@ fn draw_idle(
     let inner = crate::theme::draw_bordered_panel(frame, area, title, Some(status), None);
     let width = inner.width.saturating_sub(2);
     let mut line = Line::default();
-    if let Some(entry) = history.entries.back() {
+    if let Some(entry) = current {
+        if entry.waiting() || pending_size(&entry.usage) {
+            let label = if entry.usage.queued {
+                "queued"
+            } else if entry.stalled() {
+                "waiting for first token"
+            } else {
+                "waiting for prompt size"
+            };
+            append_detail(&mut line, label.into(), crate::theme::YELLOW, width);
+            if !pending_size(&entry.usage) {
+                append_detail(
+                    &mut line,
+                    format!("{} prompt", exact(entry.usage.prompt)),
+                    Color::White,
+                    width,
+                );
+            }
+        } else {
+            if entry.usage.prefilled.is_none() {
+                append_detail(
+                    &mut line,
+                    format!("{} prompt", exact(entry.usage.prompt)),
+                    Color::White,
+                    width,
+                );
+                line.spans
+                    .push(Span::styled(" · ", Style::default().fg(DIM)));
+            }
+            let room = width.saturating_sub(line.width() as u16);
+            line.spans
+                .extend(progress_or_output(entry, true, sample, room, None, false).spans);
+        }
+    } else if let Some(entry) = selected {
         let usage = &entry.usage;
-        let state = if usage.completed { "Last" } else { "Last seen" };
+        let state = if scroll > 0 {
+            "Selected"
+        } else if usage.completed {
+            "Last"
+        } else {
+            "Last seen"
+        };
         append_detail(
             &mut line,
             format!("{state} {}", history.entry_name(entry)),
@@ -927,12 +972,16 @@ fn draw_idle(
             );
         }
         if let Some(out) = usage.output {
-            append_detail(
-                &mut line,
-                format!("{} out", exact(out)),
-                Color::White,
-                width,
-            );
+            if out > 0 {
+                append_detail(
+                    &mut line,
+                    format!("{} out", exact(out)),
+                    Color::White,
+                    width,
+                );
+            } else if usage.completed {
+                append_detail(&mut line, "no output".into(), MUTED, width);
+            }
         }
         for note in usage.output_notes() {
             append_detail(&mut line, note, CYAN, width);
@@ -948,7 +997,10 @@ fn draw_idle(
                 width,
             );
         }
-        if let Some(speed) = entry.output_speed {
+        if let Some(speed) = entry
+            .output_speed
+            .filter(|s| s.tps > 0.0 && usage.output != Some(0))
+        {
             let kind = if speed.completed { "avg" } else { "last" };
             append_detail(
                 &mut line,
@@ -969,8 +1021,9 @@ fn draw_idle(
         let sizes: Vec<_> = history
             .entries
             .iter()
+            .take(index + 1)
             .rev()
-            .take(RECENT_REQUESTS)
+            .take(RECENT_REQUESTS.div_ceil(usize::from(zoom.max(1))))
             .take_while(|e| comparable(usage, &e.usage) && !pending_size(&e.usage))
             .map(|e| e.usage.prompt)
             .collect();
@@ -991,7 +1044,7 @@ fn draw_idle(
                 Span::styled(bars, Style::default().fg(BLUE)),
             ]);
             let room = width.saturating_sub(line.width() as u16 + 3);
-            let median = size_summary(history, history.len() - 1, room, Some(sizes.len()));
+            let median = size_summary(history, index, room, Some(sizes.len()));
             append_detail(&mut trend, median.to_string(), MUTED, room);
             if trend.width() <= usize::from(room) {
                 frame.render_widget(
@@ -1001,7 +1054,14 @@ fn draw_idle(
             }
         }
     } else {
-        append_detail(&mut line, "No requests yet".into(), MUTED, width);
+        let label = if sample.llm_active_requests.unwrap_or(0) > 0
+            || sample.llm_waiting_requests.unwrap_or(0) > 0
+        {
+            "Aggregate counts only"
+        } else {
+            "No requests yet"
+        };
+        append_detail(&mut line, label.into(), MUTED, width);
     }
     frame.render_widget(
         Paragraph::new(line),
@@ -1027,7 +1087,7 @@ pub(super) fn draw_unified(
 ) -> Option<[Rect; 2]> {
     use crate::overview_layout::{apportion, REQUEST_MINS};
     if area.height == 3 && !expanded && area.width >= UNIFIED_MIN_WIDTH {
-        draw_idle(frame, area, history, operator_history, sample);
+        draw_request_strip(frame, area, history, operator_history, sample, scroll, zoom);
         return None;
     }
     let inner_w = area.width.saturating_sub(2);

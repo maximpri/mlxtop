@@ -537,8 +537,14 @@ pub(crate) const ANSWER_MARK: &str = "▄";
 /// waiting for its first token while it already holds an active slot.
 fn queue_counts(history: &History, sample: &crate::domain::Sample) -> (Option<u64>, Option<u64>) {
     let last = history.points.back();
-    let active = last.and_then(|p| p.active).or(sample.llm_active_requests);
-    let waiting = last.and_then(|p| p.waiting).or(sample.llm_waiting_requests);
+    // History leaves a gap on stale polls. Never refill it with old counts.
+    let fresh = sample.llm_fresh().then_some(sample);
+    let active = last
+        .and_then(|p| p.active)
+        .or_else(|| fresh?.llm_active_requests);
+    let waiting = last
+        .and_then(|p| p.waiting)
+        .or_else(|| fresh?.llm_waiting_requests);
     if active.is_some() && waiting.is_some() {
         return (active, waiting);
     }
@@ -549,7 +555,7 @@ fn queue_counts(history: &History, sample: &crate::domain::Sample) -> (Option<u6
             live += 1;
             queued += u64::from(matches!(request.phase, Phase::Queued));
         }
-    } else if sample.llm_fresh() {
+    } else if let Some(sample) = fresh {
         for request in sample.llm_requests.iter().filter(|r| !r.completed) {
             live += 1;
             queued += u64::from(request.queued);
@@ -559,37 +565,6 @@ fn queue_counts(history: &History, sample: &crate::domain::Sample) -> (Option<u6
         active.or((live > 0).then_some(live - queued)),
         waiting.or((live > 0).then_some(queued)),
     )
-}
-
-/// Fold only the default Overview, leaving manual layouts and history
-/// inspection alone. Aggregate-only engines can be busy with no list.
-pub(crate) fn request_rows(
-    history: &History,
-    sample: &crate::domain::Sample,
-    available: u16,
-) -> u16 {
-    let (active, queued) = queue_counts(history, sample);
-    let listed = sample
-        .llm_requests
-        .iter()
-        .filter(|r| !r.completed)
-        .count()
-        .max(history.points.back().map_or(0, |p| p.requests.len()));
-    let busy = listed > 0
-        || active.unwrap_or(0) > 0
-        || queued.unwrap_or(0) > 0
-        || matches!(
-            sample.llm_status.as_str(),
-            "generating" | "prefilling" | "waiting" | "untracked"
-        );
-    if !busy {
-        3
-    } else if listed <= 2 {
-        6
-    } else {
-        // The parallel list and history totals can use the full row.
-        available
-    }
 }
 
 /// Top-right status spans for the unified requests card.
@@ -620,6 +595,8 @@ pub(crate) fn live_status_summary(
     }
     if idle {
         spans.push(Span::styled("idle", Style::default().fg(MUTED)));
+    } else if sample.llm_status == "stale" {
+        spans.push(Span::styled("stale", Style::default().fg(MUTED)));
     }
     // A stalled prefill can still occupy an active slot. It is not queued.
     let mut append = |label: String, color| {
@@ -690,7 +667,7 @@ pub(crate) fn draw_live_and_queue_pane(
     }
     let mut output_listed = false;
     let mut live = collect_live_requests(history);
-    if live.is_empty() {
+    if live.is_empty() && sample.llm_fresh() {
         // Fall back to live requests reported directly on the current sample
         // (e.g. runtimes or fixtures before operator_history records a point).
         for req in sample.llm_requests.iter().filter(|r| !r.completed) {
@@ -806,7 +783,8 @@ pub(crate) fn draw_live_and_queue_pane(
             header
                 .spans
                 .push(Span::styled("  ▪ queued", Style::default().fg(YELLOW)));
-        } else if waiting == Some(0) {
+        } else if reported_active > 0 && waiting == Some(0) {
+            // Distinguish work waiting inside an active slot from a queue.
             header
                 .spans
                 .push(Span::styled("  · 0 queued", Style::default().fg(MUTED)));

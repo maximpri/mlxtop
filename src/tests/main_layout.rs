@@ -571,7 +571,13 @@ fn the_overview_fits_every_terminal_size_arranged_or_not() {
                 }
                 if height >= 30 {
                     assert!(
-                        area.height >= 4 && area.width >= 20,
+                        area.height
+                            >= if matches!(chart, Chart::Prompt | Chart::Queue) {
+                                3
+                            } else {
+                                4
+                            }
+                            && area.width >= 20,
                         "{chart:?} {area:?} too small at {width}x{height}\n{screen}"
                     );
                 }
@@ -846,7 +852,7 @@ fn narrow_prefill_cards_keep_the_rate_and_unit_together() {
 }
 
 #[test]
-fn saved_rows_fold_temporarily_and_return_with_work() {
+fn saved_request_height_only_changes_when_resized() {
     let dir = TempDir::new("layout-idle");
     let mut app = arranged_app(&dir);
     let arrangement = Arrangement {
@@ -864,15 +870,26 @@ fn saved_rows_fold_temporarily_and_return_with_work() {
     sample.llm_requests.clear();
     sample.llm_active_requests = Some(0);
     render_app(&app, 166, 42);
-    assert_eq!(heights(&app), [11, 3, 17, 6]);
+    assert_eq!(heights(&app), [11, 8, 12, 6]);
     assert_eq!(app.charts.arrangement.get(), arrangement);
+    assert!(app.charts.geometry.get().requests.is_some());
+    let edge = rows(&app)[1].bottom() - 1;
+    drag(&mut app, (10, edge), (10, edge - 5));
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 3, 17, 6]);
     assert!(app.charts.geometry.get().requests.is_none());
-    let edge = rows(&app)[2].bottom() - 1;
-    drag(&mut app, (10, edge), (10, edge - 1));
+    for active in [1, 4, 0] {
+        app.collector.current.llm_active_requests = Some(active);
+        render_app(&app, 166, 42);
+        assert_eq!(heights(&app), [11, 3, 17, 6]);
+    }
+    let mut restored = arranged_app(&dir);
+    restored.load_layout();
+    render_app(&restored, 166, 42);
+    assert_eq!(heights(&restored), [11, 3, 17, 6]);
+    let edge = rows(&app)[1].bottom() - 1;
+    drag(&mut app, (10, edge), (10, edge + 5));
     render_app(&app, 166, 42);
-    assert_eq!(heights(&app), [11, 3, 16, 7]);
-    app.collector.current.llm_active_requests = Some(1);
-    render_app(&app, 166, 42);
-    assert_eq!(heights(&app), [11, 8, 11, 7]);
+    assert_eq!(heights(&app), [11, 8, 12, 6]);
     assert_eq!(app.charts.arrangement.get().requests_split, Some(0.35));
 }

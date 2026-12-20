@@ -21,8 +21,19 @@ fn queue_keeps_idle_zero_but_gaps_stale_and_reported_values() {
     history.observe(&sample, 10);
     assert_eq!(history.points.back().unwrap().active, Some(0));
     sample.llm_status = "stale".into();
+    sample.llm_active_requests = Some(1);
+    sample.llm_waiting_requests = Some(2);
+    sample.llm_requests.push(domain::RequestUsage::default());
     history.observe(&sample, 10);
     assert_eq!(history.points.back().unwrap().active, None);
+    assert_eq!(queue_counts(&history, &sample), (None, None));
+    assert_eq!(
+        live_status_summary(&history, &sample, 40).to_string(),
+        "stale"
+    );
+    sample.llm_requests.clear();
+    sample.llm_active_requests = Some(0);
+    sample.llm_waiting_requests = Some(0);
     sample.llm_status = "idle".into();
     sample.llm_source = TelemetrySource::Report;
     history.observe(&sample, 10);
