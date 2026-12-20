@@ -458,7 +458,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         .unwrap();
     let b = terminal.backend().buffer();
     let screen = buffer_text(b);
-    for stat in ["low 60%", "avg 76%", "peak 95%"] {
+    for stat in ["low 60%", "avg 75%", "peak 95%"] {
         assert!(screen.contains(stat), "{screen}");
     }
     assert!((7..89).any(|x| gpu_sample(b, x).is_some_and(|(_, fg)| fg == RED)));
@@ -1071,15 +1071,17 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
 
 #[test]
 fn overview_keeps_the_grid_fixed_as_requests_arrive() {
-    for (width, height, rates_rows) in [(80, 24, 5), (100, 40, 10), (170, 42, 12), (180, 50, 16)] {
+    for (width, height, request_rows, rates_rows) in [
+        (80, 24, 7, 5),
+        (100, 40, 9, 9),
+        (170, 42, 10, 10),
+        (180, 50, 12, 12),
+    ] {
         let mut app = test_app(0);
         render_app(&app, width, height);
         let empty_regions = app.charts.regions.borrow().clone();
         let region = |chart| empty_regions.iter().find(|(id, _)| *id == chart).unwrap().1;
-        assert_eq!(
-            region(Chart::Prompt).height,
-            if height >= 40 { 8 } else { 7 }
-        );
+        assert_eq!(region(Chart::Prompt).height, request_rows);
         assert_eq!(
             region(Chart::Generation).height,
             rates_rows,
@@ -1167,12 +1169,10 @@ fn overview_keeps_the_grid_fixed_as_requests_arrive() {
             }
             assert!(live_region(chart).height >= 3);
         }
-        // Throughput moves with every request, so on a full-size terminal it
-        // has at least the host row's height once requests arrive.
         if height >= 40 {
-            assert!(
-                live_region(Chart::Generation).height + 1 >= live_region(Chart::Memory).height,
-                "throughput keeps pace with the host row at {width}x{height}"
+            assert_eq!(
+                live_region(Chart::Generation).height,
+                live_region(Chart::Prompt).height
             );
         }
         assert_eq!(

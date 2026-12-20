@@ -253,7 +253,7 @@ run no `top`. Its cost is under [Overhead](#overhead).
 
 At 76 columns and wider, the **requests** panel keeps its height from
 startup through prefill, generation and idle. On a 166×42 terminal it uses
-eight rows by default. Your saved row sizes take precedence. A new request
+ten rows by default. Your saved row sizes take precedence. A new request
 or a change in queue depth never moves the surrounding charts.
 
 The live list and queue history sit on the left and recent prompts on the
@@ -399,6 +399,13 @@ The **footer** names the selected chart and its zoom (`prompt load · 1×`)
 and the keys that act on it. Over a border it says what a
 drag does there (`drag ↕ to resize rows · double-click resets`); while the
 layout differs from the default it shows `L reset layout`.
+
+Press **L** to restore the startup layout. At 166×42 with the GPU column
+visible, the top row gives memory 54 columns, KV cache 37 and paging 42.
+The GPU column uses the remaining 33. Requests splits about 40% to the live
+list and 60% to history. The host, Requests, throughput and recent journal
+use 11, 10, 10 and 6 rows respectively. These proportions scale with the
+terminal. Short screens keep the compact layout.
 
 ### How charts are drawn
 
@@ -1631,7 +1638,7 @@ terminal's selection modifier (Shift in most terminals, Option in iTerm2 and Ter
 The charts need 72 columns and 22 rows (24 rows on a machine with a table
 of GPU cards above them). An 80×24 terminal with a tmux status line, 80×23,
 therefore keeps its charts, in the compact rows every terminal under 32 rows
-uses. From 40 rows the host row keeps eleven rows by default, enough for
+uses. From 40 rows the host row keeps at least eleven rows by default, enough for
 the KV cache and runtime disk charts at five rows each.
 
 Smaller than that, mlxtop does not refuse: it shows a **digest**, one

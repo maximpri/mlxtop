@@ -951,3 +951,28 @@ fn wide_gpu_column_keeps_three_aligned_plots_and_the_saved_requests_height() {
     render_app(&app, 100, 30);
     assert_eq!(region(&app, Chart::Prompt).width, 100);
 }
+
+#[test]
+fn fresh_overview_and_reset_match_the_reference_layout() {
+    let dir = TempDir::new("default-overview");
+    let mut app = arranged_app(&dir);
+    let check = |app: &App| {
+        render_app(app, 166, 42);
+        let geometry = app.charts.geometry.get();
+        assert_eq!(rows(app).map(|r| r.height), [11, 10, 10, 6]);
+        assert_eq!(geometry.columns.unwrap().map(|r| r.width), [54, 37, 42]);
+        assert_eq!(geometry.requests.unwrap().map(|r| r.width), [52, 77]);
+        assert_eq!(region(app, Chart::Gpu).width, 33);
+    };
+    check(&app);
+    app.charts.arrangement.set(Arrangement {
+        rows: Some([11., 8., 12., 6.]),
+        columns: Some([1., 1., 1.]),
+        requests_split: Some(0.5),
+        ..Default::default()
+    });
+    render_app(&app, 166, 42);
+    assert_eq!(rows(&app)[1].height, 8);
+    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
+    check(&app);
+}

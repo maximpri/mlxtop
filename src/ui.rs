@@ -24,26 +24,9 @@ use ratatui::Frame;
 use std::collections::VecDeque;
 use std::time::Instant;
 
-// Throughput is the outcome and moves with every request: it takes the
-// height the other rows leave. Every other row scales with the terminal
-// between a floor and a ceiling.
-/// Short terminals keep each rate in its title; Enter expands the history.
-const RATES_COMPACT_HEIGHT: u16 = 4;
-const JOURNAL_MAX_HEIGHT: u16 = 14;
-/// The host row: never less than this, on short terminals the floor it
-/// borrows throughput's rows for.
-const HOST_MIN_HEIGHT: u16 = 6;
-/// The host row stops growing here: memory, the KV cache and paging say
-/// most of what they have in a few rows, and on a model server they are
-/// usually quiet.
-const HOST_MAX_HEIGHT: u16 = 16;
-/// From this many chart rows (a 40-row terminal) the host row holds
-/// `HOST_HELD_HEIGHT`: the KV cache and runtime disk charts, stacked, each
-/// keep five rows and the memory history its own, instead of ten rows at 40
-/// and 41 terminal rows, one short of that.
-const HOST_HELD_FROM: u16 = 35;
-const HOST_HELD_HEIGHT: u16 = 11;
-const JOURNAL_MIN_HEIGHT: u16 = 4;
+/// At 40 terminal rows there is room for both stacked host charts,
+/// the full Requests card and eight or more rows of throughput.
+const FULL_LAYOUT_ROWS: u16 = 35;
 /// The runtime strip: one row, no box.
 const OVERVIEW_INFO_HEIGHT: u16 = 1;
 
@@ -51,30 +34,25 @@ const OVERVIEW_INFO_HEIGHT: u16 = 1;
 /// alone. Neither the first prompt nor a change of queue depth may move a
 /// border, including the ones above and below the Requests panel.
 pub(crate) fn default_rows(available: u16, compact: bool) -> [u16; 4] {
+    if !compact && available >= FULL_LAYOUT_ROWS {
+        return crate::overview_layout::apportion(
+            available,
+            crate::overview_layout::DEFAULT_ROWS,
+            [11, 8, 8, 4],
+        );
+    }
+    // Short terminals reserve enough space for the live request and rates.
     let journal = if compact {
         0
     } else {
-        (available * 18 / 100).clamp(JOURNAL_MIN_HEIGHT, JOURNAL_MAX_HEIGHT)
+        (available * 18 / 100).max(4)
     };
-    let full = !compact && available >= HOST_HELD_FROM;
-    let requests = if full {
-        8
-    } else if available >= 17 {
-        7
-    } else {
-        6
-    };
+    let requests = if available >= 17 { 7 } else { 6 };
     let share = if compact { 40 } else { 30 };
-    let host_min = if full {
-        HOST_HELD_HEIGHT
-    } else {
-        HOST_MIN_HEIGHT
-    };
-    let preferred = (available * share / 100).clamp(host_min, HOST_MAX_HEIGHT);
     let remaining = available.saturating_sub(journal + requests);
-    let host = preferred
-        .min(remaining.saturating_sub(RATES_COMPACT_HEIGHT))
-        .max(HOST_MIN_HEIGHT);
+    let host = (available * share / 100)
+        .min(remaining.saturating_sub(4))
+        .max(6);
     [host, requests, remaining.saturating_sub(host), journal]
 }
 
@@ -1463,9 +1441,11 @@ impl App {
         let idle = latest == Some(0);
         let plain = verdict.level.is_none() && verdict.moving.is_none();
         let idle_title = single && idle && plain;
+        // A single lane can shorten “swap activity” to “swap” to fit the rate.
+        let title_room = width.saturating_sub(if single { 12 } else { 14 });
         let title_text = if idle_title {
             "Idle · 0 B/s".to_owned()
-        } else if verdict.text().chars().count() + 14 <= width {
+        } else if verdict.text().chars().count() <= title_room {
             verdict.text()
         } else {
             verdict.short()

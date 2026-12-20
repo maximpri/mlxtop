@@ -1147,14 +1147,8 @@ pub(super) fn draw_unified(
     let inner_w = area.width.saturating_sub(2);
     // Exclude the divider and its padding from both pane shares.
     let available = inner_w.saturating_sub(2);
-    let [left_w, right_w] = if let Some(share) = live_share {
-        apportion(available, [share, 1.0 - share], REQUEST_MINS)
-    } else {
-        let left = ((u32::from(inner_w) * 36 / 100) as u16)
-            .clamp(REQUEST_MINS[0], 54)
-            .min(available.saturating_sub(REQUEST_MINS[1]));
-        [left, available - left]
-    };
+    let share = live_share.unwrap_or(crate::overview_layout::DEFAULT_REQUEST_SHARE);
+    let [left_w, right_w] = apportion(available, [share, 1.0 - share], REQUEST_MINS);
     let selected = history
         .len()
         .checked_sub(1)

@@ -249,10 +249,11 @@ pub(crate) fn apportion<const N: usize>(total: u16, shares: [f64; N], mins: [u16
     cells
 }
 
-/// Default three-column grid shares on wide terminals (`width >= 96`):
-/// wider col 0 (`memory` / `generation`), leaner col 1 (`KV cache` / `prefill`),
-/// and generous col 2 (`GPU` / `paging`).
-pub(crate) const DEFAULT_WIDE_COLUMNS: [f64; 3] = [0.37, 0.27, 0.36];
+/// Cell counts in the 166×42 reference layout. Use the same apportionment
+/// as dragged dividers so resizing a reset layout preserves its proportions.
+const DEFAULT_WIDE_COLUMNS: [f64; 3] = [54., 37., 42.];
+pub(crate) const DEFAULT_ROWS: [f64; ROWS] = [11., 10., 10., 6.];
+pub(crate) const DEFAULT_REQUEST_SHARE: f64 = 52. / 129.;
 
 /// The grid's three columns across `area`: weighted default on wide terminals
 /// (`>= 96` cols), equal thirds on compact ones, or the user's arranged shares.

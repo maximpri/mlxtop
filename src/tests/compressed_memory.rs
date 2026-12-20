@@ -1206,7 +1206,12 @@ fn the_paging_title_says_what_is_compressed_now_and_the_edge_names_who() {
     ]);
     let screen = overview(&app, 180).0.join("\n");
     assert!(screen.contains("memory not tight"), "{screen}");
-    assert!(!screen.contains("compressing"), "{screen}");
+    // The separate compression footer can still show the raw rates.
+    let title = screen
+        .lines()
+        .find(|line| line.contains("swap activity"))
+        .unwrap();
+    assert!(!title.contains("compressing"), "{screen}");
 }
 
 #[test]

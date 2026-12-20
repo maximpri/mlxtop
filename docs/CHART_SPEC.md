@@ -18,12 +18,12 @@ tall card.
 | Row | Space allocation |
 | --- | --- |
 | Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), then the compact table of GPU cards when present |
-| Grid | The host and throughput rows share three columns. At 96 columns or more the default shares are 37%, 27% and 36%. Narrower terminals use thirds. Each column keeps at least 20 cells. |
-| Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, six to sixteen rows; process footprint stays in Processes and the static report |
+| Grid | The host and throughput rows share three columns. At 96 columns or more the default shares are 54:37:42 (40.6%, 27.8% and 31.6%). Narrower terminals use thirds. Each column keeps at least 20 cells. |
+| Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, at least six rows; process footprint stays in Processes and the static report |
 | Requests | Keep the same height from the first frame, even with no work. From 76 columns, show one combined panel. At a manually selected height of three rows, show the selected request in a bordered strip. Below 76 columns keep separate prompt and queue panels. |
 | Throughput | Generation and prefill share the remaining width. On small screens the GPU stays in the third column with its available sensors below load. |
 | GPU column | At 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
-| Recent events | About 18% of the chart height, four to fourteen rows including borders; omitted on compact terminals |
+| Recent events | About 16% of the full chart height, at least four rows including borders by default; omitted on compact terminals |
 
 Drag a border or use Ctrl/Alt+arrows to adjust the layout. Only visible
 borders respond. The `layout` setting saves row heights, grid widths and
@@ -34,9 +34,12 @@ at least 28 columns for live requests and 36 for history. Compact terminals
 keep their own row heights and allow column resizing.
 
 Use the saved row shares from startup. Activity, history selection and
-zoom never move the row boundaries. At 170×42 the default layout uses
-eleven rows for the host, eight for Requests, twelve for throughput and
-six for the Journal. Shorter screens use six or seven rows for Requests.
+zoom never move the row boundaries. At 166×42 the default layout uses
+eleven rows for the host, ten for Requests, ten for throughput and
+six for the Journal. Scale these proportions from 35 available rows.
+Shorter screens use six or seven rows for Requests. The default divider
+gives the live list 52 of 129 usable columns and history the other 77.
+Pressing `L` restores these defaults.
 At 40 terminal rows or more the host row keeps at least eleven so the
 KV cache and runtime disk panels have room for both charts.
 

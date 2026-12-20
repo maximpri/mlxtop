@@ -653,7 +653,10 @@ fn from_forty_rows_the_host_row_keeps_both_stacked_charts() {
         let [host, requests, throughput, journal] = drawn_rows(&app, height);
         assert!(host >= 11, "host {host} at {height} rows");
         assert!(throughput >= 8, "throughput {throughput} at {height} rows");
-        assert!(requests == 8 && journal >= 4, "at {height} rows");
+        assert!(
+            requests.abs_diff(throughput) <= 1 && journal >= 4,
+            "at {height} rows"
+        );
         // 2 rows of tabs and keys, 3 of runtime strip and verdict.
         assert_eq!(host + requests + throughput + journal, height - 5);
         // Both stacked charts in the KV cache column, five rows or more each.
@@ -669,10 +672,10 @@ fn from_forty_rows_the_host_row_keeps_both_stacked_charts() {
         assert!(cache.height >= 5 && disk.height >= 5, "at {height} rows");
     }
     // The default height is fixed for a given terminal.
-    assert_eq!(drawn_rows(&app, 40), [11, 8, 10, 6]);
-    assert_eq!(drawn_rows(&app, 41), [11, 8, 11, 6]);
-    assert_eq!(drawn_rows(&app, 42), [11, 8, 12, 6]);
-    assert_eq!(drawn_rows(&app, 43), [11, 8, 13, 6]);
+    assert_eq!(drawn_rows(&app, 40), [11, 9, 9, 6]);
+    assert_eq!(drawn_rows(&app, 41), [11, 10, 9, 6]);
+    assert_eq!(drawn_rows(&app, 42), [11, 10, 10, 6]);
+    assert_eq!(drawn_rows(&app, 43), [12, 10, 10, 6]);
     assert_eq!(crate::ui::default_rows(34, false), [10, 7, 11, 6]);
     assert_eq!(crate::ui::default_rows(19, true), [7, 7, 5, 0]);
 }
