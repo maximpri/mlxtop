@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.10.0-rc.15 — 2026-12-20
+
+Overview now gives CPU usage and each temperature their own meter.
+
+### Highlights
+
+- **Compare temperatures directly.** Separate GPU and CPU meters replace the shared grade that made it hard to tell which sensor was hotter.
+- **See CPU capacity at a glance.** The percentage still counts 100% per core. A new meter shows how much of the available CPU capacity the runtime uses.
+
 ## 3.10.0-rc.14 — 2026-12-20
 
 You can now see how hot the machine is and choose the temperature unit you prefer.
