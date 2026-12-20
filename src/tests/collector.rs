@@ -2828,7 +2828,7 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
         llm_status: "prefilling".into(),
         llm_active_requests: Some(2),
         llm_prefill_tps_live: true,
-        llm_prefill_tps: Some(400.0),
+        llm_prefill_tps: Some(342.1),
         llm_observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(second)),
         llm_requests: [reading("a", a), reading("b", b)]
             .into_iter()

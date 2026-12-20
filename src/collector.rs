@@ -1118,14 +1118,17 @@ impl Collector {
         while self.view.generation_requests.len() > self.history_limit {
             self.view.generation_requests.pop_front();
         }
-        let total = chart_rate_value(&sample, ChartMetric::Prefill).or_else(|| {
-            let count = sample.request_roster().prefilling;
-            (count > 0 && count == rates.len()).then(|| {
+        // The runtime may average over a different interval. Where all
+        // readers have deltas, use the same interval for bars, total and ETA.
+        let total = if !rates.is_empty() && sample.request_roster().prefilling == rates.len() {
+            Some(
                 rates
                     .iter()
-                    .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate))
-            })
-        });
+                    .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate)),
+            )
+        } else {
+            chart_rate_value(&sample, ChartMetric::Prefill)
+        };
         let lanes = &mut self.view.request_history.prefill_requests;
         lanes.push_back(rates);
         while lanes.len() > self.history_limit {

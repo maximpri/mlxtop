@@ -92,7 +92,7 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 **Request identity.** Generation and prefill use the same request numbers
 as the live list. When requests overlap, each measured rate gets its own
 lane. Prefill uses the change in processed prompt tokens over successive
-polls, excluding newly credited cached tokens. The title carries the total.
+polls, excluding newly credited cached tokens. When all readers have measurements, the title sums those same intervals.
 When the runtime provides only a combined rate, keep the aggregate chart
 and omit individual time estimates for concurrent prompts.
 

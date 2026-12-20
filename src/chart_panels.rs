@@ -66,16 +66,23 @@ impl App {
             ChartMetric::Generation | ChartMetric::Prefill => current
                 .map(|value| {
                     let rate = format!("{:.1} tok/s", value as f64 / 10.0);
-                    if metric == ChartMetric::Prefill
-                        && sample.llm_fresh()
-                        && sample.request_roster().prefilling > 1
-                        && (sample.llm_prefill_tps_live
-                            || self
+                    if metric == ChartMetric::Prefill && sample.llm_fresh() {
+                        let readers = sample.request_roster().prefilling;
+                        let measured = readers > 0
+                            && self
                                 .lane_speeds(metric)
                                 .back()
-                                .is_some_and(|lanes| !lanes.is_empty()))
-                    {
-                        return format!("total {rate}");
+                                .is_some_and(|lanes| lanes.len() == readers);
+                        if readers > 1 && (sample.llm_prefill_tps_live || measured) {
+                            return format!("total {rate}");
+                        }
+                        if measured {
+                            return if area.width < 38 {
+                                rate
+                            } else {
+                                format!("live {rate}")
+                            };
+                        }
                     }
                     if area.width < 38 {
                         rate
