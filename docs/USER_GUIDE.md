@@ -251,19 +251,20 @@ run no `top`. Its cost is under [Overhead](#overhead).
 
 ### Prompt load and sessions
 
-At 76 columns and wider, the default **requests** card folds to a single
-line inside its border when idle. It shows the last request and, when space
-allows, a small trend of up to eight prompt sizes relative to their peak.
-The newest prompt is on the right. The throughput charts use the freed rows.
+At 76 columns and wider, the **requests** panel keeps its height from
+startup through prefill, generation and idle. On a 166×42 terminal it uses
+eight rows by default. Your saved row sizes take precedence. A new request
+or a change in queue depth never moves the surrounding charts.
 
-With one or two listed requests, the card takes up to six rows. Live requests
-and queue history sit on the left and recent prompts on the right. Drag the
-divider to adjust their widths. Saved heights return when work resumes.
-On narrower screens the two dashboards have separate frames.
+The live list and queue history sit on the left and recent prompts on the
+right. Drag the divider to adjust their widths. On narrower screens the
+two dashboards have separate frames.
 
-Press `Enter` on Requests for the full view. Zooming in or selecting an
-older request also opens the history. Return to the newest request at 1×
-for the compact view.
+Drag the bottom border up to make Requests smaller. At three rows the
+card shows one line of detail for the selected request. It includes a
+progress bar during prefill or a short trend of recent prompt sizes when
+idle, as space allows. Press `Enter` to see the full chart and `Esc` to
+return to your layout. Use `Shift-↑` and `Shift-↓` to browse requests.
 
 The queue strip stacks active requests in cyan and queued requests in
 amber. An active request can still be waiting for its first token. The
@@ -367,8 +368,8 @@ the bars take the slowdown's colour.
 The **recent journal** shows what changed, newest first: slowdowns, memory
 episodes, paging and compression, engine changes, and the finished requests
 that stand out. A state that flips back within half a minute stays out of it.
-The bottom edge counts the events and the rows left to the full Journal
-(`6 events · 14 requests in full journal`); `3` opens it. The rules are under
+The bottom edge counts the events and the rows available in the full Journal
+(`6 events · 14 more requests`). Press `3` to open it. The rules are under
 [Journal](#journal).
 
 The **footer** names the selected chart and its zoom (`prompt load · 1×`)
@@ -389,7 +390,11 @@ for the rules every chart shares.
 Memory and GPU load use stepped lines on the panel background.
 Generation bars rise from zero. A measured zero leaves a cyan tick.
 Missing readings leave gaps.
-Blue prefill bars rise from zero only while the server reads prompt tokens.
+Blue prefill bars show the speed of reading prompt tokens. With a single
+reader the chart and time estimate use the engine’s live prefill rate.
+Splash times each chunk, so the rate holds between progress updates.
+With overlapping prompts or no live rate, each prompt uses the change in
+its own processed tokens, excluding newly cached tokens.
 During decoding a measured pause leaves the baseline clear and the footer
 shows the last positive prefill rate still in view. Paging lanes, GPU power
 and the cache interval use bars with a coloured baseline tick for measured
@@ -1202,12 +1207,13 @@ charts:
   the power bars of its samples as it does the generation chart's.
   A machine with NVIDIA or AMD cards gets the same chart from their board
   power, with their cap on its bottom edge.
-- **GPU temperature** appears beside GPU power. Its bars show the hottest
-  measured GPU on a stable 0–100°C (32–212°F) scale. A higher reading
-  extends the scale to the next 10°C. The bars are green below 75°C,
-  yellow from 75°C and red from 85°C. Missing readings leave gaps.
-  The title shows the current temperature. The bottom edge gives the
-  visible range when readings vary and there is room.
+- **GPU temperature** appears beside GPU power. A stepped line tracks the
+  hottest measured GPU on a stable 0–100°C (32–212°F) scale. A higher
+  reading extends the scale to the next 10°C. The line changes from green
+  to amber at 75°C (167°F) and red at 85°C (185°F). These colours describe
+  the reading. They do not indicate throttling. Missing readings leave gaps.
+  Short panels list both thresholds along the bottom. Taller panels mark
+  them with dashed guides and show the visible range when it changes.
   Select either chart and press Enter to enlarge both. They zoom together.
   With fewer than 36 columns or no GPU temperature in view, power uses
   the full width.
@@ -1545,7 +1551,7 @@ are not confused.
 The footer says what a drag does there (`drag ◀▶ to resize columns ·
 double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
 corner). It stays marked while dragged. No panel
-goes below its minimum: six rows for the host row, five for prompt load,
+goes below its minimum: six rows for the host row, three for prompt load,
 four for throughput, three for the Journal, twenty columns for a grid column
 and four rows for each stacked chart. The live and history panes keep at
 least 28 and 36 columns respectively.
@@ -1719,12 +1725,12 @@ The title shows the process count. When the filter matches multiple
 processes, it also shows their combined CPU usage and RSS. On macOS a **GPU%** column
 beside CPU (in the selected-process line on narrower terminals) reports each
 process's share of wall time on the Metal GPU from `AGXDeviceUserClient`. A
-**FOOTPRINT** column and total give what the OS charges each process for, GPU memory included: a
-runtime holding a 23 GiB model can show 7 GiB of RSS, which leaves the
-model out. A **COMPRESSED** column beside it gives how much of each
-process's memory macOS holds compressed, from the reading that [names
-compressor spikes](#paging); the narrow table says it for the
-selected process instead. The runtime's processes are the table's rows, so
+**FOOTPRINT** column shows what the OS charges each process for, including
+GPU memory. A runtime holding a 23 GiB model can show just 7 GiB of RSS.
+**COMPRESSED** gives how much memory macOS holds compressed for each
+process, from the reading that [names compressor spikes](#paging).
+Both columns fit from 95 columns wide. Narrower tables show the details
+for the selected process. The runtime's processes are the table's rows, so
 its bottom edge names the programs holding the most compressed memory on the
 whole machine, most first, every process of one name together:
 `compressed memory · splash 557.0 MiB · python3.12 283.0 MiB · WeatherMenu
@@ -1881,7 +1887,7 @@ model most requests wait, and one row each would fill the preview), took at
 least twice the median time of the requests before it (its own session's, once that
 session has finished five; else every session's, once five have finished),
 or ended during a slowdown. The others stay in the full Journal, and the
-preview's bottom edge counts them, `6 events · 14 requests in full journal`,
+preview's bottom edge counts them, `6 events · 14 more requests`,
 so a steady stream of ordinary requests cannot push the changes out.
 
 A state that goes back to the one it left within 30 seconds was
@@ -1935,7 +1941,7 @@ processes its last compression spike moved. The rows the same stretch
 writes one by one (`PRESSURE`, `PAGING`, `COMPRESSION`, `MEMORY STRESS` and
 the states it passes through and returns to, `LLM READY` among them) stay
 in the full Journal and out of the preview, whose bottom edge counts them
-(`4 events · 9 more in full journal`). A state told in red (`MEMORY FULL`,
+(`4 events · 9 more`). A state told in red (`MEMORY FULL`,
 `HEAVY PAGING`, critical pressure) keeps its own row in the preview.
 `MEMORY` rows follow the `journal.memory` setting and are among the
 pressure events in the filter.
