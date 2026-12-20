@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.10.0-rc.13 — 2026-12-20
+
+This candidate gives the latest chart and request fixes their own version so you can distinguish it from earlier rc.12 builds.
+
+### Highlights
+
+- **Separate current swap traffic from earlier bursts.** The panel shows the latest rate, labels earlier peaks and lists occupied swap separately. A past spike no longer keeps the current warning active.
+- **Compare concurrent requests.** Generation and prefill use bars with matching request numbers. When every prompt has a measured speed, the prefill total uses the same intervals as the individual bars.
+
+### Fixed
+
+- The selected prompt shows remaining tokens and an estimate based on its own speed. Previously, the combined rate could make concurrent prompts look closer to finishing.
+- The Requests panel shows progress once and keeps output readings in the detail pane when the live row is hidden.
+
 ## 3.10.0-rc.12 — 2026-12-19
 
 mlxtop now shows how much output a model spent thinking and when the first visible answer arrived. You can also see when an answer stopped at the token limit.

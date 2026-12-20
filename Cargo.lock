@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "mlxtop"
-version = "3.10.0-rc.12"
+version = "3.10.0-rc.13"
 dependencies = [
  "crossterm",
  "jiff",
