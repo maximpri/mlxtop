@@ -384,14 +384,15 @@ fn missing_speed_updates_preserve_last_measured_age_and_model_scope() {
     for invalid in [None, Some(f64::NAN), Some(-1.0), Some(f64::INFINITY)] {
         request.output_tps = invalid;
         history.observe(&[request.clone()]);
-        let line = output_summary(&history.entries[0], true, &Sample::default(), 90).to_string();
+        let line =
+            output_summary(&history.entries[0], true, &Sample::default(), 90, false).to_string();
         assert!(line.contains("last 0.0 tok/s · 20s old"), "{line}");
     }
     request.model = "another-model".into();
     request.output_tps = None;
     history.observe(&[request]);
     assert!(
-        output_summary(&history.entries[1], true, &Sample::default(), 90)
+        output_summary(&history.entries[1], true, &Sample::default(), 90, false)
             .to_string()
             .contains("speed —")
     );

@@ -98,7 +98,10 @@ and omit individual time estimates for concurrent prompts.
 
 The unified requests card shows current counts in the header, progress
 bars in the live list and the selected prompt's exact counts, remaining
-tokens and available timing on the right. The queue strip uses a colour
+tokens and available timing on the right. During generation the detail
+shows elapsed answer time when the live list already shows the output
+count and rate. Keep the readings in the detail if the row is hidden.
+The queue strip uses a colour
 key. The footer omits the recent count when the summary already gives it.
 
 **Sharing is not a fault.** A slowdown whose reason is a new prompt read

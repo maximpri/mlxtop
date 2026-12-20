@@ -484,6 +484,7 @@ fn progress_or_output(
     sample: &Sample,
     width: u16,
     rates: Option<&[(String, u64)]>,
+    output_listed: bool,
 ) -> Line<'static> {
     let usage = &entry.usage;
     if pending_size(usage) {
@@ -493,7 +494,7 @@ fn progress_or_output(
         .prefilled
         .filter(|done| live && !usage.queued && *done < usage.prompt)
     else {
-        return output_summary(entry, live, sample, width);
+        return output_summary(entry, live, sample, width, output_listed);
     };
     // A prefill reads only what the prefix cache does not hold: progress and
     // time left are over the new tokens, or a 67.8k cached prefix would read
@@ -557,7 +558,13 @@ fn progress_or_output(
     line
 }
 
-fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Line<'static> {
+fn output_summary(
+    entry: &Entry,
+    live: bool,
+    sample: &Sample,
+    width: u16,
+    output_listed: bool,
+) -> Line<'static> {
     let live_duplicate = live && repeats_generation_rate(entry, sample);
     let speed = entry.output_speed.map(|speed| {
         let state = if speed.completed {
@@ -581,8 +588,21 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
             .map(compact_tokens)
             .unwrap_or_else(|| "—".into());
     }
+    let listed = live && output_listed;
     let mut line = Line::from(Span::styled(
-        format!("out {count}"),
+        // The live row abbreviates thousands. Keep the exact count here.
+        if listed && entry.usage.output.is_some_and(|n| n < 1_000) {
+            if entry.timing.decode > 0.0 {
+                format!(
+                    "answer {}",
+                    crate::formatting::phase_seconds(entry.timing.decode)
+                )
+            } else {
+                "answer started".to_owned()
+            }
+        } else {
+            format!("out {count}")
+        },
         Style::default().fg(CYAN),
     ));
     // While output is moving, its speed wins the available space. Once
@@ -595,7 +615,7 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
     if !live {
         notes(&mut line);
     }
-    if !(live_duplicate && speed.as_ref().is_some_and(|(_, state)| *state == "live")) {
+    if !(listed || live_duplicate && speed.as_ref().is_some_and(|(_, state)| *state == "live")) {
         append_detail(
             &mut line,
             speed_label.into(),
@@ -606,7 +626,7 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
     if live {
         notes(&mut line);
     }
-    if speed.is_some_and(|(_, state)| state == "last") {
+    if !listed && speed.is_some_and(|(_, state)| state == "last") {
         append_detail(
             &mut line,
             telemetry_age(entry.output_speed.map(|speed| speed.observed_at)),
@@ -983,13 +1003,15 @@ pub(super) fn draw_unified(
         return None;
     }
     let left = Rect::new(inner.x, inner.y, left_w, inner.height);
-    crate::operator_charts::draw_live_and_queue_pane(
+    let selected_name = selected.map(|index| history.entry_name(&history.entries[index]));
+    let output_listed = crate::operator_charts::draw_live_and_queue_pane(
         frame,
         left,
         operator_history,
         history,
         sample,
         queue_window,
+        selected_name.as_deref(),
     );
     // Quiet hairline divider separating LIVE/QUEUE from RECENT TURNS.
     let divider_x = inner.x + left_w;
@@ -1001,8 +1023,19 @@ pub(super) fn draw_unified(
     }
     let right = Rect::new(divider_x + 2, inner.y, right_w, inner.height);
     draw_prompt_body(
-        frame, right, history, sample, selected, window, ceiling, live, cached, zoom, summarize,
+        frame,
+        right,
+        history,
+        sample,
+        selected,
+        window,
+        ceiling,
+        live,
+        cached,
+        zoom,
+        summarize,
         true,
+        output_listed,
     );
     Some([left, right])
 }
@@ -1089,6 +1122,7 @@ pub(super) fn draw(
     }
     draw_prompt_body(
         frame, inner, history, sample, selected, window, ceiling, live, cached, zoom, false, false,
+        false,
     );
 }
 
@@ -1106,6 +1140,7 @@ fn draw_prompt_body(
     zoom: u16,
     summarize: bool,
     unified: bool,
+    output_listed: bool,
 ) {
     let rates = unified.then(|| {
         history
@@ -1224,7 +1259,7 @@ fn draw_prompt_body(
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            if progress.is_some() {
+            if progress.is_some() || (live && output_listed) {
                 String::new()
             } else {
                 format!(" · {state}")
@@ -1350,7 +1385,7 @@ fn draw_prompt_body(
             taken = 0;
         }
         let room = inner.width - taken;
-        let mut output = progress_or_output(entry, live, sample, room, rates);
+        let mut output = progress_or_output(entry, live, sample, room, rates, output_listed);
         if !clock_in_header {
             append_detail(&mut output, timestamp, MUTED, room);
             append_detail(
@@ -1378,7 +1413,7 @@ fn draw_prompt_body(
             Paragraph::new(details),
             Rect::new(inner.x, inner.y + 1, inner.width, 1),
         );
-        let mut output = progress_or_output(entry, live, sample, inner.width, rates);
+        let mut output = progress_or_output(entry, live, sample, inner.width, rates, output_listed);
         if !clock_in_header {
             append_detail(&mut output, timestamp, MUTED, inner.width);
             append_detail(
@@ -1394,7 +1429,7 @@ fn draw_prompt_body(
         );
         3
     } else {
-        let mut output = progress_or_output(entry, live, sample, inner.width, rates);
+        let mut output = progress_or_output(entry, live, sample, inner.width, rates, output_listed);
         if other_runtime {
             append_detail(
                 &mut output,

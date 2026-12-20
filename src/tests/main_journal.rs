@@ -265,7 +265,11 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
     assert!(screen.contains("Healthy · no bottleneck"), "{screen}");
     assert!(screen.contains("pressure normal"));
     app.collector.current.llm_generation_tps = Some(50.0);
-    assert!(render_app(&app, 120, 40).contains("out 1,200 · live 35.5 tok/s"));
+    let shared = render_view(120, 9, |frame| {
+        app.draw_unified_requests_chart(frame, frame.area())
+    });
+    assert!(shared.contains("out 1,200"), "{shared}");
+    assert_eq!(shared.matches("35.5 tok/s").count(), 1, "{shared}");
     app.collector.current.llm_generation_tps = Some(35.5);
 
     // Full view names fit at the minimum width; narrow charts keep units.

@@ -2830,7 +2830,13 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
         llm_prefill_tps_live: true,
         llm_prefill_tps: Some(400.0),
         llm_observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(second)),
-        llm_requests: vec![reading("a", a), reading("b", b)],
+        llm_requests: [reading("a", a), reading("b", b)]
+            .into_iter()
+            .map(|mut r| {
+                r.observed_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(second));
+                r
+            })
+            .collect(),
         ..Default::default()
     };
     let first = poll(1, 20_000, 22_584);
@@ -2896,4 +2902,24 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
     for word in ["#1", "#2", "300.0", "100.0", "total 400.0 tok/s"] {
         assert!(chart.contains(word), "{chart}");
     }
+    for second in [4, 5] {
+        let mut generated = poll(second, 0, 0);
+        generated.llm_status = "generating".into();
+        for (index, r) in generated.llm_requests.iter_mut().enumerate() {
+            r.prefilled = None;
+            let speed = 20 + index as u64;
+            r.output = Some(speed * (second - 3));
+            r.output_tps = Some(speed as f64);
+        }
+        c.conclude(generated, Instant::now());
+    }
+    app.collector = c.view.clone();
+    let wide = crate::tests::render_view(166, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert_eq!(wide.matches("21.0 tok/s").count(), 1, "{wide}");
+    assert!(
+        wide.contains("answer 1s") && !wide.contains("out 42"),
+        "{wide}"
+    );
+    let short = crate::tests::render_view(100, 6, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert!(short.contains("out 42"), "{short}");
 }

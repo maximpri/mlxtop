@@ -648,6 +648,7 @@ pub(crate) fn extra_footer_notes(history: &History) -> Vec<String> {
 
 /// Renders the left pane (`live` in-flight requests + compact `queue` bar
 /// strip) inside the unified Row 2 `requests` card.
+/// Returns whether the selected answer's output is visible here.
 pub(crate) fn draw_live_and_queue_pane(
     frame: &mut Frame,
     area: Rect,
@@ -655,10 +656,12 @@ pub(crate) fn draw_live_and_queue_pane(
     request_history: &crate::request_history::History,
     sample: &crate::domain::Sample,
     window: Option<usize>,
-) {
+    selected: Option<&str>,
+) -> bool {
     if area.is_empty() || area.width < 10 {
-        return;
+        return false;
     }
+    let mut output_listed = false;
     let mut live = collect_live_requests(history);
     if live.is_empty() {
         // Fall back to live requests reported directly on the current sample
@@ -778,6 +781,14 @@ pub(crate) fn draw_live_and_queue_pane(
             } else {
                 live.len()
             };
+            // Only defer to a row that actually fits. A narrow row may
+            // sacrifice the token count to keep the speed.
+            output_listed = body.width >= 40
+                && live.iter().take(shown).any(|r| {
+                    Some(r.name.as_str()) == selected
+                        && matches!(r.state, LiveState::Generate)
+                        && r.output.is_some()
+                });
             let mut lines: Vec<Line<'static>> = live
                 .iter()
                 .take(shown)
@@ -820,6 +831,7 @@ pub(crate) fn draw_live_and_queue_pane(
             window.unwrap_or(usize::from(area.width)),
         );
     }
+    output_listed
 }
 
 /// Live in-flight requests and real 10-minute latency/concurrency facts — no
