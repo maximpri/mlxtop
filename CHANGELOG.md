@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.10.0-rc.23 — 2026-12-20
+
+Compare GPU load, power and temperature down the right side of Overview. The history now follows your thresholds.
+
+### Highlights
+
+- **Follow load changes.** Cyan columns used to hide the load bands. The trace now matches the live percentage. Readings just across a threshold land at different heights, even in short charts.
+- **Compare GPU readings.** At 144 columns or wider, a slim column can line up all three histories. On smaller screens the GPU stays in the throughput row. Requests keeps its saved height.
+- **Read temperature changes.** The history now uses your warm and hot limits. Missing samples leave gaps.
+- **Check prefill speed.** Splash could show zero while timing its first chunk. The chart now says `measuring` until it has a rate. Request totals also fit beside shorter histories.
+
 ## 3.10.0-rc.22 — 2026-12-20
 
 Follow each prompt as it fills and compare GPU readings without a flat line changing colour.
