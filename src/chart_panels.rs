@@ -27,7 +27,7 @@ impl App {
     pub(crate) fn conversation_speeds(&self) -> Option<String> {
         let speeds = self.lane_speeds(ChartMetric::Generation);
         let latest = speeds.back()?;
-        if latest.len() < 2 {
+        if latest.len() < 2 || latest.len() < generating_requests(&self.collector.current) {
             return None;
         }
         let mut items: Vec<(String, u64)> = latest
@@ -119,8 +119,7 @@ impl App {
                             _ => false,
                         };
                         if live {
-                            // With room for the individual readings in the lanes,
-                            // the title needs only the aggregate.
+                            // The request list and expanded chart carry the breakdown.
                             if area.height >= 6
                                 && self
                                     .lane_speeds(metric)
@@ -274,7 +273,8 @@ impl App {
             .rev()
             .take(visible)
             .any(|point| point.value.is_some());
-        let lanes = matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
+        let lanes = self.charts.expanded
+            && matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
             && area.height >= 5
             && crate::lane_chart::shows_requests(
                 history,

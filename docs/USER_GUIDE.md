@@ -320,8 +320,9 @@ The JSON's `sessions[]` gives each one's `kind` and `tools`.
 
 ### Generation, prefill and GPU
 
-These take the height the other rows leave, since they move with every
-request.
+Overview gives each phase one full-height chart. The scale stays the same
+for all requests in a phase at a given moment. Consecutive readings touch,
+so a pause between bursts is visible even when the chart is wide.
 
 The cyan **Generation** bars show how fast the model writes answers.
 Each blue **Prefill** bar shows how fast it processed a burst of prompt tokens.
@@ -337,9 +338,10 @@ With speculative decoding the edge also gives the share of draft tokens
 accepted, and on a panel 52 columns or wider its trend: `draft 39%
 ▃▃▄▅▅▄▃▃▂▃`, the last ten intervals that drafted, oldest first, each bar on
 0–100%. The share moves with the text being written, and speed with it.
-When requests overlap, **Generation** and **Prefill** show separate bars
-for each request with a measured speed. Match each lane to the live list
-by its request number. All lanes in one chart use the same scale.
+Select **Generation** or **Prefill** and press `Enter` to compare concurrent
+requests. When the engine reports individual speeds, the expanded chart
+shows one lane per overlapping request on a shared scale. Match each
+number to the live list. If one speed is missing, the others stay visible.
 Prefill speed comes from the change in processed tokens between polls,
 excluding newly credited cache hits. The selected prompt shows the tokens
 remaining and an ETA when its speed is known. A combined speed alone
@@ -648,15 +650,15 @@ it may read `usual 123.0`, and beside `draft 64%` `usual 87.5` for the same
 work. A grey dashed line marks that usual speed on the chart; during a
 slowdown it turns solid yellow, so the gap under it is the drop.
 
-When more than one request writes its answer at once, the generation chart
-gives each its own lane, named by its number (`#14`), or with several
+When more than one request writes its answer at once, expand Generation
+with `Enter` to give each its own lane, named by its number (`#14`), or with several
 sessions a lane per session named by its letter in its colour, all on
 one scale. The bottom edge gives the scale once, for example
 `0–400 tok/s per request`. When another request takes over a lane, its
 line starts a new segment. The usual speed applies to all requests together,
 so it appears only in the footer.
 
-Every lane has the same height. A higher line means a faster answer.
+Every lane has the same height. A taller bar means a faster answer.
 Lanes under three rows tall use a single row of sparkline bars.
 Sessions have their own lanes in alphabetical order with `A` at the top.
 A session stays in the same place

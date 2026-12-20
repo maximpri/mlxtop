@@ -1467,7 +1467,7 @@ fn five_sessions() -> App {
 /// the order of their letters, the rows under prompt load's bars named.
 #[test]
 fn five_sessions_read_cleanly_on_the_overview() {
-    let app = five_sessions();
+    let mut app = five_sessions();
     let screen = render_app(&app, 180, 43);
     if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
         std::fs::write(path, &screen).unwrap();
@@ -1485,15 +1485,20 @@ fn five_sessions_read_cleanly_on_the_overview() {
         !screen.contains("COMPRESSION") && !screen.contains("LLM READY"),
         "{screen}"
     );
-    // Generation: a lane for each active request (`#N`), every lane the same height.
+    assert!(screen.contains("total 143.0 tok/s"), "{screen}");
+    assert!(!screen.contains("tok/s per request"), "{screen}");
+    // Enter reveals the individual requests on a shared scale.
+    app.charts.focused = Chart::Generation;
+    app.charts.expanded = true;
+    let expanded = render_app(&app, 180, 43);
     let lane = |label: &str| {
-        screen
+        expanded
             .lines()
             .position(|line| line.chars().skip(1).take(6).collect::<String>().trim() == label)
     };
     let rows: Vec<usize> = ["#8", "#9", "#10"]
         .iter()
-        .map(|label| lane(label).unwrap_or_else(|| panic!("no lane {label}\n{screen}")))
+        .map(|label| lane(label).unwrap_or_else(|| panic!("no lane {label}\n{expanded}")))
         .collect();
     let gaps: Vec<usize> = rows.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert!(

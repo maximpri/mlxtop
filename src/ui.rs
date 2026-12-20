@@ -2504,8 +2504,9 @@ impl App {
             crate::lane_chart::draw(frame, inner, history, visible_count, label_width, floor);
             return;
         }
-        // Several requests at once: a lane each, while they fit.
+        // Overview retains one engine timeline as requests come and go.
         if rate_chart
+            && self.charts.expanded
             && crate::lane_chart::requests(
                 frame,
                 inner,
@@ -2518,13 +2519,9 @@ impl App {
         {
             return;
         }
-        // On tall rate panels (and expanded charts), anchor the eye with a
-        // three-row hero number above the trace.
-        if rate_chart
-            && (self.charts.expanded || inner.height >= 12)
-            && inner.height >= 10
-            && inner.width >= 40
-        {
+        // Reserve large numerals for expansion. Keep the Overview plot
+        // at full height even as the latest rate switches to or from zero.
+        if rate_chart && self.charts.expanded && inner.height >= 10 && inner.width >= 40 {
             if let Some(value) = current.filter(|value| *value > 0) {
                 let figure = format!("{:.1}", value as f64 / 10.0);
                 let digits = crate::chart_render::big_digits(&figure);
@@ -2625,14 +2622,12 @@ impl App {
 
         if bars {
             // With two or more columns per sample, the last one of each stays
-            // empty for discrete bursts. Load, power and generation keep
-            // adjoining columns so gaps mean missing observations.
+            // empty for discrete bursts. Both token charts keep adjoining
+            // columns so consecutive measurements appear as one run.
             let samples = points.len().max(1);
-            let gaps = plot_width >= 2 * samples
-                && !matches!(
-                    metric,
-                    ChartMetric::Gpu | ChartMetric::GpuPower | ChartMetric::Generation
-                );
+            let gaps = !rate_chart
+                && plot_width >= 2 * samples
+                && !matches!(metric, ChartMetric::Gpu | ChartMetric::GpuPower);
             for (column, point) in visible_points.iter().enumerate() {
                 let Some(value) = point.value else {
                     continue;

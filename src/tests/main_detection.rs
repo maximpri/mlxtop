@@ -1630,6 +1630,31 @@ fn requests_sharing_the_model_get_a_lane_each() {
                 ..Default::default()
             }]);
     }
+    let overview = chart_buffer(
+        &app,
+        60,
+        10,
+        "generation",
+        &generation,
+        ChartMetric::Generation,
+    );
+    let title = buffer_rows(&overview).join("\n");
+    assert!(
+        title.contains("total 50.0 tok/s")
+            && !title.contains("per request")
+            && !title.contains("#3 "),
+        "{title}"
+    );
+    let tall = chart_buffer(
+        &app,
+        60,
+        16,
+        "generation",
+        &generation,
+        ChartMetric::Generation,
+    );
+    assert!(!buffer_rows(&tall).join("\n").contains("tok/s · live"));
+    app.charts.expanded = true;
     let buffer = chart_buffer(
         &app,
         60,
@@ -1878,6 +1903,7 @@ fn lanes_short_of_a_row_each_keep_the_sessions_that_wrote_most_recently() {
                 ..Default::default()
             }]);
     }
+    app.charts.expanded = true;
     let buffer = chart_buffer(&app, 60, 5, "generation", &history, ChartMetric::Generation);
     let rows = buffer_rows(&buffer);
     let text = rows.join("\n");
@@ -3145,4 +3171,25 @@ fn new_signals_power_drop_kv_pressure_host_overhead_and_cusum_drift_fire_cleanly
         crate::diagnosis::HostState::ThermalLimit
     );
     assert!(!crate::diagnosis::HostState::from_sample(&s).is_critical());
+}
+
+#[test]
+fn prefill_bars_touch_between_measurements_but_leave_real_gaps() {
+    let app = test_app(0);
+    app.charts.overview_samples.set(Some(6));
+    let history = [
+        Some(3000),
+        Some(3000),
+        None,
+        Some(0),
+        Some(3000),
+        Some(3000),
+    ]
+    .map(|v| ChartPoint::new(v, Tone::Blue))
+    .into();
+    let buffer = chart_buffer(&app, 44, 10, "prefill", &history, ChartMetric::Prefill);
+    for x in 7..43 {
+        let active = !(19..31).contains(&x);
+        assert_eq!(buffer[(x, 8)].bg == BLUE, active, "column {x}");
+    }
 }

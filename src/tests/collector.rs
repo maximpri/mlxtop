@@ -2407,8 +2407,7 @@ fn each_generating_request_keeps_its_own_speed_beside_the_sum() {
         poll(vec![request("a", Some(30.0)), request("b", Some(20.0))], 1),
         Instant::now(),
     );
-    // One request without a speed: no lanes, rather than one that seems
-    // to have stopped.
+    // A missing rate leaves a gap for that writer alone.
     collector.conclude(
         poll(vec![request("a", None), request("b", Some(20.0))], 2),
         Instant::now(),
@@ -2425,7 +2424,7 @@ fn each_generating_request_keeps_its_own_speed_beside_the_sum() {
         speeds,
         vec![
             vec![("a".to_owned(), 300), ("b".to_owned(), 200)],
-            Vec::new(),
+            vec![("b".to_owned(), 200)],
             vec![("a".to_owned(), 310)],
         ]
     );
@@ -3019,6 +3018,20 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
             "{card}"
         );
     }
+    let overview = crate::tests::render_view(43, 10, |f| {
+        app.render_indicator_chart(
+            f,
+            f.area(),
+            "prefill",
+            &app.collector.prefill_history,
+            ChartMetric::Prefill,
+        )
+    });
+    assert!(
+        overview.contains("engine 342.1 tok/s") && !overview.contains("#1"),
+        "{overview}"
+    );
+    app.charts.expanded = true;
     let chart = crate::tests::render_view(43, 10, |f| {
         app.render_indicator_chart(
             f,
@@ -3031,6 +3044,25 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
     for word in ["#1", "#2", "300.0", "100.0", "engine 342.1 tok/s"] {
         assert!(chart.contains(word), "{chart}");
     }
+    // Individual estimates use different intervals. They cannot stand in
+    // for a missing engine reading on the Overview chart.
+    let mut missing = poll(4, 20_900, 22_884);
+    missing.llm_prefill_tps = None;
+    missing.llm_prefill_tps_live = false;
+    let mut partial = collector(FakeHost::default(), Platform::MacOs, None);
+    partial.conclude(poll(3, 20_600, 22_784), Instant::now());
+    partial.conclude(missing, Instant::now());
+    assert_eq!(partial.view.prefill_history.back().unwrap().value, None);
+    assert_eq!(
+        partial
+            .view
+            .request_history
+            .prefill_requests
+            .back()
+            .unwrap()
+            .len(),
+        2
+    );
     // The engine reports a timed rate every poll, while each request
     // advances only at its own chunk boundary.
     let mut chunks = collector(FakeHost::default(), Platform::MacOs, None);

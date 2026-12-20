@@ -155,30 +155,21 @@ pub(crate) struct StallRecovery {
     summary: String,
 }
 
-/// The speed of each request writing its answer in `sample`, in tok/s × 10
-/// as the generation chart stores it. Empty unless the runtime is live and
-/// every generating request has a measured speed: a lane missing one would
-/// read as a request that stopped.
+/// Keep measured rates for the expanded chart. A missing sample leaves a
+/// gap only in its own lane, never a zero or a gap in the other lanes.
 fn generating_speeds(sample: &Sample) -> Vec<(String, u64)> {
     if !sample.llm_fresh() {
         return Vec::new();
     }
-    let generating = sample
+    sample
         .llm_requests
         .iter()
-        .filter(|request| !request.completed && !request.queued && request.prefilled.is_none())
-        .filter(|request| request.output.is_some());
-    let mut speeds = Vec::new();
-    for request in generating {
-        match request
-            .output_tps
-            .filter(|tps| tps.is_finite() && *tps >= 0.0)
-        {
-            Some(tps) => speeds.push((request.id.clone(), (tps * 10.0).round() as u64)),
-            None => return Vec::new(),
-        }
-    }
-    speeds
+        .filter(|r| !r.completed && !r.queued && r.prefilled.is_none() && r.output.is_some())
+        .filter_map(|r| {
+            let rate = r.output_tps.filter(|tps| tps.is_finite() && *tps >= 0.0)?;
+            Some((r.id.clone(), (rate * 10.0).round() as u64))
+        })
+        .collect()
 }
 
 // Splash publishes prompt progress once per chunk. Keep the elapsed
@@ -1189,17 +1180,18 @@ impl Collector {
         // Concurrent lanes use different wall-clock intervals and cannot
         // replace that measurement with a sum of their estimates.
         let measured = chart_rate_value(&sample, ChartMetric::Prefill);
-        let total = if sample.llm_provider == "Splash" && measured.is_some() {
-            measured
-        } else if !rates.is_empty() && roster.prefilling == rates.len() {
-            Some(
-                rates
-                    .iter()
-                    .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate)),
-            )
-        } else {
-            measured
-        };
+        let total =
+            if sample.llm_provider == "Splash" && (measured.is_some() || roster.prefilling > 1) {
+                measured
+            } else if !rates.is_empty() && roster.prefilling == rates.len() {
+                Some(
+                    rates
+                        .iter()
+                        .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate)),
+                )
+            } else {
+                measured
+            };
         let lanes = &mut self.view.request_history.prefill_requests;
         lanes.push_back(rates);
         while lanes.len() > self.history_limit {
