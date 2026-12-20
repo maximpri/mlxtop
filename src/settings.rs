@@ -872,16 +872,13 @@ impl App {
                     None => Cell::from(field.default_display()).style(Style::default().fg(MUTED)),
                 },
             };
-            let default_cell = if settings.editing.is_none() || !selected {
-                Cell::from(if settings.value(field).is_some() {
-                    format!("default {}", field.default_display())
+            let default_cell =
+                if settings.value(field).is_some() && (settings.editing.is_none() || !selected) {
+                    Cell::from(format!("default {}", field.default_display()))
+                        .style(Style::default().fg(DIM))
                 } else {
-                    "default".into()
-                })
-                .style(Style::default().fg(DIM))
-            } else {
-                Cell::from("")
-            };
+                    Cell::from("")
+                };
             rows.push(Row::new(vec![label_cell, value_cell, default_cell]));
         }
         let list_inner = draw_canvas_panel(
@@ -968,15 +965,15 @@ impl App {
         }
         detail.push(Line::from(Span::styled(
             if settings.editing.is_some() && field.kind == Kind::Secret {
-                "Type or paste the key · Enter save · Esc cancel"
+                "Type or paste the key"
             } else if settings.editing.is_some() {
-                "Enter save · Esc cancel"
+                "Editing value"
             } else if matches!(field.kind, Kind::Toggle { .. }) {
-                "Enter / Space toggle · x reset to default · changes apply now and are saved"
+                "Space toggles this setting. Changes apply immediately and are saved."
             } else if matches!(field.kind, Kind::Choice { .. }) {
-                "←→ / Enter / Space choose · x reset to default · changes apply now and are saved"
+                "←→ cycles through values. Changes apply immediately and are saved."
             } else {
-                "Enter edit · x reset to default · changes apply now and are saved"
+                "Changes apply immediately and are saved."
             },
             Style::default().fg(MUTED),
         )));

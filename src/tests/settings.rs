@@ -281,6 +281,11 @@ fn the_view_lists_every_setting_and_shows_the_file() {
     let (mut app, _commands) = settings_app(&dir);
     let screen = render_app(&app, 120, 44);
     assert!(screen.contains("5 Settings"));
+    let history = screen
+        .lines()
+        .find(|line| line.contains("History"))
+        .unwrap();
+    assert!(!history.contains("default"), "{history}");
     for heading in ["General", "Inference server", "Thresholds"] {
         assert!(screen.contains(heading), "{heading}");
     }

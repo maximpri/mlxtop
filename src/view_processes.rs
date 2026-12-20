@@ -198,6 +198,7 @@ impl App {
         ])
         .split(area);
         let selected_area = rows[3];
+        let mut peak_shown = false;
         if let Some(reading) = measured.filter(|_| footprint_rows > 0) {
             let title = Line::from(vec![
                 heading_span("footprint"),
@@ -220,6 +221,7 @@ impl App {
             if peak_drawn {
                 let frame_bottom = frame.area().bottom().saturating_sub(1);
                 if let Some(footer_y) = panel_footer_row(rows[2], frame_bottom) {
+                    peak_shown = true;
                     frame.buffer_mut().set_string(
                         rows[2].x + 2,
                         footer_y,
@@ -408,18 +410,17 @@ impl App {
                 Row::new(cells)
             })
             .collect::<Vec<_>>();
-        let mut meta = format!(
-            "{} · {}RSS {} · CPU {:.1}% · sort {}",
-            filtered.len(),
+        let mut meta = filtered.len().to_string();
+        if filtered.len() > 1 {
             if footprints {
-                format!("footprint {} · ", bytes(total_footprint))
-            } else {
-                String::new()
-            },
-            bytes(total_rss),
-            total_cpu,
-            self.top_sort.label()
-        );
+                meta.push_str(&format!(" · footprint {}", bytes(total_footprint)));
+            }
+            meta.push_str(&format!(
+                " · RSS {} · CPU {total_cpu:.1}%",
+                bytes(total_rss)
+            ));
+        }
+        meta.push_str(&format!(" · sort {}", self.top_sort.label()));
         if filtered.len() > visible {
             meta.push_str(&format!(
                 " · {}–{} of {}",
@@ -508,39 +509,39 @@ impl App {
         // The wide table already shows these; narrower ones drop some columns.
         let mut detail = Vec::new();
         if table_mode < 2 {
-            let gpu = process
-                .gpu_percent
-                .map(|v| format!(" · GPU {v:.1}%"))
-                .unwrap_or_default();
-            detail.push(Line::from(format!(
-                "CPU {:.1}%{gpu} · RSS {} · RAM {} · OS {} · PAGEIN {} pages/s",
-                process.cpu,
-                bytes(process.rss),
-                process
-                    .memory_percent
-                    .map(|v| format!("{v:.1}%"))
-                    .unwrap_or_else(|| "—".into()),
-                process.state,
-                process
-                    .pagein_rate
-                    .map(|v| format!("{v:.1}"))
-                    .unwrap_or_else(|| "—".into())
-            )));
+            let mut fields = Vec::new();
+            if let Some(gpu) = process.gpu_percent {
+                fields.push(format!("GPU {gpu:.1}%"));
+            }
+            if let Some(ram) = process.memory_percent {
+                fields.push(format!("RAM {ram:.1}%"));
+            }
+            if table_mode == 0 {
+                if let Some(rate) = process.pagein_rate {
+                    fields.push(format!("PAGEIN {rate:.1} pages/s"));
+                }
+                if let Some(size) = process
+                    .footprint
+                    .filter(|_| !measured.is_some_and(|m| m.pid == process.pid))
+                {
+                    fields.push(format!("footprint {}", bytes(size)));
+                }
+            }
+            if !fields.is_empty() {
+                detail.push(Line::from(fields.join(" · ")));
+            }
         }
         // The narrow table has no compressed column: say it here.
         if let Some(held) = compressed.of(process.pid).filter(|_| !compressions) {
             detail.push(Line::from(format!("COMPRESSED {}", bytes(held))));
         }
-        if sample
-            .process_memory
-            .as_ref()
-            .is_some_and(|reading| reading.pid == process.pid)
-        {
-            detail.push(Line::from(format!(
-                "OS footprint {} · {}",
-                bytes(sample.process_memory.as_ref().unwrap().footprint),
-                process_memory::detail(sample, footprint_rows > 0)
-            )));
+        if let Some(reading) = measured.filter(|m| m.pid == process.pid && !peak_shown) {
+            let stats = process_memory::detail(sample, footprint_rows > 0);
+            detail.push(Line::from(if footprint_rows > 0 {
+                stats
+            } else {
+                format!("OS footprint {} · {stats}", bytes(reading.footprint))
+            }));
         }
         // Provider telemetry is runtime-wide; never attribute it to every PID.
         if provider.as_deref() == Some(sample.llm_provider.as_str()) {

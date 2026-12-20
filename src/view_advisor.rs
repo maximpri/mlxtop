@@ -71,8 +71,6 @@ impl App {
 
 fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let engine = report.engine;
-    let total_engines = EngineKind::ALL.len();
-    let engine_pos = engine.index() + 1;
     let live_tag = if report.engine_is_live {
         "live"
     } else {
@@ -87,35 +85,26 @@ fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         None => "  no model loaded".into(),
     };
 
-    let hw_reading = match report.budget.peak_gb_s {
-        Some(peak) => format!(
-            "{} · {:.0} GB/s · budget {} ({})",
-            report.budget.chip_label,
-            peak,
-            bytes(report.budget.budget_bytes),
-            report.budget.budget_source
-        ),
-        None => format!(
-            "{} · budget {} ({})",
-            report.budget.chip_label,
-            bytes(report.budget.budget_bytes),
-            report.budget.budget_source
-        ),
-    };
-
-    let inner = draw_canvas_panel(
-        frame,
-        area,
-        Line::from(vec![
-            heading_span("advisor"),
-            Span::styled(subtitle, Style::default().fg(MUTED)),
-        ]),
-        Some(Line::from(Span::styled(
-            hw_reading,
+    // The verdict carries the budget amount. Keep only whole hardware
+    // fields after the model name, including the source when it fits.
+    let title = Line::from(vec![
+        heading_span("advisor"),
+        Span::styled(
+            truncate_cell(&subtitle, usize::from(area.width.saturating_sub(14))),
             Style::default().fg(MUTED),
-        ))),
-        None,
-    );
+        ),
+    ]);
+    let room = usize::from(area.width).saturating_sub(title.width() + 7);
+    let mut hardware = report.budget.chip_label.clone();
+    if let Some(peak) = report.budget.peak_gb_s {
+        hardware.push_str(&format!(" · {peak:.0} GB/s"));
+    }
+    hardware.push_str(&format!(" · {}", report.budget.budget_source));
+    let hw_reading = crate::ui::whole_fields(&hardware, room);
+    let reading = (Line::from(hw_reading.as_str()).width() <= room)
+        .then(|| Line::styled(hw_reading, Style::default().fg(MUTED)));
+
+    let inner = draw_canvas_panel(frame, area, title, reading, None);
     if inner.height == 0 || inner.width < 12 {
         return;
     }
@@ -135,14 +124,18 @@ fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
             Style::default().fg(icon_color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            report.headline.clone(),
+            crate::ui::whole_fields(&report.headline, usize::from(inner.width.saturating_sub(2))),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         ),
     ];
     if let Some(live) = &report.live_summary {
-        if usize::from(inner.width) >= 104 {
+        if verdict_row.iter().map(Span::width).sum::<usize>()
+            + 3
+            + Line::from(live.as_str()).width()
+            <= usize::from(inner.width)
+        {
             verdict_row.push(Span::raw("   "));
             verdict_row.push(Span::styled(live.clone(), Style::default().fg(MUTED)));
         }
@@ -202,36 +195,42 @@ fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
                 format!("{kv_tag} {}", bytes(eval.kv_bytes)),
                 Style::default().fg(Color::White),
             ));
-            if report.kv_savings_vs_fp16 > 0 && usize::from(inner.width) >= 98 {
-                spans.push(Span::styled(
-                    format!(" (-{} vs FP16)", bytes(report.kv_savings_vs_fp16)),
-                    Style::default().fg(GREEN),
-                ));
-            }
-            if eval.overhead_bytes > 0 && usize::from(inner.width) >= 134 {
-                spans.push(sep());
-                spans.push(Span::styled(
-                    format!("buf {}", bytes(eval.overhead_bytes)),
-                    Style::default().fg(MUTED),
-                ));
-            }
-            if usize::from(inner.width) >= 88 {
-                spans.push(sep());
-                if eval.headroom_bytes >= 0 {
-                    spans.push(Span::styled(
-                        format!("{} free", bytes(eval.headroom_bytes as u64)),
-                        Style::default().fg(if eval.grade == FitGrade::Comfortable {
-                            GREEN
-                        } else {
-                            YELLOW
-                        }),
-                    ));
-                } else {
-                    spans.push(Span::styled(
-                        format!("+{} over", bytes(eval.headroom_bytes.unsigned_abs())),
-                        Style::default().fg(RED),
-                    ));
+            // Reserve the actual headroom before offering comparisons.
+            let headroom = if eval.headroom_bytes >= 0 {
+                Span::styled(
+                    format!("{} free", bytes(eval.headroom_bytes as u64)),
+                    Style::default().fg(if eval.grade == FitGrade::Comfortable {
+                        GREEN
+                    } else {
+                        YELLOW
+                    }),
+                )
+            } else {
+                Span::styled(
+                    format!("+{} over", bytes(eval.headroom_bytes.unsigned_abs())),
+                    Style::default().fg(RED),
+                )
+            };
+            let used = spans.iter().map(Span::width).sum::<usize>();
+            let room = usize::from(inner.width).saturating_sub(used);
+            if headroom.width() + 3 <= room {
+                let mut spare = room - headroom.width() - 3;
+                if report.kv_savings_vs_fp16 > 0 {
+                    let saving = format!(" (-{} vs FP16)", bytes(report.kv_savings_vs_fp16));
+                    if saving.len() <= spare {
+                        spare -= saving.len();
+                        spans.push(Span::styled(saving, Style::default().fg(GREEN)));
+                    }
                 }
+                if eval.overhead_bytes > 0 {
+                    let overhead = format!("buf {}", bytes(eval.overhead_bytes));
+                    if overhead.len() + 3 <= spare {
+                        spans.push(sep());
+                        spans.push(Span::styled(overhead, Style::default().fg(MUTED)));
+                    }
+                }
+                spans.push(sep());
+                spans.push(headroom);
             }
             lines.push(Line::from(spans));
         } else {
@@ -300,10 +299,7 @@ fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
             ),
             sep(),
             Span::styled(
-                format!(
-                    "{} ({live_tag} {engine_pos}/{total_engines})",
-                    engine.label()
-                ),
+                format!("{} ({live_tag})", engine.label()),
                 Style::default().fg(if report.engine_is_live { GREEN } else { MUTED }),
             ),
         ];
@@ -350,7 +346,7 @@ fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     } else {
         format!("{} users", report.concurrency)
     };
-    let subtitle = format!("  {users_label} · {}", bytes(report.budget.budget_bytes));
+    let subtitle = format!("  max context · {users_label}");
     let inner = draw_canvas_panel(
         frame,
         area,
@@ -529,13 +525,7 @@ fn draw_tune_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let inner = draw_canvas_panel(
         frame,
         area,
-        Line::from(vec![
-            heading_span("tune parameters"),
-            Span::styled(
-                "  ↑↓ pick · ←→ change · 0 reset",
-                Style::default().fg(MUTED),
-            ),
-        ]),
+        Line::from(heading_span("tune parameters")),
         None,
         None,
     );
@@ -607,11 +597,11 @@ fn draw_tune_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         "Engine",
         label_w,
         render_engine_chip(report),
-        format!(
-            "{} · ←→ previews any of {} supported engines",
-            report.engine.kv_allocation_label(),
-            EngineKind::ALL.len()
-        ),
+        if width < 112 {
+            report.engine.kv_allocation_label().to_owned()
+        } else {
+            "Preview another engine without changing your server.".into()
+        },
         width,
         spaced,
         true,
@@ -1051,16 +1041,21 @@ fn render_advice_item(out: &mut Vec<Line<'static>>, item: &AdviceItem, width: us
                 .add_modifier(Modifier::BOLD),
         ),
     ];
+    let value = if matches!(item.impact, AdviceImpact::Active) {
+        item.value.trim_end_matches(" ✓")
+    } else {
+        &item.value
+    };
     let head_len = badge.chars().count() + item.parameter.chars().count();
-    if head_len + 3 + item.value.chars().count() <= width {
+    if head_len + 3 + value.chars().count() <= width {
         head.push(Span::styled("  ", Style::default()));
-        head.push(Span::styled(item.value.clone(), Style::default().fg(CYAN)));
+        head.push(Span::styled(value.to_owned(), Style::default().fg(CYAN)));
         out.push(Line::from(head));
     } else {
         out.push(Line::from(head));
         out.push(Line::from(vec![
             Span::raw("       "),
-            Span::styled(item.value.clone(), Style::default().fg(CYAN)),
+            Span::styled(value.to_owned(), Style::default().fg(CYAN)),
         ]));
     }
 

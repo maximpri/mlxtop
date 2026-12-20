@@ -1233,8 +1233,8 @@ fn process_view_remains_scannable_at_eighty_columns() {
     }
     assert!(!rendered.contains("This dashboard needs"));
     assert!(
-        rendered.contains("CPU 0.0%"),
-        "no processes must not read -0.0"
+        !rendered.contains("CPU 0.0%"),
+        "no processes must not invent a CPU measurement"
     );
     assert!(!rendered.contains("-0.0"));
 }
@@ -2421,7 +2421,7 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
     assert!(!rendered.contains("FOOTPRINT"), "{rendered}");
     assert!(!rendered.contains("GPU%"), "{rendered}");
     // A runtime's resident size leaves its GPU memory out; the footprint
-    // has it, per process and in the title's total.
+    // has it, without repeating a one-process total.
     app.collector.current.llm_processes[0].footprint = Some(23 << 30);
     for width in [180, 100] {
         let rendered = render_app(&app, width, 40);
@@ -2430,7 +2430,8 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
             "{rendered}"
         );
         assert!(
-            rendered.contains("footprint 23.0 GiB · RSS 14.0 GiB"),
+            !rendered.contains("footprint 23.0 GiB · RSS 14.0 GiB")
+                && rendered.contains("14.0 GiB"),
             "{rendered}"
         );
     }
@@ -5355,7 +5356,7 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
         assert!(tall.contains(expected), "missing {expected:?}\n{tall}");
     }
     assert!(
-        tall.contains("OS footprint 27.4 GiB · peak 27.4 GiB"),
+        !tall.contains("OS footprint") && tall.matches("peak 27.4 GiB").count() == 1,
         "{tall}"
     );
     assert!(!tall.contains("growth"), "{tall}");
@@ -5378,7 +5379,15 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
             ..first.clone()
         });
     }
+    app.collector.current.llm_provider = "Splash".into();
+    app.collector.current.llm_extras.aborts_total = Some(4);
     let short = render_app(&app, 100, 24);
+    assert!(
+        short.contains("4 cancelled of 2667 requests") && !short.contains("4 aborted"),
+        "{short}"
+    );
+    app.collector.current.llm_extras.aborts_total = Some(5);
+    assert!(render_app(&app, 100, 24).contains("5 aborted"));
     assert!(!short.contains("footprint  PID"), "{short}");
     assert!(
         short.contains("OS footprint 27.4 GiB · peak 27.4 GiB · growth -36.0 MiB/s"),

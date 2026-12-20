@@ -2,7 +2,7 @@
 //! The Journal: the Overview's recent events and the full, filterable view.
 use crate::app::App;
 use crate::domain::{RequestMarks, SignalEvent};
-use crate::formatting::{compact_label, compact_tokens};
+use crate::formatting::{compact_label, compact_tokens, telemetry_age};
 use crate::phase_bar::{cached_spans, phase_spans};
 use crate::theme::{draw_canvas_panel, heading_span, render_scrollbar, DIM, MUTED};
 use ratatui::layout::Rect;
@@ -364,22 +364,44 @@ impl App {
         } else {
             Text::from(lines)
         };
-        let range = format!(
-            "{} · {}–{} of {}",
-            self.journal_filter_label(),
-            if filtered_events.is_empty() {
-                0
+        // One heading covers the filter, the visible range and recency.
+        // If everything fits, a second count adds no information.
+        let filtered = filtered_events.len();
+        let total = self.collector.signals.len();
+        let mut range = self.journal_filter_label().to_owned();
+        if shown < filtered {
+            range.push_str(&format!(
+                " · {}–{} of {filtered}",
+                scroll + 1,
+                scroll + shown
+            ));
+            if filtered != total {
+                range.push_str(&format!(" · {total} total"));
             } else {
-                scroll + 1
-            },
-            (scroll + shown).min(filtered_events.len()),
-            filtered_events.len()
-        );
+                range.push_str(" events");
+            }
+        } else if filtered != total {
+            range.push_str(&format!(" · {filtered} of {total} events"));
+        } else if total > 0 {
+            range.push_str(&format!(
+                " · {total} {}",
+                if total == 1 { "event" } else { "events" }
+            ));
+        }
         let title = Line::from(vec![
-            heading_span("events"),
+            heading_span("journal"),
             Span::styled(format!("  {range}"), Style::default().fg(MUTED)),
         ]);
-        let content = draw_canvas_panel(frame, area, title, None, None);
+        let latest = filtered_events
+            .last()
+            .map(|event| {
+                Line::styled(
+                    format!("latest {} ", telemetry_age(Some(event.recorded_at))),
+                    Style::default().fg(MUTED),
+                )
+            })
+            .filter(|line| title.width() + line.width() + 7 <= usize::from(area.width));
+        let content = draw_canvas_panel(frame, area, title, latest, None);
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), content);
         render_scrollbar(frame, content, filtered_events.len(), capacity, scroll);
     }

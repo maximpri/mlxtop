@@ -1715,8 +1715,8 @@ reason.
 
 ### Processes
 
-The process table fills the view, with the process count and aggregate
-CPU/RSS for the current filter in its title. On macOS a **GPU%** column
+The title shows the process count. When the filter matches multiple
+processes, it also shows their combined CPU usage and RSS. On macOS a **GPU%** column
 beside CPU (in the selected-process line on narrower terminals) reports each
 process's share of wall time on the Metal GPU from `AGXDeviceUserClient`. A
 **FOOTPRINT** column and total give what the OS charges each process for, GPU memory included: a
@@ -1742,8 +1742,8 @@ by tens of MiB, so the axis spans what the window holds, rounded outward, and
 both its ends are labelled (`27.5 GiB` above `27.1 GiB`); it starts at zero
 only when the window includes a load from near nothing. The lifetime peak is
 a dashed line, named on the bottom edge (`┄ peak 30.5 GiB`), where the axis
-reaches it. With the chart shown, the selected process's line gives the
-footprint and the peak and leaves the growth to the chart.
+reaches it. The selected process panel supplies the peak if it falls
+outside the chart. Without a chart it also gives the footprint and growth.
 
 The **engine** panel and Diagnostics (`d`) show KV occupancy, decode batch
 width and nonzero outcome counts when reported. Occupancy measures how much
@@ -1845,6 +1845,10 @@ Decode per verify pass by context (estimate, draft excluded):
 ```
 
 ### Journal
+
+The heading combines the active filter, event count and age of the latest
+matching event. When the results span multiple screens it also shows the
+visible range.
 
 Each request the engine lists gets one row, `DONE`, written when it ends:
 its number, its prompt, the share the cache held and what it wrote, then,
@@ -1996,8 +2000,9 @@ machine's memory budget and peak bandwidth across all 17 supported engines.
 ### Settings
 
 Settings lists every [configuration](#configuration) option, grouped into
-General, Overview, Journal, oMLX server and Thresholds. A value set in `config.json` is shown in
-white beside its default; an unset one shows the default in grey. Rates are
+General, Overview, Journal, Inference server and Thresholds. Values saved
+in `config.json` appear in white with their defaults alongside. Unset values
+show the default once, in grey. Rates are
 entered in MiB/s and stored in bytes per second.
 
 | Key | Action |

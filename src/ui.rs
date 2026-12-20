@@ -336,7 +336,7 @@ impl App {
         match self.tab {
             0 => self.draw_overview(frame, outer[1]),
             1 => self.draw_llm_top(frame, outer[1]),
-            2 => self.draw_journal(frame, outer[1]),
+            2 => self.draw_journal_events(frame, outer[1]),
             3 => self.draw_advisor(frame, outer[1]),
             _ => self.draw_settings(frame, outer[1]),
         }
@@ -2865,48 +2865,6 @@ impl App {
         frame.render_widget(
             Paragraph::new(Line::from(strip)),
             Rect::new(inner.x, strip_y, inner.width, 1),
-        );
-    }
-
-    pub(crate) fn draw_journal(&self, frame: &mut Frame, area: Rect) {
-        let rows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(2), Constraint::Min(8)])
-            .split(area);
-        self.draw_journal_header(frame, rows[0]);
-        self.draw_journal_events(frame, rows[1]);
-    }
-
-    /// One line: how many events, which filter, and how recent the last one
-    /// is. The list below shows the events themselves, newest first.
-    pub(crate) fn draw_journal_header(&self, frame: &mut Frame, area: Rect) {
-        let filtered_events = self.filtered_journal_events();
-        let event_count = filtered_events.len();
-        let total_count = self.collector.signals.len();
-        let mut line = Line::from(vec![
-            Span::styled(" ◆ ", Style::default().fg(DIM)),
-            heading_span("journal"),
-            Span::styled(
-                if event_count == total_count {
-                    format!("  {total_count} events")
-                } else {
-                    format!(
-                        "  {event_count} {} of {total_count} events",
-                        self.journal_filter_label()
-                    )
-                },
-                Style::default().fg(MUTED),
-            ),
-        ]);
-        if let Some(event) = filtered_events.last() {
-            line.spans.push(Span::styled(
-                format!(" · latest {}", telemetry_age(Some(event.recorded_at))),
-                Style::default().fg(MUTED),
-            ));
-        }
-        frame.render_widget(
-            Paragraph::new(line),
-            Rect::new(area.x, area.y, area.width, 1),
         );
     }
 }

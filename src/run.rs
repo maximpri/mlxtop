@@ -131,13 +131,27 @@ impl Run {
     pub(crate) fn engine_readings(&self, sample: &Sample, with_details: bool) -> Vec<String> {
         let mut parts = if with_details {
             let details = sample.llm_details.as_deref().unwrap_or_default();
+            // Splash counts cancelled requests in both the outcome sentence
+            // and aborts_total. Preserve the sentence with its denominator.
+            let aborted = sample
+                .llm_extras
+                .aborts_total
+                .filter(|_| sample.llm_provider == "Splash")
+                .and_then(|n| {
+                    let label = format!("{n} cancelled");
+                    details
+                        .split(" · ")
+                        .any(|s| s.split_once(" of ").map_or(s, |(count, _)| count) == label)
+                        .then(|| format!("{n} aborted"))
+                });
             let mut extras = sample.llm_extras.summary_parts();
             extras.retain(|part| {
-                !details.split(" · ").any(|shown| {
-                    shown == part
-                        || (part.starts_with("KV occupancy ")
-                            && shown.starts_with("KV occupancy max "))
-                })
+                Some(part) != aborted.as_ref()
+                    && !details.split(" · ").any(|shown| {
+                        shown == part
+                            || (part.starts_with("KV occupancy ")
+                                && shown.starts_with("KV occupancy max "))
+                    })
             });
             extras
         } else {

@@ -215,7 +215,14 @@ impl App {
                 }
                 _ => vec![
                     ("↑↓", "select"),
-                    ("Enter", "edit"),
+                    (
+                        "Enter",
+                        match self.settings.field().kind {
+                            crate::settings::Kind::Toggle { .. } => "toggle",
+                            crate::settings::Kind::Choice { .. } => "choose",
+                            _ => "edit",
+                        },
+                    ),
                     ("x", "default"),
                     ("Tab", "view"),
                 ],
