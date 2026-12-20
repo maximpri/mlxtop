@@ -324,6 +324,7 @@ fn selected_prompt_keeps_its_own_output_speed_live_historical_and_completed() {
     first.output_tps = Some(24.5);
     first.observed_at = Some(now);
     let mut second = usage("b", 20000);
+    second.first_visible_token_ms = Some(1250);
     second.output = Some(300);
     second.output_tps = Some(38.0);
     second.observed_at = Some(now);
@@ -1820,8 +1821,8 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
         request.output_tps = (i != 12).then_some(i as f64 * 10.0);
         history.observe(&[request]);
     }
-    let render = |history: &History, scroll, expanded| {
-        crate::tests::render_view(166, 10, |frame| {
+    let render = |history: &History, scroll, expanded, height| {
+        crate::tests::render_view(166, height, |frame| {
             draw_unified(
                 frame,
                 frame.area(),
@@ -1836,7 +1837,12 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
             );
         })
     };
-    let screen = render(&history, 0, false);
+    let compact = render(&history, 0, false, 8);
+    assert!(
+        compact.contains("8 requests shown") && compact.contains("68.0k"),
+        "{compact}"
+    );
+    let screen = render(&history, 0, false, 10);
     if let Some(dir) = std::env::var_os("MLXTOP_RENDER_DIR") {
         std::fs::write(std::path::Path::new(&dir).join("requests.txt"), &screen).unwrap();
     }
@@ -1855,19 +1861,19 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
         assert!(text.contains(label), "missing {label}\n{screen}");
     }
     assert!(!screen.contains("4.0k "), "{screen}");
-    let older = render(&history, 1, false);
+    let older = render(&history, 1, false, 10);
     assert!(
         older.contains("60.0k") && older.contains("11.0k▲") && !older.contains("12.0k▲"),
         "{older}"
     );
-    let expanded = render(&history, 0, true);
+    let expanded = render(&history, 0, true, 10);
     assert!(
         expanded.contains("4.0k ") && !expanded.contains("requests shown"),
         "{expanded}"
     );
 
     history.entries.back_mut().unwrap().usage.cached = None;
-    let partial = render(&history, 0, false);
+    let partial = render(&history, 0, false, 10);
     let text = partial.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         text.contains("cached —") && text.contains("computed —"),

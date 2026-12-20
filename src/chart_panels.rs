@@ -54,6 +54,14 @@ impl App {
         let sample = &self.collector.current;
         let current = history.back().and_then(|point| point.value);
         match metric {
+            ChartMetric::Prefill if current == Some(0) && sample.llm_prefill_tps_live => {
+                match sample.llm_status.as_str() {
+                    "generating" => "decoding".into(),
+                    "idle" | "last result" => "idle".into(),
+                    "waiting" => "waiting".into(),
+                    _ => "0.0 tok/s".into(),
+                }
+            }
             // Drop qualifiers before units: a bare number is never the reading.
             ChartMetric::Generation | ChartMetric::Prefill => current
                 .map(|value| {
@@ -233,9 +241,19 @@ impl App {
             // While a prefill runs, its position replaces the unit: the rate is already in the title,
             // and 40.9k / 61.5k tells you how long the wait is.
             // With nothing plotted there is no axis for a unit to label.
-            ChartMetric::Prefill => {
-                llm_prefill_progress_label(sample).or_else(|| sampled.then(|| "tok/s".into()))
-            }
+            ChartMetric::Prefill => llm_prefill_progress_label(sample)
+                .or_else(|| {
+                    if history.back()?.value != Some(0) || !sample.llm_prefill_tps_live {
+                        return None;
+                    }
+                    let last = history
+                        .iter()
+                        .rev()
+                        .take(visible)
+                        .find_map(|point| point.value.filter(|v| *v > 0))?;
+                    Some(format!("last {:.1} tok/s", last as f64 / 10.0))
+                })
+                .or_else(|| sampled.then(|| "tok/s".into())),
             // oMLX and Splash report generation summed over running requests;
             // say so when there are several, since each gets only its share.
             ChartMetric::Generation => {

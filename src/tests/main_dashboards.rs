@@ -2249,8 +2249,8 @@ fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
     }
     assert_eq!(
         active_cols.len(),
-        3,
-        "three measured prefill samples, two empty gaps: {active_cols:?}"
+        2,
+        "only positive prefill bursts rise from the baseline: {active_cols:?}"
     );
 }
 
@@ -2338,6 +2338,7 @@ fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
         let x = row[..row.find(text).unwrap()].chars().count();
         buffer[(x as u16, y as u16)].fg
     };
+    assert!(buffer_rows(buffer)[0].contains("GPU load"));
     assert_eq!(colour_of("99%"), crate::theme::RED);
     // No load word on the edge: the line's colour says it.
     assert!(!buffer_rows(buffer)
@@ -5710,5 +5711,41 @@ fn engine_readings_and_energy_reach_processes_diagnostics_and_summary() {
         if !summary {
             assert!(screen.contains("server online"), "{screen}");
         }
+    }
+}
+
+#[test]
+fn overview_disk_header_keeps_the_rate_whole_before_adding_the_weights_key() {
+    let mut app = test_app(0);
+    for read in [17 * MIB, 1023 * MIB, 2 * 1024 * MIB] {
+        app.collector.current.disk.read = Some(read);
+        let history = VecDeque::from([ChartPoint::new(Some(read), Tone::Blue)]);
+        for width in 26..=66 {
+            let buffer = chart_buffer(&app, width, 5, "runtime disk", &history, ChartMetric::Disk);
+            let header = &buffer_rows(&buffer)[0];
+            assert!(header.contains(&rate(read)), "{width} {header}");
+            if width >= 56 {
+                assert!(header.contains("weights"), "{header}");
+            }
+        }
+    }
+}
+
+#[test]
+fn overview_prefill_resting_between_bursts_names_the_phase_and_last_rate() {
+    let mut app = test_app(0);
+    app.collector.current.llm_status = "generating".into();
+    app.collector.current.llm_prefill_tps = Some(0.0);
+    app.collector.current.llm_prefill_tps_live = true;
+    let history = VecDeque::from([
+        ChartPoint::new(Some(8200), Tone::Blue),
+        ChartPoint::new(Some(0), Tone::Blue),
+    ]);
+    for width in [26, 42, 52] {
+        let buffer = chart_buffer(&app, width, 10, "prefill", &history, ChartMetric::Prefill);
+        let rows = buffer_rows(&buffer);
+        assert!(rows[0].contains("decoding"), "{}", rows[0]);
+        assert!(rows.last().unwrap().contains("820.0 tok/s"), "{rows:?}");
+        assert_eq!(buffer[(width - 2, 8)].symbol(), "─");
     }
 }

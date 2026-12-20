@@ -829,6 +829,18 @@ impl App {
         lines.extend(conversation_lines);
         lines.push(fitted(self.digest_memory(width), width));
         lines.push(fitted(self.digest_host(), width));
+        // Reserve the histories before adding optional engine readings.
+        // On a narrow terminal the GPU fits below generation when there
+        // are six rows. A blank separator costs less than either plot.
+        let abreast = area.width >= CHARTS_ABREAST;
+        let chart_rows = if area.height < CHART_FROM_ROWS || left < CHART_ROWS {
+            0
+        } else if !abreast && left >= 2 * CHART_ROWS {
+            2 * CHART_ROWS
+        } else {
+            CHART_ROWS
+        };
+        left -= chart_rows;
         if left > 0 {
             let readings = self
                 .collector
@@ -846,21 +858,8 @@ impl App {
             }
         }
 
-        // The small histories: side by side where there is width, else
-        // generation, and the GPU under it where rows allow.
-        let abreast = area.width >= CHARTS_ABREAST;
-        let mut chart_rows = 0;
-        let mut spacer = 0;
-        if area.height >= CHART_FROM_ROWS && left >= CHART_ROWS {
-            spacer = u16::from(left > CHART_ROWS);
-            left -= spacer;
-            chart_rows = if abreast || left < 2 * CHART_ROWS {
-                CHART_ROWS
-            } else {
-                2 * CHART_ROWS
-            };
-            left -= chart_rows;
-        }
+        let spacer = u16::from(chart_rows > 0 && left > 0);
+        left -= spacer;
         // The newest Journal rows take what is left, after a blank row
         // where there is one to spare.
         let journal_gap = u16::from(left >= 2 && self.collector.signals.iter().any(|e| e.preview));

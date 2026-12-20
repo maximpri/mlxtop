@@ -7,7 +7,7 @@ mlxtop now shows how much output a model spent thinking and when the first visib
 ### Highlights
 
 - **Follow a request from thinking to visible output.** The selected request and Journal show the thinking share and time to visible output when the proxy can measure them.
-- **Read short bursts of prompt work.** Blue bars rise from zero for each prefill sample. Idle gaps stay empty.
+- **Read short bursts of prompt work.** Blue prefill bars rise from zero while the server reads prompt tokens. During decoding the baseline stays clear and the footer keeps the latest rate in view.
 - **See what the engine is doing.** Processes and Diagnostics show KV occupancy, batch width, request outcomes and joules per output token when available. Energy labels identify whole-system or GPU readings.
 - **Compare runs in other tools.** JSON snapshots include request finish reasons, reasoning tokens and first visible output times. Session snapshots and Prometheus also report energy and time lost to limits.
 
@@ -20,6 +20,7 @@ mlxtop now shows how much output a model spent thinking and when the first visib
 ### Fixed
 
 - On Macs without whole-system power readings, mlxtop now uses the same GPU watts as the chart and labels the energy figure as GPU only.
+- The runtime disk chart keeps the complete rate and unit visible before adding its colour key. Live request speed stays visible in narrow panels.
 - The Journal records a request once when it finishes. Proxy outcome counters remain visible after the last request ends.
 - Splash now reports KV occupancy and the latest valid batch width, and uses the latest decode timing to show GPU time.
 - A slow redraw no longer replaces a newer sample with an older one. Prolonged pressure no longer teaches mlxtop that stressed readings are normal.

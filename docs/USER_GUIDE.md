@@ -378,9 +378,11 @@ for the rules every chart shares.
 Memory, GPU load and generation use stepped lines on the panel
 background. A single generation reading appears as a short horizontal stroke.
 Missing readings leave gaps.
-Prefill, paging lanes, GPU power and the cache interval are bars
-from zero, one per sample as measured; a measured zero is a coloured tick on
-the baseline, while a missing sample leaves the column empty. Rate panels too
+Blue prefill bars rise from zero only while the server reads prompt tokens.
+During decoding a measured pause leaves the baseline clear and the footer
+shows the last positive prefill rate still in view. Paging lanes, GPU power
+and the cache interval use bars with a coloured baseline tick for measured
+zero. Missing samples leave the column empty. Rate panels too
 short for axes draw a sparkline of recent samples. Newest samples are at the
 right, and every Overview time series shares one trailing window of samples
 and one zoom; wider plots widen the same observations, and no samples are

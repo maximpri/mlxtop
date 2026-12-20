@@ -1810,7 +1810,12 @@ impl App {
         }
         let width = usize::from(area.width);
         let visible = self.charts.visible_samples(Chart::from(metric), width);
-        let points = stretch_chart_columns(&chart_columns(history, visible), width);
+        let mut points = stretch_chart_columns(&chart_columns(history, visible), width);
+        if metric == ChartMetric::Prefill {
+            for point in &mut points {
+                point.value = point.value.filter(|value| *value > 0);
+            }
+        }
         if area.height >= 3 && chart_form(metric) == ChartForm::Line {
             let mut cells = vec![vec![TraceCell::EMPTY; width]; usize::from(area.height)];
             draw_trace(
@@ -1980,25 +1985,33 @@ impl App {
             "{} · {zoom}×",
             chart_window_label(history.len().min(visible_count), self.interval)
         );
-        // The name gives way to the reading: " name " and " reading "
-        // inside the corners, with a dash between.
+        // Two corners, two spaces around each field and a divider.
+        // Compact panels only need their two margins, divider and end space.
+        // Include the actual icon width when the terminal supports it.
+        let padding = if crate::theme::has_panel_border(area) {
+            7
+        } else {
+            4
+        };
+        let room = usize::from(area.width.saturating_sub(padding));
+        let fits = |name: &str, label: &str| {
+            heading_span(name).width() + Line::from(label).width() <= room
+        };
         // Compact prefill rates keep their precision and the per-second unit.
-        let current_label = if metric == ChartMetric::Prefill
-            && name.len() + current_label.chars().count() + 7 > usize::from(area.width)
-        {
+        let current_label = if metric == ChartMetric::Prefill && !fits(name, &current_label) {
             current_label.replace(" tok/s", "/s")
         } else {
             current_label
         };
-        let crowded = |name: &str| {
-            name.chars().count() + current_label.chars().count() + 7 > usize::from(area.width)
-        };
+        let crowded = |name: &str| !fits(name, &current_label);
         let name = if metric == ChartMetric::Generation && crowded(name) {
             "gen"
         } else if metric == ChartMetric::Prefill && crowded(name) {
             "pref"
         } else if metric == ChartMetric::Disk && crowded(name) {
             "disk"
+        } else if metric == ChartMetric::Gpu && name == "GPU" && !crowded("GPU load") {
+            "GPU load"
         } else if metric == ChartMetric::Memory && area.width < 20 {
             "RAM"
         } else {
@@ -2008,21 +2021,11 @@ impl App {
         // Which colour or shade is which source, where the edge holds it.
         let legend = chart_legend(metric, history, visible_count);
         let legend_width: usize = legend.iter().map(Span::width).sum();
-        if !legend.is_empty()
-            && title.width() + 2 + legend_width + current_label.chars().count() + 4
-                <= usize::from(area.width)
-        {
+        let reading_width = Line::from(current_label.as_str()).width();
+        if !legend.is_empty() && title.width() + 2 + legend_width + reading_width <= room {
             title.spans.push(Span::raw("  "));
             title.spans.extend(legend);
         }
-        // Two spaces after the reading, so the last one is free for the
-        // dashboard's close mark.
-        let reading = Line::from(Span::styled(
-            format!("{current_label}  "),
-            Style::default()
-                .fg(current_tone.color())
-                .add_modifier(Modifier::BOLD),
-        ));
         // Whole metadata fields fit or disappear. Never clip a token rate,
         // unit, time window or PID to squeeze in lower-priority statistics.
         let mut details = vec![window.clone()];
@@ -2052,13 +2055,23 @@ impl App {
         if self.charts.expanded && area.width >= 38 {
             for detail in details {
                 let span = Span::styled(format!(" · {detail}"), Style::default().fg(MUTED));
-                if title.width() + span.width() + reading.width() + 2
-                    <= usize::from(area.width.saturating_sub(2))
-                {
+                if title.width() + span.width() + reading_width <= room {
                     title.spans.push(span);
                 }
             }
         }
+        // Leave a spare space for the close mark where the edge allows it.
+        let end = if title.width() + reading_width < room {
+            "  "
+        } else {
+            " "
+        };
+        let reading = Line::from(Span::styled(
+            format!("{current_label}{end}"),
+            Style::default()
+                .fg(current_tone.color())
+                .add_modifier(Modifier::BOLD),
+        ));
         let summary = self
             .chart_summary(area, history, metric)
             .map(|summary| whole_fields(&summary, usize::from(area.width.saturating_sub(4))));
@@ -2512,6 +2525,11 @@ impl App {
                 let Some(value) = point.value else {
                     continue;
                 };
+                // A measured pause between prompt bursts belongs on the
+                // quiet axis. A blue tick would look like continuing work.
+                if metric == ChartMetric::Prefill && value == 0 {
+                    continue;
+                }
                 if gaps && (column + 1) * samples / plot_width != column * samples / plot_width {
                     continue;
                 }

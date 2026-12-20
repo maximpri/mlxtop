@@ -541,8 +541,15 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
         format!("out {count}"),
         Style::default().fg(CYAN),
     ));
-    for note in entry.usage.output_notes() {
-        append_detail(&mut line, note, CYAN, width);
+    // While output is moving, its speed wins the available space. Once
+    // finished, the cutoff and thinking share lead the final average.
+    let notes = |line: &mut Line<'static>| {
+        for note in entry.usage.output_notes() {
+            append_detail(line, note, CYAN, width);
+        }
+    };
+    if !live {
+        notes(&mut line);
     }
     if !(live_duplicate && speed.as_ref().is_some_and(|(_, state)| *state == "live")) {
         append_detail(
@@ -551,6 +558,9 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
             if speed.is_some() { CYAN } else { MUTED },
             width,
         );
+    }
+    if live {
+        notes(&mut line);
     }
     if speed.is_some_and(|(_, state)| state == "last") {
         append_detail(
@@ -848,7 +858,7 @@ pub(super) fn draw_unified(
         (start + count - visible, visible, slot)
     });
     let summarize = compact_history
-        && area.height >= 9
+        && area.height >= 8
         && window.is_some_and(|(_, count, slot)| {
             count >= 2
                 && right_w

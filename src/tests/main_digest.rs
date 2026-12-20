@@ -715,3 +715,18 @@ fn the_overview_renders_at_the_sizes_people_use() {
         assert!(screen.contains("requests"), "{width}x{height}\n{screen}");
     }
 }
+
+#[test]
+fn engine_activity_preserves_the_compact_charts() {
+    let mut app = five_sessions();
+    for (width, height) in [(60, 14), (54, 18)] {
+        for batch in [None, Some(2.0)] {
+            app.collector.current.llm_extras.decode_batch_width = batch;
+            let screen = render_app(&app, width, height);
+            assert!(
+                screen.contains("114/s") && screen.contains("87%  "),
+                "{screen}"
+            );
+        }
+    }
+}
