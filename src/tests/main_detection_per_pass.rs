@@ -395,11 +395,7 @@ fn a_usual_speed_judged_per_pass_passes_the_qa_judge_at_every_size() {
     };
     let mut failures = Vec::new();
     for (name, open, lines) in [
-        (
-            "usual-per-pass",
-            false,
-            vec!["tok/s · draft 64% · ┄ usual 87.5"],
-        ),
+        ("usual-per-pass", false, vec!["draft 64% · ┄ usual 87.5"]),
         (
             "usual-per-pass-diagnostics",
             true,
@@ -430,7 +426,7 @@ fn a_usual_speed_judged_per_pass_passes_the_qa_judge_at_every_size() {
     // The widest screen has room for the work the usual speed is for.
     let wide = render_app(&app(false), 200, 60);
     assert!(
-        wide.contains("tok/s · draft 64% · ┄ usual 87.5 for 1 request · 1.5k context"),
+        wide.contains("draft 64% · ┄ usual 87.5 for 1 request · 1.5k context"),
         "{wide}"
     );
     assert!(failures.is_empty(), "QA judge:\n{}", failures.join("\n"));
@@ -512,13 +508,10 @@ fn the_generation_edge_gives_the_draft_acceptance_and_its_trend() {
     // A wide panel has the room for it, between the figure and the usual speed.
     let wide = render_app(&app, 200, 60);
     assert!(
-        wide.contains("tok/s · draft 64% ▁▂▃▄▅▆▇█▁▅ · ┄ usual 87.5"),
+        wide.contains("draft 64% ▁▂▃▄▅▆▇█▁▅ · ┄ usual 87.5"),
         "{wide}"
     );
     // A narrow one keeps the figure and the usual speed.
     let narrow = render_app(&app, 120, 40);
-    assert!(
-        narrow.contains("tok/s · draft 64% · ┄ usual 87.5"),
-        "{narrow}"
-    );
+    assert!(narrow.contains("draft 64% · ┄ usual 87.5"), "{narrow}");
 }

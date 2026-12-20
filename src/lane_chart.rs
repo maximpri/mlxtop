@@ -120,11 +120,11 @@ pub(crate) fn draw(
     for (name, peak, first, rows, lane) in lanes {
         let bottom = first + rows - 1;
         let top = crate::chart_scale::ceiling_bytes(peak, floor.max(1));
-        if peak == 0 {
+        if peak == 0 && (read_peak > 0 || write_peak > 0 || table_peak > 0) {
             labels[bottom] = (format!("{name} · none "), MUTED);
         } else {
             labels[bottom] = (format!("{name} "), MUTED);
-            if rows > 1 {
+            if rows > 1 && peak > 0 {
                 labels[first] = (
                     format!("{} ", chart_axis_label(ChartMetric::Swap, top)),
                     DIM,

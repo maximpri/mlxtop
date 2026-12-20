@@ -209,12 +209,20 @@ impl App {
             ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression => {
                 current.map(rate).unwrap_or_else(|| "—".into())
             }
-            // How fast the runtime reads now; the KV cache panel above says
-            // what the cache is worth.
-            ChartMetric::Disk => match sample.disk.read {
-                Some(read) if area.width >= 30 => format!("read {}", rate(read)),
-                Some(read) => rate(read),
-                None => "—".into(),
+            // Never label a write-only interval as a zero read rate. Only
+            // call the disk idle when both counters are actually available.
+            ChartMetric::Disk => match (sample.disk.read, sample.disk.write) {
+                (Some(0), Some(0))
+                    if matches!(cache_impact::activity(sample), Some(("disk idle", _))) =>
+                {
+                    "Idle".into()
+                }
+                (Some(0), Some(0)) => rate(0),
+                (Some(0) | None, Some(write)) if area.width < 30 => format!("W {}", rate(write)),
+                (Some(0) | None, Some(write)) => format!("write {}", rate(write)),
+                (Some(read), _) if area.width >= 30 => format!("read {}", rate(read)),
+                (Some(read), _) => rate(read),
+                _ => "—".into(),
             },
             ChartMetric::GpuPower => current
                 .map(crate::ioreport::watts_label)
@@ -498,7 +506,9 @@ impl App {
                     .map(|text| (*text).to_owned())
             }
             // What the SSD tier is doing, in words; the chart shows how much.
-            ChartMetric::Disk => cache_impact::activity(sample).map(|(state, _)| state.to_owned()),
+            ChartMetric::Disk => cache_impact::activity(sample)
+                .filter(|(state, _)| *state != "disk idle")
+                .map(|(state, _)| state.to_owned()),
             // The title has the latest interval's hit rate; these are the
             // runtime's own totals it is measured against.
             // With an SSD tier: where the hits came from and what the SSD

@@ -158,11 +158,11 @@ chart under it, **runtime disk**, each with five rows at least: a `weights`
 row first while decoding reads the model's weights from disk (`43% · 124 vs
 166 tok/s`: the share of decoding samples that read weights, and the median
 speed with and without those reads), then the runtime's reads above its
-writes, each a lane on its own baseline with its scale. The title gives the
-read rate (`read 37.4 MiB/s`). On narrow cards the title shortens to
-`disk`. The bottom edge shows what the disk is doing
-(`streaming weights from disk`, `reading its n-gram table`, `disk busy`,
-`disk idle`). A model with an n-gram table it streams by design (Qwen4's
+writes, each a lane on its own baseline with its scale. The title shows
+the read rate or, during writes alone, the write rate. `Idle` means both
+rates were measured at zero. On narrow cards the title shortens to
+`disk`. The bottom edge identifies activity such as streaming weights,
+reading an n-gram table or saving prefixes. A model with an n-gram table it streams by design (Qwen4's
 Engram, `per_layer_token_embd`) has its reads in an `n-gram table` lane above
 the others; they are never counted as weights. Without room for
 both charts the KV cache chart draws the weights row and lanes itself. A
@@ -3037,7 +3037,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | --- | --- | --- |
 | memory | headroom line coloured by memory pressure (occupancy without composition counters) | pressure; the RAM bar (the GPU's part, wired, app, compressed, cache) and the room before swapping |
 | KV cache | compact average meter and hit markers, or stacked 0–100% bars | interval hit %; the hits' tiers and time saved, or reuse since start and prefix hit |
-| runtime disk | a `weights` row, then a read lane above a write lane | the read rate; what the disk is doing |
+| runtime disk | a `weights` row, then a read lane above a write lane | read rate, write rate when only writing, or idle |
 | paging | swap (and file paging while it counts), bars from zero with room for the warning rate; compression (macOS) in its own chart under it from 30 rows | what memory is doing now: the pressure level and what moves |
 | requests | stacked active and queued counts over time, plus one size bar per prompt | the selected request and any first-token waits among active requests |
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |

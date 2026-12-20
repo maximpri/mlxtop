@@ -2788,7 +2788,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
         )
     });
     assert!(text.contains("live 43.6 tok/s"), "{text}");
-    assert!(text.contains("tok/s · total of 2 requests"), "{text}");
+    assert!(text.contains("total of 2 requests"), "{text}");
 
     // Aggregate-only engines (vLLM, SGLang, TensorFold, TGI, etc.) do not list
     // individual requests, but still report active_requests: keep labelling
@@ -2804,10 +2804,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
             ChartMetric::Generation,
         )
     });
-    assert!(
-        aggregate.contains("tok/s · total of 4 requests"),
-        "{aggregate}"
-    );
+    assert!(aggregate.contains("total of 4 requests"), "{aggregate}");
 
     let mut last = ChartPoint::new(Some(717), Tone::Green);
     last.observed_at = SystemTime::now() - Duration::from_secs(1);
@@ -5681,6 +5678,33 @@ fn engine_readings_and_energy_reach_processes_diagnostics_and_summary() {
 #[test]
 fn overview_disk_header_keeps_the_rate_whole_before_adding_the_weights_key() {
     let mut app = test_app(0);
+    let history = VecDeque::from([ChartPoint::new(Some(0), Tone::Muted)]);
+    app.collector.current.disk.read = Some(0);
+    app.collector.current.disk.write = Some(0);
+    let idle = buffer_rows(&chart_buffer(
+        &app,
+        50,
+        6,
+        "runtime disk",
+        &history,
+        ChartMetric::Disk,
+    ))
+    .join("\n");
+    assert!(
+        idle.contains("Idle") && !idle.contains(" · none") && !idle.contains("disk idle"),
+        "{idle}"
+    );
+    app.collector.current.disk.write = Some(17 * MIB);
+    let writing = buffer_rows(&chart_buffer(
+        &app,
+        50,
+        6,
+        "runtime disk",
+        &history,
+        ChartMetric::Disk,
+    ));
+    assert!(writing[0].contains("write 17.0 MiB/s"), "{writing:?}");
+    app.collector.current.disk.write = None;
     for read in [17 * MIB, 1023 * MIB, 2 * 1024 * MIB] {
         app.collector.current.disk.read = Some(read);
         let history = VecDeque::from([ChartPoint::new(Some(read), Tone::Blue)]);

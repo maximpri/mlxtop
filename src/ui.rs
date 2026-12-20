@@ -1986,8 +1986,10 @@ impl App {
         let fits = |name: &str, label: &str| {
             heading_span(name).width() + Line::from(label).width() <= room
         };
-        // Compact prefill rates keep their precision and the per-second unit.
-        let current_label = if metric == ChartMetric::Prefill && !fits(name, &current_label) {
+        // Narrow rate charts keep their precision and the per-second unit.
+        let current_label = if (metric == ChartMetric::Prefill && !fits(name, &current_label))
+            || (metric == ChartMetric::Generation && !fits("gen", &current_label))
+        {
             current_label.replace(" tok/s", "/s")
         } else {
             current_label
@@ -2067,9 +2069,20 @@ impl App {
                 .fg(current_tone.color())
                 .add_modifier(Modifier::BOLD),
         ));
-        let summary = self
-            .chart_summary(area, history, metric)
-            .map(|summary| whole_fields(&summary, usize::from(area.width.saturating_sub(4))));
+        let summary = self.chart_summary(area, history, metric).map(|summary| {
+            // Keep units for a phase-only title and for the scale of
+            // per-request lanes. A rate in the title already carries them.
+            let text = if rate_chart && current_label.contains("tok/s") {
+                if summary == "tok/s" {
+                    ""
+                } else {
+                    summary.strip_prefix("tok/s · ").unwrap_or(&summary)
+                }
+            } else {
+                &summary
+            };
+            whole_fields(text, usize::from(area.width.saturating_sub(4)))
+        });
         // A closed paging panel says its state on its one row, not its edge.
         let closed = matches!(
             metric,

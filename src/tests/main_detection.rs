@@ -1694,7 +1694,7 @@ fn requests_sharing_the_model_get_a_lane_each() {
     );
     let text = buffer_rows(&buffer).join("\n");
     assert!(!text.contains("aaaaaa"), "{text}");
-    assert!(text.contains("tok/s · ┄ usual 50.0"), "{text}");
+    assert!(text.contains("┄ usual 50.0"), "{text}");
 }
 
 /// Session lanes as the generation chart is handed them: each sample's
@@ -1930,7 +1930,7 @@ fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
     // The line sits inside the axis, not on its top row.
     assert!(usual > 0, "{text}");
     // The border names the line. No reason is given: nothing slowed.
-    assert!(rows[9].contains("tok/s · ┄ usual 50.0"), "{text}");
+    assert!(rows[9].contains("┄ usual 50.0"), "{text}");
     assert!(!text.contains('▼'), "{text}");
     // The slow sample alone is in the anomaly colour.
     assert_eq!(buffer[(55, 6)].fg, UNUSUAL);
@@ -1947,7 +1947,10 @@ fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
         &generation,
         ChartMetric::Generation,
     ));
-    assert!(narrow[9].contains("tok/s"), "{}", narrow[9]);
+    assert!(
+        narrow[0].contains("50.0/s") && narrow[9].contains("tok/s"),
+        "{narrow:?}"
+    );
     assert!(!narrow[9].contains("usual"), "{}", narrow[9]);
 
     // Before a usual speed is known there is nothing to say about it.
