@@ -338,6 +338,7 @@ pub(super) fn omlx_requests(stats: &Value) -> Vec<RequestUsage> {
                         .unwrap_or(now),
                 ),
                 tools: None,
+                ..RequestUsage::default()
             });
         }
     }
@@ -1023,6 +1024,7 @@ fn parse_kobold(perf: &Value) -> Option<LlmTelemetry> {
             ttft_ms: None,
             observed_at: None,
             tools: None,
+            ..RequestUsage::default()
         })
         .into_iter()
         .collect();
@@ -1221,6 +1223,14 @@ fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
             };
             request_rate(usage, &[seconds]).and_then(native::seconds_to_ms)
         });
+    let reasoning_tokens = counter(usage, &["completion_tokens_details", "reasoning_tokens"])
+        .or_else(|| counter(usage, &["output_tokens_details", "reasoning_tokens"]))
+        .or_else(|| counter(usage, &["reasoning_tokens"]));
+    let first_visible_token_ms =
+        timings.and_then(|timings| counter(timings, &["first_visible_token_ms"]));
+    let finish_reason = timings
+        .and_then(|timings| identifier(timings, "finish_reason"))
+        .or_else(|| identifier(record, "finish_reason"));
     let request_timings = (prefill_tps.is_some() || load_ms.is_some())
         .then(|| RequestTiming {
             provider: provider.into(),
@@ -1262,6 +1272,9 @@ fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
             }),
             observed_at: Some(observed_at),
             tools: None,
+            reasoning_tokens,
+            first_visible_token_ms,
+            finish_reason,
         }],
         ..LlmTelemetry::default()
     })
@@ -1334,8 +1347,14 @@ pub(crate) fn proxied(
     if state.truncated_total > 0 {
         result.extras.truncated_total = Some(state.truncated_total);
     }
-    if state.errors_total > 0 {
-        result.extras.errors_total = Some(state.errors_total);
+    let proxy_errors = state
+        .errors_total
+        .max(state.http_4xx_total.saturating_add(state.http_5xx_total));
+    if proxy_errors > 0 {
+        result.extras.errors_total = Some(proxy_errors);
+    }
+    if state.aborts_total > 0 {
+        result.extras.aborts_total = Some(state.aborts_total);
     }
     if running.is_empty() {
         // A proxy that is there and has nothing passing: the engine is
@@ -1400,6 +1419,9 @@ pub(crate) fn proxied(
             // Seen when the proxy wrote it, not when the dashboard read it.
             observed_at: Some(at(state.written_ms)),
             tools: None,
+            reasoning_tokens: None,
+            first_visible_token_ms: request.first_visible_token_ms,
+            finish_reason: None,
         }));
     result
 }

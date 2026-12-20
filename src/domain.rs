@@ -1543,6 +1543,18 @@ pub(crate) struct RequestUsage {
     /// An agent and its subagents send different sets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<String>,
+    /// Reasoning / thinking tokens within `output`, when reported by the
+    /// engine or proxy (`completion_tokens_details.reasoning_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    /// Milliseconds from request start to the first visible (non-reasoning)
+    /// output token, when observed through `mlxtop proxy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_visible_token_ms: Option<u64>,
+    /// Completion stop reason (`stop`, `length`, `tool_calls`, etc.) when
+    /// reported by the engine or proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
 }
 
 /// What a finished request's runtime reported of its timing beyond its

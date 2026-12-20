@@ -182,6 +182,7 @@ fn last_prompt_stays_scoped_to_runtime_and_unknown_os_values_stay_unknown() {
         output_tps: None,
         observed_at: Some(SystemTime::now() - Duration::from_secs(120)),
         tools: None,
+        ..domain::RequestUsage::default()
     };
     history.observe(&[request.clone()]);
     assert!(!render(&sample, &history, 180, 5).contains("last prompt"));
@@ -224,6 +225,7 @@ fn strip_keeps_runtime_counters_only_when_they_differ_from_the_latest_request() 
         output_tps: None,
         observed_at: Some(SystemTime::now()),
         tools: None,
+        ..domain::RequestUsage::default()
     };
     history.observe(&[request.clone()]);
     // Concurrent slots: the runtime total is a different reading, so it stays.

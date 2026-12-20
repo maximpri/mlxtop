@@ -1759,6 +1759,7 @@ pub(super) fn apply_mlx_serve_sessions(
                 ttft_ms: None,
                 observed_at: Some(now),
                 tools: None,
+                ..RequestUsage::default()
             })
         })
         .collect();

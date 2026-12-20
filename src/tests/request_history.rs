@@ -242,3 +242,38 @@ fn waits_before_a_request_are_its_own_sessions_once_it_has_five() {
     let waits = history.conversation_waits(&[], &b);
     assert_eq!(waits, vec![0.0; 5]);
 }
+
+#[test]
+fn reasoning_first_visible_and_finish_reason_persist_across_subsequent_polls() {
+    let mut history = History::default();
+    let initial = RequestUsage {
+        provider: "mlx-lm".into(),
+        model: "qwen-think".into(),
+        id: "proxy-1-1".into(),
+        prompt: 1_000,
+        output: Some(40),
+        ttft_ms: Some(120),
+        first_visible_token_ms: Some(640),
+        observed_at: Some(at(1)),
+        ..RequestUsage::default()
+    };
+    history.observe(&[initial]);
+    let finished = RequestUsage {
+        provider: "mlx-lm".into(),
+        model: "qwen-think".into(),
+        id: "proxy-1-1".into(),
+        prompt: 1_000,
+        output: Some(120),
+        completed: true,
+        reasoning_tokens: Some(90),
+        finish_reason: Some("length".into()),
+        observed_at: Some(at(3)),
+        ..RequestUsage::default()
+    };
+    history.observe(&[finished]);
+    let entry = &history.entries[0].usage;
+    assert_eq!(entry.first_visible_token_ms, Some(640));
+    assert_eq!(entry.reasoning_tokens, Some(90));
+    assert_eq!(entry.finish_reason.as_deref(), Some("length"));
+    assert_eq!(entry.ttft_ms, Some(120));
+}

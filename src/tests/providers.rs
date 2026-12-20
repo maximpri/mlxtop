@@ -720,6 +720,7 @@ fn request_summaries_label_sampled_and_final_output_speeds() {
         ttft_ms: None,
         observed_at: None,
         tools: None,
+        ..RequestUsage::default()
     };
     assert_eq!(
         request.summary(),
@@ -2195,6 +2196,9 @@ fn idle_proxy_retains_truncated_and_error_outcome_counters() {
         cached_tokens_total: None,
         truncated_total: 4,
         errors_total: 2,
+        http_4xx_total: 1,
+        http_5xx_total: 1,
+        aborts_total: 3,
         stopped: false,
         seen_ms: 0,
     };
@@ -2202,4 +2206,64 @@ fn idle_proxy_retains_truncated_and_error_outcome_counters() {
     assert_eq!(result.status.as_deref(), Some("idle"));
     assert_eq!(result.extras.truncated_total, Some(4));
     assert_eq!(result.extras.errors_total, Some(2));
+    assert_eq!(result.extras.aborts_total, Some(3));
+}
+
+#[test]
+fn proxy_plumbs_reasoning_first_visible_and_finish_reason_end_to_end() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_100);
+    let record = json!({
+        "provider": "mlx-lm",
+        "request_id": "proxy-1-1",
+        "observed_at": 1_700_000_090u64,
+        "finished_ms": 1_700_000_090_500u64,
+        "model": "qwen-thinking",
+        "usage": {
+            "prompt_tokens": 500,
+            "completion_tokens": 200,
+            "completion_tokens_details": { "reasoning_tokens": 150 }
+        },
+        "timings": {
+            "time_to_first_token_ms": 120,
+            "first_visible_token_ms": 840,
+            "finish_reason": "length",
+            "output_tokens_per_second": 42.0
+        }
+    });
+    let state = crate::proxy::State {
+        provider: "mlx-lm".into(),
+        listen: "127.0.0.1:10064".into(),
+        to: "http://127.0.0.1:8080".into(),
+        written_ms: crate::proxy::unix_ms(now),
+        active: vec![crate::proxy::Active {
+            id: "proxy-1-2".into(),
+            model: Some("qwen-thinking".into()),
+            first_token_ms: Some(90),
+            first_visible_token_ms: Some(610),
+            pieces: 12,
+            per_second: Some(38.0),
+            quiet_ms: Some(20),
+            prompt: Some(400),
+            ..crate::proxy::Active::default()
+        }],
+        finished: vec![record],
+        truncated_total: 1,
+        ..crate::proxy::State::default()
+    };
+    let result = proxied(None, &state, now);
+    let finished = result
+        .requests
+        .iter()
+        .find(|r| r.id == "proxy-1-1")
+        .expect("finished request");
+    assert_eq!(finished.reasoning_tokens, Some(150));
+    assert_eq!(finished.first_visible_token_ms, Some(840));
+    assert_eq!(finished.finish_reason.as_deref(), Some("length"));
+    let active = result
+        .requests
+        .iter()
+        .find(|r| r.id == "proxy-1-2")
+        .expect("active request");
+    assert_eq!(active.first_visible_token_ms, Some(610));
+    assert_eq!(result.extras.truncated_total, Some(1));
 }

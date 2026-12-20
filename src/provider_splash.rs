@@ -780,6 +780,7 @@ impl SplashHistory {
                             .unwrap_or(observed),
                     ),
                     tools: None,
+                    ..RequestUsage::default()
                 };
                 Some((usage, decoding))
             })

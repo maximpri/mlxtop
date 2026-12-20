@@ -20,6 +20,7 @@ fn usage(id: &str, prompt: u64) -> domain::RequestUsage {
         output_tps: None,
         observed_at: None,
         tools: None,
+        ..domain::RequestUsage::default()
     }
 }
 

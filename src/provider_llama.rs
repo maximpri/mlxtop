@@ -734,6 +734,7 @@ impl LlamaRate {
                     ttft_ms: None,
                     observed_at: Some(observed),
                     tools: None,
+                    ..RequestUsage::default()
                 })
             })
             .collect()

@@ -132,6 +132,7 @@ fn operator_grid_shows_available_metrics_and_conditionally_shows_latency() {
             ttft_ms: None,
             output_tps: None,
             tools: None,
+            ..domain::RequestUsage::default()
         }];
         app.collector
             .request_history

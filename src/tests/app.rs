@@ -481,6 +481,7 @@ fn static_report_lists_memory_paging_runtime_and_diagnosis() {
             ttft_ms: Some(150),
             observed_at: None,
             tools: None,
+            ..domain::RequestUsage::default()
         }],
         process_memory: Some(process_memory::Reading {
             pid: 42,

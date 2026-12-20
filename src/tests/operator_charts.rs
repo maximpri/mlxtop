@@ -52,6 +52,7 @@ fn latency_requires_explicit_measurement_and_deduplicates_requests() {
         ttft_ms: None,
         output_tps: None,
         tools: None,
+        ..domain::RequestUsage::default()
     });
     let mut history = History::default();
     history.observe(&sample, 10);
@@ -261,6 +262,7 @@ fn running(provider: &str, waiting: u64, requests: &[(&str, u64, Option<f64>)]) 
             ttft_ms: None,
             observed_at: Some(SystemTime::now()),
             tools: None,
+            ..domain::RequestUsage::default()
         })
         .collect();
     sample
@@ -339,6 +341,7 @@ fn doing(requests: &[(&str, u64, QPhase)]) -> Sample {
             ttft_ms: None,
             observed_at: Some(SystemTime::now()),
             tools: None,
+            ..domain::RequestUsage::default()
         })
         .collect();
     sample
@@ -1132,6 +1135,7 @@ fn first_token_bars_are_solid_with_eighth_block_tops() {
             ttft_ms: Some(ttft),
             output_tps: None,
             tools: None,
+            ..domain::RequestUsage::default()
         });
         history.observe(&sample, 10);
     }

@@ -359,6 +359,7 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
             output_tps: Some(35.5 + (5 - index) as f64),
             observed_at: Some(now - Duration::from_secs((5 - index) as u64 * 10)),
             tools: None,
+            ..domain::RequestUsage::default()
         };
         app.collector
             .request_history
@@ -409,6 +410,7 @@ pub(super) fn populate_single_idle_fixture(app: &mut App) {
             output_tps: Some(40.0),
             observed_at: Some(now - Duration::from_secs(25)),
             tools: None,
+            ..domain::RequestUsage::default()
         }]);
     app.collector.operator_history = operator_history::History::default();
     for history in [
@@ -623,6 +625,7 @@ fn decoding(second: u64, tps: f64, out: u64, idle: f64, gpu: u8) -> Sample {
             ttft_ms: None,
             observed_at: None,
             tools: None,
+            ..domain::RequestUsage::default()
         }],
         ..Sample::default()
     }

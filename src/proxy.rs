@@ -152,8 +152,14 @@ pub(crate) struct State {
     pub(crate) cached_tokens_total: Option<u64>,
     /// Requests ending with `finish_reason == "length"`.
     pub(crate) truncated_total: u64,
-    /// Requests that failed or were dropped before completion.
+    /// Requests that failed with an upstream 4xx, 5xx, or connection error.
     pub(crate) errors_total: u64,
+    /// Upstream HTTP 4xx responses observed by the proxy.
+    pub(crate) http_4xx_total: u64,
+    /// Upstream HTTP 5xx responses, connection failures, or mid-body drops.
+    pub(crate) http_5xx_total: u64,
+    /// Requests dropped mid-flight because the client disconnected.
+    pub(crate) aborts_total: u64,
     /// The proxy wrote this as it stopped.
     pub(crate) stopped: bool,
     /// When the file was last written or touched, in Unix milliseconds:
@@ -261,6 +267,21 @@ struct Flight {
     itl_ms: VecDeque<f64>,
 }
 
+/// How a proxied completion request ended.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Outcome {
+    /// Upstream answered 2xx and the full response streamed to the client.
+    Completed(Counts),
+    /// Upstream answered with HTTP 4xx.
+    Http4xx,
+    /// Upstream answered with HTTP 5xx, failed to connect, or cut the body short.
+    Http5xx,
+    /// The client hung up before the answer finished.
+    ClientAbort,
+    /// Non-2xx, non-error status (e.g. 3xx) or unmeasured request.
+    Other,
+}
+
 /// The requests passing through, and the last that finished.
 pub(crate) struct Ledger {
     provider: &'static str,
@@ -272,6 +293,9 @@ pub(crate) struct Ledger {
     cache_totals: Option<(u64, u64)>,
     truncated_total: u64,
     errors_total: u64,
+    http_4xx_total: u64,
+    http_5xx_total: u64,
+    aborts_total: u64,
     changed: bool,
 }
 
@@ -286,6 +310,9 @@ impl Ledger {
             cache_totals: None,
             truncated_total: 0,
             errors_total: 0,
+            http_4xx_total: 0,
+            http_5xx_total: 0,
+            aborts_total: 0,
             changed: true,
         }
     }
@@ -343,16 +370,32 @@ impl Ledger {
         }
     }
 
-    /// Request `n` is over; `counts` is what its response said, or `None`
-    /// for one that failed or was dropped.
-    pub(crate) fn end(&mut self, n: u64, counts: Option<&Counts>, at: SystemTime) {
+    /// Request `n` is over with `outcome`: recorded if it completed with counts,
+    /// or tallied into HTTP 4xx / 5xx / abort counters otherwise.
+    pub(crate) fn end(&mut self, n: u64, outcome: Outcome, at: SystemTime) {
         let Some(flight) = self.flights.remove(&n) else {
             return;
         };
         self.changed = true;
-        if counts.is_none() {
-            self.errors_total = self.errors_total.saturating_add(1);
-        } else if counts.and_then(|c| c.finish_reason.as_deref()) == Some("length") {
+        let counts = match outcome {
+            Outcome::Completed(ref counts) => Some(counts),
+            Outcome::Http4xx => {
+                self.http_4xx_total = self.http_4xx_total.saturating_add(1);
+                self.errors_total = self.errors_total.saturating_add(1);
+                None
+            }
+            Outcome::Http5xx => {
+                self.http_5xx_total = self.http_5xx_total.saturating_add(1);
+                self.errors_total = self.errors_total.saturating_add(1);
+                None
+            }
+            Outcome::ClientAbort => {
+                self.aborts_total = self.aborts_total.saturating_add(1);
+                None
+            }
+            Outcome::Other => None,
+        };
+        if counts.and_then(|c| c.finish_reason.as_deref()) == Some("length") {
             self.truncated_total = self.truncated_total.saturating_add(1);
         }
         if let Some((prompt, cached)) = counts
@@ -425,6 +468,9 @@ impl Ledger {
             cached_tokens_total: self.cache_totals.map(|(_, cached)| cached),
             truncated_total: self.truncated_total,
             errors_total: self.errors_total,
+            http_4xx_total: self.http_4xx_total,
+            http_5xx_total: self.http_5xx_total,
+            aborts_total: self.aborts_total,
             stopped: false,
             seen_ms: 0,
         }
@@ -941,9 +987,9 @@ fn handle(mut client: TcpStream, shared: &Shared) {
         asking: asking.as_deref(),
         flight,
     };
-    let counts = relay(&mut client, shared, &request);
+    let outcome = relay(&mut client, shared, &request);
     if let Some(n) = flight {
-        shared.ledger().end(n, counts.as_ref(), SystemTime::now());
+        shared.ledger().end(n, outcome, SystemTime::now());
     }
 }
 
@@ -998,10 +1044,13 @@ fn exchange(
     }
 }
 
-/// Forwards one request and its answer. Returns what the answer said of
-/// the request's counts, for one that was measured and ended well.
-fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Option<Counts> {
+/// Forwards one request and its answer. Returns the request's outcome, with
+/// counts for a measured request that finished cleanly.
+fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Outcome {
     let unreachable = |client: &mut TcpStream, error: io::Error| {
+        if timed_out(&error) && gone(client) {
+            return Outcome::ClientAbort;
+        }
         if !timed_out(&error) {
             refuse(
                 client,
@@ -1009,7 +1058,7 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Option<C
                 &format!("nothing answers at http://{}", shared.target.authority()),
             );
         }
-        None
+        Outcome::Http5xx
     };
     let mut asked = request.asking.is_some();
     let mut answered = match exchange(
@@ -1034,6 +1083,15 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Option<C
     let (upstream, held, answer) = answered;
     let status = answer.status().unwrap_or(0);
     let good = (200..300).contains(&status);
+    let non_ok = if (400..500).contains(&status) {
+        Some(Outcome::Http4xx)
+    } else if status >= 500 || status == 0 {
+        Some(Outcome::Http5xx)
+    } else if !good {
+        Some(Outcome::Other)
+    } else {
+        None
+    };
     let framing = if request.method == "HEAD" || matches!(status, 204 | 304) {
         Framing::Length(0)
     } else {
@@ -1065,7 +1123,7 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Option<C
     }
     head.push_str("\r\n");
     if client.write_all(head.as_bytes()).is_err() {
-        return None;
+        return non_ok.unwrap_or(Outcome::ClientAbort);
     }
     let send = |client: &mut TcpStream, bytes: &[u8]| -> io::Result<()> {
         if bytes.is_empty() {
@@ -1085,11 +1143,14 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Option<C
         framing,
     };
     let mut seen = (0, None, false);
+    let mut client_gone = false;
+    let mut upstream_error = false;
     let whole = loop {
         match reader.next() {
             Ok(Some(piece)) => {
                 let out = observer.feed(&piece);
                 if send(client, &out).is_err() {
+                    client_gone = true;
                     break false;
                 }
                 let counts = &observer.counts;
@@ -1110,16 +1171,39 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Option<C
                         }
                     })
                     .is_ok();
+                if !ended {
+                    client_gone = true;
+                }
                 break ended;
             }
             Err(error) if timed_out(&error) && !gone(client) => {}
-            Err(_) => break false,
+            Err(error) if timed_out(&error) => {
+                client_gone = true;
+                break false;
+            }
+            Err(_) => {
+                upstream_error = true;
+                break false;
+            }
         }
     };
     let _ = client.flush();
     let _ = upstream.shutdown(Shutdown::Both);
     let _ = client.shutdown(Shutdown::Write);
-    (whole && good && request.flight.is_some()).then_some(observer.counts)
+    if let Some(outcome) = non_ok {
+        return outcome;
+    }
+    if client_gone {
+        return Outcome::ClientAbort;
+    }
+    if upstream_error || !whole {
+        return Outcome::Http5xx;
+    }
+    if request.flight.is_some() {
+        Outcome::Completed(observer.counts)
+    } else {
+        Outcome::Other
+    }
 }
 
 /// A connection that asks to change protocol (a WebSocket) is joined to

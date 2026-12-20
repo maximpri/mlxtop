@@ -1034,6 +1034,7 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
                 output_tps: None,
                 observed_at: Some(SystemTime::now()),
                 tools: None,
+                ..domain::RequestUsage::default()
             }]);
     }
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
@@ -2762,6 +2763,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
         ttft_ms: None,
         observed_at: Some(SystemTime::now()),
         tools: None,
+        ..domain::RequestUsage::default()
     };
     app.collector.current = Sample {
         llm_source: TelemetrySource::Live,
@@ -3821,6 +3823,7 @@ pub(super) fn log_sample(line: &str) -> (Sample, usize, u64) {
                 idle_for: None,
                 observed_at: Some(at),
                 tools: None,
+                ..RequestUsage::default()
             })
             .collect(),
         ..Sample::default()
