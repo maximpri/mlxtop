@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Temperature beside GPU power, with the same poll window and its own axis.
-use crate::chart_render::{
-    chart_columns, draw_trace, paint_trace, stretch_chart_columns, TraceCell,
-};
-use crate::config::Thresholds;
-use crate::domain::{ChartMetric, ChartPoint, Tone};
+use crate::chart_render::{chart_columns, stretch_chart_columns};
+use crate::domain::{ChartPoint, Tone};
 use crate::temperature::Unit;
-use crate::theme::{draw_canvas_panel, heading_span, DIM};
+use crate::theme::{draw_canvas_panel, has_panel_border, heading_span, DIM, MUTED};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -15,10 +12,19 @@ use ratatui::{
 };
 use std::collections::VecDeque;
 
+/// The CPU meter uses cool shades to show fill. A chart changes colour
+/// only when it reaches the warm or hot band, so crossing 60°C stays quiet.
+pub(crate) fn tone(c: u64) -> Tone {
+    match crate::temperature::grade(c).1 {
+        Tone::Blue => Tone::Green,
+        grade => grade,
+    }
+}
+
 pub(crate) struct Plot<'a> {
     history: &'a VecDeque<ChartPoint>,
     count: usize,
-    scale: (u64, u64),
+    range: (u64, u64),
     unit: Unit,
 }
 
@@ -27,23 +33,15 @@ impl<'a> Plot<'a> {
         let mut readings = history.iter().rev().take(count).filter_map(|p| p.value);
         let first = readings.next()?;
         let (low, high) = readings.fold((first, first), |(lo, hi), c| (lo.min(c), hi.max(c)));
-        // Round outward in 5°C steps with headroom on both sides so that
-        // a small change in a steady reading never fills the whole panel.
-        let floor = low.saturating_sub(8) / 5 * 5;
-        let ceiling = high
-            .saturating_add(8)
-            .div_ceil(5)
-            .saturating_mul(5)
-            .max(floor.saturating_add(20));
         Some(Self {
             history,
             count,
-            scale: (floor, ceiling),
+            range: (low, high),
             unit,
         })
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect, thresholds: Thresholds) {
+    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect) {
         let (text, tone) = self
             .history
             .back()
@@ -62,17 +60,28 @@ impl<'a> Plot<'a> {
         } else {
             "temp"
         };
+        let (min, max) = self.range;
+        let range = (min != max && has_panel_border(area))
+            .then(|| {
+                Line::styled(
+                    format!("range {}–{}", self.unit.format(min), self.unit.format(max)),
+                    Style::default().fg(MUTED),
+                )
+            })
+            .filter(|line| line.width() + 4 <= usize::from(area.width));
         let inner = draw_canvas_panel(
             frame,
             area,
             Line::from(heading_span(title)),
             Some(Line::from(reading)),
-            None,
+            range,
         );
         if inner.is_empty() {
             return;
         }
-        let (low, high) = self.scale;
+        // Use the same physical scale in both units. Allow real readings
+        // above 100°C without clipping the bars.
+        let high = max.max(100).div_ceil(10).saturating_mul(10);
         let axis = 6;
         let plot = Rect::new(
             inner.x + axis,
@@ -88,9 +97,9 @@ impl<'a> Plot<'a> {
             let tick = if row == 0 {
                 high
             } else if row + 1 == plot.height {
-                low
+                0
             } else if row * 2 + 1 == plot.height {
-                low + (high - low) / 2
+                high / 2
             } else {
                 continue;
             };
@@ -106,22 +115,13 @@ impl<'a> Plot<'a> {
                 buffer.set_string(
                     plot.x,
                     y,
-                    if tick == low { "─" } else { "┄" }.repeat(plot.width.into()),
+                    if tick == 0 { "─" } else { "┄" }.repeat(plot.width.into()),
                     Style::default().fg(DIM),
                 );
             }
         }
         let points =
             stretch_chart_columns(&chart_columns(self.history, self.count), plot.width.into());
-        let mut cells = vec![vec![TraceCell::EMPTY; plot.width.into()]; plot.height.into()];
-        // The linear power scale preserves each sensor sample's captured grade.
-        draw_trace(
-            &mut cells,
-            &points,
-            ChartMetric::GpuPower,
-            self.scale,
-            thresholds,
-        );
-        paint_trace(frame, plot, &cells);
+        crate::ui::draw_bars(frame, plot, &points, high, |c| c);
     }
 }

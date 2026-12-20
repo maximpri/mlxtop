@@ -5799,7 +5799,7 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
     for fact in ["GPU power", "44 W", "50 W"] {
         assert!(left.contains(fact), "{text}");
     }
-    for fact in ["GPU temperature", "68°C", "━"] {
+    for fact in ["GPU temperature", "68°C", "100°C", " 0°C"] {
         assert!(right.contains(fact), "{text}");
     }
     assert!(!left.contains('°') && !right.contains(" W"), "{text}");
@@ -5809,8 +5809,8 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
     let short = render(&app, 38, 4);
     assert!(short.contains("44 W") && short.contains("68°C"), "{short}");
     app.collector.gpu_temperature_history[4] = ChartPoint::new(None, Tone::Muted);
-    let gaps = render(&app, 60, 8);
-    assert!(gaps.contains("━━━━ ━━━"), "{gaps}");
+    let gaps = render(&app, 60, 6);
+    assert!(gaps.contains("▆▆▆▆ ▆▆▆"), "{gaps}");
     app.collector.gpu_temperature_history[7] = ChartPoint::new(None, Tone::Muted);
     let stopped = render(&app, 60, 8);
     assert!(
@@ -5823,8 +5823,33 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
     app.charts.expanded = true;
     let text = render(&app, 80, 24);
     let title = text.lines().next().unwrap();
+    assert!(text.contains("32°F") && text.contains("212°F"), "{text}");
     for fact in ["GPU temperature", "154°F", "44 W"] {
         assert!(title.contains(fact), "{text}");
     }
     assert!(!text.contains("°C"));
+}
+
+#[test]
+fn small_temperature_moves_do_not_change_grade_or_jump_a_row() {
+    let mut app = apple_gpu_app(85, 44_000, Some(1577));
+    app.collector.gpu_temperature_history = [59, 61]
+        .into_iter()
+        .map(|v| ChartPoint::new(Some(v), crate::gpu_temperature::tone(v)))
+        .collect();
+    let mut term = Terminal::new(ratatui::backend::TestBackend::new(64, 6)).unwrap();
+    term.draw(|f| app.draw_gpu_power_chart(f, f.area()))
+        .unwrap();
+    let buffer = term.backend().buffer();
+    let text = buffer_text(buffer);
+    assert!(text.contains("range 59°C–61°C"), "{text}");
+    assert_eq!(buffer[(61, 2)].fg, buffer[(62, 2)].fg);
+    assert_eq!(buffer[(61, 2)].symbol(), "▃");
+    assert_eq!(buffer[(62, 2)].symbol(), "▄");
+    for c in [75, 85] {
+        assert_eq!(
+            crate::gpu_temperature::tone(c),
+            crate::temperature::grade(c).1
+        );
+    }
 }

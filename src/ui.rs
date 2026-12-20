@@ -209,7 +209,7 @@ fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
 /// `points` as bars across `area`, the newest at the right, `ceiling`
 /// filling its height: each column in its sample's grade, `scale` mapping a
 /// stored value to the one plotted (a percent metric's normalisation).
-fn draw_bars(
+pub(crate) fn draw_bars(
     frame: &mut Frame,
     area: Rect,
     points: &[crate::chart_render::RenderPoint],
@@ -1739,7 +1739,7 @@ impl App {
                 area.width - left_width - 1,
                 area.height,
             );
-            plot.draw(frame, right, self.thresholds);
+            plot.draw(frame, right);
         }
         self.render_indicator_chart(
             frame,

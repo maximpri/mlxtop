@@ -1365,7 +1365,7 @@ impl Collector {
             &mut self.view.gpu_temperature_history,
             temperature,
             temperature
-                .map(|c| crate::temperature::grade(c).1)
+                .map(crate::gpu_temperature::tone)
                 .unwrap_or(Tone::Muted),
             self.history_limit,
         );

@@ -1191,11 +1191,12 @@ charts:
   the power bars of its samples as it does the generation chart's.
   A machine with NVIDIA or AMD cards gets the same chart from their board
   power, with their cap on its bottom edge.
-- **GPU temperature:** the power bars sit on the left and a temperature line
-  on the right. Each chart has its own reading and scale. The temperature
-  axis follows the visible range in your selected unit, with at least 20°C
-  (36°F) between the bottom and top. With several cards the bars show total
-  watts and the line follows the hottest GPU. Missing readings leave gaps.
+- **GPU temperature** appears beside GPU power. Its bars show the hottest
+  measured GPU on a stable 0–100°C (32–212°F) scale. A higher reading
+  extends the scale to the next 10°C. The bars are green below 75°C,
+  yellow from 75°C and red from 85°C. Missing readings leave gaps.
+  The title shows the current temperature. The bottom edge gives the
+  visible range when readings vary and there is room.
   Select either chart and press Enter to enlarge both. They zoom together.
   With fewer than 36 columns or no GPU temperature in view, power uses
   the full width.
