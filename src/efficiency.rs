@@ -104,7 +104,7 @@ pub(crate) fn of_sample(sample: &Sample) -> Option<Estimate> {
 /// verifies the drafted tokens and one of its own: from the tokens a pass
 /// emits and the share of drafted tokens accepted, `1 + (emitted − 1) /
 /// acceptance`. Unknown without the experts' bytes or the acceptance.
-fn verify_weights(sample: &Sample, weights: u64, tokens_per_pass: f64) -> Option<u64> {
+pub(crate) fn verify_weights(sample: &Sample, weights: u64, tokens_per_pass: f64) -> Option<u64> {
     let facts = &sample.model;
     let (experts, used) = (facts.experts?, facts.experts_per_token?);
     let all = facts.expert_bytes?;

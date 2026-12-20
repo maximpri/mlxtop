@@ -300,9 +300,9 @@ fn depth_is_allowed_for_by_the_cache_each_token_reads() {
     samples.push(writing("b", 21, 52.0, 80_000, &facts, Some(4.3)));
     observe_all(&mut CorrelationEngine::default(), &mut samples);
     let deep = &samples[21].correlation;
-    // 15.02 GB + 40k × 33,280 B against 15.02 GB + 80k × 33,280 B.
-    let at_depth =
-        58.0 * (15_020_479_488.0 + 40_000.0 * 33_280.0) / (15_020_479_488.0 + 80_000.0 * 33_280.0);
+    // 15.02 GB weights + 160 MB fixed state + 40k × 33,280 B vs 80k × 33,280 B.
+    let base = 15_020_479_488.0 + 160_038_912.0;
+    let at_depth = 58.0 * (base + 40_000.0 * 33_280.0) / (base + 80_000.0 * 33_280.0);
     assert!((deep.usual_speed.unwrap().0 - at_depth).abs() < 0.01);
     assert!(!deep.slow);
 }

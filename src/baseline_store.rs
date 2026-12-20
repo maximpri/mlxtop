@@ -311,8 +311,10 @@ pub(crate) enum Band {
     To16k,
     #[serde(rename = "16k–64k")]
     To64k,
-    #[serde(rename = "64k+")]
-    From64k,
+    #[serde(rename = "64k–256k", alias = "64k+")]
+    To256k,
+    #[serde(rename = "256k+")]
+    From256k,
     /// The runtime does not say how long its requests are.
     #[serde(rename = "unknown")]
     Unknown,
@@ -326,7 +328,8 @@ impl Band {
             Some(tokens) if tokens < 4_096 => Self::To4k,
             Some(tokens) if tokens < 16_384 => Self::To16k,
             Some(tokens) if tokens < 65_536 => Self::To64k,
-            Some(_) => Self::From64k,
+            Some(tokens) if tokens < 262_144 => Self::To256k,
+            Some(_) => Self::From256k,
         }
     }
 
@@ -338,7 +341,8 @@ impl Band {
             Self::To4k => Some(2_048),
             Self::To16k => Some(8_192),
             Self::To64k => Some(32_768),
-            Self::From64k => Some(131_072),
+            Self::To256k => Some(131_072),
+            Self::From256k => Some(393_216),
             Self::Unknown => None,
         }
     }

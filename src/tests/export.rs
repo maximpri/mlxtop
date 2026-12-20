@@ -212,6 +212,8 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
                 .into(),
             details: "paging · paging 8.0 MiB/s (usual none)".into(),
             lead: "paging 8.0 MiB/s (usual none)".into(),
+            stale_reason: false,
+            gpu_idle_at_stall: false,
             stall_seconds: None,
             event_key: Some(CorrelationKey {
                 direction: ThroughputDirection::Down,

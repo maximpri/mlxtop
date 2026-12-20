@@ -3026,3 +3026,94 @@ fn sustained_hard_stress_neither_grows_unboundedly_nor_poisons_baseline_on_recov
         found.summary
     );
 }
+
+#[test]
+fn new_signals_power_drop_kv_pressure_host_overhead_and_cusum_drift_fire_cleanly() {
+    let thresholds = Thresholds::default();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+
+    // 1. PowerDrop: busy GPU power drops from 40 W to 24 W while speed slows.
+    let mut engine = CorrelationEngine::default();
+    let power_sample = |sec: u64, tps: f64, mw: u64| {
+        let mut s = Sample {
+            llm_generation_tps: Some(tps),
+            llm_generation_tps_live: true,
+            gpu_util: Some(95),
+            llm_observed_at: Some(base + Duration::from_secs(sec)),
+            ..Sample::default()
+        };
+        s.soc = Some(crate::ioreport::SocReading {
+            gpu_mw: Some(mw),
+            ..Default::default()
+        });
+        s
+    };
+    for sec in 0..12 {
+        engine.observe(&power_sample(sec, 100.0, 40_000), thresholds);
+    }
+    let mut drop_found = CorrelationInsight::default();
+    for sec in 12..18 {
+        drop_found = engine.observe(&power_sample(sec, 65.0, 24_000), thresholds);
+    }
+    assert_eq!(
+        drop_found.cause,
+        CorrelationCause::Thermal,
+        "{:?}",
+        drop_found.summary
+    );
+    assert!(
+        drop_found.lead.contains("GPU power dropped"),
+        "{}",
+        drop_found.lead
+    );
+
+    // 2. KvPressure & HostOverhead extraction.
+    let mut kv_obs = CorrelationObservation::default();
+    kv_obs.kv_occupancy_ratio = Some(0.95);
+    kv_obs.kv_compact_max_ms = Some(62.0);
+    kv_obs.gpu_time_ratio = Some(0.45);
+    kv_obs.generating = 1;
+    assert_eq!(Signal::KvPressure.value(&kv_obs), Some(1.0));
+    assert!((Signal::HostOverhead.value(&kv_obs).unwrap() - 0.55).abs() < 1e-6);
+    kv_obs.generating = 0;
+    assert_eq!(Signal::HostOverhead.value(&kv_obs), None);
+
+    // 3. Page's CUSUM catches gradual 12% slowdown below the 20% sudden-drop threshold.
+    let mut drift = crate::analysis::CusumDrift::default();
+    let mut tripped = false;
+    for _ in 0..10 {
+        assert!(!drift.observe(99.0, 100.0, 2.0));
+    }
+    for _ in 0..10 {
+        if drift.observe(88.0, 100.0, 2.0) {
+            tripped = true;
+            break;
+        }
+    }
+    assert!(
+        tripped,
+        "CUSUM should detect sustained 12% drift: stat={}",
+        drift.stat
+    );
+    drift.reset();
+    assert_eq!(drift.stat, 0.0);
+
+    // 4. Typed HostState covers critical vs non-critical states.
+    let mut s = Sample {
+        pressure: "RED".into(),
+        impact: "LLM READY".into(),
+        ..Sample::default()
+    };
+    assert_eq!(
+        crate::diagnosis::HostState::from_sample(&s),
+        crate::diagnosis::HostState::MemoryBottleneck
+    );
+    assert!(crate::diagnosis::HostState::from_sample(&s).is_critical());
+    s.pressure = "GREEN".into();
+    s.impact = "THERMAL LIMIT".into();
+    assert_eq!(
+        crate::diagnosis::HostState::from_sample(&s),
+        crate::diagnosis::HostState::ThermalLimit
+    );
+    assert!(!crate::diagnosis::HostState::from_sample(&s).is_critical());
+}

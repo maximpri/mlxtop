@@ -512,6 +512,12 @@ pub(crate) struct CorrelationInsight {
     pub(crate) details: String,
     /// The first unusual signal, in words: the reason a slowdown is given.
     pub(crate) lead: String,
+    /// True when the leading cause already passed while speed stayed down
+    /// (replaces string-matching `lead.ends_with(" earlier")`).
+    pub(crate) stale_reason: bool,
+    /// True when a stall occurred while GPU utilization was below 10%
+    /// (replaces string-matching `lead.contains("GPU idle")`).
+    pub(crate) gpu_idle_at_stall: bool,
     /// How long a generating request has gone without a token, once stalled.
     pub(crate) stall_seconds: Option<f64>,
     pub(crate) event_key: Option<CorrelationKey>,
