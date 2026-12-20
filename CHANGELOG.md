@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.10.0-rc.17 — 2026-12-20
+
+Overview separates GPU power and temperature and gives fewer warnings for small prefill dips.
+
+### Highlights
+
+- **Read GPU charts side by side.** Power bars and the temperature line now have separate plots, so they no longer cover each other. Both zoom and expand together.
+- **Keep the header focused.** GPU temperature and memory no longer repeat above their panels. CPU temperature, CPU usage and runtime memory remain visible.
+- **Reduce prefill warnings.** Small sustained speed changes alone could turn the chart yellow. They now need another unusual signal. Larger slowdowns still appear when their cause is unknown.
+
 ## 3.10.0-rc.16 — 2026-12-20
 
 You can now compare GPU temperature and power over time in Overview.
