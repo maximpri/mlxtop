@@ -870,8 +870,21 @@ impl App {
             .retain(|(chart, _)| panels.shown(crate::panels::Dashboard::of(*chart)));
         // Fit every captured observation into even the narrowest plot, then
         // widen those same observations across larger panels. No decimation.
-        let host = self.host_columns(area);
-        let grid = self.grid(area);
+        // Only the three chart rows give up width. Keep the status lines
+        // and journal full width, and never change saved row heights.
+        let mut workload_row = panels.row(2);
+        let rail = area.width >= 144
+            && host_height + request_height + rates_height >= 21
+            && workload_row.len() > 1
+            && workload_row.contains(&crate::panels::Dashboard::Gpu)
+            && self.shows_gpu_sensors();
+        let mut main = area;
+        if rail {
+            workload_row.retain(|d| *d != crate::panels::Dashboard::Gpu);
+            main.width -= (area.width / 5).clamp(32, 44);
+        }
+        let host = self.host_columns(main);
+        let grid = self.grid(main);
         let queue_width =
             operator_charts::queue_plot_width(&self.collector.operator_history, grid[2].width);
         let samples = [
@@ -890,8 +903,13 @@ impl App {
         .min()
         .unwrap_or(1)
         .max(1);
+        let samples = if rail {
+            samples.min(area.width - main.width - 8)
+        } else {
+            samples
+        };
         self.charts.overview_samples.set(Some(usize::from(samples)));
-        let rows = Layout::vertical([
+        let mut rows: [Rect; 7] = Layout::vertical([
             Constraint::Length(info_height),
             Constraint::Length(summary_height),
             Constraint::Length(device_height),
@@ -900,7 +918,19 @@ impl App {
             Constraint::Length(rates_height),
             Constraint::Length(journal_height),
         ])
-        .split(area);
+        .areas(area);
+        if rail {
+            for row in &mut rows[3..6] {
+                row.width = main.width;
+            }
+            let gpu = Rect::new(
+                main.right(),
+                rows[3].y,
+                area.width - main.width,
+                rows[5].bottom() - rows[3].y,
+            );
+            self.draw_gpu_stack(frame, gpu);
+        }
         model_dashboard::draw(
             frame,
             rows[0],
@@ -929,7 +959,6 @@ impl App {
             );
         }
         let host_row = panels.row(0);
-        let workload_row = panels.row(2);
         self.draw_resource_charts(frame, rows[3], &host_row);
         self.draw_supporting_charts(frame, rows[4], &request_row);
         self.draw_workload_charts(frame, rows[5], &workload_row);
@@ -1644,6 +1673,66 @@ impl App {
         crate::panels::Selection::from_value(self.settings.doc.get("panels"))
     }
 
+    /// A single GPU column. Power and temperature keep their shared
+    /// selection, so either opens the larger pair with Enter.
+    fn draw_gpu_stack(&self, frame: &mut Frame, area: Rect) {
+        let watts = self.shows_gpu_power();
+        let temp = self.collector.gpu_temperature_seen;
+        let pair = watts && temp;
+        let share =
+            self.charts
+                .arrangement
+                .get()
+                .gpu_split
+                .unwrap_or(if pair { 1.0 / 3.0 } else { 0.5 });
+        let [top, rest] = crate::overview_layout::apportion(
+            area.height,
+            [share, 1.0 - share],
+            [4, if pair { 8 } else { 4 }],
+        );
+        let load = Rect::new(area.x, area.y, area.width, top);
+        let sensors = Rect::new(area.x, load.bottom(), area.width, rest);
+        let mut geometry = self.charts.geometry.get();
+        geometry.gpu = Some([load, sensors]);
+        geometry.gpu_column = true;
+        self.charts.geometry.set(geometry);
+        self.charts.gpu_power_split.set(true);
+        self.render_indicator_chart(
+            frame,
+            load,
+            self.gpu_chart_title(),
+            &self.collector.gpu_history,
+            ChartMetric::Gpu,
+        );
+        let [power, temperature] = if pair {
+            crate::overview_layout::stacked(sensors, None)
+        } else {
+            [sensors, sensors]
+        };
+        if watts {
+            self.render_indicator_chart(
+                frame,
+                power,
+                "GPU power",
+                &self.collector.gpu_power_history,
+                ChartMetric::GpuPower,
+            );
+        }
+        if temp {
+            let count = self
+                .charts
+                .visible_samples(Chart::GpuPower, usize::from(temperature.width - 8));
+            crate::gpu_temperature::Plot::new(
+                &self.collector.gpu_temperature_history,
+                count,
+                self.collector.current.temperature_unit,
+                self.thresholds,
+            )
+            .draw(frame, temperature, true);
+        }
+        self.charts.register(Chart::GpuPower, sensors);
+    }
+
     /// Keep at least four rows for load and four for the available sensors.
     pub(crate) fn draw_gpu_chart(&self, frame: &mut Frame, area: Rect) {
         let split = self.shows_gpu_sensors() && area.height >= 8;
@@ -1701,7 +1790,7 @@ impl App {
                 self.collector.current.temperature_unit,
                 self.thresholds,
             )
-            .draw(frame, temperature);
+            .draw(frame, temperature, false);
         }
         if has_power {
             self.render_indicator_chart(
@@ -1746,9 +1835,17 @@ impl App {
         let visible = self.charts.visible_samples(Chart::from(metric), width);
         let mut samples = chart_columns(history, visible);
         if metric == ChartMetric::Gpu {
-            for point in &mut samples {
-                point.tone = Tone::Cyan;
-            }
+            crate::gpu_plot::trace(
+                frame,
+                area,
+                &samples,
+                100,
+                Some((
+                    self.thresholds.gpu_warn_load,
+                    self.thresholds.gpu_critical_load,
+                )),
+            );
+            return;
         }
         if metric == ChartMetric::Swap {
             // Grade before stretching. A wide bar at high zoom is still one poll.
@@ -1873,7 +1970,7 @@ impl App {
             .unwrap_or(Tone::Muted);
         let current_tone = if metric == ChartMetric::Memory {
             self.collector.current.pressure_tone
-        } else if metric == ChartMetric::Gpu && current_tone != Tone::Unusual {
+        } else if metric == ChartMetric::Gpu {
             current.map_or(Tone::Muted, |v| metric.tone(v, self.thresholds))
         } else {
             current_tone
@@ -1884,7 +1981,10 @@ impl App {
             14
         } else if metric.is_byte_rate() {
             12
-        } else if rate_chart {
+        } else if rate_chart
+            || metric == ChartMetric::Gpu
+            || (metric == ChartMetric::GpuPower && self.charts.geometry.get().gpu_column)
+        {
             6
         } else {
             5
@@ -2036,8 +2136,11 @@ impl App {
         }
         // The Overview shares one window, shown once in the top bar; only an
         // expanded chart, which zooms on its own, names its window here.
-        if (self.charts.expanded || metric == ChartMetric::Gpu) && area.width >= 38 {
-            for detail in details {
+        let gpu_column = self.charts.geometry.get().gpu_column
+            && matches!(metric, ChartMetric::Gpu | ChartMetric::GpuPower);
+        if (self.charts.expanded || (metric == ChartMetric::Gpu && !gpu_column)) && area.width >= 38
+        {
+            for detail in &details {
                 let span = Span::styled(format!(" · {detail}"), Style::default().fg(MUTED));
                 if title.width() + span.width() + reading_width <= room {
                     title.spans.push(span);
@@ -2150,6 +2253,23 @@ impl App {
                     }),
                 )),
             }
+        });
+        // Reserve the narrow column's title for the current reading.
+        // Sensor warnings and device limits take priority over statistics.
+        let footer = footer.or_else(|| {
+            if !gpu_column
+                || peak.is_none()
+                || low == peak
+                || metric != ChartMetric::Gpu
+                || drop_marks::linked(insight) == Some(Chart::Gpu)
+            {
+                return None;
+            }
+            let text = whole_fields(
+                &details.join(" · "),
+                usize::from(area.width.saturating_sub(4)),
+            );
+            Some(Line::styled(text, Style::default().fg(MUTED)))
         });
         let mut inner = draw_canvas_panel(frame, area, title, Some(reading), footer);
         self.mark_if_linked(frame, area, Chart::from(metric));
@@ -2377,6 +2497,21 @@ impl App {
             }
         }
 
+        if (gpu_column || metric == ChartMetric::Gpu) && inner.height >= 2 {
+            crate::gpu_plot::history(
+                frame,
+                inner,
+                history,
+                visible_count,
+                scale.1,
+                |v| chart_axis_label(metric, v),
+                (metric == ChartMetric::Gpu).then_some((
+                    self.thresholds.gpu_warn_load,
+                    self.thresholds.gpu_critical_load,
+                )),
+            );
+            return;
+        }
         // Disk traffic: what was read and what was written, a lane each.
         if crate::lane_chart::lanes(metric) {
             // Paging is judged against its warning rate; the engine's own
@@ -2553,9 +2688,6 @@ impl App {
                         }
                         (Some(split), Some(_)) => (glyph, split.lower_tone),
                         (Some(split), None) => (glyph, split.upper_tone),
-                        // Only the exact live number carries a load grade.
-                        // Near a threshold two samples may have identical heights.
-                        _ if metric == ChartMetric::Gpu => (glyph, Tone::Cyan),
                         _ => (glyph, point.tone),
                     };
                     cells[plot_height - 1 - height][column] = TraceCell { glyph, tone };

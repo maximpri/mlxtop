@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Temperature beside GPU power, with the same poll window and its own axis.
-use crate::chart_render::{axis_percent, chart_columns, stretch_chart_columns};
+use crate::chart_render::{axis_percent, chart_columns};
 use crate::config::Thresholds;
 use crate::domain::{ChartPoint, Tone};
 use crate::temperature::Unit;
-use crate::theme::{draw_canvas_panel, heading_span, BLUE, DIM, MUTED, RED, YELLOW};
+use crate::theme::{draw_canvas_panel, heading_span, DIM, MUTED, RED, YELLOW};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -35,7 +35,7 @@ impl<'a> Plot<'a> {
         }
     }
 
-    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect) {
+    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect, stacked: bool) {
         let range = self
             .history
             .iter()
@@ -95,6 +95,18 @@ impl<'a> Plot<'a> {
         if inner.is_empty() {
             return;
         }
+        if stacked && range.is_some() {
+            crate::gpu_plot::history(
+                frame,
+                inner,
+                self.history,
+                self.count,
+                high,
+                |v| self.unit.format(v),
+                Some((warm, hot)),
+            );
+            return;
+        }
         let current = self.history.back().and_then(|p| p.value);
         if let Some(c) = current {
             self.gauge(frame, inner, c, high, tone);
@@ -114,8 +126,7 @@ impl<'a> Plot<'a> {
             return;
         }
 
-        // Use the same poll window as watts. Gaps stay blank. The strip
-        // encodes temperature by height only, even across a grade change.
+        // The gauge and trace share the same physical thresholds.
         let mut strip = Rect::new(inner.x + 6, inner.y + 1, inner.width - 6, inner.height - 1);
         if inner.height >= 3 && max != min {
             let label = format!(
@@ -133,22 +144,12 @@ impl<'a> Plot<'a> {
                 strip.height -= 1;
             }
         }
-        let history =
-            stretch_chart_columns(&chart_columns(self.history, self.count), strip.width.into());
         let b = frame.buffer_mut();
         if strip.height < 5 {
             let y = strip.y + strip.height / 2;
             b.set_string(inner.x, y, "trend", Style::default().fg(MUTED));
-            for (col, point) in history.iter().enumerate() {
-                if let Some(v) = point.value {
-                    let index = (axis_percent(v, (0, high)) * 7 + 50) / 100;
-                    b[(strip.x + col as u16, y)]
-                        .set_symbol(["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][index as usize])
-                        .set_fg(BLUE);
-                }
-            }
         } else {
-            // In expanded view individual dots have enough room for a
+            // In expanded view the trace has enough room for a
             // labelled axis. Only draw guides that occupy distinct rows.
             let y = |c| {
                 strip.bottom()
@@ -177,12 +178,14 @@ impl<'a> Plot<'a> {
                     Style::default().fg(DIM),
                 );
             }
-            for (col, point) in history.iter().enumerate() {
-                if let Some(v) = point.value {
-                    b[(strip.x + col as u16, y(v))].set_symbol("•").set_fg(BLUE);
-                }
-            }
         }
+        crate::gpu_plot::trace(
+            frame,
+            strip,
+            &chart_columns(self.history, self.count),
+            high,
+            Some((warm, hot)),
+        );
     }
 
     fn gauge(&self, frame: &mut Frame, inner: Rect, c: u64, high: u64, tone: Tone) {

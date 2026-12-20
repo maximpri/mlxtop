@@ -111,7 +111,7 @@ impl ChartMetric {
                 thresholds.memory_warn_load,
                 thresholds.memory_critical_load,
             ),
-            // Saturation is graded on the GPU bars using configured thresholds;
+            // Saturation is graded on the GPU trace using configured thresholds;
             // it never rings the alarm or becomes a finding without a slowdown.
             Self::Gpu => load_tone(
                 value,

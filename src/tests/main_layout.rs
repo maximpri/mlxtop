@@ -893,3 +893,61 @@ fn saved_request_height_only_changes_when_resized() {
     assert_eq!(heights(&app), [11, 8, 12, 6]);
     assert_eq!(app.charts.arrangement.get().requests_split, Some(0.35));
 }
+
+#[test]
+fn wide_gpu_column_keeps_three_aligned_plots_and_the_saved_requests_height() {
+    let dir = TempDir::new("gpu-column");
+    let mut app = arranged_app(&dir);
+    app.charts.arrangement.set(Arrangement {
+        rows: Some([11., 8., 12., 6.]),
+        ..Default::default()
+    });
+    app.collector.gpu_temperature_seen = true;
+    app.collector.gpu_temperature_history = (60..=84)
+        .map(|v| ChartPoint::new(Some(v), Tone::Green))
+        .collect();
+    let screen = render_app(&app, 166, 42);
+    if let Some(out) = std::env::var_os("MLXTOP_RENDER_DIR") {
+        std::fs::write(std::path::Path::new(&out).join("gpu_stack.txt"), &screen).unwrap();
+    }
+    let load = region(&app, Chart::Gpu);
+    let sensors = region(&app, Chart::GpuPower);
+    let requests = region(&app, Chart::Prompt);
+    assert_eq!(load.top(), region(&app, Chart::Memory).top(), "{screen}");
+    assert_eq!(requests.height, 8);
+    assert_eq!(requests.right(), load.left());
+    assert_eq!(sensors.left(), load.left());
+    assert_eq!(sensors.bottom(), region(&app, Chart::Prefill).bottom());
+    assert_eq!(load.right(), 166);
+    let y = |name: &str| screen.lines().position(|s| s.contains(name)).unwrap() as u16;
+    assert_eq!(y("GPU power"), sensors.y);
+    assert!(y("GPU temperature") > sensors.y);
+    assert_eq!(
+        app.charts.at(164, y("GPU temperature") + 1),
+        Some(Chart::GpuPower)
+    );
+    for range in [
+        load.y..sensors.y,
+        sensors.y..y("GPU temperature"),
+        y("GPU temperature")..sensors.bottom(),
+    ] {
+        assert!(
+            range.into_iter().any(|r| screen
+                .lines()
+                .nth(usize::from(r))
+                .unwrap()
+                .chars()
+                .skip(usize::from(load.x))
+                .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))),
+            "{screen}"
+        );
+    }
+    for p in &mut app.collector.gpu_temperature_history {
+        p.value = None;
+    }
+    let idle = render_app(&app, 166, 42);
+    assert!(idle.contains("No reading"), "{idle}");
+    assert_eq!(requests, region(&app, Chart::Prompt));
+    render_app(&app, 100, 30);
+    assert_eq!(region(&app, Chart::Prompt).width, 100);
+}

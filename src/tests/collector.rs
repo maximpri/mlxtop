@@ -2330,9 +2330,9 @@ fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_tota
 }
 
 #[test]
-fn sustained_gpu_load_keeps_its_columns_and_graded_number_in_every_theme() {
+fn sustained_gpu_load_keeps_its_trace_and_graded_number_in_every_theme() {
     use crate::chart_navigation::Chart;
-    use crate::theme::{Theme, CYAN, RED};
+    use crate::theme::{Theme, RED};
     use ratatui::{backend::TestBackend, Terminal};
 
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
@@ -2368,7 +2368,8 @@ fn sustained_gpu_load_keeps_its_columns_and_graded_number_in_every_theme() {
                 .unwrap();
             let x = area.right() - 2;
             let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[(x, area.bottom() - 2)].bg, theme.color(CYAN, true));
+            assert!((area.top() + 1..area.bottom() - 1)
+                .any(|y| buffer[(x, y)].fg == theme.color(RED, false)));
             assert!((area.left()..area.right()).any(|x| {
                 let c = &buffer[(x, area.top())];
                 c.symbol() == "%" && c.fg == theme.color(RED, false)

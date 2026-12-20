@@ -37,6 +37,7 @@ mod gpu;
 mod gpu_amd;
 mod gpu_dashboard;
 mod gpu_findings;
+mod gpu_plot;
 mod gpu_temperature;
 mod history;
 mod host;

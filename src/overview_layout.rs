@@ -331,6 +331,8 @@ pub(crate) struct Geometry {
     pub(crate) requests: Option<[Rect; 2]>,
     /// Paging over compression, while both are drawn.
     pub(crate) paging: Option<[Rect; 2]>,
+    /// A vertical GPU column spans the main chart rows.
+    pub(crate) gpu_column: bool,
     /// GPU load over GPU power, while both are drawn.
     pub(crate) gpu: Option<[Rect; 2]>,
     /// KV cache over runtime disk, while both are drawn.

@@ -1171,11 +1171,7 @@ pub(super) fn draw_unified(
         && area.height >= 8
         && window.is_some_and(|(_, count, slot)| {
             count >= 2
-                && right_w
-                    >= ROW_LABEL_GUTTER
-                        + RECENT_REQUESTS as u16 * slot
-                        + TOTALS_MIN_WIDTH
-                        + TOTALS_GAP
+                && right_w >= ROW_LABEL_GUTTER + count as u16 * slot + TOTALS_MIN_WIDTH + TOTALS_GAP
         });
     let shown_prompts = || {
         window.into_iter().flat_map(|(start, visible, _)| {
