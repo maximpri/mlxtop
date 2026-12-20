@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.10.0-rc.24 — 2026-12-20
+
+Overview now separates Splash’s measured prefill speed from each concurrent prompt’s estimated speed.
+
+### Highlights
+
+- **Follow concurrent prompts.** The prefill chart could show zero between chunks while the engine was busy. Its title now keeps the measured engine rate. Each prompt uses the elapsed time between its own updates.
+- **Check time remaining.** Requests marks estimated speeds with `≈`. Estimates disappear after five seconds without progress. A missing reader no longer gives another prompt the whole engine’s speed for its ETA.
+
 ## 3.10.0-rc.23 — 2026-12-20
 
 Compare GPU load, power and temperature down the right side of Overview. The history now follows your thresholds.
