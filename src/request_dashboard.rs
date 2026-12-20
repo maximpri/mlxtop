@@ -1367,7 +1367,7 @@ fn draw_prompt_body(
             details_room,
         );
     }
-    let metadata_height = if one_row || (progress.is_some() && details.width() == 0) {
+    let metadata_height = if one_row || (unified && details.width() == 0) {
         // The output leads: it is what moves while the request runs. It
         // keeps the row's width less what the details after it take.
         let mut taken = match details.width() {

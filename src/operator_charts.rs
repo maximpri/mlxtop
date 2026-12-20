@@ -310,7 +310,8 @@ fn collect_live_requests(history: &History) -> Vec<LiveRequest> {
 /// ● GEN     #11   114.5k ctx · 1.4k out    82.1 tok/s
 /// ○ QUEUED  #13   8.2k in                  waiting 12s
 /// ```
-fn live_request_row(request: &LiveRequest, width: usize) -> Line<'static> {
+fn live_request_row(request: &LiveRequest, width: usize) -> (Line<'static>, bool) {
+    let mut output_shown = false;
     let (mark, mark_color, label) = match &request.state {
         LiveState::Prefill { held_back, .. } => (
             '◐',
@@ -396,23 +397,17 @@ fn live_request_row(request: &LiveRequest, width: usize) -> Line<'static> {
             let candidates = [
                 ctx.as_ref()
                     .zip(output.as_ref())
-                    .map(|(c, o)| format!("{c} ctx · {o} out")),
-                output.as_ref().map(|o| format!("{o} out")),
-                ctx.as_ref().map(|c| format!("{c} ctx")),
-                output.clone(),
+                    .map(|(c, o)| (format!("{c} ctx · {o} out"), true)),
+                output.as_ref().map(|o| (format!("{o} out"), true)),
+                output.map(|o| (o, true)),
+                ctx.map(|c| (format!("{c} ctx"), false)),
             ];
-            let detail = candidates
+            let (detail, shown) = candidates
                 .into_iter()
                 .flatten()
-                .find(|detail| {
-                    let needed = if rate_width > 0 {
-                        detail.len() + 1 + rate_width
-                    } else {
-                        detail.len()
-                    };
-                    needed <= room
-                })
+                .find(|(detail, _)| detail.len() + rate_width + usize::from(rate_width > 0) <= room)
                 .unwrap_or_default();
+            output_shown = shown;
             let gap = room.saturating_sub(detail.len() + rate_width);
             spans.push(Span::styled(detail, Style::default().fg(MUTED)));
             if rate_width > 0 {
@@ -457,7 +452,7 @@ fn live_request_row(request: &LiveRequest, width: usize) -> Line<'static> {
             }
         }
     }
-    Line::from(spans)
+    (Line::from(spans), output_shown)
 }
 
 pub(super) fn queue_plot_width(history: &History, width: u16) -> u16 {
@@ -781,18 +776,14 @@ pub(crate) fn draw_live_and_queue_pane(
             } else {
                 live.len()
             };
-            // Only defer to a row that actually fits. A narrow row may
-            // sacrifice the token count to keep the speed.
-            output_listed = body.width >= 40
-                && live.iter().take(shown).any(|r| {
-                    Some(r.name.as_str()) == selected
-                        && matches!(r.state, LiveState::Generate)
-                        && r.output.is_some()
-                });
             let mut lines: Vec<Line<'static>> = live
                 .iter()
                 .take(shown)
-                .map(|req| live_request_row(req, usize::from(body.width)))
+                .map(|req| {
+                    let (line, shows_output) = live_request_row(req, usize::from(body.width));
+                    output_listed |= shows_output && Some(req.name.as_str()) == selected;
+                    line
+                })
                 .collect();
             if overflow {
                 let hidden = live.len() - shown;
@@ -990,7 +981,7 @@ fn live_requests_panel(frame: &mut Frame, area: Rect, history: &History) {
     let mut lines: Vec<Line<'static>> = live
         .iter()
         .take(shown)
-        .map(|req| live_request_row(req, usize::from(inner.width)))
+        .map(|req| live_request_row(req, usize::from(inner.width)).0)
         .collect();
     if overflow {
         let hidden = live.len() - shown;
