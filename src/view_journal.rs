@@ -135,16 +135,23 @@ impl App {
             .filter(|event| !event.preview && matches!(event.state.as_str(), "DONE" | "PROMPT"))
             .count();
         let footer = (!self.collector.signals.is_empty()).then(|| {
-            let mut count = format!("{} events", shown.len());
-            let more = match (requests, hidden - requests) {
-                (_, 0) => format!(" · {requests} requests in full journal"),
-                (0, others) => format!(" · {others} more in full journal"),
-                (requests, others) => {
-                    format!(" · {requests} requests and {others} more in full journal")
+            let event = if shown.len() == 1 { "event" } else { "events" };
+            let mut count = format!("{} {event}", shown.len());
+            if hidden > 0 {
+                let request = if requests == 1 { "request" } else { "requests" };
+                let more = match (requests, hidden - requests) {
+                    (0, others) => format!(" · {others} more"),
+                    (_, 0) => format!(" · {requests} more {request}"),
+                    (_, 1) => format!(" · {requests} more {request} and 1 other event"),
+                    (_, others) => {
+                        format!(" · {requests} more {request} and {others} other events")
+                    }
+                };
+                if count.len() + more.chars().count() + 4 <= usize::from(area.width) {
+                    count.push_str(&more);
+                } else {
+                    count.push_str(&format!(" · {hidden} more"));
                 }
-            };
-            if hidden > 0 && count.len() + more.chars().count() + 4 <= usize::from(area.width) {
-                count.push_str(&more);
             }
             Line::from(Span::styled(count, Style::default().fg(MUTED)))
         });

@@ -801,16 +801,17 @@ fn the_recent_journal_leaves_ordinary_requests_to_the_full_journal() {
         !recent.contains("#1 ") && !recent.contains("#3 "),
         "{recent}"
     );
-    assert!(
-        recent.contains("2 events · 2 requests in full journal"),
-        "{recent}"
-    );
+    assert!(recent.contains("2 events · 2 more requests"), "{recent}");
     let full = render_view(120, 12, |frame| {
         app.draw_journal_events(frame, frame.area())
     });
     for row in ["#1", "#2", "#3", "detected oMLX"] {
         assert!(full.contains(row), "missing {row}\n{full}");
     }
+    app.collector.signals.truncate(2);
+    let single = render_view(100, 8, |frame| app.draw_signal_log(frame, frame.area()));
+    assert!(single.contains("1 event · 1 more request "), "{single}");
+    assert_eq!(single.matches("full journal").count(), 1);
 }
 
 /// Two interleaved conversations, A growing from 60.0k and B from 9.0k, as
