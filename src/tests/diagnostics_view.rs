@@ -80,7 +80,10 @@ fn summary_shows_evidence_without_turning_gpu_load_into_a_bottleneck() {
         assert!(!screen.contains("no bottleneck · GPU 99%"), "{screen}");
         assert!(!screen.contains("GPU busy"));
         assert!(screen.contains("d diagnostics"));
-        assert!(screen.contains("prompt load") && screen.contains("paging"));
+        assert!(
+            screen.contains("prompt load")
+                && (screen.contains(" paging ") || screen.contains(" swap "))
+        );
     }
     app.collector.current.llm_remote = true;
     assert!(render_app(&app, 80, 24).contains("Local host:"));

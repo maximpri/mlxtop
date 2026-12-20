@@ -29,8 +29,6 @@ use std::time::Instant;
 // between a floor and a ceiling.
 /// Short terminals keep each rate in its title; Enter expands the history.
 const RATES_COMPACT_HEIGHT: u16 = 4;
-/// Columns the swap held line's scale takes (`100%` and a space).
-const SWAP_AXIS: u16 = 5;
 /// Prompt bars and Journal stop growing once more rows add no information.
 const REQUEST_MAX_HEIGHT: u16 = 12;
 const JOURNAL_MAX_HEIGHT: u16 = 14;
@@ -1282,10 +1280,14 @@ impl App {
             "RED" => Some(("pressure critical", Tone::Red)),
             _ => None,
         };
-        let swap = recent(&self.collector.swap_history)
-            .filter_map(|point| point.value)
-            .max()
-            .unwrap_or(0);
+        // A burst is history once the current reading returns to zero.
+        // Require two high polls for the headline, but report OS pressure immediately.
+        let mut swaps = recent(&self.collector.swap_history);
+        let swap = swaps.next().and_then(|p| p.value).unwrap_or(0);
+        let sustained = swaps
+            .next()
+            .and_then(|p| p.value)
+            .is_some_and(|rate| rate > 0 && rate >= thresholds.swap_warn_rate);
         // File paging counts only while memory is tight: blue otherwise.
         let file = recent(&self.collector.file_history)
             .filter(|point| point.tone != Tone::Blue)
@@ -1310,31 +1312,32 @@ impl App {
         let rate = crate::formatting::rate;
         let swap_tone = ChartMetric::Swap.tone(swap, thresholds);
         let file_tone = ChartMetric::FileIo.tone(file, thresholds);
-        let (moving, moving_tone) = if swap >= thresholds.swap_warn_rate && swap > 0 {
-            (Some(format!("swapping {}", rate(swap))), swap_tone)
-        } else if let Some(heavy) = heavy {
-            (Some(format!("compressing {}", rate(heavy))), Tone::Yellow)
-        } else if file > 0 && matches!(file_tone, Tone::Yellow | Tone::Red) {
-            (Some(format!("file paging {}", rate(file))), file_tone)
-        } else if level.is_some() {
-            // Under pressure, what moves at all: the pressure is why.
-            if lighter >= crate::compressed_memory::trigger(thresholds) {
-                (Some(format!("compressing {}", rate(lighter))), Tone::Green)
-            } else if swap > 0 {
-                (Some(format!("swapping {}", rate(swap))), Tone::Green)
-            } else if file > 0 {
-                (Some(format!("file paging {}", rate(file))), Tone::Green)
+        let (moving, moving_tone) =
+            if swap >= thresholds.swap_warn_rate && swap > 0 && (sustained || level.is_some()) {
+                (Some(format!("swapping {}", rate(swap))), swap_tone)
+            } else if let Some(heavy) = heavy {
+                (Some(format!("compressing {}", rate(heavy))), Tone::Yellow)
+            } else if file > 0 && matches!(file_tone, Tone::Yellow | Tone::Red) {
+                (Some(format!("file paging {}", rate(file))), file_tone)
+            } else if level.is_some() {
+                // Under pressure, what moves at all: the pressure is why.
+                if lighter >= crate::compressed_memory::trigger(thresholds) {
+                    (Some(format!("compressing {}", rate(lighter))), Tone::Green)
+                } else if swap > 0 {
+                    (Some(format!("swapping {}", rate(swap))), Tone::Green)
+                } else if file > 0 {
+                    (Some(format!("file paging {}", rate(file))), Tone::Green)
+                } else {
+                    (None, Tone::Green)
+                }
+            } else if let Some(read_back) = read_back {
+                (
+                    Some(format!("decompressing {}", rate(read_back))),
+                    Tone::Blue,
+                )
             } else {
                 (None, Tone::Green)
-            }
-        } else if let Some(read_back) = read_back {
-            (
-                Some(format!("decompressing {}", rate(read_back))),
-                Tone::Blue,
-            )
-        } else {
-            (None, Tone::Green)
-        };
+            };
         let worst = |a: Tone, b: Tone| match (a, b) {
             (Tone::Red, _) | (_, Tone::Red) => Tone::Red,
             (Tone::Yellow, _) | (_, Tone::Yellow) => Tone::Yellow,
@@ -1461,15 +1464,37 @@ impl App {
             lanes.push(("file paging", &counted_files, ChartMetric::FileIo));
         }
         let verdict = self.paging_verdict();
-        // Short of room, the level alone, else what moves.
-        let title_text = Some(verdict.text())
-            .filter(|title| title.chars().count() + 14 <= usize::from(area.width))
-            .unwrap_or_else(|| verdict.short());
+        let single = lanes.len() == 1;
+        let width = usize::from(area.width);
+        let swaps = &self.collector.swap_history;
+        let latest = swaps.back().and_then(|p| p.value);
+        let peak = swaps
+            .iter()
+            .rev()
+            .take(visible)
+            .filter_map(|p| p.value)
+            .max()
+            .unwrap_or_default();
+        let idle = latest == Some(0);
+        let plain = verdict.level.is_none() && verdict.moving.is_none();
+        let idle_title = single && idle && plain;
+        let title_text = if idle_title {
+            "Idle · 0 B/s".to_owned()
+        } else if verdict.text().chars().count() + 14 <= width {
+            verdict.text()
+        } else {
+            verdict.short()
+        };
         let tone = verdict.tone;
-        let header_left = Line::from(heading_span("paging"));
-        // Keep a trailing space for the close mark where width permits, without
-        // clipping the verdict on 80-column terminals.
-        let pad = if title_text.chars().count() + 12 <= usize::from(area.width) {
+        let heading = if !single {
+            "paging"
+        } else if title_text.chars().count() + 21 <= width {
+            "swap activity"
+        } else {
+            "swap"
+        };
+        let header_left = Line::from(heading_span(heading));
+        let pad = if title_text.chars().count() + heading.len() + 8 <= width {
             "  "
         } else {
             ""
@@ -1491,6 +1516,17 @@ impl App {
         } else {
             None
         };
+        let footer = footer.or_else(|| {
+            if !sample.swap_available || sample.swap_total == 0 || area.height < 4 {
+                return None;
+            }
+            let mut text = format!("{} in swap", crate::formatting::bytes(sample.swap_used));
+            if idle_title && text.len() + 23 <= width {
+                text.push_str(" · memory not tight");
+            }
+            (text.len() + 4 <= width)
+                .then(|| Line::from(Span::styled(text, Style::default().fg(MUTED))))
+        });
         let inner = draw_canvas_panel(frame, area, header_left, Some(header_right), footer);
         self.mark_if_linked(frame, area, Chart::Paging);
         if inner.height == 0 || inner.width <= GUTTER {
@@ -1521,154 +1557,63 @@ impl App {
                 continue;
             }
             let current = history.back().and_then(|point| point.value);
-            let reading_tone = history.back().map_or(Tone::Muted, |point| point.tone);
-            frame.render_widget(
-                Paragraph::new(name).style(Style::default().fg(Color::White)),
-                Rect::new(lane.x, lane.y, GUTTER - 1, 1),
-            );
-            frame.render_widget(
-                Paragraph::new(current.map_or_else(|| "—".into(), crate::formatting::rate)).style(
-                    Style::default().fg(if current.is_some_and(|value| value > 0) {
-                        reading_tone.color()
-                    } else {
-                        MUTED
-                    }),
-                ),
-                Rect::new(lane.x, lane.y + lane.height.min(2) - 1, GUTTER - 1, 1),
-            );
+            let swap = metric == ChartMetric::Swap;
+            let mut reading = current;
+            let mut color = if current.is_some_and(|v| v > 0) {
+                history.back().map_or(MUTED, |point| point.tone.color())
+            } else {
+                MUTED
+            };
+            let label = if swap && idle_title {
+                reading = (peak > 0).then_some(peak);
+                if peak > 0 {
+                    "peak"
+                } else {
+                    ""
+                }
+            } else if swap && idle {
+                "swap · idle"
+            } else if swap && single {
+                if plain {
+                    color = MUTED;
+                }
+                "now"
+            } else {
+                name
+            };
+            if !label.is_empty() {
+                let style = Style::default().fg(if swap && idle_title {
+                    MUTED
+                } else {
+                    Color::White
+                });
+                frame.render_widget(
+                    Paragraph::new(label).style(style),
+                    Rect::new(lane.x, lane.y, GUTTER - 1, 1),
+                );
+                frame.render_widget(
+                    Paragraph::new(reading.map_or_else(|| "—".into(), crate::formatting::rate))
+                        .style(Style::default().fg(color)),
+                    Rect::new(lane.x, lane.y + lane.height.min(2) - 1, GUTTER - 1, 1),
+                );
+            }
             // Stretch the common window across the whole lane.
             let width = lane.width - GUTTER;
             let plot = Rect::new(lane.right() - width, lane.y, width, lane.height);
             let quiet = shown(history).is_empty();
-            if quiet {
-                // Nothing moved: a baseline, and for swap what it holds.
+            if quiet || swap {
+                // Traffic always uses the same quiet zero axis.
                 for x in plot.x..plot.right() {
                     frame.buffer_mut()[(x, plot.bottom() - 1)]
                         .set_symbol("─")
                         .set_fg(DIM);
                 }
-                if metric == ChartMetric::Swap && sample.swap_total > 0 {
-                    let held = format!(
-                        " {} of {} held ",
-                        crate::formatting::bytes(sample.swap_used),
-                        crate::formatting::bytes(sample.swap_total)
-                    );
-                    // What swap holds over the window, as a share of its
-                    // size on a 0–100% scale: nothing moves, but what was
-                    // paged out is still there.
-                    let drawn = plot.height >= 3
-                        && plot.width > SWAP_AXIS + 2
-                        && self.draw_swap_held(frame, plot);
-                    if drawn && lane.height >= 3 {
-                        let percent = (u128::from(sample.swap_used.min(sample.swap_total)) * 100
-                            + u128::from(sample.swap_total) / 2)
-                            / u128::from(sample.swap_total);
-                        frame.render_widget(
-                            Paragraph::new(format!("held {percent}%"))
-                                .style(Style::default().fg(MUTED)),
-                            Rect::new(lane.x, lane.y + 2, GUTTER - 1, 1),
-                        );
-                    }
-                    // The words: on the top row beside the scale where the
-                    // line leaves them room, else on the baseline.
-                    let width = held.chars().count() as u16;
-                    let (x, row) = if drawn {
-                        (plot.x + SWAP_AXIS, plot.y)
-                    } else {
-                        (plot.x + 1, plot.bottom() - 1)
-                    };
-                    let room = plot.right().saturating_sub(x) >= width
-                        && (!drawn
-                            || (x..x + width)
-                                .all(|x| frame.buffer_mut()[(x, row)].symbol() == " "));
-                    if room {
-                        frame.render_widget(
-                            Paragraph::new(held).style(Style::default().fg(MUTED)),
-                            Rect::new(x, row, width, 1),
-                        );
-                    }
-                }
-                continue;
-            }
-            // Swap moving: the bars are its traffic, and what it holds goes
-            // in the gutter under the rate where the lane has the rows.
-            if metric == ChartMetric::Swap && sample.swap_total > 0 && lane.height >= 4 {
-                for (row, text) in [
-                    (2, "held".to_owned()),
-                    (3, crate::formatting::bytes(sample.swap_used)),
-                ] {
-                    frame.render_widget(
-                        Paragraph::new(text).style(Style::default().fg(MUTED)),
-                        Rect::new(lane.x, lane.y + row, GUTTER - 1, 1),
-                    );
+                if quiet {
+                    continue;
                 }
             }
             self.draw_sparkline(frame, plot, history, metric);
         }
-    }
-
-    /// Swap held over the window as a share of swap's size: a line on a
-    /// 0–100% scale (`100%` at the top, `0%` at the bottom, in the first
-    /// `SWAP_AXIS` columns), one column per sample at the right edge.
-    /// Returns false when the window holds no swap in use.
-    fn draw_swap_held(&self, frame: &mut Frame, area: Rect) -> bool {
-        let history = &self.collector.swap_held_history;
-        let plot = Rect::new(
-            area.x + SWAP_AXIS,
-            area.y,
-            area.width.saturating_sub(SWAP_AXIS),
-            area.height,
-        );
-        let width = usize::from(plot.width);
-        let visible = self.charts.visible_samples(Chart::Paging, width);
-        let shown = window_columns(history, visible, width);
-        if plot.is_empty() || !shown.iter().flatten().any(|(used, _)| *used > 0) {
-            return false;
-        }
-        for (row, label) in [(area.y, "100%"), (area.bottom() - 1, "0%")] {
-            frame.render_widget(
-                Paragraph::new(format!("{label:>4}")).style(Style::default().fg(MUTED)),
-                Rect::new(area.x, row, 4, 1),
-            );
-        }
-        let rows = u128::from(plot.height - 1);
-        let row_of = |used: u64, total: u64| {
-            let percent = u128::from(used.min(total)) * 100 / u128::from(total);
-            plot.bottom() - 1 - ((percent * rows + 50) / 100) as u16
-        };
-        let mut previous: Option<u16> = None;
-        for (index, point) in shown.iter().enumerate() {
-            let Some((used, total)) = point.filter(|(_, total)| *total > 0) else {
-                previous = None;
-                continue;
-            };
-            let x = plot.x + index as u16;
-            let row = row_of(used, total);
-            let mut put = |y: u16, glyph: &str| {
-                frame.buffer_mut()[(x, y)]
-                    .set_symbol(glyph)
-                    .set_fg(crate::theme::BLUE);
-            };
-            match previous {
-                Some(before) if before != row => {
-                    let (upper, lower) = (before.min(row), before.max(row));
-                    for y in upper + 1..lower {
-                        put(y, "┃");
-                    }
-                    // A rise ends at the top; a fall leaves it.
-                    if row < before {
-                        put(upper, "┏");
-                        put(lower, "┛");
-                    } else {
-                        put(upper, "┓");
-                        put(lower, "┗");
-                    }
-                }
-                _ => put(row, "━"),
-            }
-            previous = Some(row);
-        }
-        true
     }
 
     /// Unified `requests` card when both prompt load and queue/sessions are
@@ -1810,12 +1755,31 @@ impl App {
         }
         let width = usize::from(area.width);
         let visible = self.charts.visible_samples(Chart::from(metric), width);
-        let mut points = stretch_chart_columns(&chart_columns(history, visible), width);
-        if metric == ChartMetric::Prefill {
-            for point in &mut points {
+        let mut samples = chart_columns(history, visible);
+        if metric == ChartMetric::Swap {
+            // Grade before stretching. A wide bar at high zoom is still one poll.
+            // Retain slowdown attribution even for a single interval.
+            let high = |v: u64| v > 0 && v >= self.thresholds.swap_warn_rate;
+            let mut previous_high = history
+                .iter()
+                .rev()
+                .nth(visible)
+                .and_then(|point| point.value)
+                .is_some_and(high);
+            for point in &mut samples {
+                let above = point.value.is_some_and(high);
+                if above && !previous_high && point.tone != Tone::Unusual {
+                    point.tone = Tone::Blue;
+                }
+                previous_high = above;
+            }
+        }
+        if matches!(metric, ChartMetric::Prefill | ChartMetric::Swap) {
+            for point in &mut samples {
                 point.value = point.value.filter(|value| *value > 0);
             }
         }
+        let points = stretch_chart_columns(&samples, width);
         if area.height >= 3 && chart_form(metric) == ChartForm::Line {
             let mut cells = vec![vec![TraceCell::EMPTY; width]; usize::from(area.height)];
             draw_trace(

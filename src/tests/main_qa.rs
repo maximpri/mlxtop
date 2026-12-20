@@ -330,7 +330,11 @@ fn judge_screen(case: &Case, buffer: &Buffer, width: u16, height: u16) -> Vec<St
         let mut titles = vec![
             "memory",
             "KV cache",
-            "paging",
+            if screen.contains(" paging ") {
+                " paging "
+            } else {
+                " swap "
+            },
             "requests",
             "generation",
             "prefill",

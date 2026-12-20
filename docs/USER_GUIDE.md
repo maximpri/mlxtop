@@ -169,34 +169,27 @@ model read from disk while it answers is a verdict of its own (see
 
 ### Paging
 
-The **paging** panel shows **swap**, and on macOS **compression** is a chart
-of its own under it (on a terminal of 30 rows or more; shorter, compression
-is a second lane in the paging panel). Each lane has its name and reading in
-a 12-column gutter and its history beside them on the shared time axis.
-The scale covers at least the warning rate and grows to fit larger bursts.
-With no swap traffic in the window, swap draws what it holds over time as a blue line on a 0–100% scale of swap's
-size, its share in the gutter (`held 16%`) and `163.6 MiB of 1.0 GiB held`
-on the top row where the line leaves it room; with traffic, the bars are the traffic
-and what swap holds stays in the gutter. A lane with nothing in the window
-beside a busy one keeps two rows.
+**Swap activity** shows how fast the OS moves pages into and out of swap.
+`Idle · 0 B/s` means the latest measured interval had no traffic. A dash
+means the rate is unavailable. Earlier bursts stay on the chart, with the
+visible peak beside the bars when idle.
 
-**A bar is coloured by its own rate.** A swap bar is green under the swap
-warning rate (`swap_warn_rate`, 1 MiB/s), orange from it and red from the
-critical rate (`swap_critical_rate`, 16 MiB/s), whatever state the machine is
-in: a trickle of swap beside heavy file paging is still a trickle, and is
-drawn as one.
+The muted footer gives the amount still in swap, such as `1.4 GiB in swap`.
+It can stay there after traffic stops. Model headroom is a separate estimate.
+For example, with 27 GiB used against a 32 GiB GPU limit, the chart can
+stay at 5 GiB of model room even while the OS moves pages.
 
-**The title says what memory is doing now**: the last ten seconds, not the
-worst of the window. The lanes keep the history. With the OS's pressure
-level normal and nothing moving it reads `memory not tight`. Otherwise it
-leads with the OS's level where that is not normal (`pressure watch`,
-`pressure critical`, the words the memory panel uses), then names what moves,
-the worst first, with the most it reached in those seconds: `swapping 12.0
-MiB/s` (swap at its warning rate), `compressing 865.6 MiB/s` (heavy
-compression), `file paging 8.0 MiB/s` (while memory is tight). Under
-pressure lighter traffic is named too, since the pressure is why: `pressure
-watch · swapping 614.4 KiB/s`. Its colour is the worst of what it names. A
-storm that ended a minute ago is in the lanes, not the title.
+At normal pressure a single burst at or above the warning rate (1 MiB/s
+by default) appears in blue. A second consecutive high reading within
+ten seconds triggers a swap warning. Sustained traffic is orange from the
+warning rate and red from the critical rate (16 MiB/s by default).
+The OS pressure warning appears immediately. The journal can record a
+brief burst even when it causes no observed slowdown.
+
+When the panel also shows file paging or compression, its heading is
+**paging**. On macOS compression has its own chart when at least 30 rows
+and enough panel space are available. Compression and file paging keep
+their recent ten-second peaks. Swap uses the latest rate.
 
 **File paging** (the file pages the OS reads in and writes out) gets a third
 lane, `file paging`, only while the window holds some that counted: read or

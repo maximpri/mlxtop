@@ -403,7 +403,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
             "prompt load",
             "memory",
             "GPU",
-            "paging",
+            "swap",
             "cache",
             "queue",
             "32.8k▲",
@@ -772,8 +772,7 @@ fn overview_renders_the_first_glance_cards_at_reference_size() {
     for label in [
         "queue",
         "memory",
-        " paging",
-        "│swap",
+        " swap activity",
         "GPU",
         "cache",
         "generation",
@@ -1189,7 +1188,7 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
 #[test]
 fn overview_uses_a_compact_operational_strip_on_medium_terminals() {
     let rendered = render_app(&test_app(0), 100, 40);
-    for label in ["queue", "generation", "GPU", "memory", "paging"] {
+    for label in ["queue", "generation", "GPU", "memory", "swap"] {
         assert!(rendered.contains(label), "missing compact label: {label}");
     }
     assert!(!rendered.contains("Terminal too small"));
@@ -4167,53 +4166,15 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     let compression = region(&app, Chart::Compression);
     assert_eq!(compression.y, paging.bottom(), "{screen}");
     assert!(screen.contains(" compression "), "{screen}");
-    assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
+    assert!(screen.contains("1.1 GiB in swap"), "{screen}");
+    assert!(screen.contains("Idle · 0 B/s"), "{screen}");
+    assert!(!screen.contains("│held "), "{screen}");
     assert!(paging.height > 6, "{screen}");
-    // With the swap it held over the window, the quiet lane draws it as a
-    // level against swap's size, the words above it.
-    let (used, total) = (
-        app.collector.current.swap_used,
-        app.collector.current.swap_total,
-    );
-    app.collector.swap_held_history = std::iter::repeat_n(Some((used, total)), 80).collect();
-    let screen = render_app(&app, 180, 50);
-    let rows: Vec<&str> = screen.lines().collect();
-    let swap = lane(&screen, paging, "swap");
-    assert!(rows[swap].contains("1.1 GiB of 2.0 GiB held"), "{screen}");
-    // Swap alone in its panel: what it holds is a line on a 0–100% scale,
-    // its share in the gutter. 1.1 of 2.0 GiB is about 54%: the line runs
-    // in a middle row, every column of the window on it.
-    let percent = (used * 100 + total / 2) / total;
-    assert!(
-        rows[swap + 2].contains(&format!("│held {percent}%")),
-        "{screen}"
-    );
-    assert!(rows[swap].contains("100%"), "{screen}");
-    let line: Vec<usize> = (swap..paging.bottom() as usize)
-        .filter(|row| {
-            rows[*row]
-                .chars()
-                .skip(usize::from(paging.x))
-                .take(usize::from(paging.width))
-                .collect::<String>()
-                .contains("━━━━━━━━━━")
-        })
-        .collect();
-    assert_eq!(line.len(), 1, "{screen}");
-    assert!(
-        line[0] > swap && line[0] + 1 < paging.bottom() as usize,
-        "{screen}"
-    );
-    assert!(!screen.contains("████"), "{screen}");
-    // Swap moving: the bars are traffic, and what it holds stays named.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
-    let rows: Vec<&str> = screen.lines().collect();
-    let swap = lane(&screen, paging, "swap");
-    assert!(rows[swap + 2].contains("│held "), "{screen}");
-    assert!(rows[swap + 3].contains("│1.1 GiB "), "{screen}");
+    assert!(screen.contains("swapping 2.0 MiB/s"), "{screen}");
+    assert!(screen.contains("1.1 GiB in swap"), "{screen}");
     fill(&mut app.collector.swap_history, 0, Tone::Green);
-    app.collector.swap_held_history.clear();
     // File paging that counts, with no swapping: the title says so, with
     // its rate, and a lane of its own opens below swap, so a red HEAVY
     // PAGING always has its samples on the chart.
@@ -5751,4 +5712,60 @@ fn overview_prefill_resting_between_bursts_names_the_phase_and_last_rate() {
         assert!(rows.last().unwrap().contains("820.0 tok/s"), "{rows:?}");
         assert_eq!(buffer[(width - 2, 8)].symbol(), "─");
     }
+}
+
+#[test]
+fn swap_spike_stays_in_history_without_claiming_current_pressure() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.current.pressure = "GREEN".into();
+    app.collector.current.swap_used = 1434 * MIB;
+    app.collector.file_history.clear();
+    app.collector.compression_history.clear();
+    app.collector.swap_history.clear();
+    let burst = 132 * MIB / 10;
+    let push = |app: &mut App, value| {
+        crate::history::push_history_with_tone(
+            &mut app.collector.swap_history,
+            value,
+            Tone::Yellow,
+            300,
+        )
+    };
+    let bars = |app: &App| {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(48, 4)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw_sparkline(
+                    frame,
+                    frame.area(),
+                    &app.collector.swap_history,
+                    ChartMetric::Swap,
+                )
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    };
+    push(&mut app, Some(burst));
+    assert!(!render_app(&app, 166, 42).contains("swapping 13.2 MiB/s"));
+    assert_eq!(bars(&app)[(47, 3)].bg, BLUE);
+    push(&mut app, Some(0));
+    let idle = render_app(&app, 166, 42);
+    for text in [
+        "swap activity",
+        "Idle · 0 B/s",
+        "1.4 GiB in swap",
+        "peak",
+        "13.2 MiB/s",
+    ] {
+        assert!(idle.contains(text), "missing {text}\n{idle}");
+    }
+    assert!(!idle.contains("swapping 13.2 MiB/s"));
+    push(&mut app, None);
+    assert!(!render_app(&app, 166, 42).contains("Idle · 0 B/s"));
+    push(&mut app, Some(burst));
+    push(&mut app, Some(burst));
+    assert_eq!(bars(&app)[(47, 3)].bg, YELLOW);
+    let busy = render_app(&app, 166, 42);
+    assert!(busy.contains("swapping 13.2 MiB/s"), "{busy}");
 }

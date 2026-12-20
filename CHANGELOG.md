@@ -6,6 +6,7 @@ mlxtop now shows how much output a model spent thinking and when the first visib
 
 ### Highlights
 
+- **Tell a past swap burst from current activity.** The panel shows the latest rate, labels earlier peaks and keeps the amount in swap separate.
 - **Follow a request from thinking to visible output.** The selected request and Journal show the thinking share and time to visible output when the proxy can measure them.
 - **Compare concurrent requests.** Cyan generation bars and blue prefill bars share request numbers with the live list. The selected prompt shows remaining tokens and an ETA when its speed is known.
 - **See what the engine is doing.** Processes and Diagnostics show KV occupancy, batch width, request outcomes and joules per output token when available. Energy labels identify whole-system or GPU readings.

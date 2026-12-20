@@ -121,9 +121,6 @@ pub(crate) struct CollectorView {
     pub(crate) draft_history: VecDeque<Option<f64>>,
     /// Swap traffic: swap-ins at the bottom of each bar, swap-outs above.
     pub(crate) swap_history: VecDeque<ChartPoint>,
-    /// Swap held (used, total) for each swap sample, aligned one to one with
-    /// `swap_history`: what a lane with no traffic draws.
-    pub(crate) swap_held_history: VecDeque<Option<(u64, u64)>>,
     /// File paging: page-ins at the bottom of each bar, page-outs above.
     pub(crate) file_history: VecDeque<ChartPoint>,
     pub(crate) compression_history: VecDeque<ChartPoint>,
@@ -1235,13 +1232,6 @@ impl Collector {
             .push_back(sample.llm_draft_acceptance);
         while self.view.draft_history.len() > self.history_limit {
             self.view.draft_history.pop_front();
-        }
-        self.view.swap_held_history.push_back(
-            (sample.swap_available && sample.swap_total > 0)
-                .then_some((sample.swap_used, sample.swap_total)),
-        );
-        while self.view.swap_held_history.len() > self.history_limit {
-            self.view.swap_held_history.pop_front();
         }
         push_split_history(
             &mut self.view.swap_history,
