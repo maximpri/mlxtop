@@ -1046,6 +1046,19 @@ fn a_streamed_engram_table_and_the_gguf_it_is_read_from_come_from_status() {
 }
 
 #[test]
+fn splash_batch_width_accepts_valid_objects_and_legacy_numbers() {
+    let mut status = owner_status();
+    let extras = splash_extras(&status);
+    assert_eq!(extras.decode_batch_width, Some(1.0));
+    assert_eq!(extras.prefill_batch_width, Some(1.0));
+    status["metrics"]["current_decode_batch"] = json!({"valid": false, "width": 4});
+    status["metrics"]["current_prefill_batch"] = json!(2);
+    let extras = splash_extras(&status);
+    assert_eq!(extras.decode_batch_width, None);
+    assert_eq!(extras.prefill_batch_width, Some(2.0));
+}
+
+#[test]
 fn splash_extras_and_ssd_cache_read_live_status_schema_paths() {
     let mut value = owner_status();
     value["kv"]["pages_active"] = json!(1_184);

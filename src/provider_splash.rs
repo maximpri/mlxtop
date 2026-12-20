@@ -930,6 +930,20 @@ fn splash_extras(status: &Value) -> crate::domain::EngineExtras {
             .and_then(Value::as_f64)
             .filter(|v| v.is_finite() && *v >= 0.0)
     };
+    // Splash retains the latest batch while idle. Ignore the initial
+    // placeholder until it has a valid width. Older reports use a number.
+    let batch_width = |name: &str| {
+        let batch = json_value(status, &["metrics", name])?;
+        if batch.is_object() {
+            if batch.get("valid")?.as_bool()? {
+                f64_at(&["metrics", name, "width"])
+            } else {
+                None
+            }
+        } else {
+            f64_at(&["metrics", name])
+        }
+    };
     let kv_occ = counter(status, &["kv", "pages_active"])
         .or_else(|| counter(status, &["kv", "pages_allocated"]))
         .zip(
@@ -961,8 +975,8 @@ fn splash_extras(status: &Value) -> crate::domain::EngineExtras {
         kv_compactions: counter(status, &["kv", "extent_compactions"]),
         kv_compact_max_ms: f64_at(&["kv", "extent_compact_max_ms"]),
         kv_reclaimable_bytes: counter(status, &["kv", "reclaimable_bytes"]),
-        decode_batch_width: f64_at(&["metrics", "current_decode_batch"]),
-        prefill_batch_width: f64_at(&["metrics", "current_prefill_batch"]),
+        decode_batch_width: batch_width("current_decode_batch"),
+        prefill_batch_width: batch_width("current_prefill_batch"),
         gpu_time_ratio,
         ane_ffn_share: f64_at(&["ane_ffn", "share"]).map(|s| s.clamp(0.0, 1.0)),
         errors_total: (total_err > 0).then_some(total_err),
