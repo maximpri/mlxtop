@@ -182,7 +182,19 @@ pub(super) struct History {
 }
 
 pub(crate) fn same_request(a: &domain::RequestUsage, b: &domain::RequestUsage) -> bool {
-    a.id == b.id && a.provider == b.provider && a.model == b.model
+    if a.id != b.id || a.provider != b.provider {
+        return false;
+    }
+    // The proxy assigns a session and sequence before the upstream model
+    // is known. A reply can resolve a missing model or expand an alias.
+    // Native runtimes can reuse IDs across models, so keep their scope.
+    a.model == b.model
+        || a.id
+            .strip_prefix("proxy-")
+            .and_then(|id| id.split_once('-'))
+            .is_some_and(|(session, sequence)| {
+                session.parse::<u64>().is_ok() && sequence.parse::<u64>().is_ok()
+            })
 }
 
 impl History {

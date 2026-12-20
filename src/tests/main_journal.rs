@@ -1884,9 +1884,13 @@ fn both_journals_draw_request_bars_wide_and_words_narrow() {
 #[test]
 fn proxy_completion_reaches_the_journal_once_while_retained() {
     let mut collector = journal_collector();
-    let running = decoding(11, 50.0, 100, 0.0, 99);
+    let mut running = decoding(11, 50.0, 100, 0.0, 99);
     let mut finished = decoding(12, 50.0, 200, 0.0, 99);
+    // A client may omit the model, which arrives with the reply.
+    running.llm_requests[0].model = "unknown".into();
+    running.llm_requests[0].id = "proxy-100-1".into();
     let request = &mut finished.llm_requests[0];
+    request.id = "proxy-100-1".into();
     request.completed = true;
     request.reasoning_tokens = Some(150);
     request.first_visible_token_ms = Some(840);
