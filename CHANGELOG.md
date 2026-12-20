@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.10.0-rc.19 — 2026-12-20
+
+Overview keeps the layout steady, shows the speed of a long prompt between updates and marks GPU temperature thresholds.
+
+### Highlights
+
+- **Keep Requests in place.** Requests used to shrink when idle and push the charts down again when work arrived. It now opens at your saved height and stays there. Drag its border up to choose a compact three-row view.
+- **Follow a long prefill.** Splash reports progress in chunks. With one reader the chart and time estimate use the measured prefill speed, avoiding false stops and spikes. Concurrent prompts keep their own rates.
+- **See temperature changes.** GPU temperature now uses a line like GPU load. Short panels label the warm and hot thresholds along the bottom. Taller panels draw both guides beside the temperature scale.
+- **Read the queue accurately.** Stale readings no longer count as active work. An empty reply in the compact view no longer shows a zero average speed.
+- **Read process memory.** The footprint and compressed memory headings now fit together at 95 columns, where their final letters were cut off.
+- **Navigate the views.** The recent Journal gives the shortcut once and handles single events. Command-line help now lists Advisor on 4 and Settings on 5.
+
 ## 3.10.0-rc.18 — 2026-12-20
 
 Overview gives more space to throughput and makes small GPU temperature changes easier to judge.
