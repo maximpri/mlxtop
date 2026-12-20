@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.10.0-rc.21 — 2026-12-20
+
+GPU temperature now has a place on Overview even when you start mlxtop with an idle Apple GPU.
+
+### Highlights
+
+- **See the sensor at startup.** An idle GPU could leave the power chart alone until the first temperature arrived. On Apple silicon, mlxtop now detects the sensor before it reports a value. The panel shows “No reading” until a measurement arrives.
+
 ## 3.10.0-rc.20 — 2026-12-20
 
 GPU temperature stays visible through idle periods. Settings gives you separate CPU and GPU temperature thresholds and more control over the other charts.
