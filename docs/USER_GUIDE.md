@@ -251,14 +251,25 @@ run no `top`. Its cost is under [Overhead](#overhead).
 
 ### Prompt load and sessions
 
-At 76 columns and wider, the **requests** card shows live requests and the
-queue on the left and prompt history on the right. Drag the divider to give
-either side more room. The other rows keep their widths. On narrower screens
-the two dashboards have separate frames.
+At 76 columns and wider, the default **requests** card folds to a single
+line inside its border when idle. It shows the last request and, when space
+allows, a small trend of up to eight prompt sizes relative to their peak.
+The newest prompt is on the right. The throughput charts use the freed rows.
+
+With one or two listed requests, the card takes up to six rows. Live requests
+and queue history sit on the left and recent prompts on the right. Drag the
+divider to adjust their widths. Saved heights return when work resumes.
+On narrower screens the two dashboards have separate frames.
+
+Press `Enter` on Requests for the full view. Zooming in or selecting an
+older request also opens the history. Return to the newest request at 1×
+for the compact view.
 
 The queue strip stacks active requests in cyan and queued requests in
 amber. An active request can still be waiting for its first token. The
-header shows that wait separately when space allows.
+header shows that wait separately when space allows. TTFT is the median
+time to first token for requests that began answering. The worst time
+appears alongside it when the displayed values differ.
 
 At 1× the card shows up to eight requests ending at the selection. Each bar
 shows the prompt size in tokens. Green marks cached tokens. The rest of a
@@ -272,8 +283,8 @@ progress appear above the bars. Press `Enter` to see a longer history.
 
 When space allows, a summary beside the bars shows total prompt and output
 tokens, the share of prompt tokens served from cache, computed tokens and
-the median of the measured positive generation speeds. A dash marks a
-missing speed or an incomplete total. Use `Shift-↑` and `Shift-↓` to move
+the median of the measured positive generation speeds. Incomplete totals
+are omitted. A dash in the speed row means no speed was reported. Use `Shift-↑` and `Shift-↓` to move
 through history. The summary follows the bars. See
 [Request-token telemetry](#request-token-telemetry).
 

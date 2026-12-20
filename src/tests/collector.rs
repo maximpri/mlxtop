@@ -2931,5 +2931,8 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
     assert_eq!(narrow.matches("21.0 tok/s").count(), 1, "{narrow}");
     assert!(narrow.contains("answer 1s"), "{narrow}");
     let short = crate::tests::render_view(100, 6, |f| app.draw_unified_requests_chart(f, f.area()));
-    assert!(short.contains("out 42"), "{short}");
+    assert!(
+        short.contains("42 out") && short.contains("answer 1s") && !short.contains("out 42"),
+        "{short}"
+    );
 }

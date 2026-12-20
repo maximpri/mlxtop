@@ -871,8 +871,7 @@ impl App {
         // cache and paging decide whether a model keeps its speed, but on a
         // model server they are usually quiet. Prompt size drives KV-cache
         // memory, so it follows. Throughput is the outcome and what moves
-        // with every request, so it takes the height left. Geometry is stable
-        // across idle and live states.
+        // with every request, so it takes the height left.
         let summary_height = self.summary_height();
         // Rows left for charts and Journal once the context strips are placed.
         let available = area
@@ -881,6 +880,7 @@ impl App {
         // Which dashboards are on (`panels` in the config): a row with none
         // left in it takes no rows, and what it had goes to the rest.
         let panels = self.panels();
+        let request_row = panels.row(1);
         let shown = [
             panels.row_shown(0),
             panels.row_shown(1),
@@ -906,6 +906,29 @@ impl App {
                 [host_height, request_height, rates_height, journal_height],
                 shown,
             );
+        // Temporarily lend idle rows to throughput, even with a saved
+        // layout. Browsing history restores the complete chart immediately.
+        let mut folded_rows = 0;
+        if area.width >= request_dashboard::UNIFIED_MIN_WIDTH
+            && request_row.len() == 2
+            && self.request_scroll == 0
+            && self.charts.zoom(Chart::Prompt) == 1
+            && shown[2]
+        {
+            let needed = operator_charts::request_rows(
+                &self.collector.operator_history,
+                &self.collector.current,
+                request_height,
+            );
+            if needed == 3 || self.charts.arrangement.get().rows.is_none() {
+                let spare = request_height.saturating_sub(needed);
+                request_height -= spare;
+                rates_height += spare;
+                if needed == 3 {
+                    folded_rows = spare;
+                }
+            }
+        }
         // A dashboard turned off is not drawn, and so not focusable: its
         // charts leave the regions the pointer and the arrow keys walk.
         self.charts
@@ -973,7 +996,6 @@ impl App {
             );
         }
         let host_row = panels.row(0);
-        let request_row = panels.row(1);
         let workload_row = panels.row(2);
         self.draw_resource_charts(frame, rows[3], &host_row);
         self.draw_supporting_charts(frame, rows[4], &request_row);
@@ -981,6 +1003,7 @@ impl App {
         // Only register column edges that survived panel merging and hiding.
         let mut geometry = self.charts.geometry.get();
         geometry.rows = (!compact).then_some([rows[3], rows[4], rows[5], rows[6]]);
+        geometry.folded_rows = folded_rows;
         geometry.columns = Some(grid);
         geometry.grid_borders = [grid[1].x, grid[2].x].map(|edge| {
             [rows[3], rows[4], rows[5]].map(|row| {

@@ -53,6 +53,7 @@ fn compact_comparison(
         return String::new();
     };
     if !comparable(current, &previous.usage)
+        || current.prompt == previous.usage.prompt
         || pending_size(current)
         || pending_size(&previous.usage)
     {
@@ -858,16 +859,154 @@ fn draw_request_totals(frame: &mut Frame, area: Rect, shown: &[(usize, &Entry)])
         ("median tok/s", median, CYAN),
         ("computed", computed.map(compact_tokens), BLUE),
     ] {
-        let value = value.filter(|s| label.len() + 1 + s.len() <= usize::from(area.width));
-        let style = Style::default().fg(if value.is_some() { color } else { DIM });
-        let value = value.as_deref().unwrap_or("—");
+        let Some(value) = value.filter(|s| label.len() + 1 + s.len() <= usize::from(area.width))
+        else {
+            continue;
+        };
         let pad = usize::from(area.width) - value.chars().count();
         lines.push(Line::from(vec![
             Span::styled(format!("{label:<pad$}"), Style::default().fg(MUTED)),
-            Span::styled(value.to_owned(), style),
+            Span::styled(value, Style::default().fg(color)),
         ]));
     }
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// One line for the last request while nothing is running. Enter, zoom
+/// and history navigation still use the full prompt chart.
+fn draw_idle(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    operator: &crate::operator_history::History,
+    sample: &Sample,
+) {
+    let mut title = Line::from(heading_span("requests & queue"));
+    let status = crate::operator_charts::live_status_summary(
+        operator,
+        sample,
+        usize::from(area.width.saturating_sub(28)),
+    );
+    let room = area.width.saturating_sub(status.width() as u16 + 7);
+    let count = operator.stretches.len();
+    if count > 0 {
+        append_detail(&mut title, format!("{count} in 10m"), MUTED, room);
+        let waited = operator
+            .stretches
+            .iter()
+            .filter(|s| s.waiting >= 1.0)
+            .count();
+        if waited > 0 {
+            append_detail(&mut title, format!("{waited} waited"), MUTED, room);
+        }
+    }
+    let inner = crate::theme::draw_bordered_panel(frame, area, title, Some(status), None);
+    let width = inner.width.saturating_sub(2);
+    let mut line = Line::default();
+    if let Some(entry) = history.entries.back() {
+        let usage = &entry.usage;
+        let state = if usage.completed { "Last" } else { "Last seen" };
+        append_detail(
+            &mut line,
+            format!("{state} {}", history.entry_name(entry)),
+            BLUE,
+            width,
+        );
+        if (usage.provider != sample.llm_provider || usage.model != sample.llm_model)
+            && (!usage.provider.is_empty() || !usage.model.is_empty())
+        {
+            let source = format!("{} {}", usage.provider, usage.model);
+            append_detail(&mut line, compact_label(source.trim(), 24), MUTED, width);
+        }
+        if !pending_size(usage) {
+            append_detail(
+                &mut line,
+                format!("{} prompt", exact(usage.prompt)),
+                Color::White,
+                width,
+            );
+        }
+        if let Some(out) = usage.output {
+            append_detail(
+                &mut line,
+                format!("{} out", exact(out)),
+                Color::White,
+                width,
+            );
+        }
+        for note in usage.output_notes() {
+            append_detail(&mut line, note, CYAN, width);
+        }
+        if let Some(cached) = usage
+            .cached
+            .filter(|n| usage.prompt > 0 && *n <= usage.prompt)
+        {
+            append_detail(
+                &mut line,
+                format!("{:.0}% cached", cached as f64 * 100.0 / usage.prompt as f64),
+                GREEN,
+                width,
+            );
+        }
+        if let Some(speed) = entry.output_speed {
+            let kind = if speed.completed { "avg" } else { "last" };
+            append_detail(
+                &mut line,
+                format!("{kind} {:.1} tok/s", speed.tps),
+                CYAN,
+                width,
+            );
+        }
+        append_detail(
+            &mut line,
+            telemetry_age(Some(entry.last_seen)),
+            MUTED,
+            width,
+        );
+
+        // Keep the direction of recent prompt growth without gratuitous
+        // axes. Never mix different runtimes or draw a missing size as zero.
+        let sizes: Vec<_> = history
+            .entries
+            .iter()
+            .rev()
+            .take(RECENT_REQUESTS)
+            .take_while(|e| comparable(usage, &e.usage) && !pending_size(&e.usage))
+            .map(|e| e.usage.prompt)
+            .collect();
+        if let Some(&peak) = sizes.iter().max().filter(|n| sizes.len() > 1 && **n > 0) {
+            let bars: String = sizes
+                .iter()
+                .rev()
+                .map(|n| {
+                    let percent = (100 * u128::from(*n) / u128::from(peak)) as u64;
+                    crate::chart_render::bar_cells(percent, 1)
+                        .first()
+                        .copied()
+                        .unwrap_or('▁')
+                })
+                .collect();
+            let mut trend = Line::from(vec![
+                Span::styled("prompts ", Style::default().fg(MUTED)),
+                Span::styled(bars, Style::default().fg(BLUE)),
+            ]);
+            let room = width.saturating_sub(line.width() as u16 + 3);
+            let median = size_summary(history, history.len() - 1, room, Some(sizes.len()));
+            append_detail(&mut trend, median.to_string(), MUTED, room);
+            if trend.width() <= usize::from(room) {
+                frame.render_widget(
+                    Paragraph::new(trend).alignment(Alignment::Right),
+                    Rect::new(inner.right() - room - 1, inner.y, room, 1),
+                );
+            }
+        }
+    } else {
+        append_detail(&mut line, "No requests yet".into(), MUTED, width);
+    }
+    frame.render_widget(
+        Paragraph::new(line),
+        Rect::new(inner.x + 1, inner.y, width, 1),
+    );
 }
 
 /// Unified Row 2 `requests` card: live in-flight requests + queue depth on the
@@ -887,6 +1026,10 @@ pub(super) fn draw_unified(
     queue_window: Option<usize>,
 ) -> Option<[Rect; 2]> {
     use crate::overview_layout::{apportion, REQUEST_MINS};
+    if area.height == 3 && !expanded && area.width >= UNIFIED_MIN_WIDTH {
+        draw_idle(frame, area, history, operator_history, sample);
+        return None;
+    }
     let inner_w = area.width.saturating_sub(2);
     // Exclude the divider and its padding from both pane shares.
     let available = inner_w.saturating_sub(2);

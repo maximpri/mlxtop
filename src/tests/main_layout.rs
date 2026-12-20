@@ -64,11 +64,11 @@ fn dragging_a_row_border_moves_it_saves_the_shares_and_keeps_the_rest_of_the_fil
     render_app(&app, 180, 50);
     let before = rows(&app);
     let edge = before[0].bottom() - 1;
-    drag(&mut app, (40, edge), (40, edge + 3));
+    drag(&mut app, (40, edge), (40, edge - 3));
     let screen = render_app(&app, 180, 50);
     let after = rows(&app);
-    assert_eq!(after[0].height, before[0].height + 3, "{screen}");
-    assert_eq!(after[1].height, before[1].height - 3, "{screen}");
+    assert_eq!(after[0].height, before[0].height - 3, "{screen}");
+    assert_eq!(after[1].height, before[1].height + 3, "{screen}");
     assert_eq!(after[2].height, before[2].height, "{screen}");
     assert_eq!(after[3].height, before[3].height, "{screen}");
     let file = saved(&dir);
@@ -191,12 +191,12 @@ fn text_selection_releases_the_border_and_ignores_queued_mouse_events() {
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 10, edge);
     app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
     assert!(app.resizing().is_empty());
-    drag(&mut app, (10, edge), (10, edge + 2));
+    drag(&mut app, (10, edge), (10, edge - 2));
     assert!(app.charts.arrangement.get().is_default());
     app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
-    drag(&mut app, (10, edge), (10, edge + 2));
+    drag(&mut app, (10, edge), (10, edge - 2));
     render_app(&app, 166, 42);
-    assert_eq!(rows(&app)[0].bottom() - 1, edge + 2);
+    assert_eq!(rows(&app)[0].bottom() - 1, edge - 2);
 }
 
 #[test]
@@ -506,9 +506,9 @@ fn dragging_a_corner_moves_its_row_and_column_borders_together() {
     let before = rows(&app);
     let memory = region(&app, Chart::Memory);
     let corner = (memory.right() - 1, before[0].bottom() - 1);
-    drag(&mut app, corner, (corner.0 + 6, corner.1 + 2));
+    drag(&mut app, corner, (corner.0 + 6, corner.1 - 2));
     let screen = render_app(&app, 180, 50);
-    assert_eq!(rows(&app)[0].height, before[0].height + 2, "{screen}");
+    assert_eq!(rows(&app)[0].height, before[0].height - 2, "{screen}");
     assert_eq!(
         region(&app, Chart::Memory).width,
         memory.width + 6,
@@ -843,4 +843,36 @@ fn narrow_prefill_cards_keep_the_rate_and_unit_together() {
         });
         assert!(screen.lines().next().unwrap().contains(label), "{screen}");
     }
+}
+
+#[test]
+fn saved_rows_fold_temporarily_and_return_with_work() {
+    let dir = TempDir::new("layout-idle");
+    let mut app = arranged_app(&dir);
+    let arrangement = Arrangement {
+        rows: Some([11., 8., 12., 6.]),
+        requests_split: Some(0.35),
+        ..Default::default()
+    };
+    app.charts.arrangement.set(arrangement);
+    let heights = |app: &App| rows(app).map(|r| r.height);
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 8, 12, 6]);
+    app.collector.operator_history = Default::default();
+    let sample = &mut app.collector.current;
+    sample.llm_status = "idle".into();
+    sample.llm_requests.clear();
+    sample.llm_active_requests = Some(0);
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 3, 17, 6]);
+    assert_eq!(app.charts.arrangement.get(), arrangement);
+    assert!(app.charts.geometry.get().requests.is_none());
+    let edge = rows(&app)[2].bottom() - 1;
+    drag(&mut app, (10, edge), (10, edge - 1));
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 3, 16, 7]);
+    app.collector.current.llm_active_requests = Some(1);
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 8, 11, 7]);
+    assert_eq!(app.charts.arrangement.get().requests_split, Some(0.35));
 }

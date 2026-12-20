@@ -353,7 +353,7 @@ fn judge_screen(case: &Case, buffer: &Buffer, width: u16, height: u16) -> Vec<St
             if region.width < 4 || region.height < 2 {
                 continue;
             }
-            if crate::theme::has_panel_border(*region) {
+            if chart.has_border(*region) {
                 for (corner, expected) in [
                     ((region.x, region.y), "╭"),
                     ((region.right() - 1, region.y), "╮"),

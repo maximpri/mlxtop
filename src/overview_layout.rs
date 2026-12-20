@@ -322,6 +322,9 @@ pub(crate) struct Geometry {
     /// The four rows (host, requests, throughput, Journal), when the full
     /// layout was drawn; compact terminals keep their own rows.
     pub(crate) rows: Option<[Rect; ROWS]>,
+    /// Space temporarily lent to throughput while Requests is folded.
+    /// A drag on another border must preserve the full layout.
+    pub(crate) folded_rows: u16,
     /// The grid's columns, spanning the rows that line up on them.
     pub(crate) columns: Option<[Rect; 3]>,
     /// Each grid border's two-cell-wide strip in each chart row. Merged
@@ -362,6 +365,9 @@ impl Geometry {
         }
         if let Some(rows) = self.rows {
             for index in 0..ROWS - 1 {
+                if index == 1 && self.folded_rows > 0 {
+                    continue;
+                }
                 if rows[index + 1].height > 0 && on_bottom(rows[index]) {
                     return Some(Split::Row(index));
                 }
@@ -386,7 +392,12 @@ impl Geometry {
     /// `Arrangement::moved` takes them.
     pub(crate) fn sizes(&self, split: Split) -> Option<Vec<u16>> {
         match split {
-            Split::Row(_) => Some(self.rows?.iter().map(|r| r.height).collect()),
+            Split::Row(_) => {
+                let mut heights = self.rows?.map(|r| r.height);
+                heights[1] += self.folded_rows;
+                heights[2] = heights[2].saturating_sub(self.folded_rows);
+                Some(heights.to_vec())
+            }
             Split::Column(_) => Some(self.columns?.iter().map(|r| r.width).collect()),
             Split::Gpu => self.gpu.map(|[a, b]| vec![a.height, b.height]),
             Split::Cache => self.cache.map(|[a, b]| vec![a.height, b.height]),
@@ -443,6 +454,9 @@ impl Geometry {
     /// border moves, in cells.
     pub(crate) fn nudge(&self, region: Rect, horizontal: bool, grow: bool) -> Option<(Split, i32)> {
         let step = if grow { 1 } else { -1 };
+        if self.folded_rows > 0 && self.rows.is_some_and(|rows| region == rows[1]) {
+            return None;
+        }
         if horizontal {
             if self
                 .requests

@@ -1012,8 +1012,8 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
             .unwrap()
             .1
             .height
-            == 6,
-        "no requests: one line, plus what cache and queue need"
+            == 3,
+        "no requests: one line and its border"
     );
     for (i, prompt) in [12000, 20000, 32768].into_iter().enumerate() {
         app.collector
@@ -1038,7 +1038,13 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
     }
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
         let screen = render_app(&app, width, height);
-        for label in ["prompt load", "32,768", "cache", "12.0k", "20.0k", "32.8k▲"] {
+        for label in ["prompt load", "32,768 prompt", "50% cached", "40 out"] {
+            assert!(screen.contains(label), "{screen}");
+        }
+        app.charts.expanded = true;
+        let screen = render_app(&app, width, height);
+        app.charts.expanded = false;
+        for label in ["32,768", "cache", "12.0k", "20.0k", "32.8k▲"] {
             assert!(
                 screen.contains(label),
                 "missing {label} at {width}x{height}\n{screen}"
@@ -1064,21 +1070,13 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
 }
 
 #[test]
-fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
-    let mut app = test_app(0);
-    for (width, height, rates_rows, request_rows) in [
-        (80, 24, 5, 6),
-        (100, 40, 10, 7),
-        (170, 42, 10, 7),
-        (180, 50, 12, 9),
-    ] {
-        app.collector.request_history = request_history::History::default();
+fn overview_returns_idle_space_to_throughput_and_keeps_columns_aligned() {
+    for (width, height, rates_rows) in [(80, 24, 8), (100, 40, 14), (170, 42, 14), (180, 50, 18)] {
+        let mut app = test_app(0);
         render_app(&app, width, height);
         let empty_regions = app.charts.regions.borrow().clone();
         let region = |chart| empty_regions.iter().find(|(id, _)| *id == chart).unwrap().1;
-        // No requests yet: the row scales with the terminal like the Journal,
-        // instead of pinning six rows on every screen size.
-        assert_eq!(region(Chart::Prompt).height, request_rows);
+        assert_eq!(region(Chart::Prompt).height, 3);
         assert_eq!(
             region(Chart::Generation).height,
             rates_rows,
@@ -1145,15 +1143,22 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
             // The rates row never drops below its compact floor.
             assert!(region(Chart::Prefill).height >= 4);
         }
-        // Requests arriving give prompt load its rows back; the throughput
-        // row and every column edge stay where they were.
+        // The live chart uses more rows. Each throughput chart keeps its
+        // baseline and columns while the top moves to fit the live rows.
         populate_dashboard_fixture(&mut app);
         render_app(&app, width, height);
         let live = app.charts.regions.borrow().clone();
         let live_region = |chart| live.iter().find(|(id, _)| *id == chart).unwrap().1;
-        assert!(live_region(Chart::Prompt).height >= 7);
+        assert_eq!(live_region(Chart::Prompt).height, 6);
         for chart in [Chart::Generation, Chart::Prefill, Chart::Gpu] {
-            assert_eq!(live_region(chart), region(chart), "{width}x{height}");
+            if chart != Chart::Gpu {
+                assert_eq!(
+                    live_region(chart).bottom(),
+                    region(chart).bottom(),
+                    "{width}x{height}"
+                );
+            }
+            assert!(live_region(chart).height >= 3);
         }
         // Throughput moves with every request, so on a full-size terminal it
         // has at least the host row's height once requests arrive.
@@ -5852,6 +5857,69 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
         assert!(title.contains(fact), "{text}");
     }
     assert!(!text.contains("°C"));
+}
+
+#[test]
+fn requests_fold_idle_history_and_reopen_for_inspection_or_new_work() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.current.llm_status = "idle".into();
+    app.collector.current.llm_active_requests = Some(0);
+    app.collector.current.llm_requests.clear();
+    app.collector.operator_history = Default::default();
+    app.collector.request_history = Default::default();
+    for i in 0..8 {
+        app.collector
+            .request_history
+            .observe(&[domain::RequestUsage {
+                id: format!("r{i}"),
+                prompt: 232,
+                cached: Some(225),
+                output: Some(160),
+                completed: true,
+                output_tps: Some(59.5),
+                ..Default::default()
+            }]);
+    }
+    let height = |app: &App| {
+        app.charts
+            .regions
+            .borrow()
+            .iter()
+            .find(|(chart, _)| *chart == Chart::Prompt)
+            .unwrap()
+            .1
+            .height
+    };
+    for width in [80, 100, 166] {
+        let screen = render_app(&app, width, 42);
+        assert_eq!(height(&app), 3, "{screen}");
+        for word in ["232 prompt", "160 out", "97% cached", "59.5 tok/s"] {
+            assert!(screen.contains(word), "{screen}");
+        }
+        for noise in [
+            "No active requests",
+            "requests shown",
+            "vs previous",
+            "0 queued",
+        ] {
+            assert!(!screen.contains(noise), "{screen}");
+        }
+    }
+    app.charts.focused = Chart::Prompt;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(render_app(&app, 166, 42).contains("232▲"));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.request_scroll = 1;
+    assert!(render_app(&app, 166, 42).contains("232▲"));
+    app.request_scroll = 0;
+    app.collector.current.llm_waiting_requests = Some(2);
+    assert!(render_app(&app, 166, 42).contains("2 queued"));
+    assert_eq!(height(&app), 6);
+    app.collector.current.llm_waiting_requests = Some(0);
+    app.collector.current.llm_active_requests = Some(1);
+    assert!(render_app(&app, 166, 42).contains("1 active"));
+    assert_eq!(height(&app), 6);
 }
 
 #[test]

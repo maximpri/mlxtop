@@ -422,6 +422,10 @@ fn comparison_is_explicit_and_handles_zero_and_provider_changes() {
         compact_comparison(&usage("latest", 20055), history.entries.back(), None),
         "Δ −2,655 (−11.7%) vs previous"
     );
+    assert_eq!(
+        compact_comparison(&usage("same-size", 22710), history.entries.back(), None),
+        ""
+    );
     // A different runtime is not comparable, and the first request has nothing
     // before it: no line rather than a placeholder.
     let mut other = usage("other", 20055);
@@ -1879,7 +1883,10 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
     let partial = render(&history, 0, false, 10);
     let text = partial.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        text.contains("cached —") && text.contains("computed —"),
+        !text.contains("cached —")
+            && !text.contains("computed —")
+            && !text.contains("cached 12%")
+            && text.contains("median tok/s 80.0"),
         "{partial}"
     );
 }

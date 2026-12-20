@@ -561,6 +561,37 @@ fn queue_counts(history: &History, sample: &crate::domain::Sample) -> (Option<u6
     )
 }
 
+/// Fold only the default Overview, leaving manual layouts and history
+/// inspection alone. Aggregate-only engines can be busy with no list.
+pub(crate) fn request_rows(
+    history: &History,
+    sample: &crate::domain::Sample,
+    available: u16,
+) -> u16 {
+    let (active, queued) = queue_counts(history, sample);
+    let listed = sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed)
+        .count()
+        .max(history.points.back().map_or(0, |p| p.requests.len()));
+    let busy = listed > 0
+        || active.unwrap_or(0) > 0
+        || queued.unwrap_or(0) > 0
+        || matches!(
+            sample.llm_status.as_str(),
+            "generating" | "prefilling" | "waiting" | "untracked"
+        );
+    if !busy {
+        3
+    } else if listed <= 2 {
+        6
+    } else {
+        // The parallel list and history totals can use the full row.
+        available
+    }
+}
+
 /// Top-right status spans for the unified requests card.
 pub(crate) fn live_status_summary(
     history: &History,
@@ -568,6 +599,7 @@ pub(crate) fn live_status_summary(
     room: usize,
 ) -> Line<'static> {
     let (active, waiting) = queue_counts(history, sample);
+    let idle = sample.llm_fresh() && (active, waiting) == (Some(0), Some(0));
     let (active, waiting) = (active.unwrap_or_default(), waiting.unwrap_or_default());
 
     let mut spans = Vec::new();
@@ -586,15 +618,19 @@ pub(crate) fn live_status_summary(
             Style::default().fg(YELLOW),
         ));
     }
-    if spans.is_empty() {
+    if idle {
         spans.push(Span::styled("idle", Style::default().fg(MUTED)));
     }
     // A stalled prefill can still occupy an active slot. It is not queued.
     let mut append = |label: String, color| {
-        if spans.iter().map(Span::width).sum::<usize>() + 3 + label.len() <= room {
-            spans.push(Span::styled(" · ", Style::default().fg(DIM)));
+        let fits = spans.iter().map(Span::width).sum::<usize>() + 3 + label.chars().count() <= room;
+        if fits {
+            if !spans.is_empty() {
+                spans.push(Span::styled(" · ", Style::default().fg(DIM)));
+            }
             spans.push(Span::styled(label, Style::default().fg(color)));
         }
+        fits
     };
     if active > 0 && history.stretches.iter().any(|s| s.running && s.waiting_now) {
         let stalled = collect_live_requests(history)
@@ -605,25 +641,21 @@ pub(crate) fn live_status_summary(
             append(format!("{stalled} waiting for first token"), YELLOW);
         }
     }
-    if let Some((median, _)) = first_token_wait(&history.stretches) {
-        append(
-            format!("TTFT {}", crate::formatting::phase_seconds(median)),
-            MUTED,
-        );
+    if let Some((median, worst)) = first_token_wait(&history.stretches) {
+        let median = crate::formatting::phase_seconds(median);
+        let worst = crate::formatting::phase_seconds(worst);
+        if !append(format!("TTFT {median} median"), MUTED) {
+            append(format!("TTFT {median}"), MUTED);
+        } else if worst != median {
+            append(format!("worst {worst}"), MUTED);
+        }
     }
     Line::from(spans)
 }
 
-/// Concurrency speed trade-off and longest wait notes for the unified card footer.
+/// Waiting includes time stalled before the first token, even in an active slot.
 pub(crate) fn extra_footer_notes(history: &History) -> Vec<String> {
     let mut notes = Vec::new();
-    if let Some((median, worst)) = first_token_wait(&history.stretches) {
-        notes.push(format!(
-            "first token {} / worst {}",
-            crate::formatting::phase_seconds(median),
-            crate::formatting::phase_seconds(worst)
-        ));
-    }
     if let Some((together, alone)) = trade_off(history) {
         notes.push(format!("together {together:.0} · alone {alone:.0} tok/s"));
     }
@@ -696,67 +728,28 @@ pub(crate) fn draw_live_and_queue_pane(
     let reported_active = active.unwrap_or_default();
     let reported_waiting = waiting.unwrap_or_default();
     if live_area.height >= 1 {
-        let body = if live_area.height >= 2 {
-            frame.render_widget(
-                Paragraph::new(Span::styled("live", Style::default().fg(DIM))),
-                Rect::new(live_area.x, live_area.y, live_area.width, 1),
-            );
-            Rect::new(
-                live_area.x,
-                live_area.y + 1,
-                live_area.width,
-                live_area.height - 1,
-            )
-        } else {
-            live_area
-        };
+        let body = live_area;
         let capacity = usize::from(body.height);
         if live.is_empty() {
-            let mut lines = if reported_active > 0 || reported_waiting > 0 {
-                let mut spans = Vec::new();
-                if reported_active > 0 {
-                    spans.push(Span::styled("● ", Style::default().fg(CYAN)));
-                    spans.push(Span::styled(
-                        format!("{reported_active} active"),
-                        Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
-                    ));
-                }
-                if reported_waiting > 0 {
-                    if !spans.is_empty() {
-                        spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
-                    } else {
-                        spans.push(Span::styled("○ ", Style::default().fg(YELLOW)));
-                    }
-                    spans.push(Span::styled(
-                        format!("{reported_waiting} queued"),
-                        Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
-                    ));
-                }
-                vec![Line::from(spans)]
-            } else {
-                vec![Line::from(Span::styled(
-                    "No active requests",
+            // The title already has counts. Use this space for history or
+            // explain why the engine has no per-request rows to display.
+            let mut lines = Vec::new();
+            if reported_active > 0 || reported_waiting > 0 {
+                lines.push(Line::from(Span::styled(
+                    "Aggregate counts only",
                     Style::default().fg(MUTED),
-                ))]
-            };
-            if capacity >= 2 && !history.stretches.is_empty() {
+                )));
+            }
+            if capacity > lines.len() && !history.stretches.is_empty() {
                 let total = history.stretches.len();
                 let waited = history
                     .stretches
                     .iter()
                     .filter(|s| s.waiting >= 1.0)
                     .count();
-                let longest = history
-                    .stretches
-                    .iter()
-                    .map(|s| s.waiting)
-                    .fold(0.0_f64, f64::max);
                 let req_word = if total == 1 { "request" } else { "requests" };
                 let wait_note = if waited > 0 {
-                    format!(
-                        " · {waited} waited (max {})",
-                        crate::formatting::phase_seconds(longest)
-                    )
+                    format!(" · {waited} waited")
                 } else {
                     " · no queue wait".to_owned()
                 };
@@ -770,11 +763,11 @@ pub(crate) fn draw_live_and_queue_pane(
             }
             frame.render_widget(Paragraph::new(lines), body);
         } else {
-            let overflow = live.len() > capacity;
+            let overflow = capacity > 1 && live.len() > capacity;
             let shown = if overflow {
                 capacity.saturating_sub(1)
             } else {
-                live.len()
+                live.len().min(capacity)
             };
             let mut lines: Vec<Line<'static>> = live
                 .iter()
@@ -799,18 +792,25 @@ pub(crate) fn draw_live_and_queue_pane(
     if show_queue {
         let queue_y = area.bottom() - 2;
         // Current counts are in the panel title. Key the timeline by colour.
-        let header = Line::from(vec![
+        let mut header = Line::from(vec![
             Span::styled("queue  ", Style::default().fg(DIM)),
-            Span::styled("▪ active  ", Style::default().fg(CYAN)),
-            Span::styled(
-                if waiting == Some(0) {
-                    "▪ 0 queued"
-                } else {
-                    "▪ queued"
-                },
-                Style::default().fg(YELLOW),
-            ),
+            Span::styled("▪ active", Style::default().fg(CYAN)),
         ]);
+        let had_queue = history
+            .points
+            .iter()
+            .rev()
+            .take(window.unwrap_or(usize::from(area.width)))
+            .any(|p| p.waiting.is_some_and(|n| n > 0));
+        if had_queue || reported_waiting > 0 {
+            header
+                .spans
+                .push(Span::styled("  ▪ queued", Style::default().fg(YELLOW)));
+        } else if waiting == Some(0) {
+            header
+                .spans
+                .push(Span::styled("  · 0 queued", Style::default().fg(MUTED)));
+        }
         frame.render_widget(
             Paragraph::new(header),
             Rect::new(area.x, queue_y, area.width, 1),
@@ -972,7 +972,7 @@ fn live_requests_panel(frame: &mut Frame, area: Rect, history: &History) {
         return;
     }
 
-    let overflow = live.len() > capacity;
+    let overflow = capacity > 1 && live.len() > capacity;
     let shown = if overflow {
         capacity.saturating_sub(1)
     } else {
