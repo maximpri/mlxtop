@@ -38,7 +38,7 @@ pub(crate) struct Run {
     energy_tokens: f64,
     system_power: bool,
     /// Some of that energy is the GPUs' own power reading, where no reading
-    /// of the whole machine exists (Linux and Windows).
+    /// of the whole machine exists.
     pub(crate) gpu_power: bool,
     /// Seconds of work a slowdown or stall cost, by its reason: the share
     /// of each interval the model ran below its usual speed.
@@ -79,14 +79,12 @@ impl Run {
             self.prefilling += seconds;
         }
         if !sample.llm_remote && (writing || stalled || reading) {
-            // The whole machine where the OS reports it (macOS), else the
-            // power the GPUs report: every card's, or none.
+            // Prefer whole-system power. Otherwise use the same GPU
+            // reading as the chart, including on Macs without system watts.
             let power = sample
                 .system_power_mw
                 .map(|milliwatts| (milliwatts, false))
-                .or_else(|| {
-                    crate::gpu::board_power_mw(&sample.gpus).map(|milliwatts| (milliwatts, true))
-                });
+                .or_else(|| sample.gpu_power_mw().map(|milliwatts| (milliwatts, true)));
             if let Some((milliwatts, gpu)) = power {
                 self.joules += milliwatts as f64 / 1000.0 * seconds;
                 self.gpu_power |= gpu;

@@ -19,6 +19,7 @@ mlxtop now shows how much output a model spent thinking and when the first visib
 
 ### Fixed
 
+- On Macs without whole-system power readings, mlxtop now uses the same GPU watts as the chart and labels the energy figure as GPU only.
 - The Journal records a request once when it finishes. Proxy outcome counters remain visible after the last request ends.
 - Splash now reports KV occupancy and the latest valid batch width, and uses the latest decode timing to show GPU time.
 - A slow redraw no longer replaces a newer sample with an older one. Prolonged pressure no longer teaches mlxtop that stressed readings are normal.

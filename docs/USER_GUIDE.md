@@ -1749,11 +1749,12 @@ drawn as bars, in the sessions panel's marks and colours:
 `watched 25s  ▂▂▂▂▂▂▄▄▄▄▁▁▁▁▁  reading prompts 6s · writing 4s` (the rest of
 the track is idle time) and `requests 3  ·▂▂▂▂▂▂▂▄▄▄  waiting 5% · prompt 65%
 · answer 30%`. The same summary, in words,
-is printed when mlxtop exits, if the model did any work. Energy is the whole
-machine's power where macOS reports it; on Linux and Windows it is the power
-every GPU reports (none if one card gives no reading), labelled `GPU power
-only`, or `APU power only` for an AMD APU, whose reading covers its CPU cores
-too. The summary includes the latest engine readings when available.
+is printed when mlxtop exits, if the model did any work. Energy uses
+whole-system power where macOS reports it. Otherwise, `GPU power only`
+uses the Apple GPU or the combined power of all cards on Linux and Windows.
+If a card lacks a reading, mlxtop skips that interval. On AMD, `APU power
+only` includes the APU's CPU cores. The summary includes the latest engine
+readings when available.
 Energy per output token includes prompt processing and stalls. It counts
 only local intervals with power readings, including any other work on the
 same hardware.

@@ -1192,6 +1192,13 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
+    /// The Apple GPU's own draw or the board power of all discrete cards.
+    pub(crate) fn gpu_power_mw(&self) -> Option<u64> {
+        self.soc
+            .and_then(|soc| soc.gpu_mw)
+            .or_else(|| crate::gpu::board_power_mw(&self.gpus))
+    }
+
     /// Advance a per-sample wall clock (`last`, `cadence`), returning the
     /// sample's timestamp and the elapsed seconds when within `max_gap` (or
     /// `2 * cadence`), avoiding duplicate gap/cadence logic across `Run` and

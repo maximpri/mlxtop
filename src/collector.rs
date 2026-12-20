@@ -1291,8 +1291,7 @@ impl Collector {
         let soc = sample.soc;
         push_history_with_tone(
             &mut self.view.gpu_power_history,
-            soc.and_then(|soc| soc.gpu_mw)
-                .or_else(|| crate::gpu::board_power_mw(&sample.gpus)),
+            sample.gpu_power_mw(),
             if soc.and_then(|soc| soc.held_clock()).is_some() {
                 Tone::Red
             } else {

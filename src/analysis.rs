@@ -1487,10 +1487,7 @@ impl CorrelationObservation {
                 gpu.throttle().is_some_and(crate::gpu::Throttle::is_fault)
                     || gpu.clock_held().is_some()
             }),
-            gpu_power_mw: sample
-                .soc
-                .and_then(|soc| soc.gpu_mw)
-                .or_else(|| crate::gpu::board_power_mw(&sample.gpus)),
+            gpu_power_mw: sample.gpu_power_mw(),
             kv_occupancy_ratio: sample.llm_extras.kv_occupancy_ratio,
             kv_compact_max_ms: sample.llm_extras.kv_compact_max_ms,
             gpu_time_ratio: sample.llm_extras.gpu_time_ratio,
