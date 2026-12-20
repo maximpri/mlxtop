@@ -2863,7 +2863,9 @@ request goes from its prompt to its answer.
 
 For a selected request, `out 200 · token limit · 75% thinking` means the
 engine stopped at its output limit and counted 150 reasoning tokens.
-The Journal keeps those details when the request finishes. A proxy reading
+The Journal keeps those details when the request finishes. On narrow
+screens it wraps between readings and aligns them under the request.
+A proxy reading
 such as `visible 840 ms` measures time to the first visible text or tool call.
 It appears when that differs from the first token or the first-token time is
 unknown. Expand with `Enter` if the row is too narrow.

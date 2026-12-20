@@ -1939,3 +1939,35 @@ fn journal_never_guesses_thinking_or_cutoffs_from_output_size() {
     request.output = None;
     assert_eq!(request.output_notes(), ["token limit"]);
 }
+
+#[test]
+fn narrow_journal_wraps_between_readings_and_keeps_their_units() {
+    let mut app = test_app(0);
+    let mut event = request_event("12:00:00", timed("#4", 0, 0.0, 0.0, 2.0));
+    let marks = event.request.as_mut().unwrap();
+    marks.tail = "563 out · 70% thinking · visible 2735 ms".into();
+    event.summary =
+        "#4    20.0k prompt · 0% cached · 563 out · 70% thinking · visible 2735 ms  answer 2s"
+            .into();
+    app.collector.signals.push_back(event);
+    for width in [80, 100, 104, 116] {
+        let screen = render_view(width, 8, |frame| {
+            app.draw_journal_events(frame, frame.area())
+        });
+        let row = |label: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(label))
+                .unwrap_or_else(|| panic!("{label} missing at {width}\n{screen}"))
+        };
+        let offset = |label: &str| row(label).split(label).next().unwrap().chars().count();
+        assert!(offset("visible 2735 ms") >= offset("#4"), "{screen}");
+        assert!(row("70% thinking").contains("│  "), "{screen}");
+        assert!(
+            !screen
+                .lines()
+                .any(|line| line.trim_end_matches(['│', ' ']).ends_with('·')),
+            "{screen}"
+        );
+    }
+}

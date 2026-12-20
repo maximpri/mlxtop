@@ -81,6 +81,34 @@ pub(crate) fn request_row(marks: &RequestMarks, top: f64, room: usize) -> Option
     Some(Line::from(spans))
 }
 
+/// Keep each reading and its unit on the same line when a request cannot
+/// fit its bars. A field wider than the entire column still needs word wrap.
+fn request_lines(event: &SignalEvent, room: usize) -> Option<Vec<String>> {
+    event.request.as_ref()?;
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut width = 0;
+    for field in event.summary.split(" · ") {
+        let size = Line::from(field).width();
+        if size > room {
+            return None;
+        }
+        if !line.is_empty() {
+            if width + 3 + size <= room {
+                line.push_str(" · ");
+                width += 3;
+            } else {
+                lines.push(std::mem::take(&mut line));
+                width = 0;
+            }
+        }
+        line.push_str(field);
+        width += size;
+    }
+    lines.push(line);
+    Some(lines)
+}
+
 /// The longest time among `events`' finished requests: what a full bar is.
 fn slowest<'a>(events: impl Iterator<Item = &'a SignalEvent>) -> f64 {
     events
@@ -258,6 +286,9 @@ impl App {
             if graphic(event, 0.0).is_some() {
                 return 1;
             }
+            if let Some(lines) = request_lines(event, room(event)) {
+                return lines.len();
+            }
             let width = event.time.chars().count() + 2 + 16 + 5 + event.summary.chars().count();
             // Word wrap leaves part of a line empty; count conservatively.
             width.div_ceil((inner * 4 / 5).max(1)).max(1)
@@ -293,7 +324,7 @@ impl App {
             .rev()
             .skip(scroll)
             .take(shown)
-            .map(|event| {
+            .flat_map(|event| {
                 let mut spans = vec![
                     Span::styled(format!(" {} ", event.time), Style::default().fg(MUTED)),
                     Span::styled(
@@ -304,14 +335,25 @@ impl App {
                     ),
                     Span::styled("  │  ", Style::default().fg(DIM)),
                 ];
-                match graphic(event, top) {
-                    Some(line) => spans.extend(line.spans),
-                    None => spans.push(Span::styled(
-                        event.summary.clone(),
-                        Style::default().fg(Color::White),
-                    )),
+                if let Some(line) = graphic(event, top) {
+                    spans.extend(line.spans);
+                    return vec![Line::from(spans)];
                 }
-                Line::from(spans)
+                let messages = request_lines(event, room(event))
+                    .unwrap_or_else(|| vec![event.summary.clone()]);
+                let mut lines = Vec::with_capacity(messages.len());
+                for message in messages {
+                    if spans.is_empty() {
+                        let indent = inner - room(event);
+                        spans.push(Span::styled(
+                            format!("{:>indent$}", "│  "),
+                            Style::default().fg(DIM),
+                        ));
+                    }
+                    spans.push(Span::styled(message, Style::default().fg(Color::White)));
+                    lines.push(Line::from(std::mem::take(&mut spans)));
+                }
+                lines
             })
             .collect::<Vec<_>>();
         let text = if lines.is_empty() {
@@ -338,7 +380,7 @@ impl App {
             Span::styled(format!("  {range}"), Style::default().fg(MUTED)),
         ]);
         let content = draw_canvas_panel(frame, area, title, None, None);
-        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), content);
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), content);
         render_scrollbar(frame, content, filtered_events.len(), capacity, scroll);
     }
 }
