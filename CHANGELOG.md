@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.10.0-rc.22 — 2026-12-20
+
+Follow each prompt as it fills and compare GPU readings without a flat line changing colour.
+
+### Highlights
+
+- **Read prefill progress in the prompt column.** A separate progress bar used to repeat the selected prompt. Each live column now shows cached, newly read and unread tokens together. Request numbers link columns to the live list when space allows.
+- **See queue changes.** An unchanging queue used to fill a row. A quiet queue now takes one line, leaving more room for live requests and totals.
+- **Compare GPU load.** Readings on opposite sides of a threshold could share a line height. Cyan columns now show load, and the latest percentage carries the warning colour. Wider charts show the low, average and peak when load varies.
+- **Check GPU temperature.** A flat line could change colour without moving. A gauge now shows the temperature against the warm and hot marks. Blue history below it shows the trend and gaps.
+
 ## 3.10.0-rc.21 — 2026-12-20
 
 GPU temperature now has a place on Overview even when you start mlxtop with an idle Apple GPU.
