@@ -144,18 +144,12 @@ fn slow_responses_time_out_and_oversized_responses_are_rejected() {
 
 #[test]
 fn non_200_responses_and_headers_are_returned_without_error() {
-    let (port, server) = serve_once(|mut stream| {
-        let mut req = [0_u8; 512];
-        let _ = stream.read(&mut req);
-        let body = r#"{"error":"unauthorized"}"#;
-        let _ = stream.write_all(
-            format!(
-                "HTTP/1.1 401 Unauthorized\r\nSet-Cookie: session=abc\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
-        );
-    });
+    // Read the whole POST before closing, even when its two body bytes
+    // arrive in a separate packet after the headers.
+    let mut exchange =
+        crate::test_support::reply("POST /admin/api/login ", 401, r#"{"error":"unauthorized"}"#);
+    exchange.headers = "Set-Cookie: session=abc\r\n";
+    let (port, server) = crate::test_support::serve(vec![exchange]);
     let agent = pooled_agent();
     let resp = http_request_with(
         &agent,
@@ -170,7 +164,7 @@ fn non_200_responses_and_headers_are_returned_without_error() {
     assert_eq!(resp.status, 401);
     assert_eq!(resp.header("set-cookie"), Some("session=abc"));
     assert_eq!(resp.body, r#"{"error":"unauthorized"}"#);
-    server.join().unwrap();
+    assert!(server.join().unwrap()[0].ends_with("\r\n\r\n{}"));
 }
 
 #[test]
