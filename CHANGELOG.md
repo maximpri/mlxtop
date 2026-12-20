@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.10.0-rc.14 — 2026-12-20
+
+You can now see how hot the machine is and choose the temperature unit you prefer.
+
+### Highlights
+
+- **See temperatures in Overview.** A five-step indicator shows the hottest available reading on macOS, Linux and Windows. Previously a Mac could say only that thermal pressure was normal.
+- **Choose Celsius or Fahrenheit.** Settings now changes the dashboard and text reports together. Previously all temperatures appeared in Celsius. JSON and Prometheus keep Celsius for compatibility.
+
 ## 3.10.0-rc.13 — 2026-12-20
 
 This candidate gives the latest chart and request fixes their own version so you can distinguish it from earlier rc.12 builds.
