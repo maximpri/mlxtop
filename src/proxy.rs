@@ -35,15 +35,7 @@ pub(crate) const DEFAULT_LISTEN: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 10064);
 
 /// The engines a proxy is for: the ones that publish no live readings.
-pub(crate) const ENGINES: [&str; 7] = [
-    "Ollama",
-    "LM Studio",
-    "mlx-lm",
-    "LocalAI",
-    "Jan",
-    "GPT4All",
-    "Magnitude",
-];
+pub(crate) use crate::provider_registry::PROXY_ENGINES as ENGINES;
 
 const HEAD_LIMIT: usize = 64 * 1024;
 /// The largest request body forwarded; it is held whole to send it on.

@@ -7,8 +7,67 @@
 //! response-size cap.
 use crate::omlx::{is_local_host, is_loopback_host};
 use crate::runtime_diagnostics::ProbeIssue;
+use std::cell::{Cell, RefCell};
 use std::env;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Explicit per-poll deadline carried on `Endpoint` and `LlmTelemetryClient`,
+/// replacing thread-local `POLL_DEADLINE`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PollContext {
+    pub(crate) deadline: Option<Instant>,
+}
+
+impl PollContext {
+    pub(crate) fn with_budget(budget: Duration) -> Self {
+        Self {
+            deadline: Some(Instant::now() + budget),
+        }
+    }
+
+    /// Time left for a single request: at most `limit`, clipped to the poll's
+    /// remaining deadline; `None` once the deadline has passed.
+    pub(crate) fn budget(self, limit: Duration) -> Option<Duration> {
+        let left = self.deadline.map_or(limit, |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        let budget = left.min(limit);
+        (!budget.is_zero()).then_some(budget)
+    }
+
+    /// Equal share of remaining poll budget for one of `remaining` port probes.
+    pub(crate) fn share(self, default_budget: Duration, remaining: usize) -> Self {
+        let now = Instant::now();
+        let left = self.deadline.map_or(default_budget, |deadline| {
+            deadline.saturating_duration_since(now)
+        });
+        let share = left / u32::try_from(remaining.max(1)).unwrap_or(u32::MAX);
+        Self {
+            deadline: Some(now + share),
+        }
+    }
+}
+
+struct PollGuard<'a> {
+    cell: &'a Cell<PollContext>,
+    previous: PollContext,
+}
+
+impl Drop for PollGuard<'_> {
+    fn drop(&mut self) {
+        self.cell.set(self.previous);
+    }
+}
+
+pub(crate) fn scoped_poll<T>(
+    cell: &Cell<PollContext>,
+    next: PollContext,
+    f: impl FnOnce() -> T,
+) -> T {
+    let previous = cell.replace(next);
+    let _guard = PollGuard { cell, previous };
+    f()
+}
 
 pub(crate) const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const REPLY_BUDGET: Duration = Duration::from_secs(2);
@@ -92,12 +151,12 @@ pub(crate) fn pooled_agent() -> ureq::Agent {
 /// transport errors.
 pub(crate) fn http_request_with(
     agent: &ureq::Agent,
-    host: &str,
-    port: u16,
+    (host, port): (&str, u16),
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
     body: Option<&str>,
+    poll: PollContext,
 ) -> Result<HttpResponse, ProbeIssue> {
     if never_asked(path) {
         return Err(ProbeIssue::InvalidEndpoint);
@@ -108,7 +167,7 @@ pub(crate) fn http_request_with(
         host.to_owned()
     };
     let url = format!("http://{authority}:{port}{path}");
-    execute_url(agent, &url, method, headers, body)
+    execute_url(agent, &url, method, headers, body, poll)
 }
 
 pub(crate) fn execute_url(
@@ -117,8 +176,9 @@ pub(crate) fn execute_url(
     method: &str,
     headers: &[(&str, &str)],
     body: Option<&str>,
+    poll: PollContext,
 ) -> Result<HttpResponse, ProbeIssue> {
-    let budget = crate::providers::request_budget(REPLY_BUDGET).ok_or(ProbeIssue::Timeout)?;
+    let budget = poll.budget(REPLY_BUDGET).ok_or(ProbeIssue::Timeout)?;
     let connect = budget.min(CONNECT_BUDGET);
     let reply = match (method, body) {
         ("POST", Some(payload)) => {
@@ -195,6 +255,8 @@ pub(crate) struct Endpoint {
     pub api_key: Option<String>,
     pub allow_remote_auth: bool,
     pub(crate) agent: ureq::Agent,
+    pub(crate) poll: Cell<PollContext>,
+    pub(crate) ollama_shown: RefCell<crate::providers::native::ShownModels>,
 }
 
 impl Default for Endpoint {
@@ -205,11 +267,18 @@ impl Default for Endpoint {
             api_key: None,
             allow_remote_auth: false,
             agent: pooled_agent(),
+            poll: Cell::new(PollContext::default()),
+            ollama_shown: RefCell::default(),
         }
     }
 }
 
 impl Endpoint {
+    /// Run `f` with a derived `PollContext` (e.g., per-port share).
+    pub(crate) fn with_poll<T>(&self, next: PollContext, f: impl FnOnce() -> T) -> T {
+        scoped_poll(&self.poll, next, f)
+    }
+
     /// The endpoint from environment variables, falling back to `config.json`.
     pub fn from_config(config: &crate::config::Config) -> Self {
         let env_url = env::var("MLXTOP_PROVIDER_URL")
@@ -232,6 +301,8 @@ impl Endpoint {
             allow_remote_auth: env::var("MLXTOP_ALLOW_REMOTE_AUTH").is_ok_and(|value| value == "1")
                 || config.allow_remote_auth(),
             agent: pooled_agent(),
+            poll: Cell::new(PollContext::default()),
+            ollama_shown: RefCell::default(),
         }
     }
 
@@ -281,8 +352,9 @@ impl Endpoint {
         let body = self.request(port, path, None)?;
         if path == crate::providers::native::OLLAMA_RUNNING {
             // The poll asks only for the models Ollama runs; what each one is
-            // comes from `/api/show`, asked here on the same endpoint.
-            crate::providers::native::ShownModels::learn(self, port, &body);
+            // comes from `/api/show`, asked here on the same endpoint and
+            // cached on this endpoint instance (no thread-local state).
+            crate::providers::native::ShownModels::learn(&self.ollama_shown, self, port, &body);
         }
         Ok(body)
     }
@@ -314,7 +386,7 @@ impl Endpoint {
             "GET"
         };
         let url = format!("{base}{path}");
-        let response = execute_url(&self.agent, &url, method, &headers, json)?;
+        let response = execute_url(&self.agent, &url, method, &headers, json, self.poll.get())?;
         if response.status != 200 {
             return Err(ProbeIssue::Http(response.status));
         }

@@ -54,7 +54,7 @@ fn small(value: &Value, path: &[&str]) -> Option<u32> {
         .and_then(|n| u32::try_from(n).ok())
 }
 
-pub(super) fn ollama(value: &Value) -> Option<LlmTelemetry> {
+pub(super) fn ollama_with_shown(value: &Value, shown_models: &ShownModels) -> Option<LlmTelemetry> {
     let models = value.get("models")?.as_array()?;
     let names = models
         .iter()
@@ -97,8 +97,7 @@ pub(super) fn ollama(value: &Value) -> Option<LlmTelemetry> {
             (None, Some(runner)) => details.push_str(&format!(" · on {runner}")),
             (None, None) => {}
         }
-        let shown = identifier(model, "digest")
-            .and_then(|digest| OLLAMA_SHOWN.with_borrow(|shown| shown.facts(&digest)));
+        let shown = identifier(model, "digest").and_then(|digest| shown_models.facts(&digest));
         result.model_facts = ModelFacts {
             quantization: text(model, &["details", "quantization_level"]),
             context_configured: counter(model, &["context_length"]).filter(|n| *n > 0),
@@ -136,10 +135,6 @@ enum Shown {
     Failed(Instant),
 }
 
-thread_local! {
-    static OLLAMA_SHOWN: RefCell<ShownModels> = RefCell::default();
-}
-
 /// Digests remembered at once: the model running and a few it switched from.
 const SHOWN_MODELS: usize = 8;
 /// How long a failed `/api/show` waits before it is asked again.
@@ -174,7 +169,7 @@ impl ShownModels {
     /// After `/api/ps` answered `body`: ask `/api/show` about the model Ollama
     /// runs, when it runs one and its digest is new. Facts are only shown for
     /// a lone model, so nothing is asked while several run.
-    pub(crate) fn learn(endpoint: &Endpoint, port: u16, body: &str) {
+    pub(crate) fn learn(cache: &RefCell<ShownModels>, endpoint: &Endpoint, port: u16, body: &str) {
         let Ok(running) = serde_json::from_str::<Value>(body) else {
             return;
         };
@@ -194,7 +189,7 @@ impl ShownModels {
         };
         let now = Instant::now();
         // Ollama answers for a cloud model by asking its cloud.
-        if cloud_model(name) || !OLLAMA_SHOWN.with_borrow(|shown| shown.wants(&digest, now)) {
+        if cloud_model(name) || !cache.borrow().wants(&digest, now) {
             return;
         }
         let mut ask = json!({ "model": name });
@@ -218,7 +213,7 @@ impl ShownModels {
                 facts.is_some()
             ),
         );
-        OLLAMA_SHOWN.with_borrow_mut(|shown| shown.record(digest, facts, now));
+        cache.borrow_mut().record(digest, facts, now);
     }
 }
 

@@ -1176,8 +1176,15 @@ fn http_request_rejects_oversized_and_malformed_responses() {
             let _ = stream.write_all(&payload);
         });
         let agent = crate::http_client::pooled_agent();
-        let response =
-            crate::http_client::http_request_with(&agent, "127.0.0.1", port, "GET", "/", &[], None);
+        let response = crate::http_client::http_request_with(
+            &agent,
+            ("127.0.0.1", port),
+            "GET",
+            "/",
+            &[],
+            None,
+            crate::http_client::PollContext::default(),
+        );
         server.join().unwrap();
         response
     };
@@ -1195,12 +1202,12 @@ fn http_request_rejects_oversized_and_malformed_responses() {
     let agent = crate::http_client::pooled_agent();
     assert!(crate::http_client::http_request_with(
         &agent,
-        "host.invalid.",
-        1,
+        ("host.invalid.", 1),
         "GET",
         "/",
         &[],
-        None
+        None,
+        crate::http_client::PollContext::default(),
     )
     .is_err());
 }
@@ -2047,12 +2054,12 @@ fn slow_responses_time_out_as_a_whole() {
     let agent = crate::http_client::pooled_agent();
     let reply = crate::http_client::http_request_with(
         &agent,
-        "127.0.0.1",
-        port,
+        ("127.0.0.1", port),
         "GET",
         "/health",
         &[],
         None,
+        crate::http_client::PollContext::default(),
     );
     assert!(matches!(
         reply,
@@ -2085,12 +2092,12 @@ fn a_complete_reply_on_a_kept_open_connection_is_read() {
     let agent = crate::http_client::pooled_agent();
     let reply = crate::http_client::http_request_with(
         &agent,
-        "localhost",
-        port,
+        ("localhost", port),
         "GET",
         "/health",
         &[],
         None,
+        crate::http_client::PollContext::default(),
     )
     .expect("localhost reaches an IPv4-only server, and the reply ends at its length");
     assert_eq!(reply.status, 200);

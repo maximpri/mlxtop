@@ -26,28 +26,6 @@ const MAX_USAGE_BYTES: u64 = 256 * 1024;
 /// runtime that stops answering costs the host charts one short wait.
 pub(crate) const POLL_BUDGET: Duration = Duration::from_millis(1500);
 
-thread_local! {
-    static POLL_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
-}
-
-/// Run `poll` with one deadline shared by every request it makes.
-pub(crate) fn with_poll_deadline<T>(poll: impl FnOnce() -> T) -> T {
-    POLL_DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + POLL_BUDGET)));
-    let result = poll();
-    POLL_DEADLINE.with(|deadline| deadline.set(None));
-    result
-}
-
-/// Time left for a request: at most `limit`, less when the poll it belongs
-/// to is nearly out of time; `None` when none is left.
-pub(crate) fn request_budget(limit: Duration) -> Option<Duration> {
-    let left = POLL_DEADLINE.with(Cell::get).map_or(limit, |deadline| {
-        deadline.saturating_duration_since(Instant::now())
-    });
-    let budget = left.min(limit);
-    (!budget.is_zero()).then_some(budget)
-}
-
 /// After a failed poll: a refused connection costs nothing to retry, so a
 /// runtime that starts is seen within seconds; one that timed out waits
 /// longer, so a hung server is not asked every sample.
@@ -367,26 +345,7 @@ pub(super) fn omlx_requests(stats: &Value) -> Vec<RequestUsage> {
 }
 
 /// Every provider choice offered in Settings (`auto` plus all 17 supported engines).
-pub(crate) const PROVIDER_CHOICES: [&str; 18] = [
-    "auto",
-    "omlx",
-    "splash",
-    "llama.cpp",
-    "ollama",
-    "lmstudio",
-    "vllm",
-    "sglang",
-    "mlx-lm",
-    "mlx-serve",
-    "koboldcpp",
-    "localai",
-    "jan",
-    "gpt4all",
-    "tensorfold",
-    "strata",
-    "basalt",
-    "magnitude",
-];
+pub(crate) use crate::provider_registry::PROVIDER_CHOICES;
 
 pub(crate) fn canonical_provider(name: &str) -> Option<&'static str> {
     crate::provider_registry::canonical_name(name)
@@ -524,7 +483,14 @@ impl Adapter {
                 .unwrap_or_else(|| {
                     // Only a port that answered is kept: with none, the
                     // next poll tries them all again.
-                    let found = first_answering_port(ports, |port| self.endpoint.get(port, path));
+                    let found = first_answering_port_with(
+                        ports,
+                        self.endpoint.poll.get(),
+                        |port, share| {
+                            self.endpoint
+                                .with_poll(share, || self.endpoint.get(port, path))
+                        },
+                    );
                     self.found.set(found);
                     found.unwrap_or(ports[0])
                 }),
@@ -669,9 +635,9 @@ impl Adapter {
                     }
                     telemetry
                 }
-                Some("Ollama") => self
-                    .get_json(11434, "/api/ps")
-                    .and_then(|value| native::ollama(&value)),
+                Some("Ollama") => self.get_json(11434, "/api/ps").and_then(|value| {
+                    native::ollama_with_shown(&value, &self.endpoint.ollama_shown.borrow())
+                }),
                 Some("LM Studio") => self
                     .get_json(1234, "/api/v1/models")
                     .and_then(|value| native::lm_studio(&value))
@@ -738,7 +704,7 @@ impl Adapter {
         let provider = self
             .selected
             .as_deref()
-            .filter(|provider| crate::proxy::ENGINES.contains(provider));
+            .filter(|provider| crate::provider_registry::is_proxy_eligible(provider));
         let state = provider
             .zip(self.proxy_folder.as_deref())
             .and_then(|(provider, folder)| {
@@ -839,7 +805,11 @@ impl Adapter {
             .get()
             .filter(|port| ports.contains(port))
             .unwrap_or_else(|| {
-                let port = first_answering_port(ports, |port| self.endpoint.get(port, path))
+                let port =
+                    first_answering_port_with(ports, self.endpoint.poll.get(), |port, share| {
+                        self.endpoint
+                            .with_poll(share, || self.endpoint.get(port, path))
+                    })
                     .unwrap_or(ports[0]);
                 self.answered.set(Some(port));
                 port
@@ -985,6 +955,16 @@ impl Adapter {
         Some(result)
     }
 
+    pub(crate) fn poll_with_budget(&mut self, budget: Duration) -> Option<LlmTelemetry> {
+        let previous = self
+            .endpoint
+            .poll
+            .replace(crate::http_client::PollContext::with_budget(budget));
+        let result = self.poll();
+        self.endpoint.poll.set(previous);
+        result
+    }
+
     fn poll_llama(&mut self, now: Instant) -> Option<LlmTelemetry> {
         // Builds from 2026-10 listen on 9931 by default, older ones on 8080.
         // /health answers whichever monitoring endpoints are disabled, and
@@ -1001,9 +981,10 @@ impl Adapter {
 
 /// The first port with a server on it: any HTTP reply counts, so a server
 /// that wants a key (401) or is still loading a model (503) is found.
-pub(crate) fn first_answering_port(
+pub(crate) fn first_answering_port_with(
     ports: &[u16],
-    mut probe: impl FnMut(u16) -> Result<String, ProbeIssue>,
+    poll: crate::http_client::PollContext,
+    mut probe: impl FnMut(u16, crate::http_client::PollContext) -> Result<String, ProbeIssue>,
 ) -> Option<u16> {
     // Each try has an even share of the time left, so a port that takes
     // the connection and never answers cannot use it all and leave none for
@@ -1011,15 +992,8 @@ pub(crate) fn first_answering_port(
     ports.iter().enumerate().find_map(|(at, &port)| {
         let _step =
             crate::progress::step(|| format!("trying port {port}, {} of {}", at + 1, ports.len()));
-        let previous = POLL_DEADLINE.with(Cell::get);
-        let now = Instant::now();
-        let left = previous.map_or(POLL_BUDGET, |deadline| {
-            deadline.saturating_duration_since(now)
-        });
-        let share = left / u32::try_from(ports.len() - at).unwrap_or(u32::MAX);
-        POLL_DEADLINE.with(|deadline| deadline.set(Some(now + share)));
-        let answered = matches!(probe(port), Ok(_) | Err(ProbeIssue::Http(_)));
-        POLL_DEADLINE.with(|deadline| deadline.set(previous));
+        let share = poll.share(POLL_BUDGET, ports.len() - at);
+        let answered = matches!(probe(port, share), Ok(_) | Err(ProbeIssue::Http(_)));
         answered.then_some(port)
     })
 }

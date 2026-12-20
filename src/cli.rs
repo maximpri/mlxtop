@@ -367,7 +367,7 @@ fn proxy_args(options: &[String]) -> Result<CliAction, Box<dyn std::error::Error
             value if provider.is_none() => {
                 provider = Some(
                     crate::providers::canonical_provider(value)
-                        .filter(|name| crate::proxy::ENGINES.contains(name))
+                        .filter(|name| crate::provider_registry::is_proxy_eligible(name))
                         .ok_or_else(|| match crate::providers::canonical_provider(value) {
                             Some(name) => format!(
                                 "{name} reports its requests itself and needs no proxy; proxy is for {engines}"

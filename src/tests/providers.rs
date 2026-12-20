@@ -1318,16 +1318,20 @@ fn refused_endpoints_retry_within_seconds_and_timed_out_ones_back_off() {
 
 #[test]
 fn a_poll_shares_one_deadline_across_its_requests() {
+    let endpoint = native::Endpoint::default();
     assert_eq!(
-        request_budget(Duration::from_secs(2)),
+        endpoint.poll.get().budget(Duration::from_secs(2)),
         Some(Duration::from_secs(2))
     );
-    with_poll_deadline(|| {
-        let budget = request_budget(Duration::from_secs(2)).unwrap();
-        assert!(budget <= POLL_BUDGET);
-    });
+    endpoint.with_poll(
+        crate::http_client::PollContext::with_budget(POLL_BUDGET),
+        || {
+            let budget = endpoint.poll.get().budget(Duration::from_secs(2)).unwrap();
+            assert!(budget <= POLL_BUDGET);
+        },
+    );
     assert_eq!(
-        request_budget(Duration::from_secs(2)),
+        endpoint.poll.get().budget(Duration::from_secs(2)),
         Some(Duration::from_secs(2))
     );
 }
@@ -1371,14 +1375,14 @@ fn hung_runtime_costs_one_sample_at_most_the_poll_budget() {
         found: Default::default(),
     };
     let started = Instant::now();
-    let _ = with_poll_deadline(|| adapter.poll());
+    let _ = adapter.poll_with_budget(POLL_BUDGET);
     let first = started.elapsed();
     assert!(
         first < Duration::from_millis(2000),
         "first poll took {first:?}"
     );
     let started = Instant::now();
-    let _ = with_poll_deadline(|| adapter.poll());
+    let _ = adapter.poll_with_budget(POLL_BUDGET);
     let second = started.elapsed();
     assert!(
         second < Duration::from_millis(100),
@@ -1389,16 +1393,24 @@ fn hung_runtime_costs_one_sample_at_most_the_poll_budget() {
 
 #[test]
 fn a_port_that_answers_with_401_is_kept() {
-    let port = first_answering_port(&[1337, 6767], |port| {
-        if port == 1337 {
-            Err(ProbeIssue::Transport)
-        } else {
-            Err(ProbeIssue::Http(401))
-        }
-    });
+    let port = first_answering_port_with(
+        &[1337, 6767],
+        crate::http_client::PollContext::default(),
+        |port, _| {
+            if port == 1337 {
+                Err(ProbeIssue::Transport)
+            } else {
+                Err(ProbeIssue::Http(401))
+            }
+        },
+    );
     assert_eq!(port, Some(6767));
     assert_eq!(
-        first_answering_port(&[1, 2], |_| Err(ProbeIssue::Timeout)),
+        first_answering_port_with(
+            &[1, 2],
+            crate::http_client::PollContext::default(),
+            |_, _| Err(ProbeIssue::Timeout),
+        ),
         None
     );
 }

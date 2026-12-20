@@ -4,6 +4,10 @@ use crate::test_support::*;
 // SPDX-License-Identifier: MIT
 use super::*;
 
+fn ollama(value: &Value) -> Option<LlmTelemetry> {
+    ollama_with_shown(value, &ShownModels::default())
+}
+
 #[test]
 fn inventories_distinguish_loaded_models_from_catalogues_and_capacity() {
     let result =
@@ -1948,9 +1952,9 @@ fn ollama_running_model_gets_its_runner_quantization_and_shown_facts() {
     let ps: Value = serde_json::from_str(&OLLAMA_PS.replace("2ae6f6dd", "5eed5eed")).unwrap();
     let digest = ps["models"][0]["digest"].as_str().unwrap().to_owned();
     let show: Value = serde_json::from_str(OLLAMA_SHOW).unwrap();
-    OLLAMA_SHOWN
-        .with_borrow_mut(|shown| shown.record(digest.clone(), show_facts(&show), Instant::now()));
-    let result = ollama(&ps).unwrap();
+    let mut shown = ShownModels::default();
+    shown.record(digest.clone(), show_facts(&show), Instant::now());
+    let result = ollama_with_shown(&ps, &shown).unwrap();
     assert_eq!(
         result.details.as_deref(),
         Some("1 loaded models · resident VRAM 6.2 GiB · llama on llama.cpp")
@@ -2477,7 +2481,7 @@ fn ollama_show_carries_the_endpoints_key_and_the_model_in_a_json_body() {
     assert!(show.contains("authorization: bearer test-token"), "{show}");
     assert!(show.contains("content-type: application/json"), "{show}");
     assert_eq!(body, r#"{"model":"llama3:8b","runner":"llamacpp"}"#);
-    let known = OLLAMA_SHOWN.with_borrow(|shown| shown.facts(&digest));
+    let known = endpoint.ollama_shown.borrow().facts(&digest);
     assert_eq!(
         known.and_then(|facts| facts.parameters),
         Some(8_030_261_248)

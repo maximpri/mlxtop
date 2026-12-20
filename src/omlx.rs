@@ -3,7 +3,7 @@
 use crate::config::{Config, DEFAULT_OMLX_HOST, DEFAULT_OMLX_PORT};
 use crate::domain::{LlmTelemetry, MlxTelemetry, RequestUsage, Sample, SsdCache, TelemetrySource};
 use crate::host::Host;
-use crate::http_client::{http_request_with, pooled_agent, HttpResponse};
+use crate::http_client::{http_request_with, pooled_agent, HttpResponse, PollContext};
 use crate::json::{
     gib_to_bytes, json_f64, json_f64_key, json_string, json_string_paths_or_keys, json_u64,
     json_u64_paths_or_keys,
@@ -68,6 +68,8 @@ pub(crate) struct LlmTelemetryClient {
     pub(crate) models: OmlxModels,
     /// Reusable HTTP agent for keep-alive connections across polls.
     agent: ureq::Agent,
+    /// Explicit per-poll deadline replacing thread-local `POLL_DEADLINE`.
+    poll: std::cell::Cell<PollContext>,
     /// Cached API key keyed by `(home, configured_key, server_env_mtime, settings_json_mtime)`.
     api_key_cache: std::cell::RefCell<ApiKeyCache>,
 }
@@ -112,6 +114,7 @@ impl LlmTelemetryClient {
             models: OmlxModels::default(),
             configured_endpoint,
             agent: pooled_agent(),
+            poll: std::cell::Cell::new(PollContext::default()),
             api_key_cache: std::cell::RefCell::new(None),
         }
     }
@@ -150,7 +153,9 @@ impl LlmTelemetryClient {
     pub(crate) fn poll(&mut self, detected_provider: Option<&str>) -> Option<LlmTelemetry> {
         self.using_adapter = self.provider_adapter.selected(detected_provider);
         if self.using_adapter {
-            return providers::with_poll_deadline(|| self.provider_adapter.poll());
+            return self
+                .provider_adapter
+                .poll_with_budget(providers::POLL_BUDGET);
         }
         self.login_allowed = detected_provider == Some("oMLX")
             || self.configured_endpoint
@@ -186,7 +191,12 @@ impl LlmTelemetryClient {
             self.runtime
                 .record("configuration", Err(ProbeIssue::InvalidEndpoint))
         } else {
-            providers::with_poll_deadline(|| self.poll_once())
+            let previous = self
+                .poll
+                .replace(PollContext::with_budget(providers::POLL_BUDGET));
+            let result = self.poll_once();
+            self.poll.set(previous);
+            result
         };
         self.runtime.finish(telemetry.is_some());
 
@@ -247,8 +257,8 @@ impl LlmTelemetryClient {
                 ports => {
                     let host = self.host.clone();
                     let agent = self.agent.clone();
-                    providers::first_answering_port(ports, |port| {
-                        http_request_with(&agent, &host, port, "GET", "/health", &[], None)
+                    providers::first_answering_port_with(ports, self.poll.get(), |port, share| {
+                        http_request_with(&agent, (&host, port), "GET", "/health", &[], None, share)
                             .map(|response| response.body)
                     })
                     .unwrap_or(ports[0])
@@ -306,12 +316,12 @@ impl LlmTelemetryClient {
             path,
             http_request_with(
                 &self.agent,
-                &self.host,
-                self.port,
+                (&self.host, self.port),
                 method,
                 path,
                 headers,
                 body,
+                self.poll.get(),
             ),
         )?;
         if response.status != 200 {
