@@ -300,9 +300,9 @@ fn depth_is_allowed_for_by_the_cache_each_token_reads() {
     samples.push(writing("b", 21, 52.0, 80_000, &facts, Some(4.3)));
     observe_all(&mut CorrelationEngine::default(), &mut samples);
     let deep = &samples[21].correlation;
-    // 15.02 GB + 40k × 33,280 B against 15.02 GB + 80k × 33,280 B.
-    let at_depth =
-        58.0 * (15_020_479_488.0 + 40_000.0 * 33_280.0) / (15_020_479_488.0 + 80_000.0 * 33_280.0);
+    // 15.02 GB weights + 160 MB fixed state + 40k × 33,280 B vs 80k × 33,280 B.
+    let base = 15_020_479_488.0 + 160_038_912.0;
+    let at_depth = 58.0 * (base + 40_000.0 * 33_280.0) / (base + 80_000.0 * 33_280.0);
     assert!((deep.usual_speed.unwrap().0 - at_depth).abs() < 0.01);
     assert!(!deep.slow);
 }
@@ -395,11 +395,7 @@ fn a_usual_speed_judged_per_pass_passes_the_qa_judge_at_every_size() {
     };
     let mut failures = Vec::new();
     for (name, open, lines) in [
-        (
-            "usual-per-pass",
-            false,
-            vec!["tok/s · draft 64% · ┄ usual 87.5"],
-        ),
+        ("usual-per-pass", false, vec!["draft 64% · ┄ usual 87.5"]),
         (
             "usual-per-pass-diagnostics",
             true,
@@ -430,7 +426,7 @@ fn a_usual_speed_judged_per_pass_passes_the_qa_judge_at_every_size() {
     // The widest screen has room for the work the usual speed is for.
     let wide = render_app(&app(false), 200, 60);
     assert!(
-        wide.contains("tok/s · draft 64% · ┄ usual 87.5 for 1 request · 1.5k context"),
+        wide.contains("draft 64% · ┄ usual 87.5 for 1 request · 1.5k context"),
         "{wide}"
     );
     assert!(failures.is_empty(), "QA judge:\n{}", failures.join("\n"));
@@ -466,7 +462,7 @@ fn nothing_else_unusual_rules_out_the_text_only_when_judged_per_pass() {
     // A prompt is not read per verify pass.
     let mut prefill = per_pass.clone();
     prefill.correlation.phase = Phase::Prefill;
-    assert!(crate::diagnosis::slowdown_next_step(&prefill).contains("the text, the draft model"));
+    assert!(crate::diagnosis::slowdown_next_step(&prefill).contains("prompt depth"));
 }
 
 /// The draft's acceptance moves with the text being written, and speed
@@ -512,13 +508,10 @@ fn the_generation_edge_gives_the_draft_acceptance_and_its_trend() {
     // A wide panel has the room for it, between the figure and the usual speed.
     let wide = render_app(&app, 200, 60);
     assert!(
-        wide.contains("tok/s · draft 64% ▁▂▃▄▅▆▇█▁▅ · ┄ usual 87.5"),
+        wide.contains("draft 64% ▁▂▃▄▅▆▇█▁▅ · ┄ usual 87.5"),
         "{wide}"
     );
     // A narrow one keeps the figure and the usual speed.
     let narrow = render_app(&app, 120, 40);
-    assert!(
-        narrow.contains("tok/s · draft 64% · ┄ usual 87.5"),
-        "{narrow}"
-    );
+    assert!(narrow.contains("draft 64% · ┄ usual 87.5"), "{narrow}");
 }

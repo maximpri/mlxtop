@@ -1113,4 +1113,20 @@ mod on_screen {
             limit.what
         );
     }
+
+    #[test]
+    fn sample_observed_at_uses_wall_ts_when_llm_observed_at_is_absent() {
+        let mut run = Run::default();
+        let history = History::default();
+        for second in 0..=15_u64 {
+            let mut s = quiet(second);
+            s.llm_observed_at = None;
+            s.ts = Some((1_000 + second) * 1_000);
+            s.pressure = "YELLOW".into();
+            run.limits.observe(&s, &history);
+        }
+        let limits = limits_of(&run, &quiet(20), &history);
+        let limit = find(&limits, "memory_pressure");
+        assert!(limit.what.contains("15s"), "{}", limit.what);
+    }
 }

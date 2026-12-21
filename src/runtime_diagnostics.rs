@@ -3,7 +3,6 @@
 use crate::domain::{Sample, TelemetrySource};
 use crate::formatting::telemetry_age;
 use std::fmt;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -57,20 +56,6 @@ impl ProbeIssue {
         match error.kind() {
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => Self::Timeout,
             _ => Self::Transport,
-        }
-    }
-
-    /// Why a connection to `address` was not made. On a loopback address
-    /// the operating system completes the handshake for a listening server,
-    /// hung or not, so a connect that times out there found no server:
-    /// Windows retries a refused connect for about two seconds before it
-    /// says so. That is a refusal, retried within seconds. A hung server
-    /// accepts and times out when read; a connect to it times out only once
-    /// its queue of waiting connections is full, which a retry does not add to.
-    pub(crate) fn from_connect(error: std::io::Error, address: &SocketAddr) -> Self {
-        match Self::from_io(error) {
-            Self::Timeout if address.ip().is_loopback() => Self::Transport,
-            issue => issue,
         }
     }
 }
@@ -547,29 +532,11 @@ pub(crate) fn safe_endpoint(base: &str) -> Option<String> {
 
 /// The ports a runtime listens on by default, most likely first.
 pub(crate) fn default_ports(provider: Option<&str>) -> &'static [u16] {
-    match provider {
-        Some("llama.cpp") => &[9931, 8080],
-        Some("Jan") => &[1337, 6767],
-        Some("Strata") => &[8080, 8095],
-        Some("mlx-serve") => &[11234, 12345],
-        _ => &[],
-    }
+    crate::provider_registry::default_ports(provider)
 }
 
 pub(crate) fn default_port(provider: Option<&str>) -> u16 {
-    if let [port, ..] = default_ports(provider) {
-        return *port;
-    }
-    match provider {
-        Some("Ollama") => 11434,
-        Some("LM Studio") => 1234,
-        Some("KoboldCpp") => 5001,
-        Some("vLLM" | "Splash") => 8000,
-        Some("SGLang") => 30000,
-        Some("GPT4All") => 4891,
-        Some("Magnitude") => 10100,
-        _ => 8080,
-    }
+    crate::provider_registry::default_port(provider)
 }
 
 #[cfg(test)]

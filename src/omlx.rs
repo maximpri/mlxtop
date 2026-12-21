@@ -3,6 +3,7 @@
 use crate::config::{Config, DEFAULT_OMLX_HOST, DEFAULT_OMLX_PORT};
 use crate::domain::{LlmTelemetry, MlxTelemetry, RequestUsage, Sample, SsdCache, TelemetrySource};
 use crate::host::Host;
+use crate::http_client::{http_request_with, pooled_agent, HttpResponse, PollContext};
 use crate::json::{
     gib_to_bytes, json_f64, json_f64_key, json_string, json_string_paths_or_keys, json_u64,
     json_u64_paths_or_keys,
@@ -11,13 +12,20 @@ use crate::logging::{diagnostics_log, log_field};
 use crate::model_facts::{mlx_facts, Engine, KvFormat, MlxModel, ModelFacts, ModelFiles};
 use crate::providers;
 use crate::runtime_diagnostics::{ProbeIssue, RuntimeReport};
-use crate::transport::{http_request, HttpResponse};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs};
+type ApiKeyCache = Option<(
+    Option<PathBuf>,
+    Option<String>,
+    Option<SystemTime>,
+    Option<SystemTime>,
+    Option<String>,
+)>;
+
 pub(crate) struct LlmTelemetryClient {
     pub(crate) provider_adapter: providers::Adapter,
     pub(crate) home: Option<PathBuf>,
@@ -58,6 +66,12 @@ pub(crate) struct LlmTelemetryClient {
     pub(crate) files: Box<dyn Host>,
     /// What oMLX says about how it serves its models.
     pub(crate) models: OmlxModels,
+    /// Reusable HTTP agent for keep-alive connections across polls.
+    agent: ureq::Agent,
+    /// Explicit per-poll deadline replacing thread-local `POLL_DEADLINE`.
+    poll: std::cell::Cell<PollContext>,
+    /// Cached API key keyed by `(home, configured_key, server_env_mtime, settings_json_mtime)`.
+    api_key_cache: std::cell::RefCell<ApiKeyCache>,
 }
 
 impl LlmTelemetryClient {
@@ -99,13 +113,49 @@ impl LlmTelemetryClient {
             files: Box::new(crate::host::System),
             models: OmlxModels::default(),
             configured_endpoint,
+            agent: pooled_agent(),
+            poll: std::cell::Cell::new(PollContext::default()),
+            api_key_cache: std::cell::RefCell::new(None),
         }
+    }
+
+    fn resolved_api_key(&self) -> Option<String> {
+        let env_mtime = self
+            .home
+            .as_deref()
+            .and_then(|h| fs::metadata(h.join(".config/omlx-coding/server.env")).ok())
+            .and_then(|m| m.modified().ok());
+        let settings_mtime = self
+            .home
+            .as_deref()
+            .and_then(|h| fs::metadata(h.join(".omlx/settings.json")).ok())
+            .and_then(|m| m.modified().ok());
+        if let Some((home, conf, e_mt, s_mt, key)) = self.api_key_cache.borrow().as_ref() {
+            if *home == self.home
+                && *conf == self.api_key
+                && *e_mt == env_mtime
+                && *s_mt == settings_mtime
+            {
+                return key.clone();
+            }
+        }
+        let key = omlx_api_key(self.home.as_deref(), self.api_key.as_deref());
+        *self.api_key_cache.borrow_mut() = Some((
+            self.home.clone(),
+            self.api_key.clone(),
+            env_mtime,
+            settings_mtime,
+            key.clone(),
+        ));
+        key
     }
 
     pub(crate) fn poll(&mut self, detected_provider: Option<&str>) -> Option<LlmTelemetry> {
         self.using_adapter = self.provider_adapter.selected(detected_provider);
         if self.using_adapter {
-            return providers::with_poll_deadline(|| self.provider_adapter.poll());
+            return self
+                .provider_adapter
+                .poll_with_budget(providers::POLL_BUDGET);
         }
         self.login_allowed = detected_provider == Some("oMLX")
             || self.configured_endpoint
@@ -135,14 +185,18 @@ impl LlmTelemetryClient {
             crate::runtime_diagnostics::safe_endpoint(&format!("http://{authority}:{}", self.port))
                 .unwrap_or_else(|| "<invalid endpoint>".into());
         self.runtime.remote = !is_local_host(&self.host);
-        self.runtime.credentials_present =
-            omlx_api_key(self.home.as_deref(), self.api_key.as_deref()).is_some();
+        self.runtime.credentials_present = self.resolved_api_key().is_some();
         self.runtime.begin();
         let telemetry = if self.runtime.endpoint == "<invalid endpoint>" {
             self.runtime
                 .record("configuration", Err(ProbeIssue::InvalidEndpoint))
         } else {
-            providers::with_poll_deadline(|| self.poll_once())
+            let previous = self
+                .poll
+                .replace(PollContext::with_budget(providers::POLL_BUDGET));
+            let result = self.poll_once();
+            self.poll.set(previous);
+            result
         };
         self.runtime.finish(telemetry.is_some());
 
@@ -202,8 +256,9 @@ impl LlmTelemetryClient {
                 [only] => *only,
                 ports => {
                     let host = self.host.clone();
-                    providers::first_answering_port(ports, |port| {
-                        http_request(&host, port, "GET", "/health", &[], None)
+                    let agent = self.agent.clone();
+                    providers::first_answering_port_with(ports, self.poll.get(), |port, share| {
+                        http_request_with(&agent, (&host, port), "GET", "/health", &[], None, share)
                             .map(|response| response.body)
                     })
                     .unwrap_or(ports[0])
@@ -232,8 +287,7 @@ impl LlmTelemetryClient {
     fn no_runtime(&mut self) -> Option<LlmTelemetry> {
         self.runtime = RuntimeReport {
             selection: "process detection",
-            credentials_present: omlx_api_key(self.home.as_deref(), self.api_key.as_deref())
-                .is_some(),
+            credentials_present: self.resolved_api_key().is_some(),
             attempted_at: Some(SystemTime::now()),
             succeeded_at: self.runtime.succeeded_at,
             ..RuntimeReport::default()
@@ -260,7 +314,15 @@ impl LlmTelemetryClient {
     ) -> Option<HttpResponse> {
         let response = self.runtime.record(
             path,
-            http_request(&self.host, self.port, method, path, headers, body),
+            http_request_with(
+                &self.agent,
+                (&self.host, self.port),
+                method,
+                path,
+                headers,
+                body,
+                self.poll.get(),
+            ),
         )?;
         if response.status != 200 {
             self.runtime
@@ -528,7 +590,7 @@ impl LlmTelemetryClient {
                 || self.allow_remote_auth
                 || env::var("MLXTOP_ALLOW_REMOTE_AUTH").as_deref() == Ok("1"));
         let bearer = may_send
-            .then(|| omlx_api_key(self.home.as_deref(), self.api_key.as_deref()))
+            .then(|| self.resolved_api_key())
             .flatten()
             .map(|key| format!("Bearer {key}"));
         let headers: Vec<(&str, &str)> = bearer
@@ -558,7 +620,7 @@ impl LlmTelemetryClient {
         self.login_allowed
             && known.map_or_else(
                 || {
-                    omlx_api_key(self.home.as_deref(), self.api_key.as_deref()).is_none()
+                    self.resolved_api_key().is_none()
                         || matches!(self.login_refused_at, Some((_, ProbeIssue::NoServerKey)))
                 },
                 |(open, _)| open,
@@ -638,7 +700,7 @@ impl LlmTelemetryClient {
                 .record::<()>("/admin/api/login", Err(ProbeIssue::RemoteAuthBlocked));
             return;
         }
-        let Some(api_key) = omlx_api_key(self.home.as_deref(), self.api_key.as_deref()) else {
+        let Some(api_key) = self.resolved_api_key() else {
             self.runtime
                 .record::<()>("/admin/api/login", Err(ProbeIssue::CredentialsMissing));
             return;
@@ -669,7 +731,9 @@ impl LlmTelemetryClient {
             return;
         };
         if matches!(response.status, 401 | 403 | 429) {
-            // A wrong key, or oMLX's lockout after too many: wait a minute.
+            // A wrong key, or oMLX's lockout after too many: drop the cached
+            // key and wait a minute before retrying.
+            *self.api_key_cache.borrow_mut() = None;
             let issue = ProbeIssue::Http(response.status);
             self.login_refused_at = Some((Instant::now(), issue.clone()));
             self.runtime.record::<()>("/admin/api/login", Err(issue));
@@ -1132,6 +1196,41 @@ pub(crate) fn parse_omlx_telemetry(health: &Value, stats: Option<&Value>) -> Llm
             &["cache_rates", "cumulative", "prefix_hit_rate"],
         )
         .map(|value| (value * 100.0).clamp(0.0, 100.0));
+    }
+    // Structured oMLX engine extras: loading countdown, idle TTL, GDN staging
+    // backpressure, and soft/hard memory pressure thresholds.
+    if let Some(model) = headline {
+        telemetry.extras.loading_remaining_s =
+            json_f64(model, &["loading_remaining_seconds_estimate"])
+                .filter(|s| s.is_finite() && *s > 0.0);
+        telemetry.extras.engine_ttl_remaining_s =
+            json_u64(model, &["ttl_remaining_seconds"]).filter(|s| *s > 0);
+        if let Some(bp) = json_f64(model, &["gdn_staging", "backpressure_ms"])
+            .or_else(|| json_f64(stats, &["gdn_staging", "backpressure_ms"]))
+            .filter(|ms| ms.is_finite() && *ms > 0.0)
+        {
+            telemetry
+                .extras
+                .notes
+                .push(format!("GDN backpressure {bp:.0} ms"));
+        }
+    }
+    if let Some(hard) =
+        json_u64(stats, &["active_models", "memory_pressure", "hard_bytes"]).filter(|b| *b > 0)
+    {
+        if telemetry.model_memory_max.is_none() {
+            telemetry.model_memory_max = Some(hard);
+        }
+    }
+    if let Some(soft) =
+        json_u64(stats, &["active_models", "memory_pressure", "soft_bytes"]).filter(|b| *b > 0)
+    {
+        if telemetry.model_memory.is_some_and(|used| used >= soft) {
+            telemetry
+                .extras
+                .notes
+                .push("above oMLX soft memory limit".into());
+        }
     }
     telemetry
 }

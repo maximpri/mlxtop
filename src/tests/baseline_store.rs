@@ -295,12 +295,17 @@ fn bands_of_context_take_their_speeds_at_their_middle() {
         (Some(1_024), Band::To4k, Some(2_048)),
         (Some(16_383), Band::To16k, Some(8_192)),
         (Some(40_000), Band::To64k, Some(32_768)),
-        (Some(65_536), Band::From64k, Some(131_072)),
-        (Some(500_000), Band::From64k, Some(131_072)),
+        (Some(65_536), Band::To256k, Some(131_072)),
+        (Some(262_143), Band::To256k, Some(131_072)),
+        (Some(262_144), Band::From256k, Some(393_216)),
+        (Some(500_000), Band::From256k, Some(393_216)),
     ] {
         assert_eq!(Band::of(context), band, "{context:?}");
         assert_eq!(band.depth(), depth);
     }
+    // Legacy baselines.json files storing `"64k+"` still deserialize cleanly.
+    let legacy: Band = serde_json::from_str(r#""64k+""#).unwrap();
+    assert_eq!(legacy, Band::To256k);
 }
 
 #[test]
@@ -357,6 +362,8 @@ fn the_file_holds_numbers_and_names_never_what_was_asked() {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     let mut baselines = Baselines::new(path.clone(), true);
     assert!(matches!(baselines.follow(&sample), Follow::Seed(seeds) if seeds.is_empty()));

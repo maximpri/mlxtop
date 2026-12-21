@@ -515,6 +515,6 @@ fn the_owners_long_prompt_is_one_memory_story_and_swap_was_never_its_first_sign(
     );
     // The preview's edge counts what it left to the full Journal as what
     // it is: details, not requests.
-    assert!(after.contains(" more in full journal "), "{after}");
-    assert!(!after.contains("requests in full journal"), "{after}");
+    assert!(after.contains(" more "), "{after}");
+    assert!(!after.contains("more request"), "{after}");
 }

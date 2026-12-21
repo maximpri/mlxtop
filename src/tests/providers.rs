@@ -29,10 +29,23 @@ fn llama_sums_active_slots_without_inventing_missing_output() {
     );
 }
 
+fn llama_metric(text: &str, name: &str) -> Option<f64> {
+    crate::prometheus::Metrics::parse(text).sum(name)
+}
+
+fn llama_metric_count(text: &str, name: &str) -> Option<u64> {
+    crate::prometheus::Metrics::parse(text).count(name)
+}
+
+fn merge_llama(slots: Option<LlmTelemetry>, text: Option<&str>) -> Option<LlmTelemetry> {
+    let parsed = text.map(crate::prometheus::Metrics::parse);
+    llama::merge_llama_metrics_parsed(slots, parsed.as_ref())
+}
+
 #[test]
 fn llama_metrics_work_without_slots_and_keep_average_rates() {
     let metrics = "# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing 2\nllamacpp:requests_deferred 3\nllamacpp:predicted_tokens_seconds 24.5\nllamacpp:prompt_tokens_seconds 100\n";
-    let result = llama::merge_llama_metrics(None, Some(metrics)).unwrap();
+    let result = merge_llama(None, Some(metrics)).unwrap();
     assert_eq!(result.active_requests, Some(2));
     assert_eq!(result.waiting_requests, Some(3));
     assert_eq!(result.generation_tps, Some(24.5));
@@ -40,17 +53,12 @@ fn llama_metrics_work_without_slots_and_keep_average_rates() {
     assert!(!result.generation_tps_live);
     assert!(!result.prefill_tps_live);
     assert_eq!(result.prompt_tokens, None);
-    assert!(llama::merge_llama_metrics(None, Some("<html>disabled</html>")).is_none());
-    assert_eq!(llama::metric_count("count 1.5", "count"), None);
-    assert_eq!(llama::metric_count("count -1", "count"), None);
-    assert_eq!(llama::metric_count("count +Inf", "count"), None);
+    assert!(merge_llama(None, Some("<html>disabled</html>")).is_none());
+    assert_eq!(llama_metric_count("count 1.5", "count"), None);
+    assert_eq!(llama_metric_count("count -1", "count"), None);
+    assert_eq!(llama_metric_count("count +Inf", "count"), None);
     let idle = llama::parse_llama_slots(&json!([]));
-    assert_eq!(
-        llama::merge_llama_metrics(idle, None)
-            .unwrap()
-            .active_requests,
-        Some(0)
-    );
+    assert_eq!(merge_llama(idle, None).unwrap().active_requests, Some(0));
 }
 
 #[test]
@@ -568,13 +576,13 @@ fn llama_capacity_and_processed_work_are_not_prompt_length() {
     assert_eq!(idle.active_requests, Some(0));
     assert_eq!(idle.output_tokens, None);
     assert_eq!(
-        llama::metric(
+        llama_metric(
             "llamacpp:predicted_tokens_seconds 25\n",
             "llamacpp:predicted_tokens_seconds"
         ),
         Some(25.0)
     );
-    assert_eq!(llama::metric("rate NaN\n", "rate"), None);
+    assert_eq!(llama_metric("rate NaN\n", "rate"), None);
 }
 
 #[test]
@@ -712,6 +720,7 @@ fn request_summaries_label_sampled_and_final_output_speeds() {
         ttft_ms: None,
         observed_at: None,
         tools: None,
+        ..RequestUsage::default()
     };
     assert_eq!(
         request.summary(),
@@ -742,12 +751,7 @@ fn identifiers_accept_numbers_and_reject_structures_or_empty_text() {
 
 #[test]
 fn llama_metrics_status_follows_processing_and_deferred_counters() {
-    let status = |metrics: &str| {
-        llama::merge_llama_metrics(None, Some(metrics))
-            .unwrap()
-            .status
-            .unwrap()
-    };
+    let status = |metrics: &str| merge_llama(None, Some(metrics)).unwrap().status.unwrap();
     assert_eq!(status("llamacpp:requests_processing 0\n"), "idle");
     assert_eq!(
         status("llamacpp:requests_processing 0\nllamacpp:requests_deferred 1\n"),
@@ -759,7 +763,7 @@ fn llama_metrics_status_follows_processing_and_deferred_counters() {
         "running"
     );
     assert_eq!(
-        llama::metric_count(
+        llama_metric_count(
             "llamacpp:requests_processing 1.5\n",
             "llamacpp:requests_processing"
         ),
@@ -1315,16 +1319,20 @@ fn refused_endpoints_retry_within_seconds_and_timed_out_ones_back_off() {
 
 #[test]
 fn a_poll_shares_one_deadline_across_its_requests() {
+    let endpoint = native::Endpoint::default();
     assert_eq!(
-        request_budget(Duration::from_secs(2)),
+        endpoint.poll.get().budget(Duration::from_secs(2)),
         Some(Duration::from_secs(2))
     );
-    with_poll_deadline(|| {
-        let budget = request_budget(Duration::from_secs(2)).unwrap();
-        assert!(budget <= POLL_BUDGET);
-    });
+    endpoint.with_poll(
+        crate::http_client::PollContext::with_budget(POLL_BUDGET),
+        || {
+            let budget = endpoint.poll.get().budget(Duration::from_secs(2)).unwrap();
+            assert!(budget <= POLL_BUDGET);
+        },
+    );
     assert_eq!(
-        request_budget(Duration::from_secs(2)),
+        endpoint.poll.get().budget(Duration::from_secs(2)),
         Some(Duration::from_secs(2))
     );
 }
@@ -1368,14 +1376,14 @@ fn hung_runtime_costs_one_sample_at_most_the_poll_budget() {
         found: Default::default(),
     };
     let started = Instant::now();
-    let _ = with_poll_deadline(|| adapter.poll());
+    let _ = adapter.poll_with_budget(POLL_BUDGET);
     let first = started.elapsed();
     assert!(
         first < Duration::from_millis(2000),
         "first poll took {first:?}"
     );
     let started = Instant::now();
-    let _ = with_poll_deadline(|| adapter.poll());
+    let _ = adapter.poll_with_budget(POLL_BUDGET);
     let second = started.elapsed();
     assert!(
         second < Duration::from_millis(100),
@@ -1386,16 +1394,24 @@ fn hung_runtime_costs_one_sample_at_most_the_poll_budget() {
 
 #[test]
 fn a_port_that_answers_with_401_is_kept() {
-    let port = first_answering_port(&[1337, 6767], |port| {
-        if port == 1337 {
-            Err(ProbeIssue::Transport)
-        } else {
-            Err(ProbeIssue::Http(401))
-        }
-    });
+    let port = first_answering_port_with(
+        &[1337, 6767],
+        crate::http_client::PollContext::default(),
+        |port, _| {
+            if port == 1337 {
+                Err(ProbeIssue::Transport)
+            } else {
+                Err(ProbeIssue::Http(401))
+            }
+        },
+    );
     assert_eq!(port, Some(6767));
     assert_eq!(
-        first_answering_port(&[1, 2], |_| Err(ProbeIssue::Timeout)),
+        first_answering_port_with(
+            &[1, 2],
+            crate::http_client::PollContext::default(),
+            |_, _| Err(ProbeIssue::Timeout),
+        ),
         None
     );
 }
@@ -1413,19 +1429,24 @@ llamacpp:prompt_tokens_seconds 0\n"
         )
     };
     let mut rate = LlamaRate::default();
-    assert_eq!(rate.averages(&scrape(100, 2, 1000, 1)), Some((None, None)));
     assert_eq!(
-        rate.averages(&scrape(300, 6, 3000, 2)),
+        rate.averages_parsed(&crate::prometheus::Metrics::parse(&scrape(100, 2, 1000, 1))),
+        Some((None, None))
+    );
+    assert_eq!(
+        rate.averages_parsed(&crate::prometheus::Metrics::parse(&scrape(300, 6, 3000, 2))),
         Some((Some(50.0), Some(2000.0)))
     );
     // Nothing grew: the last averages hold.
     assert_eq!(
-        rate.averages(&scrape(300, 6, 3000, 2)),
+        rate.averages_parsed(&crate::prometheus::Metrics::parse(&scrape(300, 6, 3000, 2))),
         Some((Some(50.0), Some(2000.0)))
     );
     // Without the counters, the gauges are left to their own reading.
     assert_eq!(
-        rate.averages("llamacpp:predicted_tokens_seconds 12\n"),
+        rate.averages_parsed(&crate::prometheus::Metrics::parse(
+            "llamacpp:predicted_tokens_seconds 12\n"
+        )),
         None
     );
 }
@@ -1830,6 +1851,7 @@ fn a_proxys_state_makes_an_engine_that_reports_nothing_live() {
         per_second: Some(21.5),
         quiet_ms: Some(30),
         prompt: None,
+        ..Active::default()
     };
     let waiting = Active {
         id: "proxy-1-3".into(),
@@ -2158,4 +2180,100 @@ fn strata_keeps_its_newest_128_requests() {
     assert_eq!(kept.len(), 128);
     assert_eq!(kept[0].requests[0].id, "372@1765400372000");
     assert_eq!(kept[127].requests[0].id, "499@1765400499000");
+}
+
+#[test]
+fn idle_proxy_retains_truncated_and_error_outcome_counters() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let state = crate::proxy::State {
+        provider: "mlx-lm".into(),
+        listen: "127.0.0.1:10064".into(),
+        to: "http://127.0.0.1:8080".into(),
+        written_ms: crate::proxy::unix_ms(now),
+        active: Vec::new(),
+        finished: Vec::new(),
+        prompt_tokens_total: None,
+        cached_tokens_total: None,
+        truncated_total: 4,
+        errors_total: 2,
+        http_4xx_total: 1,
+        http_5xx_total: 1,
+        aborts_total: 3,
+        stopped: false,
+        seen_ms: 0,
+    };
+    let result = proxied(None, &state, now);
+    assert_eq!(result.status.as_deref(), Some("idle"));
+    assert_eq!(result.extras.truncated_total, Some(4));
+    assert_eq!(result.extras.errors_total, Some(2));
+    assert_eq!(result.extras.aborts_total, Some(3));
+    assert_eq!(result.extras.http_4xx_total, Some(1));
+    assert_eq!(result.extras.http_5xx_total, Some(1));
+    let fresh = crate::proxy::State {
+        written_ms: state.written_ms,
+        ..Default::default()
+    };
+    let zero = proxied(None, &fresh, now);
+    assert_eq!(zero.extras.http_4xx_total, Some(0));
+    assert_eq!(zero.extras.errors_total, Some(0));
+    assert_eq!(zero.extras.truncated_total, Some(0));
+}
+
+#[test]
+fn proxy_plumbs_reasoning_first_visible_and_finish_reason_end_to_end() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_100);
+    let record = json!({
+        "provider": "mlx-lm",
+        "request_id": "proxy-1-1",
+        "observed_at": 1_700_000_090u64,
+        "finished_ms": 1_700_000_090_500u64,
+        "model": "qwen-thinking",
+        "usage": {
+            "prompt_tokens": 500,
+            "completion_tokens": 200,
+            "completion_tokens_details": { "reasoning_tokens": 150 }
+        },
+        "timings": {
+            "time_to_first_token_ms": 120,
+            "first_visible_token_ms": 840,
+            "finish_reason": "length",
+            "output_tokens_per_second": 42.0
+        }
+    });
+    let state = crate::proxy::State {
+        provider: "mlx-lm".into(),
+        listen: "127.0.0.1:10064".into(),
+        to: "http://127.0.0.1:8080".into(),
+        written_ms: crate::proxy::unix_ms(now),
+        active: vec![crate::proxy::Active {
+            id: "proxy-1-2".into(),
+            model: Some("qwen-thinking".into()),
+            first_token_ms: Some(90),
+            first_visible_token_ms: Some(610),
+            pieces: 12,
+            per_second: Some(38.0),
+            quiet_ms: Some(20),
+            prompt: Some(400),
+            ..crate::proxy::Active::default()
+        }],
+        finished: vec![record],
+        truncated_total: 1,
+        ..crate::proxy::State::default()
+    };
+    let result = proxied(None, &state, now);
+    let finished = result
+        .requests
+        .iter()
+        .find(|r| r.id == "proxy-1-1")
+        .expect("finished request");
+    assert_eq!(finished.reasoning_tokens, Some(150));
+    assert_eq!(finished.first_visible_token_ms, Some(840));
+    assert_eq!(finished.finish_reason.as_deref(), Some("length"));
+    let active = result
+        .requests
+        .iter()
+        .find(|r| r.id == "proxy-1-2")
+        .expect("active request");
+    assert_eq!(active.first_visible_token_ms, Some(610));
+    assert_eq!(result.extras.truncated_total, Some(1));
 }

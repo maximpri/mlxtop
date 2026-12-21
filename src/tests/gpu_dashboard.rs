@@ -17,7 +17,7 @@ fn static_report_includes_all_card_identities_and_missing_readings() {
     let devices = gpu::parse(
         "0, GPU-a, NVIDIA A100, 98, 40960, 81920, 67\n1, GPU-b, NVIDIA A100, N/A, N/A, 81920, N/A",
     );
-    let lines = static_lines(&devices, Thresholds::default());
+    let lines = static_lines(&devices, Thresholds::default(), Default::default());
     assert_eq!(lines.len(), 2);
     assert!(lines[0].contains("GPU-a"));
     assert!(lines[0].contains("40.0/80.0 GiB"));
@@ -36,7 +36,9 @@ fn state_names_a_clock_limit_only_while_the_card_works() {
     device.utilization = Some(5);
     device.throttle_reasons = Some(0x40);
     assert_ne!(state(&device, Thresholds::default()), "thermal limit");
-    assert!(static_lines(&[device], Thresholds::default())[0].ends_with("active"));
+    assert!(
+        static_lines(&[device], Thresholds::default(), Default::default())[0].ends_with("active")
+    );
 }
 
 /// Two RTX 4090s with their limits read: one idle, one decoding.
@@ -81,7 +83,16 @@ fn table(devices: &[gpu::Device], width: u16) -> String {
     let height = devices.len() as u16 + 3;
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
     terminal
-        .draw(|frame| draw(frame, frame.area(), devices, 1, Thresholds::default()))
+        .draw(|frame| {
+            draw(
+                frame,
+                frame.area(),
+                devices,
+                1,
+                Thresholds::default(),
+                Default::default(),
+            )
+        })
         .unwrap();
     let buffer = terminal.backend().buffer().clone();
     (0..height)
@@ -176,7 +187,7 @@ fn a_gpu_without_memory_of_its_own_shows_the_ram_it_holds() {
 
 #[test]
 fn static_lines_give_every_reading_a_card_reports() {
-    let lines = static_lines(&two_cards(), Thresholds::default());
+    let lines = static_lines(&two_cards(), Thresholds::default(), Default::default());
     assert_eq!(
         lines[1],
         "GPU 1       NVIDIA RTX 4090 · GPU-b · utilization 97% · VRAM 21.5/24.0 GiB · temperature 78°C · power 183/450 W · clock 2520/3105 MHz · memory busy 71% · PCIe Gen4 x16 · saturated"
@@ -187,7 +198,7 @@ fn static_lines_give_every_reading_a_card_reports() {
         "{}",
         lines[0]
     );
-    let apu = static_lines(&[apu()], Thresholds::default()).remove(0);
+    let apu = static_lines(&[apu()], Thresholds::default(), Default::default()).remove(0);
     assert!(apu.contains("RAM 58.4/112.5 GiB"), "{apu}");
     assert!(!apu.contains("PCIe") && !apu.contains("GTT"), "{apu}");
     // A card with VRAM of its own: the system RAM it maps besides.
@@ -195,6 +206,6 @@ fn static_lines_give_every_reading_a_card_reports() {
     card.vendor = gpu::Vendor::Amd;
     card.limits.ram_used = Some(768 << 20);
     card.limits.ram_limit = Some(33 << 30);
-    let line = static_lines(&[card], Thresholds::default()).remove(0);
+    let line = static_lines(&[card], Thresholds::default(), Default::default()).remove(0);
     assert!(line.contains("GTT 0.8/33.0 GiB · active"), "{line}");
 }

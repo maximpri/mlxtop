@@ -8,6 +8,22 @@ use crate::test_support::{offline_config, FakeHost};
 const TOP_KEY: &str = "/usr/bin/top -l 1 -stats pid,command,cmprs,mem";
 const GIB: u64 = 1 << 30;
 
+fn read(host: &dyn Host, listing: Option<&str>) -> Option<Vec<Holder>> {
+    let names = listing.map(|text| crate::processes::parse_processes_with_names(text).1);
+    read_with_names(host, names.as_ref())
+}
+
+trait TrackerReadExt {
+    fn read(&mut self, host: &dyn Host, now: Instant, moving: bool, listing: Option<&str>);
+}
+
+impl TrackerReadExt for Tracker {
+    fn read(&mut self, host: &dyn Host, now: Instant, moving: bool, listing: Option<&str>) {
+        let names = listing.map(|text| crate::processes::parse_processes_with_names(text).1);
+        self.read_with_names(host, now, moving, names.as_ref());
+    }
+}
+
 /// What `top -l 1 -stats pid,command,cmprs,mem` prints (macOS 27): its
 /// summary lines, a blank one, the header, then a row a process.
 fn top(rows: &[(u32, &str, &str, &str)]) -> String {
@@ -1190,7 +1206,12 @@ fn the_paging_title_says_what_is_compressed_now_and_the_edge_names_who() {
     ]);
     let screen = overview(&app, 180).0.join("\n");
     assert!(screen.contains("memory not tight"), "{screen}");
-    assert!(!screen.contains("compressing"), "{screen}");
+    // The separate compression footer can still show the raw rates.
+    let title = screen
+        .lines()
+        .find(|line| line.contains("swap activity"))
+        .unwrap();
+    assert!(!title.contains("compressing"), "{screen}");
 }
 
 #[test]
@@ -1209,6 +1230,8 @@ fn processes_shows_who_holds_compressed_memory_and_sorts_by_it() {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     };
     let mut app = crate::tests::test_app(1);
     app.collector.current.llm_processes = vec![
@@ -1275,4 +1298,29 @@ fn processes_shows_who_holds_compressed_memory_and_sorts_by_it() {
     // says it.
     let narrow = crate::tests::render_app(&app, 80, 30);
     assert!(narrow.contains("COMPRESSED 283.0 MiB"), "{narrow}");
+
+    // Both optional memory columns appear on a Mac even in a 95-column terminal.
+    let process = &mut app.collector.current.llm_processes[0];
+    process.footprint = Some(421 * MIB);
+    process.gpu_percent = Some(80.0);
+    for width in [95, 100, 110, 149, 150] {
+        let screen = crate::tests::render_app(&app, width, 30);
+        let header = screen.lines().find(|line| line.contains("PID")).unwrap();
+        for column in [
+            "PROCESS",
+            "FOOTPRINT",
+            "COMPRESSED",
+            "PAGEIN/s",
+            "OS STATE",
+            "PROVIDER",
+        ] {
+            assert!(header.contains(column), "{width} columns: {header}");
+        }
+        assert_eq!(header.contains("GPU%"), width >= 150);
+        let row = screen.lines().find(|line| line.contains("60678")).unwrap();
+        assert!(
+            row.contains("283.0 MiB") && row.contains("421.0 MiB"),
+            "{row}"
+        );
+    }
 }

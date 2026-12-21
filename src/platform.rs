@@ -71,7 +71,8 @@ pub(crate) fn sample_macos_memory(host: &dyn Host, sample: &mut Sample, page_siz
 
 /// The GPU's load and memory, every poll; thermal state and power only when
 /// `slow` is set, since they change over seconds and each costs a process.
-pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slow: bool) {
+/// Return whether this poll found a GPU temperature sensor, even if idle.
+pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slow: bool) -> bool {
     let ioreg = host
         .command(
             "/usr/sbin/ioreg",
@@ -85,10 +86,13 @@ pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slo
     sample.metal.renderer_util = live_metal.renderer_util;
     sample.metal.tiler_util = live_metal.tiler_util;
     if !slow {
-        return;
+        return false;
     }
     sample.thermal_state = macos_thermal(host, sample.metal.architecture.as_deref());
     sample.thermal = sample.thermal_state.label();
+    let sensors = host.apple_temperatures();
+    sample.cpu_celsius = sensors.cpu;
+    sample.gpu_celsius = sensors.gpu;
     // Power telemetry needs no privileges; desktops publish it too.
     sample.system_power_mw = host
         .command(
@@ -97,6 +101,12 @@ pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slo
         )
         .and_then(|text| find_named_number(&text, "SystemPowerIn"))
         .filter(|milliwatts| *milliwatts > 0);
+    // Apple Neural Engine power state (unprivileged: 0 idle/off, >0 active).
+    sample.ane_active = host
+        .command("/usr/sbin/ioreg", &["-r", "-d", "1", "-c", "H11ANEIn"])
+        .as_deref()
+        .and_then(parse_ane_active);
+    sensors.gpu_sensor
 }
 
 // --- Linux sampling -------------------------------------------------------
@@ -156,19 +166,16 @@ pub(crate) fn parse_linux_meminfo(text: &str) -> LinuxMeminfo {
     }
 }
 
-pub(crate) fn parse_linux_vmstat_value(text: &str, key: &str) -> u64 {
-    text.lines()
-        .find(|line| line.starts_with(key))
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(0)
+fn parse_linux_vmstat_value(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        (fields.next()? == key).then_some(())?;
+        fields.next()?.parse().ok()
+    })
 }
 
-pub(crate) fn parse_linux_paging(text: &str) -> (u64, u64) {
-    (
-        parse_linux_vmstat_value(text, "pswpin"),
-        parse_linux_vmstat_value(text, "pswpout"),
-    )
+pub(crate) fn parse_linux_paging(text: &str) -> Option<(u64, u64)> {
+    parse_linux_vmstat_value(text, "pswpin").zip(parse_linux_vmstat_value(text, "pswpout"))
 }
 
 /// Stall average (`avg10`) of the `full` line in /proc/pressure/memory.
@@ -253,10 +260,12 @@ pub(crate) fn linux_thermal_label(hottest: Option<u64>) -> String {
 /// an unread counter must never become a zero baseline for the next rate.
 pub(crate) fn linux_counters_for_rates(host: &dyn Host) -> Option<VmCounters> {
     let text = host.read_file(Path::new("/proc/vmstat"))?;
-    let (swapins, swapouts) = parse_linux_paging(&text);
+    let (swapins, swapouts) = parse_linux_paging(&text)?;
     Some(VmCounters {
         swapins,
         swapouts,
+        linux_io_kib: parse_linux_vmstat_value(&text, "pgpgin")
+            .zip(parse_linux_vmstat_value(&text, "pgpgout")),
         ..VmCounters::default()
     })
 }
@@ -498,6 +507,63 @@ pub(crate) fn parse_gpu(text: &str) -> (Option<u8>, Option<u64>, Option<u64>) {
             .into_iter()
             .next_back(),
     )
+}
+
+/// Cumulative Metal GPU time (nanoseconds) per PID from
+/// `ioreg -r -c AGXDeviceUserClient`. Multiple client entries and multiple
+/// `AppUsage` records for the same PID are summed. Clients with empty
+/// `AppUsage` contribute no entry unless another client for that PID has one.
+pub(crate) fn parse_agx_gpu_times(text: &str) -> std::collections::HashMap<u32, u64> {
+    let mut totals = std::collections::HashMap::new();
+    let mut block_pid: Option<u32> = None;
+    let mut block_gpu = 0u64;
+    let mut block_has_usage = false;
+    let flush = |totals: &mut std::collections::HashMap<u32, u64>,
+                 pid: Option<u32>,
+                 gpu: u64,
+                 has_usage: bool| {
+        if has_usage {
+            if let Some(pid) = pid {
+                totals
+                    .entry(pid)
+                    .and_modify(|sum: &mut u64| *sum = sum.saturating_add(gpu))
+                    .or_insert(gpu);
+            }
+        }
+    };
+    for line in text.lines() {
+        if line.trim_start().starts_with("+-o AGXDeviceUserClient") {
+            flush(&mut totals, block_pid, block_gpu, block_has_usage);
+            block_pid = None;
+            block_gpu = 0;
+            block_has_usage = false;
+            continue;
+        }
+        if line.contains("\"accumulatedGPUTime\"") {
+            for value in find_named_numbers(line, "accumulatedGPUTime") {
+                block_gpu = block_gpu.saturating_add(value);
+                block_has_usage = true;
+            }
+        }
+        if line.contains("\"IOUserClientCreator\"") {
+            if let Some(creator) = find_named_string(line, "IOUserClientCreator") {
+                if let Some(rest) = creator.strip_prefix("pid ") {
+                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(pid) = digits.parse::<u32>() {
+                        block_pid = Some(pid);
+                    }
+                }
+            }
+        }
+    }
+    flush(&mut totals, block_pid, block_gpu, block_has_usage);
+    totals
+}
+
+/// Whether Apple's Neural Engine reports a non-zero power state from
+/// `ioreg -r -d 1 -c H11ANEIn`.
+pub(crate) fn parse_ane_active(text: &str) -> Option<bool> {
+    find_named_number(text, "CurrentPowerState").map(|state| state > 0)
 }
 
 pub(crate) fn parse_metal_hardware(text: &str) -> MetalTelemetry {

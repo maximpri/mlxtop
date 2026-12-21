@@ -265,7 +265,11 @@ fn overview_review_fixes_keep_one_reading_per_fact_and_identity_during_alarms() 
     assert!(screen.contains("Healthy · no bottleneck"), "{screen}");
     assert!(screen.contains("pressure normal"));
     app.collector.current.llm_generation_tps = Some(50.0);
-    assert!(render_app(&app, 120, 40).contains("out 1,200 · live 35.5 tok/s"));
+    let shared = render_view(120, 9, |frame| {
+        app.draw_unified_requests_chart(frame, frame.area())
+    });
+    assert!(shared.contains("out 1,200"), "{shared}");
+    assert_eq!(shared.matches("35.5 tok/s").count(), 1, "{shared}");
     app.collector.current.llm_generation_tps = Some(35.5);
 
     // Full view names fit at the minimum width; narrow charts keep units.
@@ -491,6 +495,7 @@ fn the_journal_has_one_row_for_each_request_when_it_ends() {
         output_tps: Some(41.2),
         observed_at: None,
         tools: None,
+        ..domain::RequestUsage::default()
     };
     assert_eq!(
         finished.journal_line(),
@@ -576,6 +581,7 @@ fn a_prefill_too_short_for_a_live_rate_is_charted_when_it_ends() {
         idle_for: None,
         observed_at: Some(start + Duration::from_secs(at)),
         tools: None,
+        ..RequestUsage::default()
     };
     // oMLX's own picture: the cache restored 68,416 tokens, 182 were left,
     // and its speed stayed at the zero sentinel.
@@ -627,6 +633,7 @@ fn a_finished_requests_time_lines_up_in_a_column_of_its_own() {
         idle_for: None,
         observed_at: None,
         tools: None,
+        ..domain::RequestUsage::default()
     };
     let timing = |prefill, decode| crate::request_history::Timing {
         queued: 0.0,
@@ -794,16 +801,17 @@ fn the_recent_journal_leaves_ordinary_requests_to_the_full_journal() {
         !recent.contains("#1 ") && !recent.contains("#3 "),
         "{recent}"
     );
-    assert!(
-        recent.contains("2 events · 2 requests in full journal"),
-        "{recent}"
-    );
+    assert!(recent.contains("2 events · 2 more requests"), "{recent}");
     let full = render_view(120, 12, |frame| {
         app.draw_journal_events(frame, frame.area())
     });
     for row in ["#1", "#2", "#3", "detected oMLX"] {
         assert!(full.contains(row), "missing {row}\n{full}");
     }
+    app.collector.signals.truncate(2);
+    let single = render_view(100, 8, |frame| app.draw_signal_log(frame, frame.area()));
+    assert!(single.contains("1 event · 1 more request "), "{single}");
+    assert_eq!(single.matches("full journal").count(), 1);
 }
 
 /// Two interleaved conversations, A growing from 60.0k and B from 9.0k, as
@@ -1459,7 +1467,7 @@ fn five_sessions() -> App {
 /// the order of their letters, the rows under prompt load's bars named.
 #[test]
 fn five_sessions_read_cleanly_on_the_overview() {
-    let app = five_sessions();
+    let mut app = five_sessions();
     let screen = render_app(&app, 180, 43);
     if let Some(path) = std::env::var_os("MLXTOP_RENDER_OUT") {
         std::fs::write(path, &screen).unwrap();
@@ -1477,15 +1485,20 @@ fn five_sessions_read_cleanly_on_the_overview() {
         !screen.contains("COMPRESSION") && !screen.contains("LLM READY"),
         "{screen}"
     );
-    // Generation: a lane for each active request (`#N`), every lane the same height.
+    assert!(screen.contains("total 143.0 tok/s"), "{screen}");
+    assert!(!screen.contains("tok/s per request"), "{screen}");
+    // Enter reveals the individual requests on a shared scale.
+    app.charts.focused = Chart::Generation;
+    app.charts.expanded = true;
+    let expanded = render_app(&app, 180, 43);
     let lane = |label: &str| {
-        screen
+        expanded
             .lines()
             .position(|line| line.chars().skip(1).take(6).collect::<String>().trim() == label)
     };
     let rows: Vec<usize> = ["#8", "#9", "#10"]
         .iter()
-        .map(|label| lane(label).unwrap_or_else(|| panic!("no lane {label}\n{screen}")))
+        .map(|label| lane(label).unwrap_or_else(|| panic!("no lane {label}\n{expanded}")))
         .collect();
     let gaps: Vec<usize> = rows.windows(2).map(|pair| pair[1] - pair[0]).collect();
     assert!(
@@ -1876,4 +1889,95 @@ fn both_journals_draw_request_bars_wide_and_words_narrow() {
         narrow.contains("20.0k prompt · 0% cached") && !narrow.contains('▂'),
         "{narrow}"
     );
+}
+
+#[test]
+fn proxy_completion_reaches_the_journal_once_while_retained() {
+    let mut collector = journal_collector();
+    let mut running = decoding(11, 50.0, 100, 0.0, 99);
+    let mut finished = decoding(12, 50.0, 200, 0.0, 99);
+    // A client may omit the model, which arrives with the reply.
+    running.llm_requests[0].model = "unknown".into();
+    running.llm_requests[0].id = "proxy-100-1".into();
+    let request = &mut finished.llm_requests[0];
+    request.id = "proxy-100-1".into();
+    request.completed = true;
+    request.reasoning_tokens = Some(150);
+    request.first_visible_token_ms = Some(840);
+    request.finish_reason = Some("length".into());
+    let words = request.journal_line();
+    for field in ["75% thinking", "token limit", "visible 840 ms"] {
+        assert!(words.contains(field), "{words}");
+    }
+    collector.record_journal_events(None, &running);
+    collector.record_journal_events(Some(&running), &finished);
+    let rows = |collector: &Collector| {
+        collector
+            .signals
+            .iter()
+            .filter(|event| matches!(event.state.as_str(), "DONE" | "PROMPT"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let results = rows(&collector);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].preview);
+    let tail = &results[0].request.as_ref().unwrap().tail;
+    for field in ["200 out", "75% thinking", "token limit"] {
+        assert!(tail.contains(field), "{tail}");
+        assert!(results[0].summary.contains(field));
+    }
+    collector.record_journal_events(Some(&finished), &finished);
+    collector.record_journal_events(Some(&finished), &Sample::default());
+    assert_eq!(rows(&collector).len(), 1);
+}
+
+#[test]
+fn journal_never_guesses_thinking_or_cutoffs_from_output_size() {
+    let mut request = domain::RequestUsage {
+        output: Some(128),
+        reasoning_tokens: Some(129),
+        finish_reason: Some("stop".into()),
+        ttft_ms: Some(200),
+        first_visible_token_ms: Some(200),
+        ..Default::default()
+    };
+    assert!(request.output_notes().is_empty());
+    request.reasoning_tokens = Some(1);
+    request.finish_reason = Some("max_tokens".into());
+    assert_eq!(request.output_notes(), ["token limit", "<1% thinking"]);
+    request.output = None;
+    assert_eq!(request.output_notes(), ["token limit"]);
+}
+
+#[test]
+fn narrow_journal_wraps_between_readings_and_keeps_their_units() {
+    let mut app = test_app(0);
+    let mut event = request_event("12:00:00", timed("#4", 0, 0.0, 0.0, 2.0));
+    let marks = event.request.as_mut().unwrap();
+    marks.tail = "563 out · 70% thinking · visible 2735 ms".into();
+    event.summary =
+        "#4    20.0k prompt · 0% cached · 563 out · 70% thinking · visible 2735 ms  answer 2s"
+            .into();
+    app.collector.signals.push_back(event);
+    for width in [80, 100, 104, 116] {
+        let screen = render_view(width, 8, |frame| {
+            app.draw_journal_events(frame, frame.area())
+        });
+        let row = |label: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(label))
+                .unwrap_or_else(|| panic!("{label} missing at {width}\n{screen}"))
+        };
+        let offset = |label: &str| row(label).split(label).next().unwrap().chars().count();
+        assert!(offset("visible 2735 ms") >= offset("#4"), "{screen}");
+        assert!(row("70% thinking").contains("│  "), "{screen}");
+        assert!(
+            !screen
+                .lines()
+                .any(|line| line.trim_end_matches(['│', ' ']).ends_with('·')),
+            "{screen}"
+        );
+    }
 }

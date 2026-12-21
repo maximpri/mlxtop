@@ -323,6 +323,38 @@ pub(crate) fn signed_rate(value: i64) -> String {
 }
 
 impl RequestUsage {
+    pub(crate) fn at_token_limit(&self) -> bool {
+        crate::domain::token_limit(self.finish_reason.as_deref())
+    }
+
+    /// Use only the engine's token counts. A stream's chunk count cannot
+    /// tell us how much of an answer was spent thinking.
+    pub(crate) fn output_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.at_token_limit() {
+            notes.push("token limit".into());
+        }
+        if let Some((thinking, total)) = self
+            .reasoning_tokens
+            .zip(self.output)
+            .filter(|(n, total)| *n > 0 && n <= total)
+        {
+            let share = progress_percent(thinking, total);
+            notes.push(if share == 0 {
+                "<1% thinking".into()
+            } else {
+                format!("{share}% thinking")
+            });
+        }
+        if let Some(ms) = self
+            .first_visible_token_ms
+            .filter(|ms| Some(*ms) != self.ttft_ms)
+        {
+            notes.push(format!("visible {ms} ms"));
+        }
+        notes
+    }
+
     /// One Journal row: the request and what it brings, without the runtime
     /// and model the header already names or readings not yet measured.
     pub fn journal_line(&self) -> String {
@@ -349,6 +381,7 @@ impl RequestUsage {
         if let Some(out) = self.output.filter(|out| *out > 0) {
             parts.push(format!("{} out", compact_tokens(out)));
         }
+        parts.extend(self.output_notes());
         if let Some(speed) = self.output_tps.filter(|_| self.completed) {
             parts.push(format!("{speed:.1} tok/s"));
         }

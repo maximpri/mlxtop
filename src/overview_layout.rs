@@ -16,7 +16,7 @@ use serde_json::Value;
 /// GPU), and the recent Journal.
 pub(crate) const ROWS: usize = 4;
 /// Fewest rows each of those keeps once the user has arranged them.
-pub(crate) const ROW_MIN: [u16; ROWS] = [6, 5, 4, 3];
+pub(crate) const ROW_MIN: [u16; ROWS] = [6, 3, 4, 3];
 /// Fewest columns a grid column keeps.
 pub(crate) const COLUMN_MIN: u16 = 20;
 /// Fewest rows each of two stacked charts keeps.
@@ -249,10 +249,11 @@ pub(crate) fn apportion<const N: usize>(total: u16, shares: [f64; N], mins: [u16
     cells
 }
 
-/// Default three-column grid shares on wide terminals (`width >= 96`):
-/// wider col 0 (`memory` / `generation`), leaner col 1 (`KV cache` / `prefill`),
-/// and generous col 2 (`GPU` / `paging`).
-pub(crate) const DEFAULT_WIDE_COLUMNS: [f64; 3] = [0.37, 0.27, 0.36];
+/// Cell counts in the 166×42 reference layout. Use the same apportionment
+/// as dragged dividers so resizing a reset layout preserves its proportions.
+const DEFAULT_WIDE_COLUMNS: [f64; 3] = [54., 37., 42.];
+pub(crate) const DEFAULT_ROWS: [f64; ROWS] = [11., 10., 10., 6.];
+pub(crate) const DEFAULT_REQUEST_SHARE: f64 = 52. / 129.;
 
 /// The grid's three columns across `area`: weighted default on wide terminals
 /// (`>= 96` cols), equal thirds on compact ones, or the user's arranged shares.
@@ -331,6 +332,8 @@ pub(crate) struct Geometry {
     pub(crate) requests: Option<[Rect; 2]>,
     /// Paging over compression, while both are drawn.
     pub(crate) paging: Option<[Rect; 2]>,
+    /// A vertical GPU column spans the main chart rows.
+    pub(crate) gpu_column: bool,
     /// GPU load over GPU power, while both are drawn.
     pub(crate) gpu: Option<[Rect; 2]>,
     /// KV cache over runtime disk, while both are drawn.
@@ -386,7 +389,7 @@ impl Geometry {
     /// `Arrangement::moved` takes them.
     pub(crate) fn sizes(&self, split: Split) -> Option<Vec<u16>> {
         match split {
-            Split::Row(_) => Some(self.rows?.iter().map(|r| r.height).collect()),
+            Split::Row(_) => Some(self.rows?.map(|r| r.height).to_vec()),
             Split::Column(_) => Some(self.columns?.iter().map(|r| r.width).collect()),
             Split::Gpu => self.gpu.map(|[a, b]| vec![a.height, b.height]),
             Split::Cache => self.cache.map(|[a, b]| vec![a.height, b.height]),

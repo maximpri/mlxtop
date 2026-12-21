@@ -5,6 +5,111 @@ use crate::formatting::{
     bytes, count, llm_generation_rate_label, percent_u8, pressure_state_label, rate,
 };
 
+/// Shared remediation advice referenced across `diagnosis`, `limits`, and
+/// `gpu_findings` so every view gives consistent actionable guidance.
+pub(crate) const REMEDIATION_KV_FULL: &str = "The KV cache was full, so requests were recomputed: give the runtime more KV memory, or run fewer requests at once.";
+pub(crate) const REMEDIATION_FREE_MEMORY: &str = "Free memory; stop unused models or apps.";
+pub(crate) const REMEDIATION_REDUCE_MODELS: &str = "Reduce active models; recheck swap-out.";
+pub(crate) const REMEDIATION_REDUCE_CONCURRENCY: &str = "If paging persists, reduce concurrency.";
+
+/// Typed classification of the host's current `sample.impact` state, replacing
+/// scattered string comparisons across `diagnosis.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostState {
+    MemoryBottleneck,
+    MemoryStress,
+    SwapThrashing,
+    HeavyPaging,
+    PageInRecovery,
+    PagingActive,
+    WatchPaging,
+    CompressionActive,
+    ThermalLimit,
+    Sampling,
+    DataLimited,
+    Healthy,
+}
+
+impl HostState {
+    pub(crate) fn from_sample(sample: &Sample) -> Self {
+        if sample.pressure == "RED" {
+            return Self::MemoryBottleneck;
+        }
+        match sample.impact.as_str() {
+            "MEMORY BOTTLENECK" => Self::MemoryBottleneck,
+            "MEMORY STRESS" => Self::MemoryStress,
+            "SWAP THRASHING" => Self::SwapThrashing,
+            "HEAVY PAGING" => Self::HeavyPaging,
+            "PAGE-IN RECOVERY" => Self::PageInRecovery,
+            "PAGING ACTIVE" => Self::PagingActive,
+            "WATCH PAGING" => Self::WatchPaging,
+            "COMPRESSION ACTIVE" => Self::CompressionActive,
+            "THERMAL LIMIT" => Self::ThermalLimit,
+            "SAMPLING" => Self::Sampling,
+            "DATA LIMITED" => Self::DataLimited,
+            _ => Self::Healthy,
+        }
+    }
+
+    pub(crate) fn is_critical(self) -> bool {
+        matches!(
+            self,
+            Self::MemoryBottleneck | Self::SwapThrashing | Self::HeavyPaging | Self::PageInRecovery
+        )
+    }
+
+    pub(crate) fn verdict_and_action(self) -> Option<(Verdict, &'static str, &'static str)> {
+        match self {
+            Self::MemoryBottleneck => Some((
+                Verdict::MemoryBottleneck,
+                "MEMORY BOTTLENECK",
+                REMEDIATION_FREE_MEMORY,
+            )),
+            Self::MemoryStress => Some((
+                Verdict::MemoryStress,
+                "MEMORY STRESS",
+                REMEDIATION_FREE_MEMORY,
+            )),
+            Self::SwapThrashing => Some((
+                Verdict::SwapThrashing,
+                "SWAP THRASHING",
+                REMEDIATION_REDUCE_MODELS,
+            )),
+            Self::HeavyPaging => Some((
+                Verdict::HeavyPaging,
+                "HEAVY PAGING",
+                REMEDIATION_REDUCE_MODELS,
+            )),
+            Self::PageInRecovery => Some((
+                Verdict::PageInRecovery,
+                "PAGE-IN RECOVERY",
+                "Let page-ins settle before adding work.",
+            )),
+            Self::PagingActive => Some((
+                Verdict::PagingActive,
+                "PAGING ACTIVE",
+                REMEDIATION_REDUCE_CONCURRENCY,
+            )),
+            Self::WatchPaging => Some((
+                Verdict::WatchPaging,
+                "WATCH PAGING",
+                REMEDIATION_REDUCE_CONCURRENCY,
+            )),
+            Self::CompressionActive => Some((
+                Verdict::CompressionActive,
+                "COMPRESSION ACTIVE",
+                "Check whether paging also rises.",
+            )),
+            Self::ThermalLimit => Some((
+                Verdict::ThermalLimit,
+                "THERMAL LIMIT",
+                "Reduce concurrency; recheck thermals.",
+            )),
+            Self::Sampling | Self::DataLimited | Self::Healthy => None,
+        }
+    }
+}
+
 /// The line under a verdict while no usual speed is known yet.
 const NO_BASELINE_YET: &str = "Waiting for a live throughput baseline.";
 
@@ -102,12 +207,15 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
         // The engine stopped with nothing on the host running differently
         // from when it was fast: the reason is inside the runtime.
         CorrelationCause::Stall
-            if sample.correlation.unusual.is_empty() && lead.contains("GPU idle") =>
+            if sample.correlation.unusual.is_empty()
+                && (sample.correlation.gpu_idle_at_stall || lead.contains("GPU idle")) =>
         {
             "Token output paused while the GPU was idle. Check the runtime log at this time.".into()
         }
-        CorrelationCause::KvPreemption => KV_FULL.into(),
-        CorrelationCause::Stall if blamed(CorrelationCause::KvPreemption) => KV_FULL.into(),
+        CorrelationCause::KvPreemption => REMEDIATION_KV_FULL.into(),
+        CorrelationCause::Stall if blamed(CorrelationCause::KvPreemption) => {
+            REMEDIATION_KV_FULL.into()
+        }
         CorrelationCause::Stall if blamed(CorrelationCause::DiskIo) => {
             "Disk activity coincided with the pause. Check the runtime and disk readings if it repeats.".into()
         }
@@ -118,7 +226,9 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
             "The runtime used its disk mid-answer ({lead}): check what it reads, and that disk's speed."
         ),
         CorrelationCause::Stall => "Check the runtime log if the pause repeats.".into(),
-        CorrelationCause::ConcurrentPrefill if lead.ends_with(" earlier") => {
+        CorrelationCause::ConcurrentPrefill
+            if sample.correlation.stale_reason || lead.ends_with(" earlier") =>
+        {
             "A prompt was read beside this answer: expected; its speed comes back on its own.".into()
         }
         CorrelationCause::ConcurrentPrefill => {
@@ -150,6 +260,9 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
                     .into()
             }
         },
+        CorrelationCause::None if sample.correlation.phase == crate::domain::Phase::Prefill => {
+            "Compare prompt depth and cache reuse with earlier requests.".into()
+        }
         // Judged per verify pass, how well the draft guesses is already
         // allowed for: the passes themselves ran slower.
         CorrelationCause::None if judged_per_pass(sample) => {
@@ -160,9 +273,6 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
         }
     }
 }
-
-/// What a full KV cache costs, and what to change.
-const KV_FULL: &str = "The KV cache was full, so requests were recomputed: give the runtime more KV memory, or run fewer requests at once.";
 
 /// Whether generation speed was judged per verify pass: the runtime counts
 /// the tokens each pass emits, so the draft's guessing is allowed for.
@@ -454,7 +564,6 @@ pub(crate) fn first_token_wait(
     // Prompts read slowly beside each other: they wait for each other.
     let shared = waits.iter().any(|wait| wait.alone.is_some());
     let before_first = reading + waiting;
-    let waiting = waiting.max(1);
     finding.evidence = if shared && waiting == 0 {
         format!(
             "{} read at once{}",
@@ -466,6 +575,7 @@ pub(crate) fn first_token_wait(
             }
         )
     } else if answering > 0 {
+        let waiting = waiting.max(1);
         format!(
             "{} waiting while {} {} written",
             counted(waiting, "prompt"),
@@ -473,6 +583,7 @@ pub(crate) fn first_token_wait(
             if answering == 1 { "is" } else { "are" }
         )
     } else if reading > 0 {
+        let waiting = waiting.max(1);
         format!(
             "{} waiting while {} {} read",
             counted(waiting, "prompt"),
@@ -480,11 +591,12 @@ pub(crate) fn first_token_wait(
             if reading == 1 { "is" } else { "are" }
         )
     } else {
+        let waiting = waiting.max(1);
         format!("{} waiting · none being read", counted(waiting, "prompt"))
     };
     // With nothing read and nothing written, what the machine shows: an
     // idle GPU, and the runtime's own disk reads.
-    let idle_gpu = sample.gpu_util.is_some_and(|gpu| gpu <= 10);
+    let idle_gpu = sample.gpu_util.is_some_and(|gpu| gpu < 10);
     let reads = sample
         .disk
         .read
@@ -828,7 +940,21 @@ fn assess_now(view: &crate::collector::CollectorView) -> Finding {
     // The prefill speed, named: beside a live generation speed "current
     // speed" read as that one.
     if !sample.llm_prefill_tps_live {
-        details.push("prefill speed not reported".into());
+        // Match the selected request's own counter estimate. The runtime
+        // may have supplied progress without providing a timed rate.
+        let estimated = prefill.and_then(|r| {
+            view.request_history
+                .prefill_requests
+                .back()?
+                .iter()
+                .find(|(id, _)| id == &r.id)
+                .map(|(_, rate)| *rate)
+        });
+        details.push(match estimated {
+            Some(rate) if rate > 0 => format!("estimated {:.1} tok/s", rate as f64 / 10.0),
+            Some(_) => "no new prompt tokens this poll".into(),
+            None => "prefill speed not reported".into(),
+        });
     }
     finding.next = details.join(" · ");
     finding
@@ -953,7 +1079,7 @@ fn assess_observation(sample: &Sample) -> Finding {
         context: format!(
             "Pressure {} · thermal {}",
             pressure_state_label(sample),
-            sample.thermal
+            sample.thermal_display()
         ),
         next: NO_BASELINE_YET.into(),
         actionable: false,
@@ -961,43 +1087,13 @@ fn assess_observation(sample: &Sample) -> Finding {
     };
 
     // Host faults remain visible even without live serving telemetry.
-    let impact = if sample.pressure == "RED" {
-        "MEMORY BOTTLENECK"
-    } else {
-        sample.impact.as_str()
-    };
-    let free_memory = "Free memory; stop unused models or apps.";
-    let reduce_models = "Reduce active models; recheck swap-out.";
-    let reduce_concurrency = "If paging persists, reduce concurrency.";
-    let action = match impact {
-        "MEMORY BOTTLENECK" => Some((Verdict::MemoryBottleneck, free_memory)),
-        "MEMORY STRESS" => Some((Verdict::MemoryStress, free_memory)),
-        "SWAP THRASHING" => Some((Verdict::SwapThrashing, reduce_models)),
-        "HEAVY PAGING" => Some((Verdict::HeavyPaging, reduce_models)),
-        "PAGE-IN RECOVERY" => Some((
-            Verdict::PageInRecovery,
-            "Let page-ins settle before adding work.",
-        )),
-        "PAGING ACTIVE" => Some((Verdict::PagingActive, reduce_concurrency)),
-        "WATCH PAGING" => Some((Verdict::WatchPaging, reduce_concurrency)),
-        "COMPRESSION ACTIVE" => Some((
-            Verdict::CompressionActive,
-            "Check whether paging also rises.",
-        )),
-        "THERMAL LIMIT" => Some((
-            Verdict::ThermalLimit,
-            "Reduce concurrency; recheck thermals.",
-        )),
-        _ => None,
-    };
-    let critical = matches!(
-        impact,
-        "MEMORY BOTTLENECK" | "SWAP THRASHING" | "HEAVY PAGING" | "PAGE-IN RECOVERY"
-    );
+    let host_state = HostState::from_sample(sample);
+    let action = host_state.verdict_and_action();
+    let critical = host_state.is_critical();
     if !critical && measured_slowdown(sample, &mut finding) {
         return finding;
     }
-    if let Some((verdict, action)) = action {
+    if let Some((verdict, impact, action)) = action {
         finding.verdict = verdict;
         finding.title = sentence_case(impact);
         finding.next = action.into();
@@ -1007,7 +1103,7 @@ fn assess_observation(sample: &Sample) -> Finding {
         } else {
             sample.impact_tone
         };
-        if sample.impact == "COMPRESSION ACTIVE" {
+        if host_state == HostState::CompressionActive {
             finding.evidence = format!(
                 "Compression {} · paging {paging}",
                 rate(sample.compress.saturating_add(sample.decompress))
@@ -1022,19 +1118,19 @@ fn assess_observation(sample: &Sample) -> Finding {
             crate::gpu_findings::GpuIssue::Throttled { .. } => Verdict::GpuThrottled,
         };
         finding.title = issue.title();
-        finding.evidence = issue.evidence();
+        finding.evidence = issue.evidence(sample.temperature_unit);
         finding.next = issue.next().into();
         finding.actionable = true;
         finding.tone = Tone::Yellow;
         return finding;
     }
-    if sample.impact == "SAMPLING" || !sample.rate_ready {
+    if host_state == HostState::Sampling || !sample.rate_ready {
         finding.verdict = Verdict::CollectingBaseline;
         finding.title = "Collecting system baseline".into();
         finding.next = "Wait for the next sample.".into();
         return finding;
     }
-    if sample.impact == "DATA LIMITED" {
+    if host_state == HostState::DataLimited {
         finding.verdict = Verdict::CountersIncomplete;
         finding.title = "System counters incomplete".into();
         finding.next = "Restore missing counters before tuning.".into();

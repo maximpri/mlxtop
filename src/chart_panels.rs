@@ -7,7 +7,6 @@ use crate::app::App;
 use crate::cache_impact;
 use crate::chart_navigation::Chart;
 use crate::chart_render::chart_inactive_rate_label;
-use crate::config::PAGING_ACTIVE_ENTER_RATE;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
 use crate::formatting::*;
 use crate::swap_usage;
@@ -26,9 +25,9 @@ impl App {
     /// while two or more requests write and the runtime gives every answer's own
     /// speed; otherwise nothing rather than a guess.
     pub(crate) fn conversation_speeds(&self) -> Option<String> {
-        let speeds = self.generation_lane_speeds();
+        let speeds = self.lane_speeds(ChartMetric::Generation);
         let latest = speeds.back()?;
-        if latest.len() < 2 {
+        if latest.len() < 2 || latest.len() < generating_requests(&self.collector.current) {
             return None;
         }
         let mut items: Vec<(String, u64)> = latest
@@ -54,10 +53,63 @@ impl App {
         let sample = &self.collector.current;
         let current = history.back().and_then(|point| point.value);
         match metric {
+            // Keep older bars in view without attributing the previous
+            // prompt's speed to a new reader awaiting its first sample.
+            ChartMetric::Prefill
+                if current.is_none()
+                    && sample.llm_fresh()
+                    && sample.request_roster().prefilling > 0 =>
+            {
+                "measuring".into()
+            }
+            ChartMetric::Generation
+                if current == Some(0)
+                    && sample.llm_fresh()
+                    && sample.request_roster().generating == 0 =>
+            {
+                match sample.llm_status.as_str() {
+                    "prefilling" => "prefill active".into(),
+                    "idle" | "last result" => "idle".into(),
+                    "waiting" => "waiting".into(),
+                    _ => "0.0 tok/s".into(),
+                }
+            }
+            ChartMetric::Prefill if current == Some(0) && sample.llm_prefill_tps_live => {
+                match sample.llm_status.as_str() {
+                    "generating" => "decoding".into(),
+                    "idle" | "last result" => "idle".into(),
+                    "waiting" => "waiting".into(),
+                    _ => "0.0 tok/s".into(),
+                }
+            }
             // Drop qualifiers before units: a bare number is never the reading.
             ChartMetric::Generation | ChartMetric::Prefill => current
                 .map(|value| {
                     let rate = format!("{:.1} tok/s", value as f64 / 10.0);
+                    if metric == ChartMetric::Prefill && sample.llm_fresh() {
+                        let readers = sample.request_roster().prefilling;
+                        let measured = readers > 0
+                            && self
+                                .lane_speeds(metric)
+                                .back()
+                                .is_some_and(|lanes| lanes.len() == readers);
+                        if readers > 1
+                            && sample.llm_provider == "Splash"
+                            && sample.llm_prefill_tps_live
+                        {
+                            return format!("engine {rate}");
+                        }
+                        if readers > 1 && (sample.llm_prefill_tps_live || measured) {
+                            return format!("total {rate}");
+                        }
+                        if measured {
+                            return if area.width < 38 {
+                                rate
+                            } else {
+                                format!("live {rate}")
+                            };
+                        }
+                    }
                     if area.width < 38 {
                         rate
                     } else {
@@ -67,12 +119,10 @@ impl App {
                             _ => false,
                         };
                         if live {
-                            // With room for the individual readings in the lanes,
-                            // the title needs only the aggregate.
-                            if metric == ChartMetric::Generation
-                                && area.height >= 6
+                            // The request list and expanded chart carry the breakdown.
+                            if area.height >= 6
                                 && self
-                                    .generation_lane_speeds()
+                                    .lane_speeds(metric)
                                     .back()
                                     .is_some_and(|speeds| speeds.len() > 1)
                             {
@@ -184,12 +234,20 @@ impl App {
             ChartMetric::Swap | ChartMetric::FileIo | ChartMetric::Compression => {
                 current.map(rate).unwrap_or_else(|| "—".into())
             }
-            // How fast the runtime reads now; the KV cache panel above says
-            // what the cache is worth.
-            ChartMetric::Disk => match sample.disk.read {
-                Some(read) if area.width >= 30 => format!("read {}", rate(read)),
-                Some(read) => rate(read),
-                None => "—".into(),
+            // Never label a write-only interval as a zero read rate. Only
+            // call the disk idle when both counters are actually available.
+            ChartMetric::Disk => match (sample.disk.read, sample.disk.write) {
+                (Some(0), Some(0))
+                    if matches!(cache_impact::activity(sample), Some(("disk idle", _))) =>
+                {
+                    "Idle".into()
+                }
+                (Some(0), Some(0)) => rate(0),
+                (Some(0) | None, Some(write)) if area.width < 30 => format!("W {}", rate(write)),
+                (Some(0) | None, Some(write)) => format!("write {}", rate(write)),
+                (Some(read), _) if area.width >= 30 => format!("read {}", rate(read)),
+                (Some(read), _) => rate(read),
+                _ => "—".into(),
             },
             ChartMetric::GpuPower => current
                 .map(crate::ioreport::watts_label)
@@ -215,16 +273,27 @@ impl App {
             .rev()
             .take(visible)
             .any(|point| point.value.is_some());
+        let lanes = self.charts.expanded
+            && matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
+            && area.height >= 5
+            && crate::lane_chart::shows_requests(
+                history,
+                self.lane_speeds(metric),
+                visible,
+                usize::from(area.height.saturating_sub(2)),
+            );
         match metric {
             ChartMetric::Generation
-                if self.charts.expanded
+                if !lanes
+                    && self.charts.expanded
                     && sample.llm_generation_tps.is_some()
                     && !sample.llm_generation_tps_live =>
             {
                 Some(llm_generation_rate_label(sample))
             }
             ChartMetric::Prefill
-                if self.charts.expanded
+                if !lanes
+                    && self.charts.expanded
                     && sample.llm_prefill_tps.is_some()
                     && !sample.llm_prefill_tps_live =>
             {
@@ -233,30 +302,29 @@ impl App {
             // While a prefill runs, its position replaces the unit: the rate is already in the title,
             // and 40.9k / 61.5k tells you how long the wait is.
             // With nothing plotted there is no axis for a unit to label.
-            ChartMetric::Prefill => {
-                llm_prefill_progress_label(sample).or_else(|| sampled.then(|| "tok/s".into()))
-            }
+            ChartMetric::Prefill if !lanes => llm_prefill_progress_label(sample)
+                .or_else(|| {
+                    if history.back()?.value != Some(0) || !sample.llm_prefill_tps_live {
+                        return None;
+                    }
+                    let last = history
+                        .iter()
+                        .rev()
+                        .take(visible)
+                        .find_map(|point| point.value.filter(|v| *v > 0))?;
+                    Some(format!("last {:.1} tok/s", last as f64 / 10.0))
+                })
+                .or_else(|| sampled.then(|| "tok/s".into())),
             // oMLX and Splash report generation summed over running requests;
             // say so when there are several, since each gets only its share.
-            ChartMetric::Generation => {
+            ChartMetric::Generation | ChartMetric::Prefill => {
                 // Request lanes share one scale: their names are in the
                 // gutter, and the scale is said here, once.
                 // Below three plot rows the chart uses the aggregate
                 // sparkline. A per-request ceiling would understate it.
-                let lanes = area.height >= 5
-                    && crate::lane_chart::shows_requests(
-                        history,
-                        &self.generation_lane_speeds(),
-                        visible,
-                        usize::from(area.height.saturating_sub(2)),
-                    );
                 let lanes_top = lanes
                     .then(|| {
-                        crate::lane_chart::requests_top(
-                            history,
-                            &self.generation_lane_speeds(),
-                            visible,
-                        )
+                        crate::lane_chart::requests_top(history, self.lane_speeds(metric), visible)
                     })
                     .flatten()
                     .map(|top| crate::chart_render::chart_axis_label(metric, top));
@@ -267,6 +335,13 @@ impl App {
                     n => n,
                 };
                 let mut unit = match (lanes_top, writers) {
+                    (Some(top), _)
+                        if metric == ChartMetric::Prefill
+                            && sample.llm_provider == "Splash"
+                            && area.width >= 38 =>
+                    {
+                        format!("0–{top} tok/s · request estimates")
+                    }
                     (Some(top), _) if area.width >= 38 => format!("0–{top} tok/s per request"),
                     (Some(top), _) => format!("0–{top} tok/s"),
                     (None, n) if n > 1 && area.width >= 38 => {
@@ -280,7 +355,7 @@ impl App {
                 let hidden = if lanes {
                     crate::lane_chart::requests_hidden(
                         history,
-                        &self.generation_lane_speeds(),
+                        self.lane_speeds(metric),
                         visible,
                         usize::from(area.height.saturating_sub(2)),
                     )
@@ -289,6 +364,9 @@ impl App {
                 };
                 if hidden > 0 {
                     unit.push_str(&format!(" · +{hidden} more"));
+                }
+                if metric == ChartMetric::Prefill {
+                    return Some(unit);
                 }
                 // What speculative decoding earns: often the largest reason
                 // one answer runs faster than another on a healthy machine.
@@ -461,7 +539,9 @@ impl App {
                     .map(|text| (*text).to_owned())
             }
             // What the SSD tier is doing, in words; the chart shows how much.
-            ChartMetric::Disk => cache_impact::activity(sample).map(|(state, _)| state.to_owned()),
+            ChartMetric::Disk => cache_impact::activity(sample)
+                .filter(|(state, _)| *state != "disk idle")
+                .map(|(state, _)| state.to_owned()),
             // The title has the latest interval's hit rate; these are the
             // runtime's own totals it is measured against.
             // With an SSD tier: where the hits came from and what the SSD
@@ -660,7 +740,7 @@ impl App {
                     // Match the assessment: "active" starts at the warning rate.
                     Paragraph::new(match current {
                         Some(0) => "No swapping",
-                        Some(rate) if rate >= PAGING_ACTIVE_ENTER_RATE => "Swapping",
+                        Some(rate) if rate >= self.thresholds.paging_active_rate => "Swapping",
                         Some(rate) if rate >= self.thresholds.swap_warn_rate => "Watch swapping",
                         Some(_) => "Light swapping · below warning",
                         None => "Swap traffic unavailable",

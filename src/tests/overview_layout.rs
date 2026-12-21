@@ -27,10 +27,10 @@ fn a_border_moves_cells_between_its_neighbours_and_stops_at_their_minimums() {
         resize(&[10, 10, 10, 6], 0, 3, &ROW_MIN),
         Some(vec![13, 7, 10, 6])
     );
-    // The second row stops at its five-row minimum.
+    // The second row stops at its three-row minimum.
     assert_eq!(
         resize(&[10, 10, 10, 6], 0, 9, &ROW_MIN),
-        Some(vec![15, 5, 10, 6])
+        Some(vec![17, 3, 10, 6])
     );
     // And the first at its six.
     assert_eq!(

@@ -35,6 +35,8 @@ fn private_process() -> LlmProcess {
         pageins: Some(12),
         pagein_rate: Some(0.0),
         footprint: Some(19 * GIB),
+        gpu_time_ns: None,
+        gpu_percent: None,
     }
 }
 
@@ -142,8 +144,8 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             resident: 2 * GIB,
             footprint: 19 * GIB,
             peak: 20 * GIB,
-            disk_read: 0,
-            disk_written: 0,
+            disk_read: Some(0),
+            disk_written: Some(0),
             at: Instant::now(),
         }),
         process_memory_growth: Some(MIB as i64),
@@ -187,6 +189,7 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
             idle_for: None,
             observed_at: Some(at(TS - 250)),
             tools: None,
+            ..RequestUsage::default()
         }],
         llm_cache_efficiency: Some(91.5),
         llm_total_prompt_tokens: Some(195_000_000),
@@ -210,6 +213,8 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
                 .into(),
             details: "paging · paging 8.0 MiB/s (usual none)".into(),
             lead: "paging 8.0 MiB/s (usual none)".into(),
+            stale_reason: false,
+            gpu_idle_at_stall: false,
             stall_seconds: None,
             event_key: Some(CorrelationKey {
                 direction: ThroughputDirection::Down,
@@ -663,23 +668,23 @@ fn the_snapshot_matches_the_golden_schema_field_by_field() {
 }
 
 #[test]
-fn every_line_is_one_json_object_of_about_three_kilobytes() {
+fn every_line_is_one_json_object_within_the_snapshot_budget() {
     let text = line(&mac_studio_slowdown(), Platform::MacOs);
     assert!(text.ends_with('\n'));
     assert_eq!(text.matches('\n').count(), 1, "one line: {text}");
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["schema_version"], SCHEMA_VERSION);
     assert_eq!(value["ts_ms"], TS);
-    // About 2.5–4.4 KB: more while a slowdown and its requests are named,
+    // About 3.5–5 KB: more while a slowdown and its requests are named,
     // less with no runtime and no model facts to report on.
     let busy = text.len();
     let idle = line(&mac_studio_idle(), Platform::MacOs).len();
     let quiet = line(&mac_no_runtime(), Platform::MacOs).len();
     assert!(
-        (2_500..=3_800).contains(&idle) && busy <= 4_400 && quiet < idle && idle < busy,
+        (3_000..=4_300).contains(&idle) && busy <= 5_000 && quiet < idle && idle < busy,
         "busy {busy}, idle {idle}, quiet {quiet} bytes"
     );
-    // The fullest line has its own bound, about 5 KB: on top of the busy
+    // The fullest line has its own bound, under 6 KB: on top of the busy
     // one, the runtime counts its own KV room and draft, so decode
     // efficiency, the context left and the session's best are known too,
     // and the session says what first tokens lost and what limited it (a
@@ -691,7 +696,7 @@ fn every_line_is_one_json_object_of_about_three_kilobytes() {
     )
     .unwrap();
     assert!(
-        busy < full.len() && full.len() <= 5_100,
+        busy < full.len() && full.len() <= 5_700,
         "busy {busy}, full {} bytes",
         full.len()
     );
@@ -974,6 +979,7 @@ pub(crate) fn linux_workstation() -> Sample {
             ..MetalTelemetry::default()
         },
         thermal: "71°C measured".into(),
+        temperature_unit: crate::temperature::Unit::Fahrenheit,
         llm_provider: "llama.cpp".into(),
         llm_model: "qwen3-32b-q4_k_m.gguf".into(),
         llm_status: "last result".into(),
@@ -1017,7 +1023,7 @@ fn memory_follows_the_hardware() {
     assert_eq!(linux["host"]["gpus"][1]["throttle"], Value::Null);
     assert_eq!(linux["host"]["chip"], Value::Null);
     assert_eq!(linux["host"]["thermal"]["hottest_celsius"], 71);
-    // Linux has no compressor and reads no file paging: unknown, not zero.
+    // Linux has no compressor. This interval lacks file I/O counters.
     assert_eq!(
         linux["host"]["memory"]["ram"]["compressed_bytes"],
         Value::Null

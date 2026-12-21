@@ -18,32 +18,30 @@ tall card.
 | Row | Space allocation |
 | --- | --- |
 | Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), then the compact table of GPU cards when present |
-| Grid | The host and throughput rows share three columns. At 96 columns or more the default shares are 37%, 27% and 36%. Narrower terminals use thirds. Each column keeps at least 20 cells. |
-| Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, six to sixteen rows, plus the rows prompt load does not need until the first request; process footprint stays in Processes and the static report |
-| Requests | At 76 columns or more, live requests and queue on the left share one card with prompt history on the right. Below 76 columns, prompt load takes two columns and the queue takes one. The row uses about 28% of the chart height, nine to twelve rows with history and five to twelve before the first request. Compact views use six or seven rows. |
-| Throughput | Generation, prefill and GPU one column each, the GPU power chart under the GPU load while there is a power reading and four rows for each; every row the others leave (at least four), sized as if requests had arrived so their arrival never moves it |
-| Recent events | About 18% of the chart height, four to fourteen rows including borders; omitted on compact terminals |
+| Grid | The host and throughput rows share three columns. At 96 columns or more the default shares are 54:37:42 (40.6%, 27.8% and 31.6%). Narrower terminals use thirds. Each column keeps at least 20 cells. |
+| Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, at least six rows; process footprint stays in Processes and the static report |
+| Requests | Keep the same height from the first frame, even with no work. From 76 columns, show one combined panel. At a manually selected height of three rows, show the selected request in a bordered strip. Below 76 columns keep separate prompt and queue panels. |
+| Throughput | Generation and prefill share the remaining width. On small screens the GPU stays in the third column with its available sensors below load. |
+| GPU column | At 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
+| Recent events | About 16% of the full chart height, at least four rows including borders by default; omitted on compact terminals |
 
 Drag a border or use Ctrl/Alt+arrows to adjust the layout. Only visible
 borders respond. The `layout` setting saves row heights, grid widths and
 independent splits as shares. Stacked pairs include KV cache and runtime
-disk, paging and compression, and GPU load and power. Row minima are 6/5/4/3
+disk, paging and compression, and GPU load and power. Row minima are 6/3/4/3
 and each stacked chart keeps at least four rows. The requests divider leaves
 at least 28 columns for live requests and 36 for history. Compact terminals
-keep their own row heights and allow column resizing. On compact
-terminals the host row takes about two fifths and throughput the rest,
-sized as if requests had arrived.
+keep their own row heights and allow column resizing.
 
-Keep a stable layout across workload changes. At 170×42 with requests, the
-host row uses eleven rows, requests ten, throughput ten and Journal six; before
-the first request the host row has fourteen and requests seven. At 250×80 the
-host row stops at sixteen and requests at twelve; throughput takes the rest.
-From 35 chart rows (a 40-row terminal) the host row holds eleven rows, so the
-KV cache and runtime disk charts keep five rows each and the memory history
-its own: 30% gives ten at 40 and 41 terminal rows, and the eleventh comes
-from prompt load (down to nine rows), then the Journal (down to four), never
-from throughput (40 rows: eleven, nine, ten, five). The verdict's two rows
-are fixed, so a second verdict line never changes these heights.
+Use the saved row shares from startup. Activity, history selection and
+zoom never move the row boundaries. At 166×42 the default layout uses
+eleven rows for the host, ten for Requests, ten for throughput and
+six for the Journal. Scale these proportions from 35 available rows.
+Shorter screens use six or seven rows for Requests. The default divider
+gives the live list 52 of 129 usable columns and history the other 77.
+Pressing `L` restores these defaults.
+At 40 terminal rows or more the host row keeps at least eleven so the
+KV cache and runtime disk panels have room for both charts.
 
 **Below the dashboard's size** (72 columns; 22 rows, or 24 with the cards'
 table) no chart is drawn and nothing is refused: the **digest** is one
@@ -76,34 +74,39 @@ NVIDIA identity and per-device readings retain a selectable table budget.
 
 | Panel | Contents |
 | --- | --- |
-| runtime strip and assessment | The strip: provider, engine and model; state with a dot in its colour (spinner while working; a filled badge only when unreachable); source age once 3 s old; one request's prompt, output and context only while exactly one is in the server; at the right the device, GPU cores, the chip's peak memory bandwidth (muted), the thermal state and the machine's watts (a normal thermal state first to drop, then the bandwidth). The assessment's first row: icon and verdict, evidence when something is wrong, and at the right a GPU memory meter (orange from 90%, red from 97%), the runtime's memory (`LLM`) and CPU; its second row: the step, a missing reading, or under a healthy verdict the biggest limit (`Biggest limit this session: … · b for all`) |
-| generation / prefill | Separate tok/s traces with independent axes, no outer throughput box. With nothing in the window while a prompt is in hand, generation says `no answer yet · first token in about 30s` (the prefill's time left; `no answer yet · a prompt is being read` without one; its own idle words while another request answers) and prefill `a 261.9k prompt is being read · the runtime reports no speed for it`; a prompt that waits for the model `is waiting to be read` |
-| prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched; prefill progress for a live request still prefilling; each request's generation speed under the sizes when the panel keeps two bar rows and at least half of the finished requests shown have one (a row of mostly blanks gives its row to the bars; a running request counts neither way), generated tokens under that when it keeps four bar rows (three beside the Overview totals). The scale covers the prompts shown up to three times their median, rounded up: a larger prompt is drawn to the top with one `↑` cut out of the middle of its top cells and its own size under it, and the title adds `· ↑ above scale` to the range, so one huge prompt does not flatten the rest; only two, or a quarter of the prompts shown, are cut: more set the scale themselves. Beside the Overview totals or from 96 inside columns the change against the previous request shares the output's (or prefill progress's) row, the output first; narrower, each has its row; the width alone decides. `cached unknown this request` only where the runtime lists running requests with their cached counts, never where a count is known only once a request has ended (settled from the runtime's totals). The rows are named at the plot's left edge (`prompt`, `tok/s`, `out`; a row with nothing in it has no name): a plot with room for five slots keeps a seven-column gutter clear for them (and each speed is the number alone), a narrower one names them only while its bars leave the room (each speed then carries its unit, `24.5/s`). Two or more requests whose prompt size is not known yet are one count at the right (`+3 awaiting size`, `▲` while the selected request is among them), not a slot each; one keeps its slot (`…`) |
+| runtime strip and assessment | The strip: provider, engine and model; state with a dot in its colour (spinner while working; a filled badge only when unreachable); source age once 3 s old; one request's prompt, output and context only while exactly one is in the server; at the right the device, GPU cores, the chip's peak memory bandwidth (muted), CPU or host temperature in the selected unit (1–5 segments with default steps at 45, 60, 75 and 85°C) or OS thermal state and the machine's watts (a normal thermal state first to drop, then the bandwidth). The assessment's first row: icon and verdict, evidence when something is wrong, and at the right the runtime's memory (`LLM`) and CPU (100% per core, five-cell meter against available logical processors, by default amber at 75% and red at 90% of capacity); its second row: the step, a missing reading, or under a healthy verdict the biggest limit (`Biggest limit this session: … · b for all`) |
+| generation / prefill | Show `measuring` while a live reader awaits a usable rate. Repeated Splash progress counters before the first timed chunk leave a gap. Preserve explicit zeroes. For concurrent Splash prompts, keep the measured engine rate in the title. Measure each request across its own progress updates and label the estimates. Drop an estimate after five seconds without progress, a missing request, a stale poll or a counter reset. Generation uses cyan bars and prefill uses blue bars, both rising from zero. Each has its own tok/s axis. Between prompt bursts a measured zero leaves the axis clear. While decoding, the title names that phase and the footer gives the last positive prefill rate in view. With nothing in the window while a prompt is in hand, generation says `no answer yet · first token in about 30s` (the prefill's time left; `no answer yet · a prompt is being read` without one; its own idle words while another request answers) and prefill `a 261.9k prompt is being read · the runtime reports no speed for it`; a prompt that waits for the model `is waiting to be read` |
+| prompt load | One labeled bar per observed request, cache split when reported, queued requests hatched (▒). During prefill stack cached tokens in green, newly processed tokens in cyan and unread tokens in light shading (░). Preserve these proportions when clipping a large prompt. Show request numbers above columns when room permits. Show each request's generation speed under the sizes when the panel keeps two bar rows and at least half of the finished requests shown have one (a row of mostly blanks gives its row to the bars; a running request counts neither way), generated tokens under that when it keeps four bar rows (three beside the Overview totals). The scale covers the prompts shown up to three times their median, rounded up: a larger prompt is drawn to the top with one `↑` cut out of the middle of its top cells and its own size under it, and the title adds `· ↑ above scale` to the range, so one huge prompt does not flatten the rest; only two, or a quarter of the prompts shown, are cut: more set the scale themselves. Beside the Overview totals or from 96 inside columns the change against the previous request shares the output's (or prefill progress's) row, the output first; narrower, each has its row; the width alone decides. `cached unknown this request` only where the runtime lists running requests with their cached counts, never where a count is known only once a request has ended (settled from the runtime's totals). The rows are named at the plot's left edge (`prompt`, `tok/s`, `out`; a row with nothing in it has no name): a plot with room for five slots keeps a seven-column gutter clear for them (and each speed is the number alone), a narrower one names them only while its bars leave the room (each speed then carries its unit, `24.5/s`). Two or more requests whose prompt size is not known yet are one count at the right (`+3 awaiting size`, `▲` while the selected request is among them), not a slot each; one keeps its slot (`…`) |
 | memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it the room models have before macOS pages or swaps (free plus file cache: `3.8 GiB for models before swapping`; or the room under the GPU limit where that is less: `2.0 GiB for models · GPU limit`; `over GPU limit by 1.0 GiB` in red past it), where RAM is the cap and a limit is known a muted `GPU limit allows 6.2 GiB` (growth past free and cache costs other apps compression and swap), and how much more context that room holds (`≈95k more tokens of context`, muted, the first row to drop); then that room over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom), an unfilled line coloured by memory pressure; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
 | compression lane | In the paging panel (macOS): compress plus decompress traffic as bars with a scale covering the warning rate; orange only while compression is heavy (`compression_warn_rate` for 3 s, or 1 GiB in one spike; it stays heavy down to `compression_warn_exit`), never red; blue where pages were read back at the warning rate with no heavy compression: decompression alone is not a shortage; the lane's own green otherwise, blips included |
-| GPU | Utilization line in the load's grade (no load word: the colour says it); on the bottom edge, while it has room, a lone card's memory activity (the cards' power against their caps when there is no GPU power chart); hardware belongs in the runtime strip |
-| GPU power | Under the GPU chart while there is a power reading (the Apple GPU's own, or the cards' board power summed) and four rows for each: bars in one colour on a watts axis from 0 to a round number at or above the window's peak, at least 5 W; the newest reading (`45 W`) in the title; the cards' cap on the bottom edge. The clock is not drawn: while the Apple GPU is at least 90% busy below 90% of its highest clock, the edge says `clock held 1204/1578 MHz` in red and those bars are red |
-| paging | One panel for swap, with (macOS) compression as a chart of its own under it on a terminal of 30 rows or more whose column has 8 (the terminal decides, so arriving requests never move it; shorter, compression is a lane of the paging panel), on the shared time axis (file paging gets a lane when it counts against memory): name and reading in a 12-column gutter, history scaled to cover its visible peak and warning rate, each bar in the grade of its own rate (a swap bar by the swap bands alone, whatever the host's state; a compression bar orange only while compression is heavy); a lane quiet in the window keeps two rows (swap's baseline says what it holds), busy lanes share the rest. The title says what memory is doing now, the last ten seconds, never the worst of the window: the OS's level where it is not normal (`pressure watch`, `pressure critical`), then what moves, the worst first, with the most it reached: `swapping 12.0 MiB/s` (from the swap warning rate), `compressing 865.6 MiB/s` (heavy compression), `file paging 8.0 MiB/s` (while memory is tight); lighter traffic too under pressure (`pressure watch · swapping 614.4 KiB/s`); `decompressing 64.5 MiB/s` in blue for pages read back alone; `memory not tight` with normal pressure and none of those; the level alone when narrow. Its colour is the worst of what it names. The processes a compressor spike moved, from two `top` readings (before and after it), go on the panel's bottom edge while the spike moves and for 30 s after: `Safari, Notes squeezed for splash`, `splash grew 553.8 MiB, 324.0 MiB of it compressed` (the process that grew is the one squeezed), or `WindowServer read back 140.0 MiB` in blue; nothing when none moved 16 MiB and a fifth of the spike, or with no readings to compare |
+| GPU load | Show utilization on 0–100% with a graded trace and percentage. When the readings vary, show low, average and peak in the title or on the column’s lower edge as space permits. Device limits and slowdown tags take priority. |
+| GPU power | Plot GPU watts on a zero-based axis with a round ceiling at or above the visible peak, at least 5 W. Show the newest reading in the title and the cards’ cap on the bottom edge. Use a trace in the wide GPU column and bars in compact or expanded panels. A held Apple clock turns the samples red and adds the clock speed to the edge. |
+| GPU temperature | Use a graded trace for the hottest GPU. The scale spans 0–100°C (32–212°F) and extends to the next 10°C when needed. Keep the warm and hot limits visible. With compact or expanded panels, show a thermometer above the trace beside power from 36 columns, or across the full width without power. AppleSMC sensor detection or the first observed reading reserves the panel. A dash means a missing sample and `No reading` means an empty window. Power and temperature share a time window, zoom and expansion. |
+| swap activity / paging | The swap-only panel shows the current state, recent traffic bars and a muted occupancy footer. The combined panel adds file paging when memory is tight and compression on short macOS layouts. Compression and file paging use recent ten-second peaks. Swap uses the latest poll. OS pressure takes priority. The processes a compressor spike moved, from two `top` readings (before and after it), go on the panel's bottom edge while the spike moves and for 30 s after: `Safari, Notes squeezed for splash`, `splash grew 553.8 MiB, 324.0 MiB of it compressed` (the process that grew is the one squeezed), or `WindowServer read back 140.0 MiB` in blue; nothing when none moved 16 MiB and a fifth of the spike, or with no readings to compare |
 | cache | Compact Overview panels (`inner.height <= 6`, not expanded): a horizontal share gauge labelled `avg` showing the unweighted mean of measured interval percentages in the visible window (green cached share against blue computed, or amber/red when follow-up prompts missed their cache) over a time-aligned `hits` strip with one mark per measured poll (`●` green hit, `◐` partial, `●` blue cold open, `●` red follow-up miss; blank when idle) and an optional legend row when height permits. Expanded (`Enter`) or tall (`inner.height >= 7`) panels draw interval hit % as full bars to 100%: hit share in green under computed share in blue, orange or red only where follow-up prompts missed their cache (first prompts of new conversations are not graded). Bottom edge: with an SSD tier, the hits' tiers, the prefill time saved, the SSD's activity and size, the most that fits; else reuse since start and prefix hit. With no sample in the window while a prompt is in hand: `a 261.9k prompt is being read · its cache hit is counted when it ends` (fewer words when narrow: `reading a 261.9k prompt · hit counted when it ends`, `a 261.9k prompt is being read`), never `No prompts read in this window` |
-| runtime disk | The title shortens to `disk` on narrow cards. Under the KV cache chart while the runtime reports its disk traffic (or weights read while decoding) anywhere in the history and each chart keeps five rows: a `weights` row first while decoding reads weights from disk (`23% · 124 vs 166 tok/s`), then read and write lanes with their scale; the read rate in the title (`read 40.0 MiB/s`) and the SSD tier's activity on the bottom edge. Without room for both, the KV cache chart draws the weights row and lanes itself |
-| unified requests | Stack active and queued counts over time from zero, preserving amber for queued work in a mixed cell. Use reported queue counts where available. A stalled prefill can be active and waiting for its first token. Label that wait separately from the runtime queue. |
+| runtime disk | The title shortens to `disk` on narrow cards. Under the KV cache chart while the runtime reports its disk traffic (or weights read while decoding) anywhere in the history and each chart keeps five rows: a `weights` row first while decoding reads weights from disk (`23% · 124 vs 166 tok/s`), then read and write lanes with their scale; the read rate in the title or the write rate when only writing. Show `Idle` once when both rates are zero. Use the bottom edge for specific disk activity. Without room for both, the KV cache chart draws the weights row and lanes itself |
+| unified requests | A three-row card shows the selected request, a relative prompt-size trend or live progress, and first-token timing as space allows. On the open card keep current counts and first-token timing in the heading, the longest wait and concurrency comparison in the footer. Skip unknown totals and use spare rows below the live list for recent totals when they fit. A steady active count with no wait only needs a queue status. Otherwise stack active and queued counts over time from zero, preserving amber for queued work in a mixed cell. Use reported queue counts where available. A stalled prefill can be active and waiting for its first token. Label that wait separately from the runtime queue. |
 | sessions (queue) | While the runtime lists its requests, **sessions** with the **queue** under it: the queue strip is the panel's last three rows, its title carrying `N active · M waiting` and one row of bars holding the window's shape, so the queue reading never leaves the screen. Above them, every inferred client session with a request in the last 10 min (`conversations::WINDOW`), one row each, always. Words, in columns: the letter in the session's colour, bold (`A`, … `AA`, never reused); the context now (last prompt), padded to the widest; the state now in few words: `answering 110 tok/s` (cyan; the running request's own speed where reported, else `answering`), `reading prompt 86%` (blue, only while tokens of the prompt are read), `waiting 36s` while queued or in the prompt phase with no token read for 5 s (`request_history::WAITING_AFTER`), white, yellow from 10 s (`LONG_WAIT`), else `idle 38s` since its last request ended (muted; whole minutes, `idle 4m`, from two minutes). No request counts, ids or numbers on a row. A session idle 2 min or more (`QUIET`) is dimmed whole: letter, context and state in the dim colour, its marks with the dim modifier. Then, on the same row from one shared column (the widest words + 2, the timelines keeping 12 columns at least), its timeline on the panel's own 10-minute axis (independent of the shared window and zoom), built from request history (`Stretch`: start = end − waited + prefill + decode, waited being the queue plus the stalled prompt phase, laid first; a running request ends now): each column the phase with most time in it, `·` waiting (yellow), `▂` prompt (blue), `▄` answer (cyan), blank while the client works; every request at least one column. No mark fills its cell (never a background fill), so adjacent rows cannot merge into one block. Row order: sessions with a request in the server, by session id; then requests whose prompt size is not reported yet, which have no session so far (`Lane::Unsized`), on one row `?  4 requests  waiting 2m 1s` (the longest wait; `arriving` while none waits), counted in the title's waiting; then the idle sessions, the most recently active first; then one dim row `one-off calls` (side calls, `Lane::Other`) with their marks, only while the window holds any. A tick row (`-10m … now`, steps of 1/2/5/10 min to fit), dimmed before mlxtop's first sample. Short of rows: `one-off calls` goes first, then the sessions idle longest, with `+N more`. Title: `N sessions · M answering` (`· R reading`, `· W waiting` when any). Bottom edge: `· waiting ▂ prompt ▄ answer`, then `first token: median 10s · worst 37s` (waited + prompt of the window's requests that answered, once three have; `first token median 10s`, then `first token 10s`, where the full wording does not fit beside the key; the last note to drop), then `together 177 · alone 121 tok/s` (medians of the server's live generation tok/s this run with ≥ 2 vs exactly 1 request writing, once each has 20 samples), then `longest wait Xs` (≥ 2 s), as room allows; enlarged, the requests now listed above. The footer names the selected panel `sessions · 10m` (its own axis; the charts' zoom does not apply). Inference (`src/conversations.rs`): a request continues the session active in the last 10 min whose last prompt is the largest one not above its own, provided its prompt is at most twice that prompt plus 16,000 tokens (`conversations::continues`: `GROWTH`, `GROWTH_ALLOWANCE`), else starts one; a one-request session under 2,000 tokens is a side call, continued only by another small request. The bound keeps a one-off request (a test prompt at full context) from taking over a session whose own next request could then not join it. Prompt load's `Δ` compares with the previous request in the same session (`vs previous in B`). Otherwise independent active/waiting request history and counts; request marks when compact |
 
-**Session identity.** Once a second session has had a lane of its own
-(`conversations::Tracker::several`), every panel names a request by its session
-too, and each session keeps one colour (`conversations::COLORS`, by letter order:
-violet, pink, sand, ice; never a grade, the anomaly colour, or the
-timelines' prompt and answer colours): requests are `A·16` (prompt load's
-headline, the Journal, the enlarged sessions list, request findings); prompt
-load writes the letter before each bar's size (`A 63.9k`, slots two columns
-wider); generation lanes are keyed by session, a lane per session named by
-its letter in its colour, its requests at once added up; the generation
-title adds each session's own speed (`live 177.3 tok/s · A 92 · B 85`) when
-every answer's speed is reported, else nothing per session. The header names
-no session: with more than one request in the server its work fields (one
-request's prompt, output and context) are left out, so the machine facts at
-its right are never pushed off; the sessions panel is where sessions are
-named. With one session, `#16`.
+**Request identity.** Generation and prefill use the same request numbers
+as the live list. Overview keeps one full-height plot per phase regardless
+of concurrency. Consecutive speed bars touch. On Enter the expanded chart
+shows lanes for overlapping requests. A missing rate leaves a gap only for
+the request missing that sample. A single known reader uses the runtime’s live prefill rate when available.
+With multiple readers or no live rate, use each prompt’s own progress between
+polls and exclude newly credited cache hits. When all readers have measurements,
+the title sums those same intervals for synchronized readings. Never sum
+independent Splash estimates when the engine rate is missing.
+When the runtime provides only a combined rate, keep the aggregate chart
+and omit individual time estimates for concurrent prompts.
+
+The unified requests card shows current counts in the header, progress
+bars in the live list and the selected prompt's exact counts, remaining
+tokens and available timing on the right. During generation the detail
+shows elapsed answer time when the live list already shows the output
+count and rate. Keep the readings in the detail if the row is hidden.
+The queue strip uses a colour
+key. The footer omits the recent count when the summary already gives it.
 
 **Sharing is not a fault.** A slowdown whose reason is a new prompt read
 beside an answer (`CorrelationInsight::is_sharing`) is titled `Sharing the
@@ -153,11 +156,12 @@ gaps must explain the missing samples, even if older off-screen data exists.
 
 | Data | Form | Panels |
 | --- | --- | --- |
-| A level over time | Unfilled stepped line in the colour of each reading | memory headroom, VRAM left, occupancy without composition counters, GPU busy |
+| A level over time | Unfilled stepped line in the colour of each reading | memory headroom, VRAM left, occupancy without composition counters |
 | A current composition | Horizontal segmented meter with a colour key and amounts | RAM |
 | A composition over time | Stacked columns with eighth-cell boundaries | KV cache shares in tall or expanded panels, compact queue counts |
-| A token rate | Stepped line from zero using raw samples. Draw one short stroke for an isolated rate. Leave gaps between requests. Use eighth-block sparklines for lanes under three rows | generation, prefill |
-| A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick, a missing sample an empty column | paging lanes, runtime disk lanes, GPU power |
+| A token rate | Bars from zero with a shared scale across concurrent requests within each phase. A missing rate leaves a gap. A measured generation zero gets a baseline tick and a prefill pause leaves the axis clear | generation, prefill |
+| A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick except during prefill pauses, which leave the axis clear. Missing samples have no bar | paging lanes, runtime disk lanes, compact GPU power |
+| GPU history | Unfilled step trace with four vertical positions per cell and a gap for each missing poll | GPU load, GPU temperature, wide GPU power |
 | One value per request | Bars with eighth-block tops, ordinal spacing | prompt load, first token |
 | A request's time, in a row of text | `phase_bar::phase_spans`: the sessions marks `·` waiting, `▂` prompt, `▄` answer in their colours, cells by largest remainder, one at least for a part that took time; 16 cells (8 on a narrower row), the length the request's time against the slowest on the page | Journal request rows |
 | Parts of a whole, in a row of text | `phase_bar::share_spans`: the same marks filling 12–36 cells, what is neither a `▁` track in `EDGE` | Session summary (`watched`, `requests`) |
@@ -167,12 +171,11 @@ gaps must explain the missing samples, even if older off-screen data exists.
 | A percentile pair | `view_processes::latency_line`: `●` at the median, `━` to `┥` at the 95th percentile, on one log scale 1 ms–100 s of 20–40 cells shared by every row, `·` track in `DIM` | Processes ENGINE panel (Splash TTFT, inter-token) |
 | A few discrete items | Marks: `●` running, `○` waiting, `+` overflow | compact queue chart |
 | A session's work over time | One row a session, marks that never fill their cell: `·` waiting, `▂` prompt, `▄` answer | sessions |
-| A share of capacity | Meter of horizontal eighth blocks on a dim track | GPU memory, the `weights` row, prefill progress, process MEM% |
+| A share of capacity | Meter of horizontal eighth blocks on a dim track | GPU memory, the `weights` row, process MEM% |
 
 Full cells are background fills, never `█` glyphs: many terminals draw block
 glyphs with a gap between rows, which stripes bars. Fills are solid; do not
-use `▓`/`░` textures to tell series apart, except the hatching that marks a
-queued request. Saturated colours are for small marks and lines; large areas
+use `▓`/`░` textures to tell series apart, except for unread tokens and queued requests. Saturated colours are for small marks and lines; large areas
 use softened colours, so no panel outshouts the rest.
 
 ## Units and automatic ranges
@@ -220,7 +223,16 @@ color must never replace its measured severity.** Match the current reading, tra
 | Red | Highest defined load band or a measured critical condition |
 | Muted | Missing/unavailable data; never a healthy zero |
 
-The current configured defaults are:
+Grade every GPU load and temperature sample and the current reading with
+the same settings. Each nonempty band gets at least one distinct dot level,
+including when thresholds are adjacent. A step crossing several rows changes
+colour through the bands. In a cell shared with a measured point, the point
+wins. Keep the load grade during slowdowns and emphasise affected samples
+in bold. The panel edge carries the slowdown tag.
+
+Settings groups temperature, load, cache and paging thresholds by section.
+PgUp and PgDn jump between groups. Temperature thresholds are entered in
+the selected unit and saved in Celsius. The table gives the defaults.
 
 | Metric | Green | Orange | Red |
 | --- | --- | --- | --- |
@@ -228,10 +240,20 @@ The current configured defaults are:
 | Paging rate (swap, plus file paging while memory is tight), each bar by its own rate | below 1 MiB/s | 1 MiB/s to below 16 MiB/s | 16 MiB/s or more |
 | Compression (pages being compressed; pages read back are not graded, and are blue from 64 MiB/s) | below 64 MiB/s, and any blip: under 3 s at that rate and under 1 GiB in one spike | heavy: 64 MiB/s or more for 3 s, or 1 GiB compressed in one spike; stays orange down to 32 MiB/s | none: no critical threshold is defined |
 | Cache reuse (interval and prompt `cached` share) | 50% or more | 20% to below 50% | below 20% |
-| GPU utilization (line and reading; `busy` and `saturated` are the Journal's and the cards' table's words) | below 75% | 75% to below 90% (`busy`) | 90% or more (`saturated`) |
+| GPU utilization (trace and live reading, `busy` and `saturated` are the Journal's and the cards' table's words) | below 75% | 75% to below 90% (`busy`) | 90% or more (`saturated`) |
+| GPU temperature and CPU warm/hot levels | below 75°C | 75°C to below 85°C | 85°C or higher |
+| CPU meter, share of all logical cores | below 75% (cyan) | 75% to below 90% | 90% or higher |
+| GPU memory reading | below 90% (ordinary colour) | 90% to below 97% | 97% or higher |
 | GPU wired-limit marker | — | wired memory over the limit, with `wired over GPU limit` in the legend | — |
 
-A conversation's first prompt (the first request of an inferred session, or a side call) is new to the cache, so its reuse, and an interval in which only such prompts were read, is drawn in neutral cyan and never graded; prompt load says `cached 5% · new conversation`.
+In Requests, a prompt below `cache_graded_prompt` (4,096 tokens by default) gets a neutral cache label. A conversation's first prompt (the first request of an inferred session, or a side call) is new to the cache, so its reuse, and an interval in which only such prompts were read, is drawn in neutral cyan and never graded; prompt load says `cached 5% · new conversation`.
+
+The selected request and its Journal row show `token limit` only for a
+reported cutoff. Compute the thinking share from reported reasoning and
+output tokens when both counts are valid. Keep each label whole. Drop
+the comparison with the previous prompt first on a crowded output row.
+Processes shows engine measurements below the provider’s own text and
+above the latency ranges. Fit whole readings from left to right.
 
 Generation uses cyan for answers and prefill uses blue for prompts, matching
 the Journal. Neither rate has a fixed warning threshold. Yellow marks impact on any time chart and is used for nothing
@@ -242,7 +264,7 @@ reference line is the usual speed, with its value on the axis: a grey dashed
 line (`┄`) while the speed is healthy, one solid yellow line (`━`) during a
 slowdown. Until a usual speed is known the chart keeps the grey midline every
 chart has. While more than one request generated at once in the window, the
-chart draws a lane per request instead, all on one scale and each named by
+expanded chart draws a lane per request instead, all on one scale and each named by
 its latest request's number (`#14`). When space permits, the live rate sits
 below the number and the title shows the total. Lanes shorter than three
 rows use a one-row sparkline. A trace breaks when another request takes
@@ -297,12 +319,9 @@ pressure is authoritative. Linux derives pressure from unavailable memory
 of 1%/5% escalating to watch/critical. Occupancy is never a pressure threshold.
 
 Use resolved configuration thresholds, not duplicated constants in renderers.
-GPU bands mean utilization/load: `busy` is orange and `saturated` red.
+The GPU load chart uses the configured utilization bands. `busy` is orange and `saturated` red.
 Utilization alone does not establish a bottleneck, so it never sounds an alarm
-or becomes a finding without a measured slowdown. A GPU step between two
-samples is graded cell by cell by the height it stands at, so a rise from idle
-passes green, orange then red and a drop the reverse; a step into a slowdown's
-mark keeps the mark's colour whole. GPU Journal
+or becomes a finding without a measured slowdown. GPU Journal
 events use load terms such as saturated, eased and idle; they must not call
 utilization critical or report recovery from missing readings. Recovery colors
 follow measured load. GPU power has no grade: one colour, red only where the
@@ -311,20 +330,17 @@ chart (mark_unusual marks the power samples with the load's). Thresholds stay in
 units when an axis changes. A history sample keeps its captured color when a
 new sample arrives, the axis rescales, or the viewport changes.
 
-A quiet swap lane draws what swap holds over the window as a blue line on a
-0–100% scale of swap's size (`100%` and `0%` beside it), its share in the
-gutter (`held 16%`), and the words on the top row where the line leaves them
-room (`163.6 MiB of 1.0 GiB held`; on the baseline when the window holds
-none). A swap lane with traffic keeps what
-swap holds in its gutter (`held`, `163.6 MiB`) where it has four rows. Occupied swap alone does not imply paging traffic or an alarm;
-keep paging severity attached to the lane's B/s bars. Distinguish
+Keep the swap plot on a traffic scale even during idle windows. Show
+`Idle · 0 B/s` for a measured stop at normal pressure and label the
+visible traffic peak separately. Use a dim baseline for zero and muted
+footer text for occupancy. A high first sample is blue. At normal
+pressure, warn from the second consecutive high poll within ten seconds.
+Preserve slowdown attribution and immediate OS pressure warnings. Distinguish
 unavailable, no allocated swap and measured zero usage.
 
 Series without a defined health threshold must not invent one from their
 display range: a fast token rate, large prompt or large footprint is not by
-itself a fault. Use labeled identity/measurement colors for those series:
-chart titles use their identity color (cyan; GPU blue). Throughput and cache
-use the graded bands above. The queue chart identifies
+itself a fault. Throughput uses phase colours and cache uses the graded bands above. The queue chart identifies
 active (cyan) and waiting series with stroke swatches, and marks exact equality
 with white `═`. The waiting series is orange only while the visible window
 contains waiting requests; an empty wait queue stays muted. Overlapping
@@ -390,7 +406,7 @@ A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then
   the selection. Compute the scale and legend from that window. The legend
   identifies cached tokens (green), computed tokens (blue), live work
   (cyan), unknown cache splits (grey) and queued prompts (hatched).
-  Expansion and zoom use the available width. On wide cards with at least nine rows,
+  Expansion and zoom use the available width. On wide cards with at least eight rows,
   show prompt and output token totals, cache share by token count and median
   positive generation speed beside the bars. Add computed tokens when a
   sixth summary line fits. Use a dash for incomplete totals and missing

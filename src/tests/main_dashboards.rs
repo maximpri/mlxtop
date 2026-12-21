@@ -333,7 +333,7 @@ fn idle_charts_label_last_samples_separately_from_session_averages() {
             );
         } else {
             assert!(!screen.contains('●'), "{screen}");
-            assert_eq!(screen.contains('━'), last.is_some(), "{screen}");
+            assert!(!screen.contains('━'), "{screen}");
         }
         if last.is_none() {
             assert!(!screen.contains("window avg"));
@@ -403,7 +403,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
             "prompt load",
             "memory",
             "GPU",
-            "paging",
+            "swap",
             "cache",
             "queue",
             "32.8k▲",
@@ -456,17 +456,12 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
             )
         })
         .unwrap();
-    for color in [GREEN, YELLOW, RED] {
-        assert!(
-            terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .any(|cell| cell.fg == color && cell.symbol() == "━"),
-            "missing GPU load band {color:?}"
-        );
+    let b = terminal.backend().buffer();
+    let screen = buffer_text(b);
+    for stat in ["low 60%", "avg 75%", "peak 95%"] {
+        assert!(screen.contains(stat), "{screen}");
     }
+    assert!((7..89).any(|x| gpu_sample(b, x).is_some_and(|(_, fg)| fg == RED)));
 }
 
 #[test]
@@ -772,8 +767,7 @@ fn overview_renders_the_first_glance_cards_at_reference_size() {
     for label in [
         "queue",
         "memory",
-        " paging",
-        "│swap",
+        " swap activity",
         "GPU",
         "cache",
         "generation",
@@ -966,7 +960,7 @@ fn overview_uses_semantic_state_labels_instead_of_color_names() {
 }
 
 #[test]
-fn overview_renders_stepped_traces_instead_of_braille_points() {
+fn overview_renders_gpu_range_and_load_trace() {
     let mut app = test_app(0);
     app.collector.gpu_history = VecDeque::from([
         ChartPoint::new(Some(10), Tone::Green),
@@ -974,8 +968,13 @@ fn overview_renders_stepped_traces_instead_of_braille_points() {
     ]);
     let rendered = render_app(&app, 180, 50);
 
-    assert!(rendered.contains('━'));
-    assert!(!rendered.contains('⠁'));
+    assert!(
+        rendered.contains("low 10%") && rendered.contains("peak 100%"),
+        "{rendered}"
+    );
+    assert!(rendered
+        .chars()
+        .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch)));
 }
 
 #[test]
@@ -987,8 +986,8 @@ fn overview_omits_process_memory_chart_even_when_available() {
         resident: 16 * 1024 * MIB,
         footprint: 17 * 1024 * MIB,
         peak: 29 * 1024 * MIB,
-        disk_read: 0,
-        disk_written: 0,
+        disk_read: Some(0),
+        disk_written: Some(0),
         at: Instant::now(),
     });
     let screen = render_app(&app, 180, 50);
@@ -1013,8 +1012,8 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
             .unwrap()
             .1
             .height
-            == 6,
-        "no requests: one line, plus what cache and queue need"
+            == 7,
+        "the empty panel keeps its height"
     );
     for (i, prompt) in [12000, 20000, 32768].into_iter().enumerate() {
         app.collector
@@ -1034,11 +1033,18 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
                 output_tps: None,
                 observed_at: Some(SystemTime::now()),
                 tools: None,
+                ..domain::RequestUsage::default()
             }]);
     }
     for (width, height) in [(80, 24), (100, 40), (180, 50)] {
         let screen = render_app(&app, width, height);
-        for label in ["prompt load", "32,768", "cache", "12.0k", "20.0k", "32.8k▲"] {
+        for label in ["prompt load", "32,768 tokens", "cached 50%", "out 40"] {
+            assert!(screen.contains(label), "{screen}");
+        }
+        app.charts.expanded = true;
+        let screen = render_app(&app, width, height);
+        app.charts.expanded = false;
+        for label in ["32,768", "cache", "12.0k", "20.0k", "32.8k▲"] {
             assert!(
                 screen.contains(label),
                 "missing {label} at {width}x{height}\n{screen}"
@@ -1064,20 +1070,17 @@ fn requests_dashboard_renders_counts_history_and_empty_state() {
 }
 
 #[test]
-fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
-    let mut app = test_app(0);
-    for (width, height, rates_rows, request_rows) in [
-        (80, 24, 5, 6),
-        (100, 40, 10, 7),
-        (170, 42, 10, 7),
-        (180, 50, 12, 9),
+fn overview_keeps_the_grid_fixed_as_requests_arrive() {
+    for (width, height, request_rows, rates_rows) in [
+        (80, 24, 7, 5),
+        (100, 40, 9, 9),
+        (170, 42, 10, 10),
+        (180, 50, 12, 12),
     ] {
-        app.collector.request_history = request_history::History::default();
+        let mut app = test_app(0);
         render_app(&app, width, height);
         let empty_regions = app.charts.regions.borrow().clone();
         let region = |chart| empty_regions.iter().find(|(id, _)| *id == chart).unwrap().1;
-        // No requests yet: the row scales with the terminal like the Journal,
-        // instead of pinning six rows on every screen size.
         assert_eq!(region(Chart::Prompt).height, request_rows);
         assert_eq!(
             region(Chart::Generation).height,
@@ -1139,28 +1142,37 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
             );
         }
         if height >= 40 {
-            // Until requests arrive the host row keeps the rows prompt load
-            // does not need yet.
-            assert!(region(Chart::Memory).height >= 12);
+            assert!(region(Chart::Memory).height >= 11);
             // The rates row never drops below its compact floor.
             assert!(region(Chart::Prefill).height >= 4);
         }
-        // Requests arriving give prompt load its rows back; the throughput
-        // row and every column edge stay where they were.
+        // No border should move when the engine starts work.
         populate_dashboard_fixture(&mut app);
         render_app(&app, width, height);
         let live = app.charts.regions.borrow().clone();
         let live_region = |chart| live.iter().find(|(id, _)| *id == chart).unwrap().1;
-        assert!(live_region(Chart::Prompt).height >= 7);
-        for chart in [Chart::Generation, Chart::Prefill, Chart::Gpu] {
+        for chart in [
+            Chart::Memory,
+            Chart::Prompt,
+            Chart::Generation,
+            Chart::Prefill,
+        ] {
             assert_eq!(live_region(chart), region(chart), "{width}x{height}");
         }
-        // Throughput moves with every request, so on a full-size terminal it
-        // has at least the host row's height once requests arrive.
+        for chart in [Chart::Generation, Chart::Prefill, Chart::Gpu] {
+            if chart != Chart::Gpu {
+                assert_eq!(
+                    live_region(chart).bottom(),
+                    region(chart).bottom(),
+                    "{width}x{height}"
+                );
+            }
+            assert!(live_region(chart).height >= 3);
+        }
         if height >= 40 {
-            assert!(
-                live_region(Chart::Generation).height + 1 >= live_region(Chart::Memory).height,
-                "throughput keeps pace with the host row at {width}x{height}"
+            assert_eq!(
+                live_region(Chart::Generation).height,
+                live_region(Chart::Prompt).height
             );
         }
         assert_eq!(
@@ -1188,7 +1200,7 @@ fn overview_sizes_histories_by_importance_and_keeps_idle_geometry_stable() {
 #[test]
 fn overview_uses_a_compact_operational_strip_on_medium_terminals() {
     let rendered = render_app(&test_app(0), 100, 40);
-    for label in ["queue", "generation", "GPU", "memory", "paging"] {
+    for label in ["queue", "generation", "GPU", "memory", "swap"] {
         assert!(rendered.contains(label), "missing compact label: {label}");
     }
     assert!(!rendered.contains("Terminal too small"));
@@ -1228,8 +1240,8 @@ fn process_view_remains_scannable_at_eighty_columns() {
     }
     assert!(!rendered.contains("This dashboard needs"));
     assert!(
-        rendered.contains("CPU 0.0%"),
-        "no processes must not read -0.0"
+        !rendered.contains("CPU 0.0%"),
+        "no processes must not invent a CPU measurement"
     );
     assert!(!rendered.contains("-0.0"));
 }
@@ -1304,8 +1316,22 @@ fn stepped_chart_uses_thin_trace_bars() {
     assert_eq!(trace_point(100, 0), None);
 }
 
+// Each measured point ends in the right dot column. Connecting strokes
+// use the left column only, even on a jump through all three grades.
+fn gpu_sample(b: &ratatui::buffer::Buffer, x: u16) -> Option<(u16, ratatui::style::Color)> {
+    (1..b.area.height - 1).find_map(|y| {
+        let cell = &b[(x, y)];
+        let dots = ratatui::symbols::braille::BRAILLE
+            .iter()
+            .position(|c| cell.symbol().starts_with(*c))?;
+        (0..4)
+            .find(|r| dots & (2 << (2 * r)) != 0)
+            .map(|r| (4 * (y - 1) + r, cell.fg))
+    })
+}
+
 #[test]
-fn percent_midpoint_trace_lines_up_with_its_tick_at_even_and_odd_heights() {
+fn gpu_half_load_is_centred_at_even_and_odd_heights() {
     let app = test_app(0);
     let history = VecDeque::from(vec![ChartPoint::new(Some(50), Tone::Cyan); 40]);
     for height in 6..12 {
@@ -1316,14 +1342,13 @@ fn percent_midpoint_trace_lines_up_with_its_tick_at_even_and_odd_heights() {
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let middle = 1 + (height - 3) / 2;
-        let tick: String = (1..5).map(|x| buffer[(x, middle)].symbol()).collect();
-        assert_eq!(tick.trim(), "50%");
         assert_eq!(
-            buffer[(38, middle)].symbol(),
-            "━",
-            "50% trace on row {middle} at height {height}"
+            gpu_sample(buffer, 38),
+            Some(((height - 2) * 2 - 1, GREEN)),
+            "{}",
+            buffer_text(buffer)
         );
+        assert!(buffer_text(buffer).contains("50%"));
     }
 }
 
@@ -2168,13 +2193,14 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 }
 
 #[test]
-fn memory_token_rates_and_gpu_load_are_lines() {
+fn memory_and_load_are_lines_and_rates_are_bars() {
     assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Line);
-    // A busy GPU's fill would read as a grey background.
     assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
-    assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Line);
-    assert_eq!(chart_form(ChartMetric::Prefill), ChartForm::Line);
+    assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Bars);
+    // Prefill arrives in bursts between answers, so standing bars read cleanly
+    // without disconnected floating dashes or vertical step risers.
     for metric in [
+        ChartMetric::Prefill,
         ChartMetric::Compression,
         ChartMetric::Swap,
         ChartMetric::Cache,
@@ -2184,52 +2210,74 @@ fn memory_token_rates_and_gpu_load_are_lines() {
 }
 
 #[test]
-fn token_rate_traces_keep_phase_colours_and_gaps_at_every_zoom() {
-    for (metric, color) in [
-        (ChartMetric::Generation, CYAN),
-        (ChartMetric::Prefill, BLUE),
+fn token_rate_bars_keep_phase_colours_and_gaps_at_every_zoom() {
+    let metric = ChartMetric::Generation;
+    let color = CYAN;
+    let mut history = VecDeque::new();
+    for value in [
+        Some(300),
+        Some(300),
+        None,
+        Some(0),
+        None,
+        Some(200),
+        None,
+        Some(400),
+        Some(400),
     ] {
-        let mut history = VecDeque::new();
-        for value in [
-            Some(300),
-            Some(300),
-            None,
-            Some(0),
-            None,
-            Some(200),
-            None,
-            Some(400),
-            Some(400),
-        ] {
-            crate::history::push_history(&mut history, value, metric, 60, defaults());
-        }
-        for zoom in [1, 4] {
-            let buffer = render_zoomed_chart(metric, &history, 80, zoom);
-            let mut marks = Vec::new();
-            for x in 1..79 {
-                let mut mark = None;
-                for y in 1..11 {
-                    let cell = &buffer[(x, y)];
-                    assert_ne!(cell.bg, color);
-                    if cell.fg == color {
-                        assert_eq!(cell.symbol(), "━", "rate at {zoom}×, column {x}");
-                        assert!(mark.is_none(), "a flat trace only needs one cell");
-                        mark = Some(y);
-                    }
+        crate::history::push_history(&mut history, value, metric, 60, defaults());
+    }
+    for zoom in [1, 4] {
+        let buffer = render_zoomed_chart(metric, &history, 80, zoom);
+        let mut marks = Vec::new();
+        for x in 1..79 {
+            let mut mark = None;
+            for y in 1..11 {
+                let cell = &buffer[(x, y)];
+                if cell.bg == color || (cell.fg == color && "▁▂▃▄▅▆▇█".contains(cell.symbol()))
+                {
+                    mark.get_or_insert(y);
+                } else {
+                    assert!(
+                        mark.is_none(),
+                        "bar must reach baseline at {zoom}× column {x}"
+                    );
                 }
-                marks.push(mark);
             }
-            let runs: Vec<_> = marks
-                .split(Option::is_none)
-                .filter(|run| !run.is_empty())
-                .collect();
-            assert_eq!(runs.len(), 4, "{marks:?}");
-            assert!(runs[0][0] > runs[3][0]);
-            assert!(runs[2][0] > runs[0][0]);
-            assert_eq!(runs[1][0], Some(10), "a measured zero sits on the axis");
-            assert_eq!(marks.last().copied(), Some(runs[3][0]));
+            marks.push(mark);
+        }
+        let runs: Vec<_> = marks
+            .split(Option::is_none)
+            .filter(|run| !run.is_empty())
+            .collect();
+        assert_eq!(runs.len(), 4, "{marks:?}");
+        assert!(runs[0][0] > runs[3][0]);
+        assert!(runs[2][0] > runs[0][0]);
+        assert_eq!(runs[1][0], Some(10), "a measured zero sits on the axis");
+        assert_eq!(marks.last().copied(), Some(runs[3][0]));
+    }
+
+    // Prefill bursts render as grounded blue vertical bars, with absent samples empty.
+    let mut prefill = VecDeque::new();
+    for value in [Some(300), None, Some(0), None, Some(400)] {
+        crate::history::push_history(&mut prefill, value, ChartMetric::Prefill, 60, defaults());
+    }
+    let buffer = render_zoomed_chart(ChartMetric::Prefill, &prefill, 80, 1);
+    let mut active_cols = Vec::new();
+    for x in 1..79 {
+        let has_bar = (1..11).any(|y| {
+            let cell = &buffer[(x, y)];
+            cell.bg == BLUE || (cell.fg == BLUE && !matches!(cell.symbol(), "─" | "┄" | " "))
+        });
+        if has_bar {
+            active_cols.push(x);
         }
     }
+    assert_eq!(
+        active_cols.len(),
+        2,
+        "only positive prefill bursts rise from the baseline: {active_cols:?}"
+    );
 }
 
 #[test]
@@ -2288,7 +2336,7 @@ fn bars_keep_a_gap_between_samples_when_there_is_room_and_show_raw_heights() {
 }
 
 #[test]
-fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
+fn a_saturated_gpu_grades_its_history_and_latest_reading() {
     let mut app = test_app(0);
     app.collector.current.llm_status = "generating".into();
     app.collector.current.gpu_util = Some(99);
@@ -2316,42 +2364,79 @@ fn a_saturated_gpu_is_red_in_its_line_and_reading_while_the_model_generates() {
         let x = row[..row.find(text).unwrap()].chars().count();
         buffer[(x as u16, y as u16)].fg
     };
+    assert!(buffer_rows(buffer)[0].contains("GPU load"));
     assert_eq!(colour_of("99%"), crate::theme::RED);
-    // No load word on the edge: the line's colour says it.
-    assert!(!buffer_rows(buffer)
-        .iter()
-        .any(|row| row.contains("saturated")));
-    let edge = (1..11)
-        .find(|y| buffer[(57, *y)].symbol() == "━")
-        .expect("GPU solid trace");
-    assert_eq!(buffer[(57, edge)].fg, crate::theme::RED);
+    assert_eq!(gpu_sample(buffer, 57).unwrap().1, RED);
 }
 
 #[test]
-fn gpu_line_keeps_its_graded_edge_with_no_fill_through_sustained_load() {
-    for (load, tone) in [
-        (74, Tone::Green),
-        (75, Tone::Yellow),
-        (90, Tone::Red),
-        (99, Tone::Red),
-    ] {
-        // The colour comes from the GPU's own rule, not from the test: a
-        // test that hands the renderer its colour passes whatever the rule.
-        assert_eq!(ChartMetric::Gpu.tone(load, defaults()), tone, "{load}%");
-        let history = VecDeque::from(vec![
-            ChartPoint::new(
-                Some(load),
-                ChartMetric::Gpu.tone(load, defaults())
-            );
-            40
-        ]);
-        let buffer = render_chart(ChartMetric::Gpu, &history, 50);
-        let edge = (1..11)
-            .find(|y| buffer[(47, *y)].symbol() == "━")
-            .expect("GPU solid trace");
-        assert_eq!(buffer[(47, edge)].fg, tone.color());
-        assert_eq!(buffer[(47, edge + 1)].bg, crate::theme::PANEL);
+fn gpu_load_keeps_opposite_grades_on_distinct_levels_even_after_settings_change() {
+    let mut app = test_app(0);
+    for (warn, critical) in [(75, 90), (58, 59), (1, 2), (99, 100), (50, 50), (0, 0)] {
+        app.thresholds.gpu_warn_load = warn;
+        app.thresholds.gpu_critical_load = critical;
+        let history = (0..=100)
+            .map(|v| ChartPoint::new(Some(v), if v == 70 { Tone::Unusual } else { Tone::Cyan }))
+            .collect();
+        for h in [5, 6, 11, 24] {
+            let mut term = Terminal::new(ratatui::backend::TestBackend::new(109, h)).unwrap();
+            term.draw(|f| {
+                app.render_indicator_chart(f, f.area(), "GPU", &history, ChartMetric::Gpu)
+            })
+            .unwrap();
+            let b = term.backend().buffer();
+            let mut prev = None;
+            for v in 0..=100 {
+                let (level, fg) = gpu_sample(b, 7 + v)
+                    .unwrap_or_else(|| panic!("missing {v}% at {h} rows\n{}", buffer_text(b)));
+                assert_eq!(
+                    fg,
+                    ChartMetric::Gpu.tone(v.into(), app.thresholds).color(),
+                    "{v}% at {h} rows"
+                );
+                if let Some((y, colour)) = prev {
+                    assert!(
+                        level < y || (level == y && fg == colour),
+                        "{v}% at {h} rows, {warn}/{critical}"
+                    );
+                }
+                prev = Some((level, fg));
+            }
+        }
     }
+}
+
+#[test]
+fn gpu_load_reproduces_both_dips_and_breaks_at_a_missing_poll() {
+    let history = [
+        Some(100),
+        Some(74),
+        Some(100),
+        Some(75),
+        Some(100),
+        None,
+        Some(22),
+    ]
+    .into_iter()
+    .map(|v| ChartPoint::new(v, Tone::Cyan))
+    .collect();
+    let b = render_chart(ChartMetric::Gpu, &history, 50);
+    let (low, colour) = gpu_sample(&b, 43).unwrap();
+    let (higher, other) = gpu_sample(&b, 45).unwrap();
+    assert!(low > higher);
+    assert_eq!((colour, other), (GREEN, YELLOW));
+    assert_eq!(gpu_sample(&b, 46).unwrap().1, RED);
+    // The high section of the step back up is red, its middle is amber.
+    assert_eq!(b[(46, 1)].fg, RED);
+    assert_eq!(b[(46, 2)].fg, YELLOW);
+    assert_eq!(
+        b[(45, 2)].fg,
+        b[(46, 2)].fg,
+        "same band in either direction"
+    );
+    assert_eq!(gpu_sample(&b, 47), None);
+    assert_eq!(gpu_sample(&b, 48).unwrap().1, GREEN);
+    assert_eq!((1..11).filter(|y| b[(48, *y)].fg == GREEN).count(), 1);
 }
 
 #[test]
@@ -2380,6 +2465,8 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     let rendered = render_app(&app, 180, 40);
     assert!(rendered.contains("MEM%"), "{rendered}");
@@ -2387,8 +2474,9 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
     assert!(rendered.contains("█▎░ 40.0%"), "{rendered}");
     // No footprint from the OS: no column of dashes.
     assert!(!rendered.contains("FOOTPRINT"), "{rendered}");
+    assert!(!rendered.contains("GPU%"), "{rendered}");
     // A runtime's resident size leaves its GPU memory out; the footprint
-    // has it, per process and in the title's total.
+    // has it, without repeating a one-process total.
     app.collector.current.llm_processes[0].footprint = Some(23 << 30);
     for width in [180, 100] {
         let rendered = render_app(&app, width, 40);
@@ -2397,10 +2485,32 @@ fn meters_fill_in_eighths_and_the_wide_process_table_shows_one_per_share() {
             "{rendered}"
         );
         assert!(
-            rendered.contains("footprint 23.0 GiB · RSS 14.0 GiB"),
+            !rendered.contains("footprint 23.0 GiB · RSS 14.0 GiB")
+                && rendered.contains("14.0 GiB"),
             "{rendered}"
         );
     }
+    // Per-process Metal GPU% appears as a column on wide tables and inside
+    // the selected-process detail line on narrower tables.
+    app.collector.current.llm_processes[0].gpu_percent = Some(84.2);
+    let wide = render_app(&app, 180, 40);
+    assert!(wide.contains("GPU%") && wide.contains("84.2%"), "{wide}");
+    let narrow = render_app(&app, 100, 40);
+    assert!(
+        !narrow.contains("GPU%") && narrow.contains("GPU 84.2%"),
+        "{narrow}"
+    );
+    // Latency range bars still appear when llm_details is None (e.g. proxy ITL).
+    app.collector.current.llm_details = None;
+    app.collector.current.llm_latency = Some(domain::Latency {
+        first_token: Some((120.0, Some(450.0))),
+        inter_token: Some((12.0, Some(38.0))),
+    });
+    let with_lat = render_app(&app, 180, 40);
+    assert!(
+        with_lat.contains("first token") && with_lat.contains("inter-token"),
+        "{with_lat}"
+    );
 }
 
 #[test]
@@ -2717,6 +2827,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
         ttft_ms: None,
         observed_at: Some(SystemTime::now()),
         tools: None,
+        ..domain::RequestUsage::default()
     };
     app.collector.current = Sample {
         llm_source: TelemetrySource::Live,
@@ -2738,7 +2849,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
         )
     });
     assert!(text.contains("live 43.6 tok/s"), "{text}");
-    assert!(text.contains("tok/s · total of 2 requests"), "{text}");
+    assert!(text.contains("total of 2 requests"), "{text}");
 
     // Aggregate-only engines (vLLM, SGLang, TensorFold, TGI, etc.) do not list
     // individual requests, but still report active_requests: keep labelling
@@ -2754,10 +2865,7 @@ fn rate_headlines_match_their_charts_and_name_a_summed_rate() {
             ChartMetric::Generation,
         )
     });
-    assert!(
-        aggregate.contains("tok/s · total of 4 requests"),
-        "{aggregate}"
-    );
+    assert!(aggregate.contains("total of 4 requests"), "{aggregate}");
 
     let mut last = ChartPoint::new(Some(717), Tone::Green);
     last.observed_at = SystemTime::now() - Duration::from_secs(1);
@@ -2787,8 +2895,8 @@ fn disk_activity_is_storage_rates_and_cache_blocks_since_the_last_sample() {
         resident: 1,
         footprint: 1,
         peak: 1,
-        disk_read: read,
-        disk_written: written,
+        disk_read: Some(read),
+        disk_written: Some(written),
         at: at + Duration::from_secs(seconds),
     };
     let cache = |loads, saves, evictions| domain::SsdCache {
@@ -3776,6 +3884,7 @@ pub(super) fn log_sample(line: &str) -> (Sample, usize, u64) {
                 idle_for: None,
                 observed_at: Some(at),
                 tools: None,
+                ..RequestUsage::default()
             })
             .collect(),
         ..Sample::default()
@@ -4115,53 +4224,15 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     let compression = region(&app, Chart::Compression);
     assert_eq!(compression.y, paging.bottom(), "{screen}");
     assert!(screen.contains(" compression "), "{screen}");
-    assert!(screen.contains("1.1 GiB of 2.0 GiB held"), "{screen}");
+    assert!(screen.contains("1.1 GiB in swap"), "{screen}");
+    assert!(screen.contains("Idle · 0 B/s"), "{screen}");
+    assert!(!screen.contains("│held "), "{screen}");
     assert!(paging.height > 6, "{screen}");
-    // With the swap it held over the window, the quiet lane draws it as a
-    // level against swap's size, the words above it.
-    let (used, total) = (
-        app.collector.current.swap_used,
-        app.collector.current.swap_total,
-    );
-    app.collector.swap_held_history = std::iter::repeat_n(Some((used, total)), 80).collect();
-    let screen = render_app(&app, 180, 50);
-    let rows: Vec<&str> = screen.lines().collect();
-    let swap = lane(&screen, paging, "swap");
-    assert!(rows[swap].contains("1.1 GiB of 2.0 GiB held"), "{screen}");
-    // Swap alone in its panel: what it holds is a line on a 0–100% scale,
-    // its share in the gutter. 1.1 of 2.0 GiB is about 54%: the line runs
-    // in a middle row, every column of the window on it.
-    let percent = (used * 100 + total / 2) / total;
-    assert!(
-        rows[swap + 2].contains(&format!("│held {percent}%")),
-        "{screen}"
-    );
-    assert!(rows[swap].contains("100%"), "{screen}");
-    let line: Vec<usize> = (swap..paging.bottom() as usize)
-        .filter(|row| {
-            rows[*row]
-                .chars()
-                .skip(usize::from(paging.x))
-                .take(usize::from(paging.width))
-                .collect::<String>()
-                .contains("━━━━━━━━━━")
-        })
-        .collect();
-    assert_eq!(line.len(), 1, "{screen}");
-    assert!(
-        line[0] > swap && line[0] + 1 < paging.bottom() as usize,
-        "{screen}"
-    );
-    assert!(!screen.contains("████"), "{screen}");
-    // Swap moving: the bars are traffic, and what it holds stays named.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
     let screen = render_app(&app, 180, 50);
-    let rows: Vec<&str> = screen.lines().collect();
-    let swap = lane(&screen, paging, "swap");
-    assert!(rows[swap + 2].contains("│held "), "{screen}");
-    assert!(rows[swap + 3].contains("│1.1 GiB "), "{screen}");
+    assert!(screen.contains("swapping 2.0 MiB/s"), "{screen}");
+    assert!(screen.contains("1.1 GiB in swap"), "{screen}");
     fill(&mut app.collector.swap_history, 0, Tone::Green);
-    app.collector.swap_held_history.clear();
     // File paging that counts, with no swapping: the title says so, with
     // its rate, and a lane of its own opens below swap, so a red HEAVY
     // PAGING always has its samples on the chart.
@@ -4447,13 +4518,7 @@ fn the_gpu_column_stacks_its_load_over_what_it_draws() {
     // No dots, no key, no clock: the power is a chart of its own.
     assert!(!text.contains('•') && !text.contains("busy ·"), "{text}");
     assert!(!text.contains("clock"), "{text}");
-    assert!(
-        !buffer
-            .content
-            .iter()
-            .any(|cell| cell.fg == RED && cell.symbol() != " "),
-        "{text}"
-    );
+    assert!((1..6).all(|y| (1..58).all(|x| buffer[(x, y)].bg != RED)));
     // The load keeps its grade: a saturated GPU is red on its own chart.
     assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Red);
     // The header gives no watts.
@@ -5308,6 +5373,8 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
         pageins: None,
         pagein_rate: None,
         footprint: Some(28_050 * MIB),
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     app.collector.current.process_memory = Some(process_memory::Reading {
         pid: 25532,
@@ -5315,8 +5382,8 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
         resident: 2 * 1024 * MIB,
         footprint: 28_050 * MIB,
         peak: 28_100 * MIB,
-        disk_read: 0,
-        disk_written: 0,
+        disk_read: Some(0),
+        disk_written: Some(0),
         at: Instant::now(),
     });
     app.collector.current.process_memory_growth = Some(-36 * MIB as i64);
@@ -5338,7 +5405,7 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
         assert!(tall.contains(expected), "missing {expected:?}\n{tall}");
     }
     assert!(
-        tall.contains("OS footprint 27.4 GiB · peak 27.4 GiB"),
+        !tall.contains("OS footprint") && tall.matches("peak 27.4 GiB").count() == 1,
         "{tall}"
     );
     assert!(!tall.contains("growth"), "{tall}");
@@ -5361,7 +5428,15 @@ fn processes_charts_the_runtimes_footprint_where_there_is_room() {
             ..first.clone()
         });
     }
+    app.collector.current.llm_provider = "Splash".into();
+    app.collector.current.llm_extras.aborts_total = Some(4);
     let short = render_app(&app, 100, 24);
+    assert!(
+        short.contains("4 cancelled of 2667 requests") && !short.contains("4 aborted"),
+        "{short}"
+    );
+    app.collector.current.llm_extras.aborts_total = Some(5);
+    assert!(render_app(&app, 100, 24).contains("5 aborted"));
     assert!(!short.contains("footprint  PID"), "{short}");
     assert!(
         short.contains("OS footprint 27.4 GiB · peak 27.4 GiB · growth -36.0 MiB/s"),
@@ -5581,4 +5656,477 @@ fn cache_keeps_a_small_computed_share_and_one_marker_per_poll_when_zoomed() {
     .join("\n");
     assert_eq!(screen.matches('●').count(), 1, "{screen}");
     assert!(screen.contains("avg 95% cached"), "{screen}");
+}
+
+#[test]
+fn selected_request_shows_thinking_and_a_reported_token_limit() {
+    let mut app = test_app(0);
+    let request = domain::RequestUsage {
+        id: "proxy-1".into(),
+        provider: "mlx-lm".into(),
+        model: "local".into(),
+        prompt: 960,
+        output: Some(200),
+        reasoning_tokens: Some(150),
+        first_visible_token_ms: Some(840),
+        finish_reason: Some("length".into()),
+        completed: true,
+        observed_at: Some(SystemTime::now()),
+        ..Default::default()
+    };
+    app.collector
+        .current
+        .llm_provider
+        .clone_from(&request.provider);
+    app.collector.current.llm_model.clone_from(&request.model);
+    app.collector.request_history.observe(&[request]);
+    for (width, height) in [(170, 52), (100, 30)] {
+        let screen = render_app(&app, width, height);
+        assert!(screen.contains("token limit"), "{screen}");
+        assert!(screen.contains("75% thinking"), "{screen}");
+    }
+    app.charts.focused = Chart::Prompt;
+    app.charts.expanded = true;
+    let screen = render_app(&app, 170, 52);
+    assert!(screen.contains("visible 840 ms"), "{screen}");
+}
+
+#[test]
+fn engine_readings_and_energy_reach_processes_diagnostics_and_summary() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    let sample = &mut app.collector.current;
+    sample.llm_details = Some("server online".into());
+    sample.llm_extras.kv_occupancy_ratio = Some(0.625);
+    sample.llm_extras.decode_batch_width = Some(3.0);
+    sample.llm_extras.errors_total = Some(2);
+    sample.llm_extras.rejections_total = Some(4);
+    sample.llm_generation_tps = Some(50.0);
+    sample.llm_generation_tps_live = true;
+    sample.system_power_mw = Some(25_000);
+    let mut work = sample.clone();
+    work.llm_observed_at = Some(SystemTime::UNIX_EPOCH);
+    app.collector.run.observe(&work);
+    work.llm_observed_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+    app.collector.run.observe(&work);
+    let digest = render_app(&app, 65, 20);
+    assert!(
+        digest.contains("0.50 J/tok") && digest.contains("KV occupancy 62.5%"),
+        "{digest}"
+    );
+    for (tab, diagnostics, summary) in [(1, false, false), (0, true, false), (0, false, true)] {
+        app.tab = tab;
+        app.diagnostics_open = diagnostics;
+        app.summary_open = summary;
+        let screen = render_app(&app, 170, 52);
+        for label in [
+            "KV occupancy 62.5%",
+            "batch 3",
+            "2 errors",
+            "4 refused",
+            if summary {
+                "0.50 J per token"
+            } else {
+                "0.50 J/tok"
+            },
+        ] {
+            assert!(screen.contains(label), "missing {label}: {screen}");
+        }
+        if !summary {
+            assert!(screen.contains("server online"), "{screen}");
+        }
+    }
+}
+
+#[test]
+fn overview_disk_header_keeps_the_rate_whole_before_adding_the_weights_key() {
+    let mut app = test_app(0);
+    let history = VecDeque::from([ChartPoint::new(Some(0), Tone::Muted)]);
+    app.collector.current.disk.read = Some(0);
+    app.collector.current.disk.write = Some(0);
+    let idle = buffer_rows(&chart_buffer(
+        &app,
+        50,
+        6,
+        "runtime disk",
+        &history,
+        ChartMetric::Disk,
+    ))
+    .join("\n");
+    assert!(
+        idle.contains("Idle") && !idle.contains(" · none") && !idle.contains("disk idle"),
+        "{idle}"
+    );
+    app.collector.current.disk.write = Some(17 * MIB);
+    let writing = buffer_rows(&chart_buffer(
+        &app,
+        50,
+        6,
+        "runtime disk",
+        &history,
+        ChartMetric::Disk,
+    ));
+    assert!(writing[0].contains("write 17.0 MiB/s"), "{writing:?}");
+    app.collector.current.disk.write = None;
+    for read in [17 * MIB, 1023 * MIB, 2 * 1024 * MIB] {
+        app.collector.current.disk.read = Some(read);
+        let history = VecDeque::from([ChartPoint::new(Some(read), Tone::Blue)]);
+        for width in 26..=66 {
+            let buffer = chart_buffer(&app, width, 5, "runtime disk", &history, ChartMetric::Disk);
+            let header = &buffer_rows(&buffer)[0];
+            assert!(header.contains(&rate(read)), "{width} {header}");
+            if width >= 56 {
+                assert!(header.contains("weights"), "{header}");
+            }
+        }
+    }
+}
+
+#[test]
+fn overview_prefill_resting_between_bursts_names_the_phase_and_last_rate() {
+    let mut app = test_app(0);
+    app.collector.current.llm_status = "generating".into();
+    app.collector.current.llm_prefill_tps = Some(0.0);
+    app.collector.current.llm_prefill_tps_live = true;
+    let history = VecDeque::from([
+        ChartPoint::new(Some(8200), Tone::Blue),
+        ChartPoint::new(Some(0), Tone::Blue),
+    ]);
+    for width in [26, 42, 52] {
+        let buffer = chart_buffer(&app, width, 10, "prefill", &history, ChartMetric::Prefill);
+        let rows = buffer_rows(&buffer);
+        assert!(rows[0].contains("decoding"), "{}", rows[0]);
+        assert!(rows.last().unwrap().contains("820.0 tok/s"), "{rows:?}");
+        assert_eq!(buffer[(width - 2, 8)].symbol(), "─");
+    }
+}
+
+#[test]
+fn swap_spike_stays_in_history_without_claiming_current_pressure() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.collector.current.pressure = "GREEN".into();
+    app.collector.current.swap_used = 1434 * MIB;
+    app.collector.file_history.clear();
+    app.collector.compression_history.clear();
+    app.collector.swap_history.clear();
+    let burst = 132 * MIB / 10;
+    let push = |app: &mut App, value| {
+        crate::history::push_history_with_tone(
+            &mut app.collector.swap_history,
+            value,
+            Tone::Yellow,
+            300,
+        )
+    };
+    let bars = |app: &App| {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(48, 4)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw_sparkline(
+                    frame,
+                    frame.area(),
+                    &app.collector.swap_history,
+                    ChartMetric::Swap,
+                )
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    };
+    push(&mut app, Some(burst));
+    assert!(!render_app(&app, 166, 42).contains("swapping 13.2 MiB/s"));
+    assert_eq!(bars(&app)[(47, 3)].bg, BLUE);
+    push(&mut app, Some(0));
+    let idle = render_app(&app, 166, 42);
+    for text in [
+        "swap activity",
+        "Idle · 0 B/s",
+        "1.4 GiB in swap",
+        "peak",
+        "13.2 MiB/s",
+    ] {
+        assert!(idle.contains(text), "missing {text}\n{idle}");
+    }
+    assert!(!idle.contains("swapping 13.2 MiB/s"));
+    push(&mut app, None);
+    assert!(!render_app(&app, 166, 42).contains("Idle · 0 B/s"));
+    push(&mut app, Some(burst));
+    push(&mut app, Some(burst));
+    assert_eq!(bars(&app)[(47, 3)].bg, YELLOW);
+    let busy = render_app(&app, 166, 42);
+    assert!(busy.contains("swapping 13.2 MiB/s"), "{busy}");
+}
+
+#[test]
+fn gpu_power_pairs_watts_with_real_gpu_temperature() {
+    let mut app = apple_gpu_app(85, 44_000, Some(1577));
+    app.collector.current.cpu_celsius = Some(93);
+    let render = |app: &App, width, height| {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        term.draw(|frame| app.draw_gpu_power_chart(frame, frame.area()))
+            .unwrap();
+        buffer_text(term.backend().buffer())
+    };
+    assert!(!render(&app, 60, 8).contains('°'));
+    app.collector.current.gpu_celsius = Some(68);
+    app.collector.gpu_temperature_seen = true;
+    app.collector.gpu_temperature_history = (0..8)
+        .map(|_| ChartPoint::new(Some(68), Tone::Green))
+        .collect();
+    let text = render(&app, 60, 8);
+    let (left, right): (Vec<String>, Vec<String>) = text
+        .lines()
+        .map(|line| {
+            (
+                line.chars().take(30).collect(),
+                line.chars().skip(30).collect(),
+            )
+        })
+        .unzip();
+    let (left, right) = (left.join("\n"), right.join("\n"));
+    for fact in ["GPU power", "44 W", "50 W"] {
+        assert!(left.contains(fact), "{text}");
+    }
+    for fact in ["GPU temperature", "68°C", "100°C", " 0°C"] {
+        assert!(right.contains(fact), "{text}");
+    }
+    assert!(!left.contains('°') && !right.contains(" W"), "{text}");
+    assert_eq!(app.charts.at(48, 3), Some(Chart::GpuPower));
+    assert_eq!(app.charts.at(8, 3), Some(Chart::GpuPower));
+    assert!(!render(&app, 31, 6).contains('°'));
+    let short = render(&app, 38, 4);
+    assert!(short.contains("44 W") && short.contains("68°C"), "{short}");
+    app.collector.gpu_temperature_history[4] = ChartPoint::new(None, Tone::Muted);
+    let gaps = render(&app, 60, 6);
+    assert!(
+        gaps.lines().any(|row| {
+            let dots: String = row
+                .chars()
+                .map(|ch| {
+                    if ('\u{2801}'..='\u{28ff}').contains(&ch) {
+                        '*'
+                    } else {
+                        ch
+                    }
+                })
+                .collect();
+            dots.contains("**** ***")
+        }),
+        "{gaps}"
+    );
+    app.collector.gpu_temperature_history[7] = ChartPoint::new(None, Tone::Muted);
+    let stopped = render(&app, 60, 8);
+    assert!(
+        stopped.contains("44 W") && !stopped.contains("68°C"),
+        "{stopped}"
+    );
+    app.collector.gpu_temperature_history[7] = ChartPoint::new(Some(68), Tone::Green);
+    app.collector.current.temperature_unit = crate::temperature::Unit::Fahrenheit;
+    app.charts.focused = Chart::GpuPower;
+    app.charts.expanded = true;
+    let text = render(&app, 80, 24);
+    let title = text.lines().next().unwrap();
+    assert!(text.contains("32°F") && text.contains("212°F"), "{text}");
+    for guide in ["167°F", "185°F"] {
+        assert!(
+            text.lines()
+                .any(|row| row.contains(guide) && row.contains("┄┄┄")),
+            "{text}"
+        );
+    }
+    for fact in ["GPU temperature", "154°F", "44 W"] {
+        assert!(title.contains(fact), "{text}");
+    }
+    assert!(!text.contains("°C"));
+}
+
+#[test]
+fn a_manually_reduced_request_strip_keeps_history_and_live_counts() {
+    let mut app = test_app(0);
+    populate_dashboard_fixture(&mut app);
+    app.charts
+        .arrangement
+        .set(crate::overview_layout::Arrangement {
+            rows: Some([11., 3., 17., 6.]),
+            ..Default::default()
+        });
+    app.collector.current.llm_status = "idle".into();
+    app.collector.current.llm_active_requests = Some(0);
+    app.collector.current.llm_requests.clear();
+    app.collector.operator_history = Default::default();
+    app.collector.request_history = Default::default();
+    for i in 0..8 {
+        app.collector
+            .request_history
+            .observe(&[domain::RequestUsage {
+                id: format!("r{i}"),
+                prompt: 232,
+                cached: Some(225),
+                output: Some(160),
+                completed: true,
+                output_tps: Some(59.5),
+                ..Default::default()
+            }]);
+    }
+    let height = |app: &App| {
+        app.charts
+            .regions
+            .borrow()
+            .iter()
+            .find(|(chart, _)| *chart == Chart::Prompt)
+            .unwrap()
+            .1
+            .height
+    };
+    for width in [80, 100, 166] {
+        let screen = render_app(&app, width, 42);
+        assert_eq!(height(&app), 3, "{screen}");
+        for word in ["232 prompt", "160 out", "97% cached", "59.5 tok/s"] {
+            assert!(screen.contains(word), "{screen}");
+        }
+        for noise in [
+            "No active requests",
+            "requests shown",
+            "vs previous",
+            "0 queued",
+        ] {
+            assert!(!screen.contains(noise), "{screen}");
+        }
+    }
+    app.charts.focused = Chart::Prompt;
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(render_app(&app, 166, 42).contains("232▲"));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.request_scroll = 1;
+    assert!(render_app(&app, 166, 42).contains("Selected #7"));
+    assert_eq!(height(&app), 3);
+    app.request_scroll = 0;
+    app.collector
+        .request_history
+        .observe(&[domain::RequestUsage {
+            id: "empty".into(),
+            prompt: 182,
+            output: Some(0),
+            output_tps: Some(0.0),
+            completed: true,
+            ..Default::default()
+        }]);
+    let idle = render_app(&app, 166, 42);
+    let last = idle
+        .lines()
+        .find(|line| line.contains("182 prompt"))
+        .unwrap();
+    assert!(
+        last.contains("no output") && !last.contains("tok/s"),
+        "{last}"
+    );
+    app.collector.current.llm_waiting_requests = Some(2);
+    assert!(render_app(&app, 166, 42).contains("2 queued"));
+    assert_eq!(height(&app), 3);
+    app.collector.current.llm_waiting_requests = Some(0);
+    app.collector.current.llm_active_requests = Some(1);
+    assert!(render_app(&app, 166, 42).contains("1 active"));
+    assert_eq!(height(&app), 3);
+}
+
+#[test]
+fn small_temperature_moves_do_not_change_grade_or_jump_a_row() {
+    let mut app = apple_gpu_app(85, 44_000, Some(1577));
+    app.collector.gpu_temperature_seen = true;
+    app.collector.gpu_temperature_history = [59, 61]
+        .into_iter()
+        .map(|v| ChartPoint::new(Some(v), Thresholds::default().gpu_temp_tone(v)))
+        .collect();
+    let mut term = Terminal::new(ratatui::backend::TestBackend::new(64, 6)).unwrap();
+    term.draw(|f| app.draw_gpu_power_chart(f, f.area()))
+        .unwrap();
+    let buffer = term.backend().buffer();
+    let text = buffer_text(buffer);
+    assert!(text.contains("75°C") && text.contains("85°C"), "{text}");
+    assert!(text.contains("low 59°C · peak 61°C"), "{text}");
+    let first = gpu_sample(buffer, 61).unwrap();
+    assert_eq!(first.1, GREEN);
+    assert_eq!(gpu_sample(buffer, 62), Some(first));
+    for c in [75, 85] {
+        assert_eq!(
+            Thresholds::default().gpu_temp_tone(c),
+            Thresholds::default().cpu_grade(c).1
+        );
+    }
+}
+
+#[test]
+fn gpu_temperature_uses_a_gauge_and_survives_an_idle_window() {
+    let mut app = apple_gpu_app(0, 0, Some(1577));
+    let render = |app: &App| {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(70, 6)).unwrap();
+        term.draw(|f| app.draw_gpu_power_chart(f, f.area()))
+            .unwrap();
+        buffer_text(term.backend().buffer())
+    };
+    app.collector.gpu_temperature_seen = true;
+    app.collector.gpu_temperature_history = [74, 75, 75, 74]
+        .into_iter()
+        .map(|c| ChartPoint::new(Some(c), Thresholds::default().gpu_temp_tone(c)))
+        .collect();
+    let line = render(&app);
+    assert!(line.contains("◆") && !line.contains(['▲', '▼']), "{line}");
+    app.collector
+        .gpu_temperature_history
+        .extend((0..100).map(|_| ChartPoint::new(None, Tone::Muted)));
+    let idle = render(&app);
+    assert!(
+        idle.contains("GPU temperature") && idle.contains("No reading"),
+        "{idle}"
+    );
+    assert!(!idle.contains("74°C") && !idle.contains("━"), "{idle}");
+    app.collector
+        .gpu_temperature_history
+        .push_back(ChartPoint::new(Some(68), Tone::Green));
+    let resumed = render(&app);
+    assert!(
+        resumed.contains("68°C") && !resumed.contains("No reading"),
+        "{resumed}"
+    );
+}
+
+#[test]
+fn gpu_temperature_without_watts_regrades_the_marker_reading_and_history() {
+    let mut app = test_app(0);
+    app.collector.gpu_temperature_seen = true;
+    app.collector.gpu_temperature_history = [71, 71, 71]
+        .into_iter()
+        .map(|v| ChartPoint::new(Some(v), Tone::Green))
+        .collect();
+    let before = gpu_column(&app, 50, 12);
+    let text = buffer_text(&before);
+    assert!(
+        text.contains("GPU temperature") && text.contains("71°C") && !text.contains("GPU power"),
+        "{text}"
+    );
+    app.thresholds.gpu_temp_warm_c = 70.0;
+    app.thresholds.gpu_temp_hot_c = 72.0;
+    app.collector.current.temperature_unit = crate::temperature::Unit::Fahrenheit;
+    let after = gpu_column(&app, 50, 24);
+    let text = buffer_text(&after);
+    assert!(
+        text.contains("158°F") && text.contains("161.6°F") && text.contains("160°F"),
+        "{text}"
+    );
+    assert!(after
+        .content
+        .iter()
+        .any(|c| c.symbol() == "◆" && c.fg == YELLOW));
+    assert_eq!(
+        after
+            .content
+            .iter()
+            .filter(|c| c
+                .symbol()
+                .chars()
+                .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
+                && c.fg == YELLOW)
+            .count(),
+        3
+    );
 }

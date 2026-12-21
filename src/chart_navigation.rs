@@ -45,6 +45,13 @@ impl From<ChartMetric> for Chart {
 }
 
 impl Chart {
+    pub fn has_border(self, area: Rect) -> bool {
+        crate::theme::has_panel_border(area)
+            || (self == Chart::Prompt
+                && area.height == 3
+                && area.width >= crate::request_dashboard::UNIFIED_MIN_WIDTH)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Prompt => "prompt load",
@@ -267,7 +274,7 @@ impl Navigation {
         }
         // Highlight the rounded border in cyan when the panel is bordered;
         // on compact borderless panels, place `▸` beside the title.
-        if crate::theme::has_panel_border(*area) {
+        if self.focused.has_border(*area) {
             crate::theme::tint_panel_border(frame, *area, CYAN);
         } else {
             let buffer = frame.buffer_mut();

@@ -45,7 +45,7 @@ pub(crate) fn draw_trace(
         };
         // A rate starts with the same stroke it will keep when another
         // sample arrives. Missing readings still break the line.
-        let isolated = !matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
+        let isolated = metric != ChartMetric::Generation
             && previous.is_none()
             && points
                 .get(column + 1)
@@ -129,17 +129,17 @@ pub(crate) fn axis_percent(value: u64, (low, high): (u64, u64)) -> u64 {
 pub(crate) enum ChartForm {
     /// A reading followed over time, drawn without shading beneath it.
     Line,
-    /// A per-interval rate or ratio that comes and goes in bursts: one bar per
-    /// sample standing on zero, with idle samples left empty.
+    /// Raw measurements from zero, one column per poll. Missing polls
+    /// leave gaps and measured zeroes can carry a baseline tick.
     Bars,
 }
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Generation | ChartMetric::Prefill => {
-            ChartForm::Line
-        }
-        ChartMetric::Compression
+        ChartMetric::Memory | ChartMetric::Gpu => ChartForm::Line,
+        ChartMetric::Generation
+        | ChartMetric::Prefill
+        | ChartMetric::Compression
         | ChartMetric::Swap
         | ChartMetric::FileIo
         | ChartMetric::Disk

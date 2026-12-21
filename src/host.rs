@@ -6,6 +6,14 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
 use crate::logging::{diagnostics_log, log_field};
+/// A sleeping Apple GPU can expose its sensor key without a valid reading.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AppleTemperatures {
+    pub(crate) cpu: Option<u64>,
+    pub(crate) gpu: Option<u64>,
+    pub(crate) gpu_sensor: bool,
+}
+
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Programs whose start has failed and been logged since they last ran.
@@ -152,8 +160,11 @@ pub(crate) fn command_text(program: &str, args: &[&str]) -> Option<String> {
 
 /// Local wall-clock time and the local offset from UTC (`+HHMM`) in seconds.
 pub(crate) fn now_clock(host: &dyn Host, platform: Platform) -> (String, Option<i32>) {
+    if let Some(clock) = host.clock() {
+        return clock;
+    }
     if platform == Platform::Windows {
-        return windows_clock();
+        return local_clock();
     }
     let Some(value) = host.command("/bin/date", &["+%H:%M:%S %z"]) else {
         return ("??:??:??".into(), None);
@@ -163,18 +174,12 @@ pub(crate) fn now_clock(host: &dyn Host, platform: Platform) -> (String, Option<
     (clock, fields.next().and_then(parse_utc_offset))
 }
 
-#[cfg(windows)]
-fn windows_clock() -> (String, Option<i32>) {
+fn local_clock() -> (String, Option<i32>) {
     let now = jiff::ZonedDateTime::now();
     (
         now.strftime("%H:%M:%S").to_string(),
         Some(now.offset().seconds()),
     )
-}
-
-#[cfg(not(windows))]
-fn windows_clock() -> (String, Option<i32>) {
-    ("??:??:??".into(), None)
 }
 
 fn parse_utc_offset(text: &str) -> Option<i32> {
@@ -198,6 +203,11 @@ fn parse_utc_offset(text: &str) -> Option<i32> {
 // behavior beyond the bounded command runner and plain file reads.
 
 pub(crate) trait Host: Send {
+    /// Local wall-clock `HH:MM:SS` and UTC offset in seconds without spawning
+    /// a subprocess. `None` falls back to `/bin/date` for recorded test hosts.
+    fn clock(&self) -> Option<(String, Option<i32>)> {
+        None
+    }
     /// Standard output of a successful command, or `None`.
     fn command(&self, program: &str, args: &[&str]) -> Option<String>;
     /// Whole text file, or `None` when it cannot be read.
@@ -223,6 +233,9 @@ pub(crate) trait Host: Send {
     /// where the same readings come from commands and files.
     fn windows(&self) -> Option<WindowsReading> {
         None
+    }
+    fn apple_temperatures(&self) -> AppleTemperatures {
+        AppleTemperatures::default()
     }
     /// The Apple chip's GPU energy and performance-state counters, from
     /// IOReport; `None` off Apple silicon or where they cannot be read.
@@ -267,6 +280,10 @@ pub(crate) fn system() -> Box<dyn Host> {
 pub(crate) struct System;
 
 impl Host for System {
+    fn clock(&self) -> Option<(String, Option<i32>)> {
+        Some(local_clock())
+    }
+
     fn command(&self, program: &str, args: &[&str]) -> Option<String> {
         command_text(program, args)
     }
@@ -300,6 +317,11 @@ impl Host for System {
             .unwrap_or_default()
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn apple_temperatures(&self) -> AppleTemperatures {
+        crate::ioreport::temperatures()
+    }
+
     #[cfg(target_os = "macos")]
     fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
         crate::ioreport::snapshot()
@@ -322,6 +344,10 @@ mod windows {
     pub(crate) struct WindowsSystem(Mutex<sysinfo::System>);
 
     impl Host for WindowsSystem {
+        fn clock(&self) -> Option<(String, Option<i32>)> {
+            Some(local_clock())
+        }
+
         fn command(&self, program: &str, args: &[&str]) -> Option<String> {
             command_text(program, args)
         }

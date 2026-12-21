@@ -44,7 +44,8 @@ fn parses_linux_meminfo_and_swap() {
 #[test]
 fn parses_linux_vmstat_paging_counters() {
     let (swapins, swapouts) =
-        parse_linux_paging("pswpin 237839\npswpout 1172451\npgpgin 67709690\n");
+        parse_linux_paging("pswpin 237839\npswpout 1172451\npgpgin 67709690\n").unwrap();
+    assert_eq!(parse_linux_paging("pswpin 27\npswpout missing\n"), None);
     assert_eq!(swapins, 237_839);
     assert_eq!(swapouts, 1_172_451);
 }

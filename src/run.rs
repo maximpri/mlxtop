@@ -34,8 +34,11 @@ pub(crate) struct Run {
     /// Energy drawn while the model worked, in joules: the whole machine's
     /// where the OS reports it, else the GPUs'.
     pub(crate) joules: f64,
+    /// Only output measured over the same local intervals as the power.
+    energy_tokens: f64,
+    system_power: bool,
     /// Some of that energy is the GPUs' own power reading, where no reading
-    /// of the whole machine exists (Linux and Windows).
+    /// of the whole machine exists.
     pub(crate) gpu_power: bool,
     /// Seconds of work a slowdown or stall cost, by its reason: the share
     /// of each interval the model ran below its usual speed.
@@ -57,22 +60,11 @@ impl Run {
     pub(crate) fn observe(&mut self, sample: &Sample) {
         self.decode.observe(sample);
         self.loads.observe(sample);
-        let now = sample.llm_observed_at.unwrap_or_else(SystemTime::now);
+        let (now, dt) = sample.advance_tick(&mut self.last, &mut self.cadence, MAX_GAP_SECONDS);
         self.started.get_or_insert(now);
-        let seconds = self
-            .last
-            .replace(now)
-            .and_then(|last| now.duration_since(last).ok())
-            .map_or(0.0, |gap| gap.as_secs_f64());
-        // A gap longer than the cadence allows was not watched (a pause, a
-        // suspended machine); the limit follows the interval.
-        let limit = MAX_GAP_SECONDS.max(2.0 * self.cadence);
-        if seconds > 0.0 {
-            self.cadence = seconds;
-        }
-        if seconds <= 0.0 || seconds > limit {
+        let Some(seconds) = dt else {
             return;
-        }
+        };
         let insight = &sample.correlation;
         let writing = sample.llm_generation_tps_live
             && sample.llm_generation_tps.is_some_and(|tps| tps > 0.0);
@@ -86,18 +78,20 @@ impl Run {
         } else if reading {
             self.prefilling += seconds;
         }
-        if writing || stalled || reading {
-            // The whole machine where the OS reports it (macOS), else the
-            // power the GPUs report: every card's, or none.
+        if !sample.llm_remote && (writing || stalled || reading) {
+            // Prefer whole-system power. Otherwise use the same GPU
+            // reading as the chart, including on Macs without system watts.
             let power = sample
                 .system_power_mw
                 .map(|milliwatts| (milliwatts, false))
-                .or_else(|| {
-                    crate::gpu::board_power_mw(&sample.gpus).map(|milliwatts| (milliwatts, true))
-                });
+                .or_else(|| sample.gpu_power_mw().map(|milliwatts| (milliwatts, true)));
             if let Some((milliwatts, gpu)) = power {
                 self.joules += milliwatts as f64 / 1000.0 * seconds;
                 self.gpu_power |= gpu;
+                self.system_power |= !gpu;
+                if writing {
+                    self.energy_tokens += sample.llm_generation_tps.unwrap_or_default() * seconds;
+                }
             }
         }
         if !insight.is_material_drop() {
@@ -121,7 +115,54 @@ impl Run {
 
     /// Joules per token written, when power was read.
     pub(crate) fn joules_per_token(&self) -> Option<f64> {
-        (self.joules > 0.0 && self.tokens >= 1.0).then(|| self.joules / self.tokens)
+        (self.joules > 0.0 && self.energy_tokens >= 1.0).then(|| self.joules / self.energy_tokens)
+    }
+
+    pub(crate) fn energy_scope(&self) -> &'static str {
+        match (self.system_power, self.gpu_power) {
+            (true, true) => "mixed",
+            (_, true) => "gpu",
+            _ => "system",
+        }
+    }
+
+    /// Use the same session denominator in every panel. Only the details
+    /// views also show the provider's own prose beside these readings.
+    pub(crate) fn engine_readings(&self, sample: &Sample, with_details: bool) -> Vec<String> {
+        let mut parts = if with_details {
+            let details = sample.llm_details.as_deref().unwrap_or_default();
+            // Splash counts cancelled requests in both the outcome sentence
+            // and aborts_total. Preserve the sentence with its denominator.
+            let aborted = sample
+                .llm_extras
+                .aborts_total
+                .filter(|_| sample.llm_provider == "Splash")
+                .and_then(|n| {
+                    let label = format!("{n} cancelled");
+                    details
+                        .split(" · ")
+                        .any(|s| s.split_once(" of ").map_or(s, |(count, _)| count) == label)
+                        .then(|| format!("{n} aborted"))
+                });
+            let mut extras = sample.llm_extras.summary_parts();
+            extras.retain(|part| {
+                Some(part) != aborted.as_ref()
+                    && !details.split(" · ").any(|shown| {
+                        shown == part
+                            || (part.starts_with("KV occupancy ")
+                                && shown.starts_with("KV occupancy max "))
+                    })
+            });
+            extras
+        } else {
+            sample.llm_extras.activity_parts()
+        };
+        if let Some(energy) = self.joules_per_token() {
+            let scope = self.energy_scope();
+            let scope = if scope == "gpu" { "GPU" } else { scope };
+            parts.insert(0, format!("run {energy:.2} J/tok ({scope})"));
+        }
+        parts
     }
 }
 
@@ -205,6 +246,10 @@ pub(crate) fn rows(run: &Run, requests: &History, sample: &Sample, saved: Option
             lines.push(format!("  {:<26} {}", cause, duration_label(seconds)));
         }
     }
+    let activity = sample.llm_extras.activity_parts();
+    if !activity.is_empty() {
+        lines.push(format!("Engine · {}", activity.join(" · ")));
+    }
     lines.extend(crate::request_findings::summary(&run.request_findings));
     lines.extend(run.decode.summary());
     let done: Vec<(&crate::domain::RequestUsage, Timing)> = requests
@@ -247,12 +292,18 @@ pub(crate) fn rows(run: &Run, requests: &History, sample: &Sample, saved: Option
             share(sum.prefill),
             share(sum.decode)
         ));
-        let mut waits: Vec<f64> = done.iter().map(|(_, t)| t.first_token()).collect();
-        waits.sort_by(f64::total_cmp);
+        let waits: Vec<f64> = done.iter().map(|(_, t)| t.first_token()).collect();
+        let med = crate::stats::median(waits.iter().copied()).unwrap_or(0.0);
+        let worst = waits
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .reduce(f64::max)
+            .unwrap_or(0.0);
         lines.push(format!(
             "  first token: median {} · slowest {}",
-            duration_label(waits[waits.len() / 2]),
-            duration_label(*waits.last().unwrap_or(&0.0))
+            duration_label(med),
+            duration_label(worst)
         ));
         let mut slowest: Vec<(&crate::domain::RequestUsage, Timing)> = done
             .iter()
@@ -294,7 +345,9 @@ pub(crate) fn rows(run: &Run, requests: &History, sample: &Sample, saved: Option
             .gpus
             .iter()
             .any(|gpu| gpu.unified && gpu.vendor == crate::gpu::Vendor::Amd);
-        let scope = if !run.gpu_power {
+        let scope = if run.energy_scope() == "mixed" {
+            " · system and GPU readings"
+        } else if !run.gpu_power {
             ""
         } else if apu {
             " · APU power only"

@@ -181,7 +181,8 @@ pub(crate) fn panel_footer_row(area: Rect, _frame_bottom: u16) -> Option<u16> {
 /// leaving any title, reading or footer text embedded in the top/bottom edge
 /// untouched.
 pub(crate) fn tint_panel_border(frame: &mut Frame, area: Rect, color: Color) {
-    if !has_panel_border(area) {
+    // The compact requests strip draws a real border in three rows.
+    if area.width < 3 || area.height < 3 || frame.buffer_mut()[(area.x, area.y)].symbol() != "╭" {
         return;
     }
     let buffer = frame.buffer_mut();

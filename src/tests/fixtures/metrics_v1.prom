@@ -94,10 +94,10 @@ mlxtop_swap_out_bytes_per_second 2097152
 # HELP mlxtop_swap_growth_bytes_per_second How fast swap use grows; negative while it shrinks
 # TYPE mlxtop_swap_growth_bytes_per_second gauge
 mlxtop_swap_growth_bytes_per_second 2097152
-# HELP mlxtop_file_paging_in_bytes_per_second Pages read from disk outside swap (macOS): model loads, and a full Mac's paging with swap off
+# HELP mlxtop_file_paging_in_bytes_per_second Disk reads outside swap (macOS pages or Linux I/O estimate)
 # TYPE mlxtop_file_paging_in_bytes_per_second gauge
 mlxtop_file_paging_in_bytes_per_second 524288
-# HELP mlxtop_file_paging_out_bytes_per_second Pages written to disk outside swap (macOS)
+# HELP mlxtop_file_paging_out_bytes_per_second Disk writes outside swap (macOS pages or Linux I/O estimate)
 # TYPE mlxtop_file_paging_out_bytes_per_second gauge
 mlxtop_file_paging_out_bytes_per_second 0
 # HELP mlxtop_memory_compressed_bytes_per_second Memory compressed, over the last interval (macOS)
@@ -106,6 +106,9 @@ mlxtop_memory_compressed_bytes_per_second 3145728
 # HELP mlxtop_memory_decompressed_bytes_per_second Memory decompressed, over the last interval (macOS)
 # TYPE mlxtop_memory_decompressed_bytes_per_second gauge
 mlxtop_memory_decompressed_bytes_per_second 1048576
+# HELP mlxtop_memory_compression_ratio Uncompressed bytes stored per byte occupied in the memory compressor (macOS)
+# TYPE mlxtop_memory_compression_ratio gauge
+mlxtop_memory_compression_ratio 2.5
 # HELP mlxtop_published_bandwidth_bytes_per_second Estimate: the peak memory bandwidth the maker publishes for this chip (the Mac's, or the one card)
 # TYPE mlxtop_published_bandwidth_bytes_per_second gauge
 mlxtop_published_bandwidth_bytes_per_second 410000000000
@@ -139,6 +142,12 @@ mlxtop_runtime_process_disk_read_bytes_per_second 0
 # HELP mlxtop_runtime_process_disk_write_bytes_per_second The runtime's storage writes (macOS)
 # TYPE mlxtop_runtime_process_disk_write_bytes_per_second gauge
 mlxtop_runtime_process_disk_write_bytes_per_second 65536
+# HELP mlxtop_runtime_process_disk_weights_bytes_per_second The part of the runtime's storage reads attributed to model weights
+# TYPE mlxtop_runtime_process_disk_weights_bytes_per_second gauge
+mlxtop_runtime_process_disk_weights_bytes_per_second 0
+# HELP mlxtop_runtime_process_disk_table_bytes_per_second The part of the runtime's storage reads from a streamed lookup table
+# TYPE mlxtop_runtime_process_disk_table_bytes_per_second gauge
+mlxtop_runtime_process_disk_table_bytes_per_second 0
 # HELP mlxtop_llm_remote 1 when the runtime runs on another machine: the host readings are not its own
 # TYPE mlxtop_llm_remote gauge
 mlxtop_llm_remote 0
@@ -226,6 +235,15 @@ mlxtop_llm_ssd_cache_used_bytes 42949672960
 # HELP mlxtop_llm_ssd_cache_capacity_bytes The size of that cache
 # TYPE mlxtop_llm_ssd_cache_capacity_bytes gauge
 mlxtop_llm_ssd_cache_capacity_bytes 107374182400
+# HELP mlxtop_llm_ssd_cache_loads_total Blocks restored from the runtime's disk cache
+# TYPE mlxtop_llm_ssd_cache_loads_total counter
+mlxtop_llm_ssd_cache_loads_total 0
+# HELP mlxtop_llm_ssd_cache_saves_total Blocks written to the runtime's disk cache
+# TYPE mlxtop_llm_ssd_cache_saves_total counter
+mlxtop_llm_ssd_cache_saves_total 0
+# HELP mlxtop_llm_ssd_cache_evictions_total Blocks evicted from the runtime's disk cache
+# TYPE mlxtop_llm_ssd_cache_evictions_total counter
+mlxtop_llm_ssd_cache_evictions_total 0
 # HELP mlxtop_llm_draft_acceptance_ratio The share of drafted tokens accepted since the last poll (speculative decoding)
 # TYPE mlxtop_llm_draft_acceptance_ratio gauge
 mlxtop_llm_draft_acceptance_ratio 0.78
@@ -277,9 +295,15 @@ mlxtop_llm_first_tokens_lost_to_model_loads_seconds 6.5
 # HELP mlxtop_llm_first_tokens_lost_to_overlap_seconds Estimate: seconds requests that started beside another writing waited for their first token beyond the median of those that started alone, once the overlap is told; 0 until then
 # TYPE mlxtop_llm_first_tokens_lost_to_overlap_seconds gauge
 mlxtop_llm_first_tokens_lost_to_overlap_seconds 40
+# HELP mlxtop_memory_reactivated_bytes_per_second Inactive memory brought back into use per second (macOS)
+# TYPE mlxtop_memory_reactivated_bytes_per_second gauge
+mlxtop_memory_reactivated_bytes_per_second 0
 # HELP mlxtop_llm_overlap_told Estimate: 1 once this session found that two requests at once gained no throughput and made first tokens wait longer; 0 until then
 # TYPE mlxtop_llm_overlap_told gauge
 mlxtop_llm_overlap_told 1
+# HELP mlxtop_limit_lost_seconds Estimate: seconds each limit cost this session, where measured
+# TYPE mlxtop_limit_lost_seconds gauge
+mlxtop_limit_lost_seconds{limit="lost_cache"} 124
 # HELP mlxtop_gpu_busy_ratio How busy the GPU is
 # TYPE mlxtop_gpu_busy_ratio gauge
 mlxtop_gpu_busy_ratio{gpu="0"} 0.96

@@ -279,9 +279,7 @@ fn writing(request: &RequestUsage) -> bool {
 }
 
 fn median(values: &VecDeque<f64>) -> Option<f64> {
-    let mut sorted: Vec<f64> = values.iter().copied().collect();
-    sorted.sort_by(f64::total_cmp);
-    sorted.get(sorted.len() / 2).copied()
+    crate::stats::median(values.iter().copied())
 }
 
 fn keep<T>(queue: &mut VecDeque<T>, value: T, kept: usize) {

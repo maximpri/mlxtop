@@ -109,18 +109,6 @@ pub(crate) fn gpu_fill() -> Color {
     kind_colors()[0]
 }
 
-/// The warning colour of GPU memory near its limit, as the header's meter.
-pub(crate) fn gpu_tone(used: u64, limit: u64) -> Option<Tone> {
-    let percent = used as f64 * 100.0 / limit as f64;
-    if percent >= 97.0 {
-        Some(Tone::Red)
-    } else if percent >= 90.0 {
-        Some(Tone::Yellow)
-    } else {
-        None
-    }
-}
-
 /// A row of what a meter measures, with what is left at its right. The
 /// first wording on the left that fits is used; the reading always stays.
 fn text(frame: &mut Frame, row: Rect, left: Vec<Vec<Span<'static>>>, right: Span<'static>) {
@@ -286,7 +274,11 @@ pub(crate) fn draw_for(
     // Against the limit: Metal's own count, else wired RAM, which bounds it.
     let limited = sample.gpu_in_use.unwrap_or(sample.wired);
     let warning = limit
-        .and_then(|limit| gpu_tone(limited, limit))
+        .and_then(|limit| {
+            sample
+                .chart_thresholds
+                .gpu_memory_tone(limited as f64 * 100.0 / limit as f64)
+        })
         .map(Tone::color);
     let model = gpu.and_then(|gpu| model_share(sample, gpu));
     // Each meter gets a second row once there is room for it.
@@ -297,7 +289,10 @@ pub(crate) fn draw_for(
     let tone = sample.pressure_tone.color();
 
     if let Some((vram, total)) = dedicated {
-        let near_full = gpu_tone(vram, total).map(Tone::color);
+        let near_full = sample
+            .chart_thresholds
+            .gpu_memory_tone(vram as f64 * 100.0 / total as f64)
+            .map(Tone::color);
         let bar = meter(
             frame,
             row(y),

@@ -363,8 +363,12 @@ fn the_client_reads_the_served_models_facts_once_and_checks_them_each_minute() {
     assert_eq!(reads(), first, "nothing changed, nothing read again");
     let requests = server.join().unwrap();
     // The status endpoints take oMLX's key as a bearer token.
-    assert!(requests[5].contains("Authorization: Bearer facts-key\r\n"));
-    assert!(requests[6].contains("Authorization: Bearer facts-key\r\n"));
+    assert!(requests[5]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer facts-key\r\n"));
+    assert!(requests[6]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer facts-key\r\n"));
     assert!(!requests[0].contains("Authorization"));
 }
 
@@ -533,8 +537,10 @@ fn the_client_says_what_slows_omlxs_own_engine() {
     );
     let requests = server.join().unwrap();
     // The API key alone, as a bearer token: no admin session.
-    assert!(requests[6].contains("Authorization: Bearer slow-key\r\n"));
-    assert!(!requests[6].contains("Cookie"));
+    assert!(requests[6]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer slow-key\r\n"));
+    assert!(!requests[6].to_ascii_lowercase().contains("cookie"));
 }
 
 #[test]
@@ -830,4 +836,40 @@ fn an_address_this_machine_holds_is_local_and_others_are_not() {
     assert!(!is_loopback_host(&held.to_string()));
     assert!(is_local_host(&held.to_string()));
     assert!(is_local_host(&format!("[{held}]")));
+}
+
+#[test]
+fn omlx_stats_populates_loading_ttl_backpressure_and_memory_pressure_extras() {
+    let stats = serde_json::json!({
+        "active_models": {
+            "models": [{
+                "id": "qwen-4",
+                "is_loading": true,
+                "loading_remaining_seconds_estimate": 14.5,
+                "ttl_remaining_seconds": 240,
+                "gdn_staging": {"backpressure_ms": 18.0},
+                "active_requests": 0,
+                "waiting_requests": 0
+            }],
+            "memory_pressure": {
+                "soft_bytes": 1000,
+                "hard_bytes": 4000
+            }
+        }
+    });
+    let health = serde_json::json!({"engine_pool": {"current_model_memory": 1500}});
+    let parsed = parse_omlx_telemetry(&health, Some(&stats));
+    assert_eq!(parsed.extras.loading_remaining_s, Some(14.5));
+    assert_eq!(parsed.extras.engine_ttl_remaining_s, Some(240));
+    assert_eq!(parsed.model_memory_max, Some(4000));
+    assert!(parsed
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("GDN backpressure 18 ms")));
+    assert!(parsed
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("above oMLX soft memory limit")));
 }

@@ -18,6 +18,7 @@ fn generating(id: &str, output: u64, average: f64) -> RequestUsage {
         ttft_ms: None,
         observed_at: Some(SystemTime::now()),
         tools: None,
+        ..RequestUsage::default()
     }
 }
 

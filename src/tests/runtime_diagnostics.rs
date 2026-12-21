@@ -82,6 +82,7 @@ fn capabilities_preserve_sources_and_missing_or_stale_observations() {
         ttft_ms: Some(42),
         observed_at: sample.llm_observed_at,
         tools: None,
+        ..crate::domain::RequestUsage::default()
     });
     for c in capabilities("oMLX") {
         assert!(!c.observed(&sample).contains("not observed"));
@@ -188,29 +189,6 @@ fn safe_error_messages_preserve_actionable_failure_categories() {
 }
 
 #[test]
-fn a_local_connect_that_times_out_found_no_server() {
-    let timed_out = || std::io::Error::from(std::io::ErrorKind::TimedOut);
-    // Windows retries a refused local connect for seconds: still a refusal.
-    for local in ["127.0.0.1:8000", "[::1]:8000"] {
-        assert_eq!(
-            ProbeIssue::from_connect(timed_out(), &local.parse().unwrap()),
-            ProbeIssue::Transport,
-            "{local}"
-        );
-    }
-    let local = "127.0.0.1:8000".parse().unwrap();
-    assert_eq!(
-        ProbeIssue::from_connect(std::io::ErrorKind::ConnectionRefused.into(), &local),
-        ProbeIssue::Transport
-    );
-    // A remote host that does not answer may be down or dropping packets.
-    assert_eq!(
-        ProbeIssue::from_connect(timed_out(), &"192.0.2.1:8000".parse().unwrap()),
-        ProbeIssue::Timeout
-    );
-}
-
-#[test]
 fn capability_freshness_belongs_to_its_source() {
     let mut sample = Sample {
         llm_source: TelemetrySource::Live,
@@ -257,6 +235,7 @@ fn capability_freshness_belongs_to_its_source() {
         ttft_ms: Some(100),
         observed_at: Some(SystemTime::now() - std::time::Duration::from_secs(60)),
         tools: None,
+        ..crate::domain::RequestUsage::default()
     });
     let rows = capabilities("Ollama");
     for index in [4, 5, 6] {

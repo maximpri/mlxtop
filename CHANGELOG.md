@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.10.0 — 2026-12-20
+
+You can now follow several prompts through the same model and see which one is still waiting. Overview puts GPU load, power and temperature on the same timeline so you can compare them with generation speed.
+
+### Highlights
+
+- **Follow each prompt.** Overview gives prompt processing and generation one full-height chart each. Press `Enter` on either chart to compare overlapping requests by number. Each prompt column separates cached, newly processed and unread tokens.
+- **Check a long wait.** Select a prompt with Shift and the arrow keys to see the tokens left and an estimated finish time. On Splash, `engine` shows the measured prefill speed. The `≈` mark identifies estimates for concurrent prompts.
+- **Compare GPU readings.** Wide terminals stack GPU load, power and temperature on the right when sensors are available. Load and temperature change colour at the thresholds you set. Missing samples leave gaps.
+- **Make room for live requests.** Press `L` to restore the new layout. At 166×42, Requests and throughput each get ten rows. Your saved layout stays in place until you reset it.
+- **See where the first token went.** For supported engines, Processes shows median and 95th percentile latency. The proxy separates reasoning tokens from visible output and reports when a reply hits its token limit.
+
+### Also improved
+
+- Press `5` to choose Celsius or Fahrenheit and set separate CPU and GPU temperature limits. Page Up and Page Down move between groups of settings.
+- On macOS, wide Processes views show GPU time for each process when Metal reports it.
+- On Linux, mlxtop can show how much data the runtime reads and writes. File paging and swap traffic have separate labels.
+- JSON snapshots and Prometheus metrics include more latency, cache and batching measurements when the engine supplies them.
+
+### Fixed
+
+- Prefill bars now touch between consecutive readings. A missing generation speed for one request no longer erases the others.
+- Splash prefill could appear to stop between chunks. The chart keeps the last measured engine speed and shows `measuring` before the first timed chunk.
+- A GPU going to sleep could make its temperature panel disappear. The panel now shows `No reading` until the sensor reports again.
+- A past swap burst could look like current activity. The heading now shows the latest rate and labels an idle interval.
+- Requests keeps its height when the queue empties, so you can compare the same charts before and after a request.
+
+### Update
+
+Run `mlxtop update` for a script install or `brew upgrade maximpri/tap/mlxtop` for Homebrew.
+
 ## 3.9.2 — 2026-12-19
 
 mlxtop now shows live requests, the queue and recent prompts together.

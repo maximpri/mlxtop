@@ -101,6 +101,31 @@ pub(crate) struct Snapshot {
     /// [`crate::limits`]); empty while nothing has, `null` without a
     /// run watching (`--once --json`).
     pub(crate) limits: Option<Vec<Limit>>,
+    /// Measurements accumulated while watching, absent for a single snapshot.
+    pub(crate) run: Option<RunReadings>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RunReadings {
+    pub(crate) energy: Option<RunEnergy>,
+}
+
+/// Whole-system or GPU energy during local work, including prompt reads and stalls.
+#[derive(Serialize)]
+pub(crate) struct RunEnergy {
+    pub(crate) scope: &'static str,
+    pub(crate) joules: f64,
+    pub(crate) joules_per_token: Option<f64>,
+}
+
+impl RunEnergy {
+    fn of(run: &Run) -> Option<Self> {
+        (run.joules > 0.0).then(|| Self {
+            scope: run.energy_scope(),
+            joules: round(run.joules, 3),
+            joules_per_token: run.joules_per_token().map(|j| round(j, 3)),
+        })
+    }
 }
 
 /// The snapshot of `sample`, taken `interval_s` seconds after the one
@@ -162,6 +187,9 @@ fn build(
             .and_then(|run| LostBeforeFirstTokens::of(sample, &run.request_findings)),
         sessions: requests.map(|history| ClientConversation::all(sample, history)),
         limits: limits.map(|limits| limits.iter().map(Limit::of).collect()),
+        run: run.map(|run| RunReadings {
+            energy: RunEnergy::of(run),
+        }),
     }
 }
 
@@ -391,6 +419,8 @@ pub(crate) struct Host {
     /// The Apple chip's CPU clusters, efficiency first: how busy each kind
     /// was since the last sample and its average clock while busy.
     pub(crate) cpu_clusters: Vec<CpuCluster>,
+    /// Whether the Apple Neural Engine reports an active power state.
+    pub(crate) ane_active: Option<bool>,
     pub(crate) runtime_process: RuntimeProcess,
 }
 
@@ -451,6 +481,7 @@ impl Host {
                 .system_power_mw
                 .map(|milliwatts| round(milliwatts as f64 / 1000.0, 3)),
             cpu_clusters: CpuCluster::all(sample),
+            ane_active: sample.ane_active.filter(|_| apple),
             runtime_process: RuntimeProcess::of(sample),
         }
     }
@@ -499,6 +530,8 @@ pub(crate) struct Memory {
     pub(crate) vram: Option<Vram>,
     pub(crate) swap: Swap,
     pub(crate) file_paging: FilePaging,
+    /// Inactive pages brought back into use by macOS, in bytes per second.
+    pub(crate) reactivated_bytes_per_s: Option<u64>,
     pub(crate) compression: Compression,
 }
 
@@ -531,6 +564,10 @@ impl Memory {
             vram: Vram::of(sample, platform),
             swap: Swap::of(sample),
             file_paging: FilePaging::of(sample, platform),
+            reactivated_bytes_per_s: (platform == Platform::MacOs
+                && sample.rate_ready
+                && sample.vm_available)
+                .then_some(sample.reactivated),
             compression: Compression::of(sample, platform),
         }
     }
@@ -664,8 +701,7 @@ impl Swap {
     }
 }
 
-/// Pages read from and written to disk outside swap (macOS): model loads
-/// read through here, and a full Mac with swap off pages here.
+/// Disk activity outside swap (macOS page counters or Linux vmstat estimate).
 #[derive(Serialize)]
 pub(crate) struct FilePaging {
     pub(crate) in_bytes_per_s: Option<u64>,
@@ -674,8 +710,10 @@ pub(crate) struct FilePaging {
 
 impl FilePaging {
     fn of(sample: &Sample, platform: Platform) -> Self {
-        let measured =
-            platform == Platform::MacOs && sample.rate_ready && !sample.paging_unavailable;
+        let measured = sample.rate_ready
+            && !sample.paging_unavailable
+            && (platform == Platform::MacOs
+                || (platform == Platform::Linux && sample.linux_file_paging));
         Self {
             in_bytes_per_s: measured.then_some(sample.page_in),
             out_bytes_per_s: measured.then_some(sample.page_out),
@@ -688,6 +726,8 @@ impl FilePaging {
 pub(crate) struct Compression {
     pub(crate) compress_bytes_per_s: Option<u64>,
     pub(crate) decompress_bytes_per_s: Option<u64>,
+    /// Uncompressed bytes held inside the compressor (ratio = logical / compressed).
+    pub(crate) logical_bytes: Option<u64>,
 }
 
 impl Compression {
@@ -696,6 +736,10 @@ impl Compression {
         Self {
             compress_bytes_per_s: measured.then_some(sample.compress),
             decompress_bytes_per_s: measured.then_some(sample.decompress),
+            logical_bytes: (platform == Platform::MacOs
+                && sample.vm_available
+                && sample.compressor > 0)
+                .then_some(sample.compressed_logical),
         }
     }
 }
@@ -718,6 +762,10 @@ pub(crate) struct Gpu {
     /// What the GPU draws: the Apple GPU's own power since the last sample,
     /// or a card's board power.
     pub(crate) power_w: Option<f64>,
+    /// Configured power cap, in watts (discrete GPUs).
+    pub(crate) power_cap_w: Option<f64>,
+    /// Share of time the GPU's memory controller was busy (0 to 1).
+    pub(crate) memory_busy_ratio: Option<f64>,
     /// The GPU's clock and its highest: the Apple GPU's average while busy,
     /// or a card's graphics clock now.
     pub(crate) clock_mhz: Option<u32>,
@@ -725,6 +773,11 @@ pub(crate) struct Gpu {
     /// Why the driver holds clocks down: `thermal`, `power_brake`,
     /// `hardware_slowdown`, `power_cap`, or `none`.
     pub(crate) throttle: Option<&'static str>,
+    /// PCIe link generation and lanes now, and the most the card and slot allow.
+    pub(crate) pcie_gen: Option<u8>,
+    pub(crate) pcie_gen_max: Option<u8>,
+    pub(crate) pcie_width: Option<u8>,
+    pub(crate) pcie_width_max: Option<u8>,
 }
 
 impl Gpu {
@@ -742,11 +795,17 @@ impl Gpu {
             tiler_ratio: sample.metal.tiler_util.map(percent_ratio),
             memory_used_bytes: None,
             memory_total_bytes: None,
-            temperature_celsius: None,
+            temperature_celsius: sample.gpu_celsius,
             power_w: sample.soc.and_then(|soc| soc.gpu_mw).map(watts),
+            power_cap_w: None,
+            memory_busy_ratio: None,
             clock_mhz: clock.map(|(mhz, _)| mhz),
             clock_max_mhz: clock.and_then(|(_, max)| max),
             throttle: None,
+            pcie_gen: None,
+            pcie_gen_max: None,
+            pcie_width: None,
+            pcie_width_max: None,
         }]
     }
 
@@ -766,6 +825,8 @@ impl Gpu {
             memory_total_bytes: card.total,
             temperature_celsius: card.temperature,
             power_w: card.limits.power_mw.map(watts),
+            power_cap_w: card.limits.power_cap_mw.map(watts),
+            memory_busy_ratio: card.limits.memory_busy.map(percent_ratio),
             clock_mhz: card.limits.clock_mhz,
             clock_max_mhz: card.limits.clock_max_mhz,
             throttle: card.throttle_reasons.map(|_| match card.throttle() {
@@ -775,6 +836,10 @@ impl Gpu {
                 Some(Throttle::PowerCap) => "power_cap",
                 None => "none",
             }),
+            pcie_gen: card.limits.link_gen,
+            pcie_gen_max: card.limits.link_gen_max,
+            pcie_width: card.limits.link_width,
+            pcie_width_max: card.limits.link_width_max,
         }
     }
 }
@@ -790,8 +855,7 @@ pub(crate) struct Thermal {
     pub(crate) limited: Option<bool>,
     /// The share of full CPU speed macOS allows (Intel Macs).
     pub(crate) cpu_speed_limit_ratio: Option<f64>,
-    /// The hottest temperature measured: thermal zones and GPUs on Linux,
-    /// GPUs on Windows.
+    /// The hottest temperature measured across available Apple silicon sensors, Linux thermal zones and GPUs.
     pub(crate) hottest_celsius: Option<u64>,
 }
 
@@ -802,11 +866,7 @@ impl Thermal {
             level: state.level.map(|level| level.label()),
             limited: state.rank().map(|_| state.limited()),
             cpu_speed_limit_ratio: state.cpu_speed_limit.map(percent_ratio),
-            // Linux and Windows record the hottest reading in words.
-            hottest_celsius: sample
-                .thermal
-                .strip_suffix("°C measured")
-                .and_then(|degrees| degrees.parse().ok()),
+            hottest_celsius: sample.hottest_celsius(),
         }
     }
 }
@@ -825,6 +885,8 @@ pub(crate) struct RuntimeProcess {
     pub(crate) growth_bytes_per_s: Option<i64>,
     /// CPU its processes use, in cores.
     pub(crate) cpu_cores: Option<f64>,
+    /// Metal time of the process whose footprint is tracked, without its PID.
+    pub(crate) gpu_busy_ratio: Option<f64>,
     /// Its storage reads and writes: a prompt cache on disk, or weights
     /// streamed from it.
     pub(crate) disk_read_bytes_per_s: Option<u64>,
@@ -844,6 +906,11 @@ impl RuntimeProcess {
             peak_bytes: sample.process_memory.as_ref().map(|reading| reading.peak),
             growth_bytes_per_s: sample.process_memory_growth,
             cpu_cores: running.then(|| round(sample.llm_cpu / 100.0, 2)),
+            gpu_busy_ratio: sample
+                .llm_processes
+                .iter()
+                .find(|p| running && p.pid == sample.llm_pid)
+                .and_then(|p| ratio(p.gpu_percent? / 100.0)),
             disk_read_bytes_per_s: sample.disk.read,
             disk_write_bytes_per_s: sample.disk.write,
             disk_weights_bytes_per_s: sample.disk.read.map(|_| sample.disk.weights),
@@ -892,6 +959,16 @@ pub(crate) struct Runtime {
     /// Requests it preempted, retracted or suspended for want of KV cache,
     /// by its own count since it started.
     pub(crate) preemptions_total: Option<u64>,
+    /// KV-cache occupancy share, from 0 to 1.
+    pub(crate) kv_occupancy_ratio: Option<f64>,
+    /// Active or running-average decode batch width.
+    pub(crate) decode_batch_width: Option<f64>,
+    /// GPU execution time as a share of wall time, from 0 to 1.
+    pub(crate) gpu_time_ratio: Option<f64>,
+    /// Server-reported tail latency percentiles and queue wait.
+    pub(crate) latency: Option<RuntimeLatency>,
+    /// Structured error, rejection, abort, truncation and restart counters.
+    pub(crate) outcomes: Option<RuntimeOutcomes>,
     /// What the model costs a pass, a token and a sequence, as mlxtop
     /// works it out from the model's own files; `null` when nothing is known.
     pub(crate) model_facts: Option<ModelFacts>,
@@ -947,6 +1024,11 @@ impl Runtime {
             kv_free_tokens: sample.llm_kv_free_tokens,
             kv_free_bytes: sample.llm_kv_free_bytes,
             preemptions_total: sample.llm_preemptions_total,
+            kv_occupancy_ratio: sample.llm_extras.kv_occupancy_ratio,
+            decode_batch_width: sample.llm_extras.decode_batch_width,
+            gpu_time_ratio: sample.llm_extras.gpu_time_ratio,
+            latency: RuntimeLatency::of(sample),
+            outcomes: RuntimeOutcomes::of(sample),
             model_facts: ModelFacts::of(&sample.model),
             mlx: Mlx::of(sample),
             generation: Generation::of(sample),
@@ -955,6 +1037,68 @@ impl Runtime {
             cache: Cache::of(sample),
             draft: Draft::of(sample),
         }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct RuntimeLatency {
+    pub(crate) ttft_p50_ms: Option<f64>,
+    pub(crate) ttft_p95_ms: Option<f64>,
+    pub(crate) itl_p50_ms: Option<f64>,
+    pub(crate) itl_p95_ms: Option<f64>,
+    pub(crate) queue_wait_ms: Option<f64>,
+}
+
+impl RuntimeLatency {
+    fn of(sample: &Sample) -> Option<Self> {
+        let lat = sample.llm_latency;
+        let q = sample.llm_extras.queue_wait_ms;
+        if lat.is_none() && q.is_none() {
+            return None;
+        }
+        Some(Self {
+            ttft_p50_ms: lat.and_then(|l| l.first_token.map(|(p50, _)| p50)),
+            ttft_p95_ms: lat.and_then(|l| l.first_token.and_then(|(_, p95)| p95)),
+            itl_p50_ms: lat.and_then(|l| l.inter_token.map(|(p50, _)| p50)),
+            itl_p95_ms: lat.and_then(|l| l.inter_token.and_then(|(_, p95)| p95)),
+            queue_wait_ms: q,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct RuntimeOutcomes {
+    pub(crate) errors_total: Option<u64>,
+    pub(crate) http_4xx_total: Option<u64>,
+    pub(crate) http_5xx_total: Option<u64>,
+    pub(crate) rejections_total: Option<u64>,
+    pub(crate) aborts_total: Option<u64>,
+    pub(crate) truncated_total: Option<u64>,
+    pub(crate) restarts_total: Option<u64>,
+}
+
+impl RuntimeOutcomes {
+    fn of(sample: &Sample) -> Option<Self> {
+        let e = &sample.llm_extras;
+        if e.errors_total.is_none()
+            && e.http_4xx_total.is_none()
+            && e.http_5xx_total.is_none()
+            && e.rejections_total.is_none()
+            && e.aborts_total.is_none()
+            && e.truncated_total.is_none()
+            && e.restarts_total.is_none()
+        {
+            return None;
+        }
+        Some(Self {
+            errors_total: e.errors_total,
+            http_4xx_total: e.http_4xx_total,
+            http_5xx_total: e.http_5xx_total,
+            rejections_total: e.rejections_total,
+            aborts_total: e.aborts_total,
+            truncated_total: e.truncated_total,
+            restarts_total: e.restarts_total,
+        })
     }
 }
 
@@ -1190,6 +1334,12 @@ pub(crate) struct Request {
     pub(crate) first_token_ms: Option<u64>,
     /// How long it has gone without a token, where the runtime says.
     pub(crate) idle_s: Option<f64>,
+    /// Tokens of its output spent thinking, where the engine or proxy says.
+    pub(crate) reasoning_tokens: Option<u64>,
+    /// Milliseconds to its first visible (non-thinking) token, seen by `mlxtop proxy`.
+    pub(crate) first_visible_token_ms: Option<u64>,
+    /// The engine's stop reason, when reported.
+    pub(crate) finish_reason: Option<String>,
 }
 
 impl Request {
@@ -1212,6 +1362,9 @@ impl Request {
             tok_per_s: request.output_tps.and_then(tok_per_s),
             first_token_ms: request.ttft_ms,
             idle_s: request.idle_for.map(|idle| round(idle.as_secs_f64(), 3)),
+            reasoning_tokens: request.reasoning_tokens,
+            first_visible_token_ms: request.first_visible_token_ms,
+            finish_reason: request.finish_reason.clone(),
         }
     }
 }
@@ -1227,9 +1380,14 @@ pub(crate) struct Cache {
     /// Its own totals: prompt tokens sent, and those served from cache.
     pub(crate) prompt_tokens_total: Option<u64>,
     pub(crate) cached_tokens_total: Option<u64>,
-    /// Its prompt cache on disk (oMLX).
+    /// Its prompt cache on disk (oMLX, Splash).
     pub(crate) ssd_used_bytes: Option<u64>,
     pub(crate) ssd_capacity_bytes: Option<u64>,
+    pub(crate) ssd_loads: Option<u64>,
+    pub(crate) ssd_saves: Option<u64>,
+    pub(crate) ssd_evictions: Option<u64>,
+    /// Prompt tokens served from the disk cache, in the runtime's totals.
+    pub(crate) ssd_disk_hit_tokens: Option<u64>,
 }
 
 impl Cache {
@@ -1243,6 +1401,10 @@ impl Cache {
             cached_tokens_total: sample.llm_total_cached_tokens,
             ssd_used_bytes: sample.ssd_cache.map(|cache| cache.used),
             ssd_capacity_bytes: sample.ssd_cache.map(|cache| cache.capacity),
+            ssd_loads: sample.ssd_cache.map(|cache| cache.loads),
+            ssd_saves: sample.ssd_cache.map(|cache| cache.saves),
+            ssd_evictions: sample.ssd_cache.map(|cache| cache.evictions),
+            ssd_disk_hit_tokens: sample.ssd_cache.and_then(|cache| cache.disk_hit_tokens),
         }
     }
 }

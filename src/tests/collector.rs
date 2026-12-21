@@ -739,6 +739,7 @@ fn app_applies_new_views_and_keeps_the_selected_gpu_by_uuid() {
     let sampler = Sampler {
         commands,
         views,
+        latest_view: Default::default(),
         handle: None,
         progress: Default::default(),
     };
@@ -871,8 +872,12 @@ fn omlx_client_logs_in_polls_stats_and_caches_metadata() {
     let telemetry = client.poll(None).expect("live telemetry");
     let requests = server.join().unwrap();
     assert!(requests[1].contains(r#""api_key":"secret-key""#));
-    assert!(requests[1].contains("Content-Length: "));
-    assert!(requests[2].contains("Cookie: session=abc\r\n"));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("content-length: "));
+    assert!(requests[2]
+        .to_ascii_lowercase()
+        .contains("cookie: session=abc\r\n"));
     assert_eq!(telemetry.source, TelemetrySource::Live);
     assert_eq!(telemetry.provider.as_deref(), Some("oMLX"));
     assert_eq!(telemetry.model.as_deref(), Some("qwen"));
@@ -910,8 +915,12 @@ fn omlx_client_retries_an_expired_session_once() {
     client.next_metadata_poll = Instant::now() + Duration::from_secs(3600);
     let telemetry = client.poll_once().expect("telemetry after re-login");
     let requests = server.join().unwrap();
-    assert!(requests[1].contains("Cookie: session=old"));
-    assert!(requests[3].contains("Cookie: session=new"));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("cookie: session=old"));
+    assert!(requests[3]
+        .to_ascii_lowercase()
+        .contains("cookie: session=new"));
     assert_eq!(telemetry.generation_tps, Some(31.5));
 }
 
@@ -1059,9 +1068,11 @@ fn omlx_client_rejects_failed_or_unrecognized_health() {
 }
 
 #[test]
-fn omlx_client_backs_off_while_the_server_is_unreachable() {
-    let config = offline_config();
-    let mut client = LlmTelemetryClient::from_config(&config, None);
+fn omlx_client_backs_off_while_the_server_is_unavailable() {
+    // Windows may time out connecting to a closed loopback port. A 503
+    // reliably exercises the fast failure path on every platform.
+    let (port, server) = serve((0..13).map(|_| reply("GET /health ", 503, "")).collect());
+    let mut client = omlx_client(port, None);
     assert!(client.poll(None).is_none());
     assert_eq!(client.retry_backoff, Duration::from_secs(2));
     client.next_poll = Instant::now();
@@ -1074,7 +1085,7 @@ fn omlx_client_backs_off_while_the_server_is_unreachable() {
     assert_eq!(
         client.retry_backoff,
         Duration::from_secs(4),
-        "a refused connection is retried within seconds"
+        "a fast failure is retried within seconds"
     );
     // A cached success survives a failed poll.
     client.cached = Some(LlmTelemetry {
@@ -1083,6 +1094,7 @@ fn omlx_client_backs_off_while_the_server_is_unreachable() {
     });
     client.next_poll = Instant::now();
     assert_eq!(client.poll(None).unwrap().model.as_deref(), Some("kept"));
+    server.join().unwrap();
 }
 
 #[test]
@@ -1166,22 +1178,41 @@ fn http_request_rejects_oversized_and_malformed_responses() {
             let _ = stream.read(&mut bytes);
             let _ = stream.write_all(&payload);
         });
-        let response = http_request("127.0.0.1", port, "GET", "/", &[], None);
+        let agent = crate::http_client::pooled_agent();
+        let response = crate::http_client::http_request_with(
+            &agent,
+            ("127.0.0.1", port),
+            "GET",
+            "/",
+            &[],
+            None,
+            crate::http_client::PollContext::default(),
+        );
         server.join().unwrap();
         response
     };
     let mut huge = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
-    huge.resize(MAX_HTTP_RESPONSE_BYTES + 10, b'x');
+    huge.resize(huge.len() + MAX_HTTP_RESPONSE_BYTES + 10, b'x');
     assert!(respond(huge).is_err());
     assert!(respond(b"HTTP/1.1 200 OK\r\nno blank line".to_vec()).is_err());
     assert!(respond(b"HTTP/1.1 abc OK\r\n\r\n".to_vec()).is_err());
-    let response =
-        respond(b"HTTP/1.1 204 No Content\r\nX-Test: yes\r\nbad header\r\n\r\n".to_vec())
-            .expect("valid response");
+    assert!(respond(b"HTTP/1.1 204 No Content\r\nbad header\r\n\r\n".to_vec()).is_err());
+    let response = respond(b"HTTP/1.1 204 No Content\r\nX-Test: yes\r\n\r\n".to_vec())
+        .expect("valid response");
     assert_eq!(response.status, 204);
     assert_eq!(response.header("x-test"), Some("yes"));
     assert_eq!(response.header("missing"), None);
-    assert!(http_request("host.invalid.", 1, "GET", "/", &[], None).is_err());
+    let agent = crate::http_client::pooled_agent();
+    assert!(crate::http_client::http_request_with(
+        &agent,
+        ("host.invalid.", 1),
+        "GET",
+        "/",
+        &[],
+        None,
+        crate::http_client::PollContext::default(),
+    )
+    .is_err());
 }
 
 #[test]
@@ -2023,7 +2054,16 @@ fn slow_responses_time_out_as_a_whole() {
         }
     });
     let started = Instant::now();
-    let reply = crate::transport::http_request("127.0.0.1", port, "GET", "/health", &[], None);
+    let agent = crate::http_client::pooled_agent();
+    let reply = crate::http_client::http_request_with(
+        &agent,
+        ("127.0.0.1", port),
+        "GET",
+        "/health",
+        &[],
+        None,
+        crate::http_client::PollContext::default(),
+    );
     assert!(matches!(
         reply,
         Err(crate::runtime_diagnostics::ProbeIssue::Timeout)
@@ -2052,8 +2092,17 @@ fn a_complete_reply_on_a_kept_open_connection_is_read() {
         thread::sleep(Duration::from_millis(1500));
     });
     let started = Instant::now();
-    let reply = crate::transport::http_request("localhost", port, "GET", "/health", &[], None)
-        .expect("localhost reaches an IPv4-only server, and the reply ends at its length");
+    let agent = crate::http_client::pooled_agent();
+    let reply = crate::http_client::http_request_with(
+        &agent,
+        ("localhost", port),
+        "GET",
+        "/health",
+        &[],
+        None,
+        crate::http_client::PollContext::default(),
+    )
+    .expect("localhost reaches an IPv4-only server, and the reply ends at its length");
     assert_eq!(reply.status, 200);
     assert_eq!(reply.body, r#"{"default_model":"q"}"#);
     assert!(started.elapsed() < Duration::from_millis(1000));
@@ -2090,6 +2139,30 @@ fn an_unread_view_channel_holds_one_snapshot() {
     thread::sleep(Duration::from_millis(200));
     let waiting = sampler.views.try_iter().count();
     assert!(waiting <= 1, "{waiting} snapshots queued");
+}
+
+#[test]
+fn sampler_try_recv_latest_prefers_newer_parked_frame_over_stale_queued_one() {
+    let (commands, _receiver) = mpsc::channel();
+    let (sender, views) = mpsc::sync_channel(1);
+    let sampler = Sampler {
+        commands,
+        views,
+        latest_view: Default::default(),
+        handle: None,
+        progress: Default::default(),
+    };
+    let mut stale = empty_view();
+    stale.current.sequence = 1;
+    sender.send(stale).unwrap();
+    let mut newer = empty_view();
+    newer.current.sequence = 2;
+    *sampler.latest_view.lock().unwrap() = Some(newer);
+    assert_eq!(sampler.try_recv_latest().unwrap().current.sequence, 2);
+    assert!(matches!(
+        sampler.try_recv_latest(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
 }
 
 #[test]
@@ -2262,9 +2335,9 @@ fn a_cached_prompt_first_seen_reading_its_new_part_takes_its_count_from_the_tota
 }
 
 #[test]
-fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
+fn sustained_gpu_load_keeps_its_trace_and_graded_number_in_every_theme() {
     use crate::chart_navigation::Chart;
-    use crate::theme::{Theme, PANEL, RED};
+    use crate::theme::{Theme, RED};
     use ratatui::{backend::TestBackend, Terminal};
 
     let mut collector = collector(FakeHost::default(), Platform::MacOs, None);
@@ -2300,11 +2373,12 @@ fn sustained_gpu_load_reaches_both_views_as_a_graded_line_without_fill() {
                 .unwrap();
             let x = area.right() - 2;
             let buffer = terminal.backend().buffer();
-            let y = (area.top() + 1..area.bottom() - 1)
-                .find(|y| buffer[(x, *y)].symbol() == "━")
-                .expect("sustained 99% trace");
-            assert_eq!(buffer[(x, y)].fg, theme.color(RED, false));
-            assert_eq!(buffer[(x, y + 1)].bg, theme.color(PANEL, true));
+            assert!((area.top() + 1..area.bottom() - 1)
+                .any(|y| buffer[(x, y)].fg == theme.color(RED, false)));
+            assert!((area.left()..area.right()).any(|x| {
+                let c = &buffer[(x, area.top())];
+                c.symbol() == "%" && c.fg == theme.color(RED, false)
+            }));
         }
     }
 }
@@ -2338,8 +2412,7 @@ fn each_generating_request_keeps_its_own_speed_beside_the_sum() {
         poll(vec![request("a", Some(30.0)), request("b", Some(20.0))], 1),
         Instant::now(),
     );
-    // One request without a speed: no lanes, rather than one that seems
-    // to have stopped.
+    // A missing rate leaves a gap for that writer alone.
     collector.conclude(
         poll(vec![request("a", None), request("b", Some(20.0))], 2),
         Instant::now(),
@@ -2356,7 +2429,7 @@ fn each_generating_request_keeps_its_own_speed_beside_the_sum() {
         speeds,
         vec![
             vec![("a".to_owned(), 300), ("b".to_owned(), 200)],
-            Vec::new(),
+            vec![("b".to_owned(), 200)],
             vec![("a".to_owned(), 310)],
         ]
     );
@@ -2405,6 +2478,12 @@ fn the_apple_gpu_s_power_and_clock_come_from_two_polls_of_its_counters() {
     // The GPU chart's power line gets a point each poll, empty before the
     // first comparison; at its top clock the GPU is not held back.
     let power = &collector.view.gpu_power_history;
+    assert_eq!(collector.view.gpu_temperature_history.len(), power.len());
+    assert!(collector
+        .view
+        .gpu_temperature_history
+        .iter()
+        .all(|p| p.value.is_none()));
     assert_eq!(
         power.iter().map(|point| point.value).collect::<Vec<_>>(),
         [None, Some(8_500)]
@@ -2708,4 +2787,396 @@ fn without_a_request_list_each_interval_is_its_own() {
     );
     assert_eq!(stretch.observe(Some((1_000, 0)), Vec::new()), Some(0.0));
     assert_eq!(stretch.observe(Some((1_000, 500)), Vec::new()), Some(50.0));
+}
+
+#[test]
+fn linux_file_io_needs_two_valid_intervals_and_excludes_swap() {
+    let host = FakeHost::default()
+        .command("getconf PAGESIZE", "4096\n")
+        .file("/proc/vmstat", "pswpin 1\npswpout 2\n")
+        .file(
+            "/proc/vmstat",
+            "pswpin 2\npswpout 3\npgpgin 100\npgpgout 200\n",
+        )
+        .file(
+            "/proc/vmstat",
+            "pswpin 3\npswpout 5\npgpgin 112\npgpgout 208\n",
+        )
+        .file("/proc/vmstat", "pswpin 4\npswpout 6\npgpgin 5\npgpgout 6\n");
+    let mut collector = collector(host.clone(), Platform::Linux, None);
+    assert!(!collector.sample().linux_file_paging);
+    assert!(!collector.sample().linux_file_paging);
+    let measured = collector.sample();
+    assert!(measured.linux_file_paging);
+    assert!(measured.page_in > 0);
+    assert_eq!(measured.page_out, 0);
+    assert!(!collector.sample().linux_file_paging);
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|cmd| *cmd == "getconf PAGESIZE")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn one_prompt_uses_chunk_time_between_progress_updates() {
+    let mut c = collector(FakeHost::default(), Platform::MacOs, None);
+    let poll = |s: u64, done, rate: Option<f64>| {
+        let observed = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+        Sample {
+            updated: format!("00:00:{s:02}"),
+            llm_source: TelemetrySource::Live,
+            llm_provider: "Splash".into(),
+            llm_model: "m".into(),
+            llm_status: "prefilling".into(),
+            llm_active_requests: Some(1),
+            llm_observed_at: observed,
+            llm_prefill_tps: rate,
+            llm_prefill_tps_live: rate.is_some(),
+            llm_requests: vec![crate::domain::RequestUsage {
+                id: "long".into(),
+                provider: "Splash".into(),
+                model: "m".into(),
+                prompt: 104_246,
+                prefilled: Some(done),
+                observed_at: observed,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+    // An unchanged counter before Splash publishes its first timed chunk
+    // cannot establish a zero rate, even if older prompts have history.
+    let mut cold = collector(FakeHost::default(), Platform::MacOs, None);
+    cold.conclude(poll(1, 18_144, None), Instant::now());
+    cold.conclude(poll(2, 18_144, None), Instant::now());
+    let mut cold_app = crate::tests::test_app(0);
+    cold_app.collector = cold.view.clone();
+    let cold_view = crate::tests::render_app(&cold_app, 166, 42);
+    assert!(
+        !cold_view.contains("0.0 tok/s") && cold_view.contains("measuring"),
+        "{cold_view}"
+    );
+    assert_eq!(cold.view.prefill_history.back().unwrap().value, None);
+    // Splash publishes a whole chunk every few polls. Its measured GPU
+    // time gives a rate both on the update and between updates.
+    c.conclude(poll(1, 20_480, None), Instant::now());
+    for second in 2..=8 {
+        let done = if second < 7 { 22_528 } else { 24_576 };
+        let tps = if second < 7 { 409.6 } else { 396.0 };
+        c.conclude(poll(second, done, Some(tps)), Instant::now());
+        let value = (tps * 10.0) as u64;
+        assert_eq!(c.view.prefill_history.back().unwrap().value, Some(value));
+        assert_eq!(
+            c.view
+                .request_history
+                .prefill_requests
+                .back()
+                .unwrap()
+                .as_slice(),
+            &[("long".to_owned(), value)]
+        );
+    }
+    let mut app = crate::tests::test_app(0);
+    app.collector = c.view.clone();
+    let card = crate::tests::render_view(166, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert!(
+        card.contains("79,670 remaining") && card.contains("ETA") && !card.contains("0.0 tok/s"),
+        "{card}"
+    );
+    let chart = crate::tests::render_view(43, 10, |f| {
+        app.render_indicator_chart(
+            f,
+            f.area(),
+            "prefill",
+            &app.collector.prefill_history,
+            ChartMetric::Prefill,
+        )
+    });
+    assert!(chart.contains("live 396.0 tok/s"), "{chart}");
+    // A user-sized three-row card keeps progress visible, even when
+    // another request starts waiting.
+    let mut layout = app.charts.arrangement.get();
+    layout.rows = Some([11., 3., 17., 6.]);
+    app.charts.arrangement.set(layout);
+    let overview = crate::tests::render_app(&app, 166, 42);
+    let strip = overview
+        .lines()
+        .skip_while(|row| !row.contains("requests & queue"))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for piece in ["#1", "23%", "24,576 / 104,246", "left", "╰"] {
+        assert!(strip.contains(piece), "missing {piece} in {strip}");
+    }
+    assert!(!strip.contains("0 queued"));
+    app.collector.current.llm_waiting_requests = Some(1);
+    let queued = crate::tests::render_app(&app, 166, 42);
+    assert!(
+        queued.contains("1 queued") && queued.contains("24,576 / 104,246"),
+        "{queued}"
+    );
+    let old = poll(8, 24_576, Some(396.0));
+    let lanes = |sample: Sample| {
+        let mut reader = collector(FakeHost::default(), Platform::MacOs, None);
+        reader.conclude(old.clone(), Instant::now());
+        reader.conclude(sample, Instant::now());
+        reader
+            .view
+            .request_history
+            .prefill_requests
+            .pop_back()
+            .unwrap()
+    };
+    // Do not borrow another reader's rate or override an actual stop.
+    let mut next = poll(9, 24_576, Some(0.0));
+    assert_eq!(lanes(next.clone()), [("long".into(), 0)]);
+    next.llm_prefill_tps = Some(396.0);
+    next.llm_active_requests = Some(2);
+    assert!(lanes(next.clone()).is_empty());
+    next.llm_status = "stale".into();
+    assert!(lanes(next.clone()).is_empty());
+    // Runtimes without a live reading can still measure the counter.
+    assert_eq!(lanes(poll(9, 24_776, None)), [("long".into(), 2000)]);
+}
+
+#[test]
+fn parallel_prompts_have_independent_rates_and_remaining_times() {
+    let mut c = collector(FakeHost::default(), Platform::MacOs, None);
+    let reading = |id: &str, done| crate::domain::RequestUsage {
+        provider: "Splash".into(),
+        model: "m".into(),
+        id: id.into(),
+        prompt: 23_353,
+        prefilled: Some(done),
+        ..Default::default()
+    };
+    let poll = |second, a, b| Sample {
+        updated: format!("00:00:{second:02}"),
+        llm_provider: "Splash".into(),
+        llm_model: "m".into(),
+        llm_source: TelemetrySource::Live,
+        llm_status: "prefilling".into(),
+        llm_active_requests: Some(2),
+        llm_prefill_tps_live: true,
+        llm_prefill_tps: Some(342.1),
+        llm_observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(second)),
+        llm_requests: [reading("a", a), reading("b", b)]
+            .into_iter()
+            .map(|mut r| {
+                r.observed_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(second));
+                r
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let first = poll(1, 20_000, 22_584);
+    let rates = |sample| {
+        let mut reader = collector(FakeHost::default(), Platform::MacOs, None);
+        reader.conclude(first.clone(), Instant::now());
+        reader.conclude(sample, Instant::now());
+        reader
+            .view
+            .request_history
+            .prefill_requests
+            .pop_back()
+            .unwrap()
+    };
+    let mut next = poll(3, 20_600, 22_784);
+    next.llm_requests[0].cached = Some(20_400);
+    next.llm_requests[1].prefilled = Some(400);
+    assert_eq!(rates(next.clone()), vec![("a".to_owned(), 1000)]);
+    next.llm_requests[0].queued = true;
+    assert!(rates(next).is_empty());
+    assert!(rates(first.clone()).is_empty());
+    c.conclude(first, Instant::now());
+    let mut app = crate::tests::test_app(0);
+    app.collector = c.view.clone();
+    let before =
+        crate::tests::render_view(166, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert!(
+        !before.contains("ETA") && !before.contains("s left"),
+        "{before}"
+    );
+    c.conclude(poll(3, 20_600, 22_784), Instant::now());
+    app.collector = c.view.clone();
+    let screen =
+        crate::tests::render_view(166, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert_eq!(screen.matches("2 active").count(), 1, "{screen}");
+    assert!(
+        screen.contains("569 remaining") && screen.contains("100.0 tok/s"),
+        "{screen}"
+    );
+    for width in [100, 166] {
+        let card =
+            crate::tests::render_view(width, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+        assert_eq!(card.matches("97%").count(), 1, "{card}");
+        assert!(
+            card.lines().nth(2).unwrap().contains("569 remaining"),
+            "{card}"
+        );
+        assert_ne!(
+            card.contains("recent 2"),
+            card.contains("2 requests shown"),
+            "{card}"
+        );
+    }
+    let overview = crate::tests::render_view(43, 10, |f| {
+        app.render_indicator_chart(
+            f,
+            f.area(),
+            "prefill",
+            &app.collector.prefill_history,
+            ChartMetric::Prefill,
+        )
+    });
+    assert!(
+        overview.contains("engine 342.1 tok/s") && !overview.contains("#1"),
+        "{overview}"
+    );
+    app.charts.expanded = true;
+    let chart = crate::tests::render_view(43, 10, |f| {
+        app.render_indicator_chart(
+            f,
+            f.area(),
+            "prefill",
+            &app.collector.prefill_history,
+            ChartMetric::Prefill,
+        )
+    });
+    for word in ["#1", "#2", "300.0", "100.0", "engine 342.1 tok/s"] {
+        assert!(chart.contains(word), "{chart}");
+    }
+    // Individual estimates use different intervals. They cannot stand in
+    // for a missing engine reading on the Overview chart.
+    let mut missing = poll(4, 20_900, 22_884);
+    missing.llm_prefill_tps = None;
+    missing.llm_prefill_tps_live = false;
+    let mut partial = collector(FakeHost::default(), Platform::MacOs, None);
+    partial.conclude(poll(3, 20_600, 22_784), Instant::now());
+    partial.conclude(missing, Instant::now());
+    assert_eq!(partial.view.prefill_history.back().unwrap().value, None);
+    assert_eq!(
+        partial
+            .view
+            .request_history
+            .prefill_requests
+            .back()
+            .unwrap()
+            .len(),
+        2
+    );
+    // The engine reports a timed rate every poll, while each request
+    // advances only at its own chunk boundary.
+    let mut chunks = collector(FakeHost::default(), Platform::MacOs, None);
+    let mut tick = |second, a, b| {
+        chunks.conclude(poll(second, a, b), Instant::now());
+        assert_eq!(
+            chunks.view.prefill_history.back().unwrap().value,
+            Some(3421)
+        );
+        chunks
+            .view
+            .request_history
+            .prefill_requests
+            .back()
+            .unwrap()
+            .clone()
+    };
+    assert!(tick(1, 0, 0).is_empty());
+    assert!(tick(2, 0, 0).is_empty());
+    assert_eq!(tick(3, 600, 0), [("a".into(), 3000)]);
+    let expected = [("a".to_owned(), 3000), ("b".to_owned(), 1000)];
+    assert_eq!(tick(4, 600, 300), expected);
+    assert_eq!(tick(5, 600, 300), expected);
+    assert_eq!(tick(6, 1500, 300), expected);
+    assert_eq!(tick(9, 1500, 300), [("a".into(), 3000)]);
+    assert!(tick(11, 1500, 300).is_empty());
+    assert!(tick(12, 0, 0).is_empty());
+    assert!(tick(13, 0, 0).is_empty());
+    for second in [4, 5] {
+        let mut generated = poll(second, 0, 0);
+        generated.llm_status = "generating".into();
+        for (index, r) in generated.llm_requests.iter_mut().enumerate() {
+            r.prefilled = None;
+            let speed = 20 + index as u64;
+            r.output = Some(speed * (second - 3));
+            r.output_tps = Some(speed as f64);
+        }
+        c.conclude(generated, Instant::now());
+    }
+    app.collector = c.view.clone();
+    let wide = crate::tests::render_view(166, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert_eq!(wide.matches("21.0 tok/s").count(), 1, "{wide}");
+    assert!(
+        wide.contains("answer 1s") && !wide.contains("out 42"),
+        "{wide}"
+    );
+    let narrow =
+        crate::tests::render_view(100, 8, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert_eq!(narrow.matches("21.0 tok/s").count(), 1, "{narrow}");
+    assert!(narrow.contains("answer 1s"), "{narrow}");
+    let short = crate::tests::render_view(100, 6, |f| app.draw_unified_requests_chart(f, f.area()));
+    assert!(
+        short.contains("42 out") && short.contains("answer 1s") && !short.contains("out 42"),
+        "{short}"
+    );
+}
+
+#[test]
+fn the_gpu_temperature_panel_survives_sensor_sleep_and_history_rollover() {
+    let mut collector = collector(macos_host(), Platform::MacOs, None);
+    collector.history_limit = 2;
+    assert!(!collector.view.gpu_temperature_seen);
+    for c in [Some(76), None, None, None] {
+        collector.conclude(
+            Sample {
+                gpu_celsius: c,
+                ..Sample::default()
+            },
+            Instant::now(),
+        );
+        assert!(collector.view.gpu_temperature_seen);
+    }
+    assert!(collector
+        .view
+        .gpu_temperature_history
+        .iter()
+        .all(|p| p.value.is_none()));
+    collector.conclude(
+        Sample {
+            gpu_celsius: Some(52),
+            ..Sample::default()
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        collector.view.gpu_temperature_history.back().unwrap().value,
+        Some(52)
+    );
+}
+
+#[test]
+fn an_idle_gpu_with_a_sensor_has_a_panel_from_the_first_poll() {
+    for present in [false, true] {
+        let mut host = macos_host();
+        host.temperatures = crate::host::AppleTemperatures {
+            cpu: Some(40),
+            gpu: None,
+            gpu_sensor: present,
+        };
+        let mut collector = collector(host, Platform::MacOs, None);
+        let sample = collector.sample();
+        assert_eq!(sample.cpu_celsius, Some(40));
+        assert_eq!(sample.hottest_gpu_celsius(), None);
+        assert_eq!(collector.view.gpu_temperature_seen, present);
+        assert_eq!(
+            collector.view.gpu_temperature_history.back().unwrap().value,
+            None
+        );
+        collector.reset();
+        assert_eq!(collector.view.gpu_temperature_seen, present);
+    }
 }

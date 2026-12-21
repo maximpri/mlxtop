@@ -64,11 +64,11 @@ fn dragging_a_row_border_moves_it_saves_the_shares_and_keeps_the_rest_of_the_fil
     render_app(&app, 180, 50);
     let before = rows(&app);
     let edge = before[0].bottom() - 1;
-    drag(&mut app, (40, edge), (40, edge + 3));
+    drag(&mut app, (40, edge), (40, edge - 3));
     let screen = render_app(&app, 180, 50);
     let after = rows(&app);
-    assert_eq!(after[0].height, before[0].height + 3, "{screen}");
-    assert_eq!(after[1].height, before[1].height - 3, "{screen}");
+    assert_eq!(after[0].height, before[0].height - 3, "{screen}");
+    assert_eq!(after[1].height, before[1].height + 3, "{screen}");
     assert_eq!(after[2].height, before[2].height, "{screen}");
     assert_eq!(after[3].height, before[3].height, "{screen}");
     let file = saved(&dir);
@@ -191,12 +191,12 @@ fn text_selection_releases_the_border_and_ignores_queued_mouse_events() {
     mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 10, edge);
     app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
     assert!(app.resizing().is_empty());
-    drag(&mut app, (10, edge), (10, edge + 2));
+    drag(&mut app, (10, edge), (10, edge - 2));
     assert!(app.charts.arrangement.get().is_default());
     app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
-    drag(&mut app, (10, edge), (10, edge + 2));
+    drag(&mut app, (10, edge), (10, edge - 2));
     render_app(&app, 166, 42);
-    assert_eq!(rows(&app)[0].bottom() - 1, edge + 2);
+    assert_eq!(rows(&app)[0].bottom() - 1, edge - 2);
 }
 
 #[test]
@@ -506,9 +506,9 @@ fn dragging_a_corner_moves_its_row_and_column_borders_together() {
     let before = rows(&app);
     let memory = region(&app, Chart::Memory);
     let corner = (memory.right() - 1, before[0].bottom() - 1);
-    drag(&mut app, corner, (corner.0 + 6, corner.1 + 2));
+    drag(&mut app, corner, (corner.0 + 6, corner.1 - 2));
     let screen = render_app(&app, 180, 50);
-    assert_eq!(rows(&app)[0].height, before[0].height + 2, "{screen}");
+    assert_eq!(rows(&app)[0].height, before[0].height - 2, "{screen}");
     assert_eq!(
         region(&app, Chart::Memory).width,
         memory.width + 6,
@@ -571,7 +571,13 @@ fn the_overview_fits_every_terminal_size_arranged_or_not() {
                 }
                 if height >= 30 {
                     assert!(
-                        area.height >= 4 && area.width >= 20,
+                        area.height
+                            >= if matches!(chart, Chart::Prompt | Chart::Queue) {
+                                3
+                            } else {
+                                4
+                            }
+                            && area.width >= 20,
                         "{chart:?} {area:?} too small at {width}x{height}\n{screen}"
                     );
                 }
@@ -843,4 +849,130 @@ fn narrow_prefill_cards_keep_the_rate_and_unit_together() {
         });
         assert!(screen.lines().next().unwrap().contains(label), "{screen}");
     }
+}
+
+#[test]
+fn saved_request_height_only_changes_when_resized() {
+    let dir = TempDir::new("layout-idle");
+    let mut app = arranged_app(&dir);
+    let arrangement = Arrangement {
+        rows: Some([11., 8., 12., 6.]),
+        requests_split: Some(0.35),
+        ..Default::default()
+    };
+    app.charts.arrangement.set(arrangement);
+    let heights = |app: &App| rows(app).map(|r| r.height);
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 8, 12, 6]);
+    app.collector.operator_history = Default::default();
+    let sample = &mut app.collector.current;
+    sample.llm_status = "idle".into();
+    sample.llm_requests.clear();
+    sample.llm_active_requests = Some(0);
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 8, 12, 6]);
+    assert_eq!(app.charts.arrangement.get(), arrangement);
+    assert!(app.charts.geometry.get().requests.is_some());
+    let edge = rows(&app)[1].bottom() - 1;
+    drag(&mut app, (10, edge), (10, edge - 5));
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 3, 17, 6]);
+    assert!(app.charts.geometry.get().requests.is_none());
+    for active in [1, 4, 0] {
+        app.collector.current.llm_active_requests = Some(active);
+        render_app(&app, 166, 42);
+        assert_eq!(heights(&app), [11, 3, 17, 6]);
+    }
+    let mut restored = arranged_app(&dir);
+    restored.load_layout();
+    render_app(&restored, 166, 42);
+    assert_eq!(heights(&restored), [11, 3, 17, 6]);
+    let edge = rows(&app)[1].bottom() - 1;
+    drag(&mut app, (10, edge), (10, edge + 5));
+    render_app(&app, 166, 42);
+    assert_eq!(heights(&app), [11, 8, 12, 6]);
+    assert_eq!(app.charts.arrangement.get().requests_split, Some(0.35));
+}
+
+#[test]
+fn wide_gpu_column_keeps_three_aligned_plots_and_the_saved_requests_height() {
+    let dir = TempDir::new("gpu-column");
+    let mut app = arranged_app(&dir);
+    app.charts.arrangement.set(Arrangement {
+        rows: Some([11., 8., 12., 6.]),
+        ..Default::default()
+    });
+    app.collector.gpu_temperature_seen = true;
+    app.collector.gpu_temperature_history = (60..=84)
+        .map(|v| ChartPoint::new(Some(v), Tone::Green))
+        .collect();
+    let screen = render_app(&app, 166, 42);
+    if let Some(out) = std::env::var_os("MLXTOP_RENDER_DIR") {
+        std::fs::write(std::path::Path::new(&out).join("gpu_stack.txt"), &screen).unwrap();
+    }
+    let load = region(&app, Chart::Gpu);
+    let sensors = region(&app, Chart::GpuPower);
+    let requests = region(&app, Chart::Prompt);
+    assert_eq!(load.top(), region(&app, Chart::Memory).top(), "{screen}");
+    assert_eq!(requests.height, 8);
+    assert_eq!(requests.right(), load.left());
+    assert_eq!(sensors.left(), load.left());
+    assert_eq!(sensors.bottom(), region(&app, Chart::Prefill).bottom());
+    assert_eq!(load.right(), 166);
+    let y = |name: &str| screen.lines().position(|s| s.contains(name)).unwrap() as u16;
+    assert_eq!(y("GPU power"), sensors.y);
+    assert!(y("GPU temperature") > sensors.y);
+    assert_eq!(
+        app.charts.at(164, y("GPU temperature") + 1),
+        Some(Chart::GpuPower)
+    );
+    for range in [
+        load.y..sensors.y,
+        sensors.y..y("GPU temperature"),
+        y("GPU temperature")..sensors.bottom(),
+    ] {
+        assert!(
+            range.into_iter().any(|r| screen
+                .lines()
+                .nth(usize::from(r))
+                .unwrap()
+                .chars()
+                .skip(usize::from(load.x))
+                .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))),
+            "{screen}"
+        );
+    }
+    for p in &mut app.collector.gpu_temperature_history {
+        p.value = None;
+    }
+    let idle = render_app(&app, 166, 42);
+    assert!(idle.contains("No reading"), "{idle}");
+    assert_eq!(requests, region(&app, Chart::Prompt));
+    render_app(&app, 100, 30);
+    assert_eq!(region(&app, Chart::Prompt).width, 100);
+}
+
+#[test]
+fn fresh_overview_and_reset_match_the_reference_layout() {
+    let dir = TempDir::new("default-overview");
+    let mut app = arranged_app(&dir);
+    let check = |app: &App| {
+        render_app(app, 166, 42);
+        let geometry = app.charts.geometry.get();
+        assert_eq!(rows(app).map(|r| r.height), [11, 10, 10, 6]);
+        assert_eq!(geometry.columns.unwrap().map(|r| r.width), [54, 37, 42]);
+        assert_eq!(geometry.requests.unwrap().map(|r| r.width), [52, 77]);
+        assert_eq!(region(app, Chart::Gpu).width, 33);
+    };
+    check(&app);
+    app.charts.arrangement.set(Arrangement {
+        rows: Some([11., 8., 12., 6.]),
+        columns: Some([1., 1., 1.]),
+        requests_split: Some(0.5),
+        ..Default::default()
+    });
+    render_app(&app, 166, 42);
+    assert_eq!(rows(&app)[1].height, 8);
+    app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
+    check(&app);
 }

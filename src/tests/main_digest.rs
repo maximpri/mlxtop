@@ -653,7 +653,10 @@ fn from_forty_rows_the_host_row_keeps_both_stacked_charts() {
         let [host, requests, throughput, journal] = drawn_rows(&app, height);
         assert!(host >= 11, "host {host} at {height} rows");
         assert!(throughput >= 8, "throughput {throughput} at {height} rows");
-        assert!(requests >= 9 && journal >= 4, "at {height} rows");
+        assert!(
+            requests.abs_diff(throughput) <= 1 && journal >= 4,
+            "at {height} rows"
+        );
         // 2 rows of tabs and keys, 3 of runtime strip and verdict.
         assert_eq!(host + requests + throughput + journal, height - 5);
         // Both stacked charts in the KV cache column, five rows or more each.
@@ -668,28 +671,13 @@ fn from_forty_rows_the_host_row_keeps_both_stacked_charts() {
         let (cache, disk) = (region(Chart::Cache), region(Chart::RuntimeDisk));
         assert!(cache.height >= 5 && disk.height >= 5, "at {height} rows");
     }
-    // 40 and 41 rows held ten; the row comes from the Journal, then from
-    // prompt load, never from throughput.
-    assert_eq!(drawn_rows(&app, 40), [11, 9, 10, 5]);
-    assert_eq!(drawn_rows(&app, 41), [11, 9, 10, 6]);
-    // The owner's 42 and 43 rows are as they were.
+    // The default height is fixed for a given terminal.
+    assert_eq!(drawn_rows(&app, 40), [11, 9, 9, 6]);
+    assert_eq!(drawn_rows(&app, 41), [11, 10, 9, 6]);
     assert_eq!(drawn_rows(&app, 42), [11, 10, 10, 6]);
-    assert_eq!(drawn_rows(&app, 43), [11, 10, 11, 6]);
-    // The rule itself, and that a compact terminal keeps its own rows.
-    assert_eq!(
-        crate::ui::default_rows(35, false, false, true),
-        [11, 9, 10, 5]
-    );
-    assert_eq!(
-        crate::ui::default_rows(34, false, false, true),
-        [10, 9, 9, 6]
-    );
-    // Before the first request the host row keeps what prompt load leaves.
-    assert_eq!(
-        crate::ui::default_rows(35, false, false, false),
-        [13, 7, 10, 5]
-    );
-    assert_eq!(crate::ui::default_rows(19, true, false, true), [7, 7, 5, 0]);
+    assert_eq!(drawn_rows(&app, 43), [12, 10, 10, 6]);
+    assert_eq!(crate::ui::default_rows(34, false), [10, 7, 11, 6]);
+    assert_eq!(crate::ui::default_rows(19, true), [7, 7, 5, 0]);
 }
 
 #[test]
@@ -713,5 +701,20 @@ fn the_overview_renders_at_the_sizes_people_use() {
         keep(&format!("five_sessions_{width}x{height}.txt"), &screen);
         assert!(screen.contains(" memory"), "{width}x{height}\n{screen}");
         assert!(screen.contains("requests"), "{width}x{height}\n{screen}");
+    }
+}
+
+#[test]
+fn engine_activity_preserves_the_compact_charts() {
+    let mut app = five_sessions();
+    for (width, height) in [(60, 14), (54, 18)] {
+        for batch in [None, Some(2.0)] {
+            app.collector.current.llm_extras.decode_batch_width = batch;
+            let screen = render_app(&app, width, height);
+            assert!(
+                screen.contains("114/s") && screen.contains("87%  "),
+                "{screen}"
+            );
+        }
     }
 }

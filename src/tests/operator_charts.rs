@@ -21,8 +21,19 @@ fn queue_keeps_idle_zero_but_gaps_stale_and_reported_values() {
     history.observe(&sample, 10);
     assert_eq!(history.points.back().unwrap().active, Some(0));
     sample.llm_status = "stale".into();
+    sample.llm_active_requests = Some(1);
+    sample.llm_waiting_requests = Some(2);
+    sample.llm_requests.push(domain::RequestUsage::default());
     history.observe(&sample, 10);
     assert_eq!(history.points.back().unwrap().active, None);
+    assert_eq!(queue_counts(&history, &sample), (None, None));
+    assert_eq!(
+        live_status_summary(&history, &sample, 40).to_string(),
+        "stale"
+    );
+    sample.llm_requests.clear();
+    sample.llm_active_requests = Some(0);
+    sample.llm_waiting_requests = Some(0);
     sample.llm_status = "idle".into();
     sample.llm_source = TelemetrySource::Report;
     history.observe(&sample, 10);
@@ -52,6 +63,7 @@ fn latency_requires_explicit_measurement_and_deduplicates_requests() {
         ttft_ms: None,
         output_tps: None,
         tools: None,
+        ..domain::RequestUsage::default()
     });
     let mut history = History::default();
     history.observe(&sample, 10);
@@ -261,6 +273,7 @@ fn running(provider: &str, waiting: u64, requests: &[(&str, u64, Option<f64>)]) 
             ttft_ms: None,
             observed_at: Some(SystemTime::now()),
             tools: None,
+            ..domain::RequestUsage::default()
         })
         .collect();
     sample
@@ -339,6 +352,7 @@ fn doing(requests: &[(&str, u64, QPhase)]) -> Sample {
             ttft_ms: None,
             observed_at: Some(SystemTime::now()),
             tools: None,
+            ..domain::RequestUsage::default()
         })
         .collect();
     sample
@@ -603,7 +617,7 @@ fn a_short_wait_is_said_without_the_warning_colour() {
 }
 
 #[test]
-fn a_prompt_being_read_shows_progress_bar_and_percentage() {
+fn a_prompt_being_read_shows_tokens_left_and_percentage() {
     let mut history = one_waiting(0.0);
     history.observe(
         &doing(&[
@@ -749,7 +763,7 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     assert!(rows[3].contains("○ QUEUED  #3    8.2k in"), "{text}");
     assert!(rows[2].ends_with("25.8 tok/s│"), "{text}");
 
-    // Narrow: the number drops first; phase, bar and speed stay legible.
+    // Narrow: the number drops first; phase, remaining tokens and speed stay legible.
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(28, 16)).unwrap();
     terminal
         .draw(|frame| {
@@ -766,7 +780,7 @@ fn queue_rows_show_each_phase_with_its_own_indicator() {
     let buffer = terminal.backend().buffer();
     let line = |y: u16| (0..28).map(|x| buffer[(x, y)].symbol()).collect::<String>();
     assert!(
-        line(1).starts_with("│◐ PREFILL 35.6k") && line(1).ends_with("99%│"),
+        line(1).starts_with("│◐ PREFILL 12 left") && line(1).ends_with("99%│"),
         "{}",
         line(1)
     );
@@ -1132,6 +1146,7 @@ fn first_token_bars_are_solid_with_eighth_block_tops() {
             ttft_ms: Some(ttft),
             output_tps: None,
             tools: None,
+            ..domain::RequestUsage::default()
         });
         history.observe(&sample, 10);
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::test_support::UsualTestExt;
 
 fn usual(values: impl IntoIterator<Item = f64>) -> Usual {
     let mut usual = Usual::default();

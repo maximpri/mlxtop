@@ -20,6 +20,7 @@ fn usage(id: &str, prompt: u64) -> domain::RequestUsage {
         output_tps: None,
         observed_at: None,
         tools: None,
+        ..domain::RequestUsage::default()
     }
 }
 
@@ -323,6 +324,7 @@ fn selected_prompt_keeps_its_own_output_speed_live_historical_and_completed() {
     first.output_tps = Some(24.5);
     first.observed_at = Some(now);
     let mut second = usage("b", 20000);
+    second.first_visible_token_ms = Some(1250);
     second.output = Some(300);
     second.output_tps = Some(38.0);
     second.observed_at = Some(now);
@@ -382,14 +384,15 @@ fn missing_speed_updates_preserve_last_measured_age_and_model_scope() {
     for invalid in [None, Some(f64::NAN), Some(-1.0), Some(f64::INFINITY)] {
         request.output_tps = invalid;
         history.observe(&[request.clone()]);
-        let line = output_summary(&history.entries[0], true, &Sample::default(), 90).to_string();
+        let line =
+            output_summary(&history.entries[0], true, &Sample::default(), 90, false).to_string();
         assert!(line.contains("last 0.0 tok/s · 20s old"), "{line}");
     }
     request.model = "another-model".into();
     request.output_tps = None;
     history.observe(&[request]);
     assert!(
-        output_summary(&history.entries[1], true, &Sample::default(), 90)
+        output_summary(&history.entries[1], true, &Sample::default(), 90, false)
             .to_string()
             .contains("speed —")
     );
@@ -418,6 +421,10 @@ fn comparison_is_explicit_and_handles_zero_and_provider_changes() {
     assert_eq!(
         compact_comparison(&usage("latest", 20055), history.entries.back(), None),
         "Δ −2,655 (−11.7%) vs previous"
+    );
+    assert_eq!(
+        compact_comparison(&usage("same-size", 22710), history.entries.back(), None),
+        ""
     );
     // A different runtime is not comparable, and the first request has nothing
     // before it: no line rather than a placeholder.
@@ -542,7 +549,7 @@ fn recent_sizes_keep_model_boundaries_and_ignore_future_requests() {
     for (i, prompt) in [20000, 21000, 20500, 20055, 40000].into_iter().enumerate() {
         history.observe(&[usage(&i.to_string(), prompt)]);
     }
-    let summary = size_summary(&history, 3, 100).to_string();
+    let summary = size_summary(&history, 3, 100, None).to_string();
     assert!(summary.contains("recent 4"));
     assert!(summary.contains("median 20,278 tokens"));
     assert!(
@@ -554,7 +561,7 @@ fn recent_sizes_keep_model_boundaries_and_ignore_future_requests() {
     other.model = "different".into();
     history.observe(&[other]);
     assert_eq!(
-        size_summary(&history, 5, 100).to_string(),
+        size_summary(&history, 5, 100, None).to_string(),
         "",
         "one request has no typical size"
     );
@@ -578,17 +585,15 @@ fn cache_metadata_does_not_inflate_short_bars() {
                 frame,
                 Rect::new(75, 3, 1, 3),
                 &history.entries[0].usage,
-                BLUE,
-                TREND_CEILING,
                 true,
+                TREND_CEILING,
             );
             draw_bar(
                 frame,
                 Rect::new(82, 3, 1, 3),
                 &history.entries[1].usage,
-                BLUE,
-                TREND_CEILING,
                 true,
+                TREND_CEILING,
             );
         })
         .unwrap();
@@ -724,7 +729,7 @@ fn full_cell_stacks_preserve_both_segments_and_timestamp_rollover_is_explicit() 
     request.cached = Some(TREND_CEILING * 3 / 4);
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(1, 3)).unwrap();
     terminal
-        .draw(|f| draw_bar(f, f.area(), &request, BLUE, TREND_CEILING, true))
+        .draw(|f| draw_bar(f, f.area(), &request, false, TREND_CEILING))
         .unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(0, 0)].fg, GREEN);
@@ -982,11 +987,11 @@ fn queued_requests_are_hatched_and_labelled_until_they_run() {
     // Newest (the queued one) is selected first.
     let screen = render(0);
     assert!(screen.contains("1,024 tokens · queued"), "{screen}");
-    assert!(screen.contains('░'), "a queued bar is hatched\n{screen}");
+    assert!(screen.contains('▒'), "a queued bar is hatched\n{screen}");
     let running = render(1);
     assert!(running.contains("1,024 tokens · live"), "{running}");
     // Selecting the running one shows the history up to it: solid, no hatch.
-    assert!(!running.contains('░'), "{running}");
+    assert!(!running.contains('▒'), "{running}");
 }
 
 #[test]
@@ -1034,7 +1039,10 @@ fn a_prefilling_request_shows_its_progress_and_the_time_left() {
         wide.contains("51% · 34,078 / 65,536 · 4m 12s left"),
         "{wide}"
     );
-    assert!(wide.contains('█'), "a progress bar\n{wide}");
+    assert!(
+        wide.contains("░ unread") && !wide.contains("██"),
+        "progress inside the column\n{wide}"
+    );
     assert!(!wide.contains("speed —"), "{wide}");
     // Narrow: counts drop before the percentage and time left.
     let narrow = render(&sample, 40);
@@ -1280,7 +1288,7 @@ fn one_huge_prompt_is_cut_at_the_top_and_the_others_keep_their_heights() {
     assert_eq!(bar_rows(&buffer, *arrow, plot.clone()), 6, "{screen}");
     assert!(arrow.abs_diff(big) <= 6, "{screen}");
     let top = &buffer[(*arrow, 3)];
-    assert_eq!((top.fg, top.bg), (PANEL, CYAN));
+    assert_eq!((top.fg, top.bg), (CYAN, EDGE));
     assert!(rows[usize::from(labels)].contains("261.9k▲"), "{screen}");
     // The session's prompts stand nearly as tall, not a sliver each: 53.2k
     // of 60,000 is more than five rows of six. The small ones stay small.
@@ -1343,7 +1351,7 @@ fn a_queued_prompt_above_the_scale_keeps_its_hatching_and_its_mark() {
     assert_eq!(top, 3, "{}", rows.join("\n"));
     assert_eq!(buffer[(arrow_x, top)].bg, PANEL);
     assert_ne!(buffer[(arrow_x, top)].fg, PANEL);
-    assert_eq!(buffer[(arrow_x, top + 1)].symbol(), "░");
+    assert_eq!(buffer[(arrow_x, top + 1)].symbol(), "▒");
 }
 
 #[test]
@@ -1721,7 +1729,9 @@ fn the_overview_agrees_with_itself_while_a_huge_prompt_is_read_and_after() {
     assert!(screen.contains("261.9k▲"), "{screen}");
     // It opens a session of its own, so there is no previous to compare.
     assert!(
-        screen.contains("86% · 225,280 / 261,889 · 30s left"),
+        screen.contains("225,280 / 261,889 tokens")
+            && screen.contains("36,609 remaining · ETA 30s")
+            && screen.matches("86%").count() == 1,
         "{screen}"
     );
     assert!(!screen.contains("(+392.3%)"), "{screen}");
@@ -1819,8 +1829,8 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
         request.output_tps = (i != 12).then_some(i as f64 * 10.0);
         history.observe(&[request]);
     }
-    let render = |history: &History, scroll, expanded| {
-        crate::tests::render_view(166, 10, |frame| {
+    let render = |history: &History, scroll, expanded, height| {
+        crate::tests::render_view(166, height, |frame| {
             draw_unified(
                 frame,
                 frame.area(),
@@ -1835,7 +1845,12 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
             );
         })
     };
-    let screen = render(&history, 0, false);
+    let compact = render(&history, 0, false, 8);
+    assert!(
+        compact.contains("8 requests shown") && compact.contains("68.0k"),
+        "{compact}"
+    );
+    let screen = render(&history, 0, false, 10);
     if let Some(dir) = std::env::var_os("MLXTOP_RENDER_DIR") {
         std::fs::write(std::path::Path::new(&dir).join("requests.txt"), &screen).unwrap();
     }
@@ -1854,22 +1869,49 @@ fn overview_summarizes_only_the_eight_bars_ending_at_the_selected_request() {
         assert!(text.contains(label), "missing {label}\n{screen}");
     }
     assert!(!screen.contains("4.0k "), "{screen}");
-    let older = render(&history, 1, false);
+    let older = render(&history, 1, false, 10);
     assert!(
         older.contains("60.0k") && older.contains("11.0k▲") && !older.contains("12.0k▲"),
         "{older}"
     );
-    let expanded = render(&history, 0, true);
+    let expanded = render(&history, 0, true, 10);
     assert!(
         expanded.contains("4.0k ") && !expanded.contains("requests shown"),
         "{expanded}"
     );
 
     history.entries.back_mut().unwrap().usage.cached = None;
-    let partial = render(&history, 0, false);
+    let partial = render(&history, 0, false, 10);
     let text = partial.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        text.contains("cached —") && text.contains("computed —"),
+        !text.contains("cached —")
+            && !text.contains("computed —")
+            && !text.contains("cached 12%")
+            && text.contains("median tok/s 80.0"),
         "{partial}"
     );
+}
+
+#[test]
+fn reading_progress_occupies_the_prompt_column_even_above_scale() {
+    let mut req = usage("reading", 32_000);
+    req.cached = Some(8_000);
+    req.prefilled = Some(20_000);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(3, 4)).unwrap();
+    for ceiling in [32_000, 10_000] {
+        terminal
+            .draw(|f| draw_bar(f, f.area(), &req, true, ceiling))
+            .unwrap();
+        let b = terminal.backend().buffer();
+        assert_eq!(b[(0, 3)].bg, GREEN);
+        assert_eq!(b[(0, 2)].bg, CYAN);
+        assert_eq!(b[(0, 1)].symbol(), "▄");
+        assert_eq!(b[(0, 0)].symbol(), "░");
+        assert_eq!(b[(1, 0)].symbol() == "↑", ceiling < req.prompt);
+    }
+    // Historical prefill counters do not imply a request is still running.
+    terminal
+        .draw(|f| draw_bar(f, f.area(), &req, false, 32_000))
+        .unwrap();
+    assert_eq!(terminal.backend().buffer()[(0, 0)].bg, BLUE);
 }

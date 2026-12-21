@@ -65,6 +65,20 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "gpu_warn_load": 44,
     "gpu_critical_load": 66,
     "gpu_warn_exit": 33,
+    "cpu_temp_warm_c": 70,
+    "cpu_temp_hot_c": 80,
+    "gpu_temp_warm_c": 68,
+    "gpu_temp_hot_c": 82,
+    "cpu_warn_load": 65,
+    "cpu_critical_load": 84,
+    "gpu_memory_warn": 80,
+    "gpu_memory_critical": 94,
+    "cache_low_percent": 10,
+    "cache_good_percent": 60,
+    "cache_graded_prompt": 2048,
+    "paging_active_rate": 6291456,
+    "tight_free_percent": 12,
+    "file_thrash_samples": 1,
     "swap_warn_rate": 3145728,
     "swap_critical_rate": 25165824,
     "swap_warn_exit": 4194304,
@@ -73,6 +87,7 @@ pub(crate) const CONFIG_WITH_EVERY_FIELD_SET: &str = r#"{
     "alarms": false,
     "baselines": false,
     "theme": "light",
+    "temperature_unit": "fahrenheit",
     "mouse": true,
     "pointer_shapes": false,
     "compressed_processes": false,
@@ -103,6 +118,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         sampler: Sampler {
             commands,
             views,
+            latest_view: Default::default(),
             handle: None,
             progress: Default::default(),
         },
@@ -133,6 +149,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         reset_prompt: false,
         baselines: true,
         theme: crate::theme::Theme::Dark,
+        temperature_unit: Default::default(),
         terminal_caps: crate::terminal_caps::TerminalCaps::standard(),
         sampler_disconnected: false,
         last_view_at: Instant::now(),
@@ -232,6 +249,8 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
                 pageins: Some(25),
                 pagein_rate: Some(0.0),
                 footprint: None,
+                gpu_time_ns: None,
+                gpu_percent: None,
             },
             LlmProcess {
                 pid: 42002,
@@ -244,6 +263,8 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
                 pageins: Some(10),
                 pagein_rate: Some(2.0),
                 footprint: None,
+                gpu_time_ns: None,
+                gpu_percent: None,
             },
         ],
         llm_pid: 41441,
@@ -259,8 +280,8 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
             resident: 16 * 1024 * MIB,
             footprint: 19 * 1024 * MIB,
             peak: 30 * 1024 * MIB,
-            disk_read: 0,
-            disk_written: 0,
+            disk_read: Some(0),
+            disk_written: Some(0),
             at: Instant::now(),
         }),
         process_memory_growth: Some(0),
@@ -354,6 +375,7 @@ pub(super) fn populate_dashboard_fixture(app: &mut App) {
             output_tps: Some(35.5 + (5 - index) as f64),
             observed_at: Some(now - Duration::from_secs((5 - index) as u64 * 10)),
             tools: None,
+            ..domain::RequestUsage::default()
         };
         app.collector
             .request_history
@@ -404,6 +426,7 @@ pub(super) fn populate_single_idle_fixture(app: &mut App) {
             output_tps: Some(40.0),
             observed_at: Some(now - Duration::from_secs(25)),
             tools: None,
+            ..domain::RequestUsage::default()
         }]);
     app.collector.operator_history = operator_history::History::default();
     for history in [
@@ -618,6 +641,7 @@ fn decoding(second: u64, tps: f64, out: u64, idle: f64, gpu: u8) -> Sample {
             ttft_ms: None,
             observed_at: None,
             tools: None,
+            ..domain::RequestUsage::default()
         }],
         ..Sample::default()
     }

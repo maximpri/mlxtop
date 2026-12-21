@@ -559,14 +559,16 @@ fn a_slowdown_draws_its_usual_speed_and_its_samples_in_the_anomaly_colour() {
         .iter()
         .position(|row| row.trim_start_matches('│').trim_start().starts_with("50 "))
         .unwrap() as u16;
-    let slow = rows.iter().position(|row| row.contains("┗━━━━━")).unwrap() as u16;
+    let slow = (1..9)
+        .find(|y| "▁▂▃▄▅▆▇".contains(buffer[(58, *y)].symbol()) || buffer[(58, *y)].bg == UNUSUAL)
+        .unwrap();
     assert!(slow > usual, "{text}");
     assert!(
         (54..59).all(|x| buffer[(x, usual)].symbol() == "━" && buffer[(x, usual)].fg == UNUSUAL)
     );
     assert!((43..53).all(|x| buffer[(x, usual)].fg == GREEN));
     assert!((53..59).all(|x| buffer[(x, slow)].fg == UNUSUAL));
-    assert!((43..59).all(|x| buffer[(x, 8)].bg == PANEL));
+    assert!((43..59).all(|x| buffer[(x, 8)].bg == if x < 53 { GREEN } else { UNUSUAL }));
 
     // A chart whose signal was usual carries no mark at all.
     let gpu = history_with_drop(99, 40, Tone::Green);
@@ -1628,6 +1630,31 @@ fn requests_sharing_the_model_get_a_lane_each() {
                 ..Default::default()
             }]);
     }
+    let overview = chart_buffer(
+        &app,
+        60,
+        10,
+        "generation",
+        &generation,
+        ChartMetric::Generation,
+    );
+    let title = buffer_rows(&overview).join("\n");
+    assert!(
+        title.contains("total 50.0 tok/s")
+            && !title.contains("per request")
+            && !title.contains("#3 "),
+        "{title}"
+    );
+    let tall = chart_buffer(
+        &app,
+        60,
+        16,
+        "generation",
+        &generation,
+        ChartMetric::Generation,
+    );
+    assert!(!buffer_rows(&tall).join("\n").contains("tok/s · live"));
+    app.charts.expanded = true;
     let buffer = chart_buffer(
         &app,
         60,
@@ -1651,7 +1678,11 @@ fn requests_sharing_the_model_get_a_lane_each() {
     assert!(!text.contains("#1 ") && !text.contains("cccccc"), "{text}");
     // The footer gives the shared axis. Each active lane has its own rate.
     assert!(!text.contains("   60 "), "{text}");
-    assert!(!text.contains('┄') && text.contains('━'), "{text}");
+    assert!(!text.contains('┄') && !text.contains('━'), "{text}");
+    assert!(
+        [4, 8].into_iter().all(|y| buffer[(58, y)].bg == GREEN),
+        "{text}"
+    );
     assert!(rows[0].contains("total 50.0 tok/s"), "{text}");
     assert_eq!(text.matches("25.0 ").count(), 2, "{text}");
     // A reused lane must not connect request #1 to #3.
@@ -1688,7 +1719,7 @@ fn requests_sharing_the_model_get_a_lane_each() {
     );
     let text = buffer_rows(&buffer).join("\n");
     assert!(!text.contains("aaaaaa"), "{text}");
-    assert!(text.contains("tok/s · ┄ usual 50.0"), "{text}");
+    assert!(text.contains("┄ usual 50.0"), "{text}");
 }
 
 /// Session lanes as the generation chart is handed them: each sample's
@@ -1719,7 +1750,7 @@ fn session_lanes(samples: &[&[(&str, u64)]], height: u16) -> Vec<String> {
             &history,
             &speeds,
             samples.len(),
-            defaults(),
+            ChartMetric::Generation,
             &|key| {
                 (
                     key.strip_prefix(crate::lane_chart::CONVERSATION_KEY)
@@ -1872,6 +1903,7 @@ fn lanes_short_of_a_row_each_keep_the_sessions_that_wrote_most_recently() {
                 ..Default::default()
             }]);
     }
+    app.charts.expanded = true;
     let buffer = chart_buffer(&app, 60, 5, "generation", &history, ChartMetric::Generation);
     let rows = buffer_rows(&buffer);
     let text = rows.join("\n");
@@ -1924,13 +1956,13 @@ fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
     // The line sits inside the axis, not on its top row.
     assert!(usual > 0, "{text}");
     // The border names the line. No reason is given: nothing slowed.
-    assert!(rows[9].contains("tok/s · ┄ usual 50.0"), "{text}");
+    assert!(rows[9].contains("┄ usual 50.0"), "{text}");
     assert!(!text.contains('▼'), "{text}");
     // The slow sample alone is in the anomaly colour.
     assert_eq!(buffer[(55, 6)].fg, UNUSUAL);
-    assert_eq!(buffer[(55, 6)].symbol(), "┗");
-    assert!((43..59).all(|x| buffer[(x, usual as u16)].fg == GREEN));
-    assert!((43..59).all(|x| buffer[(x, 8)].bg == PANEL));
+    assert_eq!(buffer[(55, 6)].symbol(), "▅");
+    assert_eq!(buffer[(55, usual as u16)].symbol(), "┄");
+    assert!((43..59).all(|x| buffer[(x, 8)].bg == if x == 55 { UNUSUAL } else { GREEN }));
 
     // A narrow panel keeps the unit and lets the usual value go.
     let narrow = buffer_rows(&chart_buffer(
@@ -1941,7 +1973,10 @@ fn a_healthy_generation_chart_draws_its_usual_speed_dashed_and_grey() {
         &generation,
         ChartMetric::Generation,
     ));
-    assert!(narrow[9].contains("tok/s"), "{}", narrow[9]);
+    assert!(
+        narrow[0].contains("50.0/s") && narrow[9].contains("tok/s"),
+        "{narrow:?}"
+    );
     assert!(!narrow[9].contains("usual"), "{}", narrow[9]);
 
     // Before a usual speed is known there is nothing to say about it.
@@ -2244,6 +2279,26 @@ fn a_slow_prefill_is_found_named_and_drawn_like_a_slow_answer() {
         sample
     };
     let swap = defaults().swap_warn_rate * 2;
+    // Gradual prefill changes alone should not paint an unexplained warning.
+    for (rate, traffic, warning) in [(370.0, 0, false), (370.0, swap, true), (250.0, 0, true)] {
+        let mut run: Vec<_> = (0..40).map(|second| reading(second, 407.5, 0)).collect();
+        run.extend((40..54).map(|second| reading(second, rate, traffic)));
+        observe_all(&mut CorrelationEngine::default(), &mut run);
+        let event = run[40..]
+            .iter()
+            .find(|sample| sample.correlation.is_material_drop());
+        assert_eq!(event.is_some(), warning, "{rate} tok/s with swap {traffic}");
+        if let Some(event) = event {
+            if traffic > 0 {
+                assert!(event
+                    .correlation
+                    .unusual
+                    .contains(&CorrelationCause::Paging));
+            } else {
+                assert!(!crate::diagnosis::slowdown_next_step(event).contains("draft model"));
+            }
+        }
+    }
     let mut samples: Vec<Sample> = (0..12).map(|second| reading(second, 180.0, 0)).collect();
     samples.extend((12..18).map(|second| reading(second, 70.0, swap)));
     let mut engine = CorrelationEngine::default();
@@ -2934,4 +2989,207 @@ fn aggregate_only_engine_without_active_count_learns_and_detects_drops() {
         drop = engine.observe(&make(second, 35.0), thresholds);
     }
     assert!(drop.is_material_drop());
+}
+
+#[test]
+fn disk_signal_excludes_streamed_table_reads_and_compression_excludes_decompress() {
+    let mut disk_sample = Sample {
+        llm_provider: "Splash".into(),
+        llm_model: "qwen4".into(),
+        llm_source: TelemetrySource::Live,
+        llm_generation_tps: Some(80.0),
+        llm_generation_tps_live: true,
+        compress: 0,
+        decompress: 200 * MIB,
+        disk: DiskActivity {
+            read: Some(120 * MIB),
+            write: Some(0),
+            table: 115 * MIB,
+            ..DiskActivity::default()
+        },
+        ..Sample::default()
+    };
+    let obs = CorrelationObservation::from_sample(&disk_sample);
+    assert_eq!(obs.compression_rate, 0);
+    assert_eq!(Signal::Disk.value(&obs), Some((5 * MIB) as f64));
+    disk_sample.compress = 64 * MIB;
+    let obs2 = CorrelationObservation::from_sample(&disk_sample);
+    assert_eq!(obs2.compression_rate, 64 * MIB);
+}
+
+#[test]
+fn apple_silicon_held_clock_triggers_thermal_signal_while_os_nominal() {
+    let sample = Sample {
+        llm_provider: "Splash".into(),
+        llm_model: "qwen4".into(),
+        llm_source: TelemetrySource::Live,
+        llm_generation_tps: Some(50.0),
+        llm_generation_tps_live: true,
+        thermal_state: ThermalState {
+            level: Some(ThermalLevel::Nominal),
+            cpu_speed_limit: None,
+        },
+        soc: Some(crate::ioreport::SocReading {
+            gpu_mw: Some(45_000),
+            gpu: Some(crate::ioreport::Activity {
+                busy: 98,
+                mhz: Some(900),
+                max_mhz: Some(1578),
+            }),
+            efficiency: None,
+            performance: None,
+        }),
+        ..Sample::default()
+    };
+    let obs = CorrelationObservation::from_sample(&sample);
+    assert_eq!(obs.clock_held, Some((900, 1578)));
+    assert_eq!(Signal::Thermal.value(&obs), Some(2.0));
+}
+
+#[test]
+fn sustained_hard_stress_neither_grows_unboundedly_nor_poisons_baseline_on_recovery() {
+    let mut engine = CorrelationEngine::default();
+    let thresholds = Thresholds::default();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let make = |sec: u64, tps: f64, pressure: &str| Sample {
+        llm_generation_tps: Some(tps),
+        llm_generation_tps_live: true,
+        pressure: pressure.into(),
+        llm_observed_at: Some(base + Duration::from_secs(sec)),
+        ..Sample::default()
+    };
+    // Learn healthy normal pressure ("GREEN") and 100 tok/s.
+    for sec in 0..12 {
+        engine.observe(&make(sec, 100.0, "GREEN"), thresholds);
+    }
+    // Sustain critical pressure ("RED") for 120 seconds at steady speed: must not
+    // normalize pressure into healthy baseline or accumulate 120 held items.
+    for sec in 12..132 {
+        engine.observe(&make(sec, 100.0, "RED"), thresholds);
+    }
+    // Recover to GREEN: recovery must NOT drain elevated pressure into usual!
+    engine.observe(&make(132, 100.0, "GREEN"), thresholds);
+    // Now drop speed alongside RED pressure: pressure must STILL be detected as unusual.
+    let mut found = CorrelationInsight::default();
+    for sec in 133..140 {
+        found = engine.observe(&make(sec, 50.0, "RED"), thresholds);
+    }
+    assert_eq!(
+        found.cause,
+        CorrelationCause::MemoryPressure,
+        "recovered baseline was poisoned: {:?}",
+        found.summary
+    );
+}
+
+#[test]
+fn new_signals_power_drop_kv_pressure_host_overhead_and_cusum_drift_fire_cleanly() {
+    let thresholds = Thresholds::default();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+
+    // 1. PowerDrop: busy GPU power drops from 40 W to 24 W while speed slows.
+    let mut engine = CorrelationEngine::default();
+    let power_sample = |sec: u64, tps: f64, mw: u64| {
+        let mut s = Sample {
+            llm_generation_tps: Some(tps),
+            llm_generation_tps_live: true,
+            gpu_util: Some(95),
+            llm_observed_at: Some(base + Duration::from_secs(sec)),
+            ..Sample::default()
+        };
+        s.soc = Some(crate::ioreport::SocReading {
+            gpu_mw: Some(mw),
+            ..Default::default()
+        });
+        s
+    };
+    for sec in 0..12 {
+        engine.observe(&power_sample(sec, 100.0, 40_000), thresholds);
+    }
+    let mut drop_found = CorrelationInsight::default();
+    for sec in 12..18 {
+        drop_found = engine.observe(&power_sample(sec, 65.0, 24_000), thresholds);
+    }
+    assert_eq!(
+        drop_found.cause,
+        CorrelationCause::Thermal,
+        "{:?}",
+        drop_found.summary
+    );
+    assert!(
+        drop_found.lead.contains("GPU power dropped"),
+        "{}",
+        drop_found.lead
+    );
+
+    // 2. KvPressure & HostOverhead extraction.
+    let mut kv_obs = CorrelationObservation::default();
+    kv_obs.kv_occupancy_ratio = Some(0.95);
+    kv_obs.kv_compact_max_ms = Some(62.0);
+    kv_obs.gpu_time_ratio = Some(0.45);
+    kv_obs.generating = 1;
+    assert_eq!(Signal::KvPressure.value(&kv_obs), Some(1.0));
+    assert!((Signal::HostOverhead.value(&kv_obs).unwrap() - 0.55).abs() < 1e-6);
+    kv_obs.generating = 0;
+    assert_eq!(Signal::HostOverhead.value(&kv_obs), None);
+
+    // 3. Page's CUSUM catches gradual 12% slowdown below the 20% sudden-drop threshold.
+    let mut drift = crate::analysis::CusumDrift::default();
+    let mut tripped = false;
+    for _ in 0..10 {
+        assert!(!drift.observe(99.0, 100.0, 2.0));
+    }
+    for _ in 0..10 {
+        if drift.observe(88.0, 100.0, 2.0) {
+            tripped = true;
+            break;
+        }
+    }
+    assert!(
+        tripped,
+        "CUSUM should detect sustained 12% drift: stat={}",
+        drift.stat
+    );
+    drift.reset();
+    assert_eq!(drift.stat, 0.0);
+
+    // 4. Typed HostState covers critical vs non-critical states.
+    let mut s = Sample {
+        pressure: "RED".into(),
+        impact: "LLM READY".into(),
+        ..Sample::default()
+    };
+    assert_eq!(
+        crate::diagnosis::HostState::from_sample(&s),
+        crate::diagnosis::HostState::MemoryBottleneck
+    );
+    assert!(crate::diagnosis::HostState::from_sample(&s).is_critical());
+    s.pressure = "GREEN".into();
+    s.impact = "THERMAL LIMIT".into();
+    assert_eq!(
+        crate::diagnosis::HostState::from_sample(&s),
+        crate::diagnosis::HostState::ThermalLimit
+    );
+    assert!(!crate::diagnosis::HostState::from_sample(&s).is_critical());
+}
+
+#[test]
+fn prefill_bars_touch_between_measurements_but_leave_real_gaps() {
+    let app = test_app(0);
+    app.charts.overview_samples.set(Some(6));
+    let history = [
+        Some(3000),
+        Some(3000),
+        None,
+        Some(0),
+        Some(3000),
+        Some(3000),
+    ]
+    .map(|v| ChartPoint::new(v, Tone::Blue))
+    .into();
+    let buffer = chart_buffer(&app, 44, 10, "prefill", &history, ChartMetric::Prefill);
+    for x in 7..43 {
+        let active = !(19..31).contains(&x);
+        assert_eq!(buffer[(x, 8)].bg == BLUE, active, "column {x}");
+    }
 }

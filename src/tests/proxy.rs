@@ -480,10 +480,52 @@ fn a_client_that_hangs_up_takes_its_request_off_the_engine() {
         closed.recv_timeout(WAIT).unwrap(),
         "the engine saw the close"
     );
-    assert!(proxy
-        .state_when(|state| state.active.is_empty())
-        .finished
-        .is_empty());
+    let hangup_state = proxy.state_when(|state| state.active.is_empty());
+    assert!(hangup_state.finished.is_empty());
+    assert_eq!(hangup_state.aborts_total, 1);
+    assert_eq!(hangup_state.errors_total, 0);
+}
+
+#[test]
+fn proxy_tallies_upstream_4xx_5xx_and_truncated_length_completions() {
+    let truncated_body = json!({
+        "model": "qwen-think",
+        "choices": [{"message": {"content": "partial"}, "finish_reason": "length"}],
+        "usage": {
+            "prompt_tokens": 200,
+            "completion_tokens": 128,
+            "completion_tokens_details": {"reasoning_tokens": 96}
+        }
+    })
+    .to_string();
+    let engine = engine(vec![
+        answer("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 4\r\n\r\nbusy"),
+        answer("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\ndown"),
+        answer(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{truncated_body}",
+            truncated_body.len()
+        )),
+    ]);
+    let proxy = proxy("outcomes", engine.port);
+    let req = post(
+        "/v1/chat/completions",
+        "",
+        r#"{"model":"qwen-think","messages":[]}"#,
+    );
+    assert!(proxy.ask(&req).starts_with("HTTP/1.1 429 "));
+    assert!(proxy.ask(&req).starts_with("HTTP/1.1 503 "));
+    assert!(proxy.ask(&req).starts_with("HTTP/1.1 200 "));
+    let state = proxy.state_when(|s| s.active.is_empty() && s.finished.len() == 1);
+    assert_eq!(state.http_4xx_total, 1);
+    assert_eq!(state.http_5xx_total, 1);
+    assert_eq!(state.errors_total, 2);
+    assert_eq!(state.aborts_total, 0);
+    assert_eq!(state.truncated_total, 1);
+    assert_eq!(state.finished[0]["timings"]["finish_reason"], "length");
+    assert_eq!(
+        state.finished[0]["usage"]["completion_tokens_details"]["reasoning_tokens"],
+        96
+    );
 }
 
 #[test]
@@ -687,10 +729,10 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     };
     ledger.end(
         n,
-        Some(&counts),
+        Outcome::Completed(counts.clone()),
         UNIX_EPOCH + Duration::from_millis(1_700_000_000_250),
     );
-    ledger.end(n, Some(&counts), UNIX_EPOCH);
+    ledger.end(n, Outcome::Completed(counts), UNIX_EPOCH);
     let state = ledger.state(
         "l",
         "t",
@@ -700,18 +742,30 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     assert_eq!((state.written_ms, state.active.len()), (1500, 0));
     // A cached count above the prompt is no count.
     assert_eq!(state.prompt_tokens_total, None);
+    assert_eq!(state.finished.len(), 1);
+    let rec = &state.finished[0];
+    assert_eq!(rec["provider"], "Ollama");
+    assert_eq!(rec["request_id"], "proxy-77-1");
+    assert_eq!(rec["observed_at"], 1_700_000_000u64);
+    assert_eq!(rec["finished_ms"], 1_700_000_000_250u64);
+    assert_eq!(rec["model"], "m");
     assert_eq!(
-        state.finished,
-        [
-            json!({"provider":"Ollama","request_id":"proxy-77-1","observed_at":1_700_000_000u64,
-            "finished_ms":1_700_000_000_250u64,
-            "model":"m","usage":{"prompt_tokens":640,"completion_tokens":121},
-            "timings":{"output_tokens_per_second":120.0 / 10.1,"time_to_first_token_ms":1000}})
-        ]
+        rec["usage"],
+        json!({"prompt_tokens":640,"completion_tokens":121})
     );
+    assert_eq!(rec["timings"]["time_to_first_token_ms"], 1000);
+    assert!(
+        (rec["timings"]["output_tokens_per_second"].as_f64().unwrap() - 120.0 / 10.1).abs() < 1e-9
+    );
+    assert!((rec["timings"]["itl_p50_ms"].as_f64().unwrap() - 500.0).abs() < 1e-6);
+    assert!((rec["timings"]["itl_p95_ms"].as_f64().unwrap() - 505.0).abs() < 1e-6);
     // A request that failed leaves nothing, and only the last are kept.
     let failed = ledger.begin(None, at(0));
-    ledger.end(failed, None, UNIX_EPOCH);
+    ledger.end(failed, Outcome::Http5xx, UNIX_EPOCH);
+    let bad_req = ledger.begin(None, at(0));
+    ledger.end(bad_req, Outcome::Http4xx, UNIX_EPOCH);
+    let aborted = ledger.begin(None, at(0));
+    ledger.end(aborted, Outcome::ClientAbort, UNIX_EPOCH);
     let counts = Counts {
         prompt: Some(640),
         cached: Some(600),
@@ -719,14 +773,18 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     };
     for _ in 0..KEPT + 5 {
         let n = ledger.begin(None, at(0));
-        ledger.end(n, Some(&counts), UNIX_EPOCH);
+        ledger.end(n, Outcome::Completed(counts.clone()), UNIX_EPOCH);
     }
     // A request that named no model takes the name its answer gives.
     let unnamed = ledger.begin(None, at(0));
     ledger.progress(unnamed, 0, &said(None, Some("served")), at(1));
     assert_eq!(ledger.active(at(2))[0].model.as_deref(), Some("served"));
-    ledger.end(unnamed, None, UNIX_EPOCH);
+    ledger.end(unnamed, Outcome::Http5xx, UNIX_EPOCH);
     let state = ledger.state("l", "t", at(0), UNIX_EPOCH);
+    assert_eq!(state.http_4xx_total, 1);
+    assert_eq!(state.http_5xx_total, 2);
+    assert_eq!(state.errors_total, 3);
+    assert_eq!(state.aborts_total, 1);
     assert_eq!(state.finished.len(), KEPT);
     assert_eq!(state.finished[0].get("model"), None);
     assert_eq!(

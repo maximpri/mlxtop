@@ -10,9 +10,20 @@
 //! runs (`crate::baseline_store`), work this run has not yet done
 //! is judged against earlier runs' from its first sample, until it has
 //! a usual speed of its own.
-use crate::anomaly::{median, Usual, LEARN_SAMPLES, WINDOW};
-use crate::baseline_store::{Band, Baselines, BelowEarlier, Follow, Kind, Per, Seed};
-use crate::config::{Thresholds, PAGING_ACTIVE_ENTER_RATE};
+#[path = "episode.rs"]
+pub(crate) mod episode;
+#[path = "signals.rs"]
+pub(crate) mod signals;
+#[path = "work_model.rs"]
+pub(crate) mod work_model;
+
+pub(crate) use episode::CusumDrift;
+pub(crate) use signals::{Signal, SIGNALS};
+pub(crate) use work_model::{Speeds, Work};
+
+use crate::anomaly::{median, Usual, WINDOW};
+use crate::baseline_store::{Baselines, BelowEarlier, Follow};
+use crate::config::Thresholds;
 use crate::domain::{
     CorrelationCause, CorrelationInsight, CorrelationKey, DiskActivity, DropEnd, DropEpisode,
     Phase, Sample, TelemetrySource, ThermalState, ThroughputDirection, Tone, MIB, SLOW_SAMPLES,
@@ -21,7 +32,8 @@ use crate::formatting::{
     bytes, compact_tokens, llm_generation_rate_label, llm_prefill_rate_label, percent, rate,
     signed_rate,
 };
-use std::collections::VecDeque;
+use episode::Episode;
+use signals::{rank_findings, recomputed, Finding};
 use std::time::SystemTime;
 
 /// A generating request that goes this long without a token has stalled:
@@ -55,6 +67,16 @@ pub(crate) struct CorrelationObservation {
     /// A GPU card is held back for heat (NVIDIA clock-limit reasons);
     /// `None` when no card reports why its clocks are held.
     pub(crate) gpu_heat: Option<bool>,
+    /// Apple Silicon GPU clock held below 90% of max while >= 90% busy, or
+    /// discrete GPU power/hardware/clock throttling while busy.
+    pub(crate) clock_held: Option<(u32, u32)>,
+    pub(crate) gpu_throttled: bool,
+    /// Active GPU power in milliwatts (Apple GPU or summed discrete boards).
+    pub(crate) gpu_power_mw: Option<u64>,
+    /// KV occupancy ratio (0..=1), worst compaction duration (ms), and GPU wall share.
+    pub(crate) kv_occupancy_ratio: Option<f64>,
+    pub(crate) kv_compact_max_ms: Option<f64>,
+    pub(crate) gpu_time_ratio: Option<f64>,
     pub(crate) model_memory: Option<u64>,
     pub(crate) model_memory_max: Option<u64>,
     pub(crate) metal_in_use: Option<u64>,
@@ -89,6 +111,7 @@ pub(crate) struct CorrelationObservation {
     /// draft: a pass that verifies several tokens reads the experts each of
     /// them routes to.
     pub(crate) pass_weights: Option<u64>,
+    pub(crate) fixed_state_bytes: Option<u64>,
     pub(crate) kv_per_token: Option<u64>,
     /// Tokens held by the requests writing an answer (prompt and output so
     /// far, together), when the runtime lists its requests.
@@ -178,275 +201,6 @@ fn running(observation: &CorrelationObservation) -> u64 {
     observation.prefilling + observation.generating
 }
 
-/// What a slowdown can be explained by. Each is judged by the one rule in
-/// `crate::anomaly`, against its own usual value while generation ran at its
-/// usual speed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Signal {
-    Thermal,
-    Pressure,
-    Paging,
-    /// Requests recomputed because the KV cache was full.
-    KvPreemption,
-    Disk,
-    Prefill,
-    Compression,
-    Queue,
-    ModelMemory,
-    MetalMemory,
-    Cpu,
-    DraftRejection,
-    GpuIdle,
-}
-
-/// Every signal, the host's limits before the workload: when several are
-/// unusual at once, the first is named as the reason. An idle GPU comes
-/// last: it is what a slowdown looks like, and a reason only by itself.
-/// A full KV cache comes before the disk work and the prefill it causes: a
-/// recomputed request reads its prompt again, from the SSD cache or anew.
-pub(crate) const SIGNALS: [Signal; 13] = [
-    Signal::Thermal,
-    Signal::Pressure,
-    Signal::Paging,
-    Signal::KvPreemption,
-    Signal::Disk,
-    Signal::Prefill,
-    Signal::Compression,
-    Signal::Queue,
-    Signal::ModelMemory,
-    Signal::MetalMemory,
-    Signal::Cpu,
-    Signal::DraftRejection,
-    Signal::GpuIdle,
-];
-
-/// When a signal's value matters: the level it must reach at all, and how
-/// far above its usual value it must be (a share of that value, and at least
-/// a fixed step).
-struct Limits {
-    from: f64,
-    share: f64,
-    least: f64,
-}
-
-fn usual_rate(usual: f64) -> String {
-    if usual < 1.0 {
-        "usual none".into()
-    } else {
-        format!("usual {}", rate(usual as u64))
-    }
-}
-
-/// Requests recomputed, in words: `1 request`, `3 requests`.
-fn recomputed(count: Option<f64>) -> String {
-    let count = count.unwrap_or_default().max(0.0) as u64;
-    format!("{count} request{}", if count == 1 { "" } else { "s" })
-}
-
-impl Signal {
-    /// A reading of the host or the runtime, which is watched all the time.
-    /// The rest is the workload (requests and their prompts): that changes
-    /// because someone asked, and is only ever the reason for a slowdown.
-    fn host(self) -> bool {
-        !matches!(self, Self::Prefill | Self::Queue)
-    }
-
-    /// Causal priority tier: host hard limits (`0`) and KV preemption (`1`)
-    /// come before GPU-sharing prefill (`2`), which comes before resource
-    /// contention signals (`3`, ranked by onset alignment and strength), and
-    /// GPU idle (`4`) is a symptom fallback only.
-    fn tier(self) -> u8 {
-        match self {
-            Self::Thermal | Self::Pressure | Self::Paging => 0,
-            Self::KvPreemption => 1,
-            Self::Prefill => 2,
-            Self::Disk
-            | Self::Compression
-            | Self::Queue
-            | Self::ModelMemory
-            | Self::MetalMemory
-            | Self::Cpu
-            | Self::DraftRejection => 3,
-            Self::GpuIdle => 4,
-        }
-    }
-
-    pub(crate) fn cause(self) -> CorrelationCause {
-        match self {
-            Self::Thermal => CorrelationCause::Thermal,
-            Self::Pressure => CorrelationCause::MemoryPressure,
-            Self::Paging => CorrelationCause::Paging,
-            Self::KvPreemption => CorrelationCause::KvPreemption,
-            Self::Disk => CorrelationCause::DiskIo,
-            Self::Prefill => CorrelationCause::ConcurrentPrefill,
-            Self::Compression => CorrelationCause::Compression,
-            Self::Queue => CorrelationCause::Queueing,
-            Self::ModelMemory => CorrelationCause::ModelMemory,
-            Self::MetalMemory => CorrelationCause::MetalMemory,
-            Self::Cpu => CorrelationCause::Cpu,
-            Self::DraftRejection => CorrelationCause::DraftAcceptance,
-            Self::GpuIdle => CorrelationCause::GpuIdle,
-        }
-    }
-
-    fn value(self, o: &CorrelationObservation) -> Option<f64> {
-        match self {
-            // Judged in the pressure level's steps, so heat that rises from
-            // a level held while speed was usual counts too.
-            // A card held back for heat counts as heavy pressure.
-            Self::Thermal => o
-                .thermal
-                .rank()
-                .max(o.gpu_heat.map(|hot| if hot { 2 } else { 0 }))
-                .map(f64::from),
-            Self::Pressure => Some(f64::from(o.pressure)),
-            Self::Paging => Some(o.paging_rate as f64),
-            Self::KvPreemption => o.preempted,
-            // Cache blocks moved count as disk work whatever the byte rate.
-            Self::Disk => {
-                if !o.disk_counters_available
-                    && o.disk.read.is_none()
-                    && o.disk.write.is_none()
-                    && o.disk.loads == 0
-                    && o.disk.saves == 0
-                {
-                    return None;
-                }
-                let traffic = o.disk.read.unwrap_or(0).max(o.disk.write.unwrap_or(0));
-                Some(if o.disk.loads.saturating_add(o.disk.saves) > 0 {
-                    traffic.max(DISK_ACTIVE_RATE) as f64
-                } else {
-                    traffic as f64
-                })
-            }
-            // A prompt being read only slows an answer being written.
-            Self::Prefill => Some(if o.generating > 0 {
-                o.prefilling as f64
-            } else {
-                0.0
-            }),
-            Self::Compression => Some(o.compression_rate as f64),
-            Self::Queue => o.waiting_requests.map(|waiting| waiting as f64),
-            Self::ModelMemory => fraction(o.model_memory, o.model_memory_max),
-            Self::MetalMemory => fraction(o.metal_in_use, o.metal_alloc),
-            Self::Cpu => o.cpu,
-            // Judged as the share of draft tokens rejected, so that it is
-            // unusual when it rises.
-            Self::DraftRejection => o.draft_acceptance.map(|share| 1.0 - share),
-            // Judged as the share of the GPU left idle, so that like every
-            // other signal it is unusual when it rises.
-            Self::GpuIdle => o.gpu_util.map(|gpu| 100.0 - f64::from(gpu.min(100))),
-        }
-    }
-
-    fn limits(self, thresholds: Thresholds) -> Limits {
-        let (from, share, least) = match self {
-            // One request recomputed is already a full cache.
-            Self::Thermal | Self::Prefill | Self::Queue | Self::KvPreemption => (1.0, 0.0, 1.0),
-            Self::Pressure => (2.0, 0.0, 1.0),
-            Self::Paging => (thresholds.swap_warn_rate as f64, 0.5, 0.0),
-            Self::Disk => (DISK_ACTIVE_RATE as f64, 0.5, 0.0),
-            Self::Compression => (thresholds.compression_warn_rate as f64, 0.5, 0.0),
-            Self::ModelMemory | Self::MetalMemory => (0.90, 0.0, 0.02),
-            // Half a core, and half as much again as usual.
-            Self::Cpu => (50.0, 0.5, 50.0),
-            // Under 70% accepted, and fifteen points fewer than usual.
-            Self::DraftRejection => (0.30, 0.0, 0.15),
-            // A GPU under 70% busy, and twenty points idler than usual.
-            Self::GpuIdle => (30.0, 0.0, 20.0),
-        };
-        Limits { from, share, least }
-    }
-
-    /// The signal now, beside its usual value.
-    fn describe(self, o: &CorrelationObservation, usual: f64) -> String {
-        match self {
-            Self::Thermal => o.thermal.reason(),
-            Self::Pressure => format!(
-                "memory pressure {}",
-                if o.pressure >= 4 { "critical" } else { "watch" }
-            ),
-            Self::Paging => format!("paging {} ({})", rate(o.paging_rate), usual_rate(usual)),
-            Self::KvPreemption => format!(
-                "KV cache full · {} recomputed (usual {usual:.0})",
-                recomputed(o.preempted)
-            ),
-            Self::Disk => format!(
-                "{} ({})",
-                o.disk_label().unwrap_or_else(|| "disk work".into()),
-                usual_rate(usual)
-            ),
-            Self::Prefill => match o.prefill_prompt {
-                Some(prompt) => format!("{} prefill beside generation", compact_tokens(prompt)),
-                None => "prefill beside generation".into(),
-            },
-            Self::Compression => format!(
-                "compression {} ({})",
-                rate(o.compression_rate),
-                usual_rate(usual)
-            ),
-            Self::Queue => format!(
-                "{} waiting (usual {usual:.0})",
-                o.waiting_requests.unwrap_or_default()
-            ),
-            Self::ModelMemory => format!(
-                "model MEM {:.0}% of ceiling (usual {:.0}%)",
-                fraction(o.model_memory, o.model_memory_max).unwrap_or_default() * 100.0,
-                usual * 100.0
-            ),
-            Self::MetalMemory => format!(
-                "Metal MEM {:.0}% (usual {:.0}%)",
-                fraction(o.metal_in_use, o.metal_alloc).unwrap_or_default() * 100.0,
-                usual * 100.0
-            ),
-            Self::Cpu => format!(
-                "runtime CPU {:.0}% (usual {usual:.0}%)",
-                o.cpu.unwrap_or_default()
-            ),
-            Self::DraftRejection => format!(
-                "draft acceptance {:.0}% (usual {:.0}%)",
-                o.draft_acceptance.unwrap_or_default() * 100.0,
-                (1.0 - usual) * 100.0
-            ),
-            Self::GpuIdle => format!(
-                "GPU {}% (usual {:.0}%)",
-                o.gpu_util.unwrap_or_default(),
-                100.0 - usual
-            ),
-        }
-    }
-}
-
-/// A signal that is unusual in this sample, scored by onset alignment and
-/// excess over its threshold/spread.
-struct Finding {
-    signal: Signal,
-    text: String,
-    strength: f64,
-    onset_aligned: bool,
-}
-
-/// Rank unusual signals: physical causal tier first, then signals whose onset
-/// aligned with the slowdown (not already elevated while speed was normal),
-/// then normalized excess strength descending, with `SIGNALS` order as
-/// deterministic tie-breaker.
-fn rank_findings(findings: &mut [Finding]) {
-    let fallback = |signal: Signal| {
-        SIGNALS
-            .iter()
-            .position(|known| *known == signal)
-            .unwrap_or(SIGNALS.len())
-    };
-    findings.sort_by(|a, b| {
-        a.signal
-            .tier()
-            .cmp(&b.signal.tier())
-            .then_with(|| b.onset_aligned.cmp(&a.onset_aligned))
-            .then_with(|| b.strength.total_cmp(&a.strength))
-            .then_with(|| fallback(a.signal).cmp(&fallback(b.signal)))
-    });
-}
-
 fn seconds_between(from: Option<SystemTime>, to: Option<SystemTime>) -> f64 {
     from.zip(to)
         .and_then(|(from, to)| to.duration_since(from).ok())
@@ -463,6 +217,7 @@ pub(crate) fn threshold_with_hysteresis(
 }
 
 pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, thresholds: Thresholds) {
+    sample.chart_thresholds = thresholds;
     // Swap always counts; file paging counts while memory is tight.
     let swap_churn = sample.paging_churn();
     let llm = llm_is_observed(sample);
@@ -479,7 +234,7 @@ pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, threshold
     let paging_active = threshold_with_hysteresis(
         swap_churn,
         was_paging,
-        PAGING_ACTIVE_ENTER_RATE,
+        thresholds.paging_active_rate,
         thresholds.swap_warn_exit,
     );
     // Compression is memory being squeezed, once it is heavy: at the
@@ -505,7 +260,7 @@ pub(crate) fn classify(sample: &mut Sample, previous: Option<&Sample>, threshold
     } else {
         0
     };
-    let file_thrashing = sample.file_thrash_samples >= crate::config::FILE_THRASH_SAMPLES;
+    let file_thrashing = u64::from(sample.file_thrash_samples) >= thresholds.file_thrash_samples;
     let heavy_paging = sample.swap_out >= 2 * swap_critical_rate
         || sample.swap_growth >= (2 * swap_critical_rate) as i64
         || file_thrashing;
@@ -654,9 +409,11 @@ pub(crate) fn signal_summary(sample: &Sample) -> String {
             rate(sample.swap_in),
             signed_rate(sample.swap_growth)
         ),
-        "CPU OFFLOAD" | "VRAM FULL" | "GPU THROTTLED" if sample.gpu_issue.is_some() => {
-            sample.gpu_issue.as_ref().unwrap().evidence()
-        }
+        "CPU OFFLOAD" | "VRAM FULL" | "GPU THROTTLED" if sample.gpu_issue.is_some() => sample
+            .gpu_issue
+            .as_ref()
+            .unwrap()
+            .evidence(sample.temperature_unit),
         "GPU BUSY" if !sample.correlation.summary.is_empty() => sample.correlation.summary.clone(),
         // The speed beside the load only while it is measured live: the
         // server's lifetime average says nothing about this load.
@@ -697,276 +454,6 @@ fn slow_range(speed: &Usual) -> Option<(f64, f64)> {
 const SPEED_HISTORY: usize = 3000;
 /// Requests writing at once are grouped from this many up.
 const MANY_REQUESTS: u64 = 4;
-
-/// The work a speed was measured on. Speed depends on it: on one server's
-/// week of requests a lone answer ran at 83 tok/s with under 1k tokens of
-/// context and 54 tok/s with 64k–128k, and each answer ran at 73, 55, 43
-/// and 31 tok/s with one to four requests writing at once. With a draft it
-/// depends on the text as well: on another server a lone short answer ran
-/// at 123 tok/s when the draft landed 7.8 tokens a verify pass and at 88
-/// when it landed 5.55: 15.8 and 15.9 passes a second.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Work {
-    pub(crate) requests: u64,
-    pub(crate) context: Option<u64>,
-    /// Tokens a verify pass emitted, when the runtime counts them: speed
-    /// over them is the machine's verify passes a second.
-    pub(crate) tokens_per_pass: Option<f64>,
-    /// Bytes a pass read at this context: the model's weights and the KV
-    /// cache of the context, when the model's facts give both.
-    pub(crate) pass_bytes: Option<f64>,
-    /// What each token of context adds to `pass_bytes`, when it is known:
-    /// speeds kept at another depth are taken to this one with it.
-    pub(crate) kv: Option<f64>,
-}
-
-impl Work {
-    fn of(o: &CorrelationObservation) -> Self {
-        let requests = if o.generating > 0 {
-            o.generating
-        } else {
-            o.active_requests.unwrap_or(1)
-        };
-        let bytes = o.pass_weights.zip(o.kv_per_token).zip(o.context);
-        Self {
-            requests: requests.clamp(1, MANY_REQUESTS),
-            context: o.context,
-            tokens_per_pass: o.tokens_per_pass,
-            // A batch reads the weights once and each sequence's cache, so
-            // the requests' context together is what its passes read.
-            pass_bytes: bytes
-                .map(|((weights, kv), context)| weights as f64 + kv as f64 * context as f64),
-            kv: bytes.map(|((_, kv), _)| kv as f64),
-        }
-    }
-
-    /// The kind of work its speeds are kept across runs as.
-    fn kind(self) -> Kind {
-        Kind {
-            band: Band::of(self.context),
-            requests: self.requests,
-            per: if self.tokens_per_pass.is_some() {
-                Per::Pass
-            } else {
-                Per::Token
-            },
-        }
-    }
-
-    /// How much longer a pass of this work takes than one `depth` tokens
-    /// deep, from the bytes each reads; 1 where they are not known.
-    fn deeper_than(self, depth: Option<u64>) -> f64 {
-        match (self.pass_bytes, self.kv, self.context, depth) {
-            (Some(here), Some(kv), Some(context), Some(depth)) => {
-                let there = here + kv * (depth as f64 - context as f64);
-                if here > 0.0 && there > 0.0 {
-                    here / there
-                } else {
-                    1.0
-                }
-            }
-            _ => 1.0,
-        }
-    }
-
-    /// `speed`, measured on this work, as it is kept across runs: per
-    /// verify pass where the passes are counted, at its band's depth.
-    fn kept(self, speed: f64) -> f64 {
-        speed / self.tokens_per_pass.unwrap_or(1.0)
-            * self.deeper_than(Band::of(self.context).depth())
-    }
-
-    /// The same number of requests, with a context within a factor of two
-    /// (or no context known for either).
-    fn like(self, other: Self) -> bool {
-        self.requests == other.requests
-            && match (self.context, other.context) {
-                (Some(a), Some(b)) => a.max(1) <= b.max(1) * 2 && b.max(1) <= a.max(1) * 2,
-                (None, None) => true,
-                _ => false,
-            }
-    }
-
-    /// `speed`, measured on this work, as it would read on `to`: at `to`'s
-    /// tokens per pass when both are counted, so the verify passes a second
-    /// are what is compared, and at `to`'s depth when the bytes a pass reads
-    /// are known for both, since a pass takes as long as its reads. `None`
-    /// when `to` is judged per pass and this work's passes are not known.
-    fn speed_at(self, speed: f64, to: Self) -> Option<f64> {
-        let text = match (self.tokens_per_pass, to.tokens_per_pass) {
-            (Some(from), Some(to)) => to / from,
-            (None, Some(_)) => return None,
-            _ => 1.0,
-        };
-        let depth = match (self.pass_bytes, to.pass_bytes) {
-            (Some(from), Some(to)) => from / to,
-            _ => 1.0,
-        };
-        Some(speed * text * depth)
-    }
-
-    /// What it is, in words: `1 request · 40k context`.
-    fn label(self) -> String {
-        let requests = format!(
-            "{}{} request{}",
-            self.requests,
-            if self.requests >= MANY_REQUESTS {
-                "+"
-            } else {
-                ""
-            },
-            if self.requests == 1 { "" } else { "s" }
-        );
-        match self.context {
-            Some(context) => format!("{requests} · {} context", compact_tokens(context)),
-            None => requests,
-        }
-    }
-}
-
-/// Whether speeds kept across runs are of `work`'s kind: as many
-/// requests writing, and a context in the same band.
-fn kept_for(seed: &Seed, work: Work) -> bool {
-    seed.kind.requests == work.requests && seed.kind.band == Band::of(work.context)
-}
-
-/// What takes a kept speed to `work`: its tokens per pass where speeds were
-/// kept per pass, and its depth. `None` when one counts passes and the
-/// other does not: a pass and a token are not the same speed.
-fn kept_at(seed: &Seed, work: Work) -> Option<f64> {
-    let text = match (seed.kind.per, work.tokens_per_pass) {
-        (Per::Pass, Some(tokens)) => tokens,
-        (Per::Token, None) => 1.0,
-        _ => return None,
-    };
-    Some(text / work.deeper_than(seed.kind.band.depth()))
-}
-
-/// Earlier generation speeds, each with the work it was measured on. A
-/// speed is judged against earlier samples of similar work.
-#[derive(Clone, Default)]
-pub(crate) struct Speeds {
-    /// Each speed with its work and the requests that wrote it.
-    samples: VecDeque<(f64, Work, Option<u64>)>,
-    /// Usual speeds kept from earlier runs, a window per kind of work:
-    /// what the work this run has not yet done is judged against.
-    earlier: Vec<Seed>,
-}
-
-impl Speeds {
-    fn learn(&mut self, speed: f64, work: Work, requests: Option<u64>) {
-        if !speed.is_finite() {
-            return;
-        }
-        self.samples.push_back((speed, work, requests));
-        while self.samples.len() > SPEED_HISTORY {
-            self.samples.pop_front();
-        }
-    }
-
-    /// The usual speed for `work`: from its latest earlier samples of
-    /// similar work, each taken at `work`'s tokens per pass and depth. Work
-    /// not seen before has no usual speed until it has been seen: it is
-    /// learned, never judged against different work.
-    pub(crate) fn usual(&self, work: Work) -> Usual {
-        self.judged(work).0
-    }
-
-    /// Whether the usual speed for `work` was learned on one request
-    /// alone. One answer's speed swings with its text, most of all with a
-    /// draft: on one server a single answer ran at 55, then 115, then 55
-    /// tok/s at the same depth on a busy GPU. Its fast stretch is not what
-    /// the work usually runs at, so it judges nothing until a second
-    /// request, or earlier runs, say what is usual. Speed judged per
-    /// verify pass has the draft's share taken out already.
-    fn one_request(&self, work: Work) -> bool {
-        if work.tokens_per_pass.is_some()
-            || self
-                .earlier
-                .iter()
-                .any(|seed| kept_for(seed, work) && kept_at(seed, work).is_some())
-        {
-            return false;
-        }
-        let mut requests = self
-            .samples
-            .iter()
-            .rev()
-            .filter(|(_, earlier, _)| earlier.like(work))
-            .take(WINDOW)
-            .map(|(_, _, requests)| *requests);
-        match requests.next() {
-            Some(Some(first)) => requests.all(|other| other == Some(first)),
-            _ => false,
-        }
-    }
-
-    /// Samples collected toward the baseline for `work`: `(have, needed)`.
-    pub(crate) fn progress(&self, work: Work) -> (usize, usize) {
-        let have = self
-            .samples
-            .iter()
-            .rev()
-            .filter(|(_, earlier, _)| earlier.like(work))
-            .filter_map(|(speed, earlier, _)| earlier.speed_at(*speed, work))
-            .take(LEARN_SAMPLES)
-            .count();
-        (have, LEARN_SAMPLES)
-    }
-
-    /// The usual speed for `work`, as `usual` gives it; and the earlier
-    /// runs' speeds it was taken with, if any. Until this run has a
-    /// usual speed of its own for the work, earlier runs' speeds of its
-    /// kind stand in for it, after the few of its own; from then on it is
-    /// judged against itself alone, as a run that keeps none is.
-    fn judged(&self, work: Work) -> (Usual, Option<&Seed>) {
-        let mut speeds: Vec<f64> = self
-            .samples
-            .iter()
-            .rev()
-            .filter(|(_, earlier, _)| earlier.like(work))
-            .filter_map(|(speed, earlier, _)| earlier.speed_at(*speed, work))
-            .take(WINDOW)
-            .collect();
-        let here = speeds.len();
-        let kept = self
-            .earlier
-            .iter()
-            .filter(|_| here < LEARN_SAMPLES)
-            .filter(|seed| kept_for(seed, work))
-            .find_map(|seed| kept_at(seed, work).map(|factor| (seed, factor)));
-        if let Some((seed, factor)) = kept {
-            speeds.extend(
-                seed.speeds
-                    .iter()
-                    .rev()
-                    .take(WINDOW - here)
-                    .map(|speed| speed * factor),
-            );
-        }
-        let mut usual = Usual::default();
-        usual.relearn(speeds.into_iter().rev());
-        (usual, kept.map(|(seed, _)| seed))
-    }
-
-    /// A slower speed for this work has held with nothing else unusual: it
-    /// is how this work now runs. Earlier samples of the same work go, and
-    /// so do earlier runs'.
-    fn settle(&mut self, quiet: &[(f64, Work, Option<u64>)]) {
-        self.samples
-            .retain(|(_, earlier, _)| !quiet.iter().any(|(_, work, _)| earlier.like(*work)));
-        self.earlier
-            .retain(|seed| !quiet.iter().any(|(_, work, _)| kept_for(seed, *work)));
-        for (speed, work, requests) in quiet {
-            self.learn(*speed, *work, *requests);
-        }
-    }
-
-    /// Judge against this run's speeds alone from now on.
-    pub(crate) fn forget_earlier(&mut self) {
-        self.earlier.clear();
-    }
-}
 
 #[derive(Default)]
 pub(crate) struct CorrelationEngine {
@@ -1013,34 +500,8 @@ pub(crate) struct CorrelationEngine {
     prompts: bool,
     /// The GPU was unusually idle in the previous judged sample.
     gpu_idle_before: bool,
-}
-
-/// A slowdown from its first slow sample. The speed it fell from is fixed
-/// here, and nothing is learned while it lasts: a slowdown that is still
-/// going on must not become the usual speed by going on.
-struct Episode {
-    reference: f64,
-    began: Option<SystemTime>,
-    samples: u32,
-    low: f64,
-    /// Its latest slow speeds: their middle is the speed it is reported at.
-    lows: VecDeque<f64>,
-    /// Samples back at the usual speed, in a row.
-    back: Vec<CorrelationObservation>,
-    /// Reasons already journaled for this slowdown.
-    reported: Vec<CorrelationCause>,
-    /// Told as part of an earlier slowdown: its end is not journaled either.
-    silent: bool,
-    /// Its samples since something else was last unusual.
-    quiet: Vec<CorrelationObservation>,
-    /// The latest reason found in it, in words: once that reason passes
-    /// while speed is still down, the slowdown is still its doing.
-    reason: Option<(CorrelationCause, String)>,
-    /// Told as below earlier runs' usual. Once it ends, earlier
-    /// runs are not judged against again until the next one: the
-    /// finding is told once a run, and a run that ended slow differs
-    /// from them.
-    earlier: bool,
+    /// One-sided Page's CUSUM detector for gradual downward speed drift.
+    cusum: CusumDrift,
 }
 
 impl CorrelationEngine {
@@ -1141,6 +602,9 @@ impl CorrelationEngine {
     fn interrupt_run(&mut self) {
         self.writers.clear();
         self.pending.clear();
+        if self.prompts {
+            self.cusum.reset();
+        }
         self.gpu_idle_before = false;
         if let Some(open) = &mut self.episode {
             open.back.clear();
@@ -1181,7 +645,7 @@ impl CorrelationEngine {
             let shared = self
                 .episode
                 .as_ref()
-                .and_then(|open| open.reason.as_ref())
+                .and_then(|open| open.primary_reason())
                 .is_some_and(|(cause, _)| *cause == CorrelationCause::ConcurrentPrefill);
             if current.idle() && shared {
                 if let Some(open) = self.episode.take() {
@@ -1253,9 +717,39 @@ impl CorrelationEngine {
         let usual_for = work.label();
         let usual = slow_range(&expected);
         let baseline_progress = usual.is_none().then(|| self.speed.progress(work));
-        let low = expected
+        let mut low = expected
             .below(speed, SLOW_SHARE, SLOW_MIN_TPS)
             .filter(|_| !quiet && (self.prompts || !self.speed.one_request(work)));
+        // Gradual downward drift (e.g., 10–18% thermal soak or slow KV leak
+        // below the 20% sudden-drop threshold): Page's CUSUM catches sustained
+        // negative log-speed residuals before they are re-learned as normal.
+        if low.is_none()
+            && !quiet
+            && (self.prompts || !self.speed.one_request(work))
+            && expected.values().count() >= crate::anomaly::LEARN_SAMPLES
+        {
+            if let Some((level, spread)) = crate::stats::median_and_scaled_mad(expected.values()) {
+                // Prompt chunks can slow as the context grows. Only open a
+                // sub-threshold prefill episode with an accompanying signal.
+                // Keep brief evidence from pending polls, just as reasons are
+                // retained when an episode confirms below.
+                if self.cusum.observe(speed, level, spread)
+                    && (!self.prompts
+                        || self.episode.is_some()
+                        || !self
+                            .reasons(&current, thresholds, self.gpu_idle_before)
+                            .is_empty()
+                        || self
+                            .pending
+                            .iter()
+                            .any(|poll| !self.reasons(poll, thresholds, false).is_empty()))
+                {
+                    low = Some(level);
+                }
+            }
+        } else if low.is_some() {
+            self.cusum.reset();
+        }
         // A sample clearly below earlier runs' usual says so from the
         // first: a slowdown it becomes only as any other does.
         let against = earlier_runs
@@ -1342,7 +836,7 @@ impl CorrelationEngine {
                     reported: Vec::new(),
                     silent: false,
                     quiet: Vec::new(),
-                    reason: None,
+                    causes: Vec::new(),
                     earlier: false,
                 }
             }
@@ -1373,6 +867,7 @@ impl CorrelationEngine {
 
         // Back at its usual speed for three samples: it recovered.
         if open.back.len() >= SLOW_SAMPLES {
+            self.cusum.reset();
             // Told below earlier runs once: the run judges itself.
             if open.earlier {
                 self.speed.forget_earlier();
@@ -1433,15 +928,10 @@ impl CorrelationEngine {
             self.speed.settle(&quiet);
             // Settled below earlier runs' usual: this run differs from
             // them, and is judged against itself from now on.
+            // Keep host baselines intact: an unexplained speed change must not
+            // erase what healthy pressure, thermal, or paging looked like.
             if open.earlier {
                 self.speed.forget_earlier();
-            }
-            for usual in &mut self.host {
-                usual.relearn(std::iter::empty());
-            }
-            self.held = Default::default();
-            for observation in &open.quiet {
-                self.learn_host(observation, thresholds);
             }
             let settled_usual = slow_range(&self.speed.usual(work));
             let settled_progress = settled_usual.is_none().then(|| self.speed.progress(work));
@@ -1463,14 +953,18 @@ impl CorrelationEngine {
             .map(|found| found.signal.cause())
             .unwrap_or_default();
         let texts: Vec<&str> = findings.iter().map(|found| found.text.as_str()).collect();
-        if let Some(first) = findings.first() {
-            open.reason = Some((cause, first.text.clone()));
+        if !findings.is_empty() {
+            open.record_causes(
+                findings
+                    .iter()
+                    .map(|found| (found.signal.cause(), found.text.clone())),
+            );
         }
         // What was unusual has passed and speed is still down: the slowdown
         // keeps the reason it was found with, said as past.
         let earlier = if findings.is_empty() {
-            open.reason
-                .clone()
+            open.primary_reason()
+                .cloned()
                 .map(|(was, text)| (was, format!("{text} earlier")))
         } else {
             None
@@ -1540,6 +1034,8 @@ impl CorrelationEngine {
                 .or_else(|| earlier.as_ref().map(|(_, text)| text.clone()))
                 .or_else(|| below.is_some().then(|| cause.label().to_owned()))
                 .unwrap_or_default(),
+            stale_reason: earlier.is_some(),
+            gpu_idle_at_stall: false,
             stall_seconds: None,
             event_key: Some(CorrelationKey {
                 direction: ThroughputDirection::Down,
@@ -1679,11 +1175,19 @@ impl CorrelationEngine {
                 continue;
             };
             let limits = signal.limits(thresholds);
+            // Hard stress signals (thermal, memory pressure, paging, KV
+            // preemption) must never be normalized into the healthy baseline
+            // after 30s — gradual ramps would otherwise hide their slowdown.
+            let never_normalize = signal.never_normalize();
             let unusual =
                 value >= limits.from && usual.above(value, limits.share, limits.least).is_some();
             if !unusual {
-                for value in held.drain(..) {
-                    usual.learn(value);
+                if never_normalize {
+                    held.clear();
+                } else {
+                    for value in held.drain(..) {
+                        usual.learn(value);
+                    }
                 }
                 usual.learn(value);
                 continue;
@@ -1691,9 +1195,17 @@ impl CorrelationEngine {
             if held.is_empty() {
                 *began = observation.at;
             }
-            held.push(value);
-            if seconds_between(*began, observation.at) >= SETTLE_SECONDS {
-                usual.relearn(held.drain(..));
+            if never_normalize {
+                // Only two samples are needed for onset_aligned; cap `held` so
+                // sustained stress never grows unboundedly or poisons `usual`.
+                if held.len() < 2 {
+                    held.push(value);
+                }
+            } else {
+                held.push(value);
+                if seconds_between(*began, observation.at) >= SETTLE_SECONDS {
+                    usual.relearn(held.drain(..));
+                }
             }
         }
     }
@@ -1743,7 +1255,7 @@ impl CorrelationEngine {
         if let Some(disk) = current.disk_label() {
             weigh(Signal::Disk, disk);
         }
-        if current.paging_rate >= PAGING_ACTIVE_ENTER_RATE {
+        if current.paging_rate >= thresholds.paging_active_rate {
             weigh(
                 Signal::Paging,
                 format!("paging {}", rate(current.paging_rate)),
@@ -1797,6 +1309,8 @@ impl CorrelationEngine {
             summary: format!("gen stalled · {evidence}"),
             details: format!("{} · {evidence}", CorrelationCause::Stall.label()),
             lead: evidence,
+            stale_reason: false,
+            gpu_idle_at_stall: gpu.is_some_and(|util| util < 10),
             stall_seconds: Some(idle),
             event_key: Some(CorrelationKey {
                 direction: ThroughputDirection::Down,
@@ -1921,6 +1435,7 @@ impl CorrelationObservation {
             // what a decode pass reads does not time it.
             tokens_per_pass: None,
             pass_weights: None,
+            fixed_state_bytes: None,
             kv_per_token: None,
             // How deep the prompts have been read, not how long they are:
             // each chunk attends over all before it, so a prefill slows as
@@ -1951,6 +1466,7 @@ impl CorrelationObservation {
 
     pub(crate) fn from_sample(sample: &Sample) -> Self {
         // Runtimes report prefill progress only while a prompt is being read.
+        let roster = sample.request_roster();
         let running: Vec<_> = sample
             .llm_requests
             .iter()
@@ -1975,7 +1491,8 @@ impl CorrelationObservation {
             renderer_util: sample.metal.renderer_util,
             tiler_util: sample.metal.tiler_util,
             paging_rate: sample.paging_churn(),
-            compression_rate: sample.compress.saturating_add(sample.decompress),
+            // Decompression neither raises memory pressure nor holds a slowdown.
+            compression_rate: sample.compress,
             pressure: pressure_rank(&sample.pressure),
             thermal: sample.thermal_state,
             // A card holding its clocks down for heat, where the cards say
@@ -1985,16 +1502,25 @@ impl CorrelationObservation {
                 .iter()
                 .any(|gpu| gpu.throttle_reasons.is_some())
                 .then(|| crate::gpu::heat_limited(&sample.gpus)),
+            clock_held: sample.soc.and_then(|soc| soc.held_clock()),
+            gpu_throttled: sample.gpus.iter().any(|gpu| {
+                gpu.throttle().is_some_and(crate::gpu::Throttle::is_fault)
+                    || gpu.clock_held().is_some()
+            }),
+            gpu_power_mw: sample.gpu_power_mw(),
+            kv_occupancy_ratio: sample.llm_extras.kv_occupancy_ratio,
+            kv_compact_max_ms: sample.llm_extras.kv_compact_max_ms,
+            gpu_time_ratio: sample.llm_extras.gpu_time_ratio,
             model_memory: sample.llm_model_memory,
             model_memory_max: sample.llm_model_memory_max,
             metal_in_use: sample.gpu_in_use,
             metal_alloc: sample.gpu_alloc,
             active_requests: sample.llm_active_requests,
             waiting_requests: sample.llm_waiting_requests,
-            prefilling: prefilling.len() as u64,
-            generating: (running.len() - prefilling.len()) as u64,
+            prefilling: roster.prefilling as u64,
+            generating: roster.generating as u64,
             prefill_prompt: prefilling.iter().map(|r| r.prompt).max(),
-            at: sample.llm_observed_at.or_else(|| Some(SystemTime::now())),
+            at: sample.observed_at().or_else(|| Some(SystemTime::now())),
             stalled_for: generating
                 .iter()
                 .map(|r| r.idle_for)
@@ -2013,7 +1539,16 @@ impl CorrelationObservation {
             tokens_per_pass,
             pass_weights: facts
                 .bytes_per_pass
-                .filter(|bytes| *bytes > 0 && !(drafting && facts.experts.is_some())),
+                .filter(|bytes| *bytes > 0)
+                .and_then(|bytes| {
+                    if drafting && facts.experts.is_some() {
+                        tokens_per_pass
+                            .and_then(|tpp| crate::efficiency::verify_weights(sample, bytes, tpp))
+                    } else {
+                        Some(bytes)
+                    }
+                }),
+            fixed_state_bytes: facts.fixed_state_bytes.filter(|bytes| *bytes > 0),
             kv_per_token: facts.kv_bytes_per_token().filter(|bytes| *bytes > 0),
             context: (!generating.is_empty()).then(|| {
                 generating

@@ -208,6 +208,7 @@ pub(crate) struct App {
     pub(crate) baselines: bool,
     /// The colour scheme every frame is drawn in (`theme` in the config).
     pub(crate) theme: crate::theme::Theme,
+    pub(crate) temperature_unit: crate::temperature::Unit,
     /// Detected terminal capabilities (local enhanced visuals vs standard/SSH).
     pub(crate) terminal_caps: crate::terminal_caps::TerminalCaps,
     pub(crate) sampler_disconnected: bool,
@@ -284,6 +285,7 @@ impl App {
             reset_prompt: false,
             baselines: config.baselines.unwrap_or(true),
             theme: theme_of(&config),
+            temperature_unit: crate::temperature::Unit::from_config(&config),
             terminal_caps: crate::terminal_caps::TerminalCaps::detect(),
             sampler_disconnected: false,
             last_view_at: Instant::now(),
@@ -358,7 +360,7 @@ impl App {
 
     pub(crate) fn tick(&mut self) {
         loop {
-            match self.sampler.views.try_recv() {
+            match self.sampler.try_recv_latest() {
                 Ok(view) => {
                     self.track_critical_alert(&view);
                     self.gpu_selected = self
@@ -377,6 +379,8 @@ impl App {
                                 .min(view.current.gpus.len().saturating_sub(1))
                         });
                     self.collector = view;
+                    self.collector.current.temperature_unit = self.temperature_unit;
+                    self.collector.current.chart_thresholds = self.thresholds;
                     self.sampler_disconnected = false;
                     self.last_view_at = Instant::now();
                     self.prompt_for_key();
@@ -1342,6 +1346,8 @@ impl App {
     /// change only when they are the edited key, so a value given on the
     /// command line stays until that setting itself is changed.
     pub(crate) fn apply_setting(&mut self, key: &str, config: &Config) {
+        self.temperature_unit = crate::temperature::Unit::from_config(config);
+        self.collector.current.temperature_unit = self.temperature_unit;
         match key {
             "interval" => {
                 self.interval = Duration::from_secs(config_interval(config).0);
@@ -1370,6 +1376,7 @@ impl App {
             _ => {}
         }
         self.thresholds = Thresholds::from_config(config);
+        self.collector.current.chart_thresholds = self.thresholds;
         self.sampler
             .send(SamplerCommand::SetConfig(Box::new(config.clone())));
     }

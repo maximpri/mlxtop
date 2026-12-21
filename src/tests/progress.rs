@@ -41,15 +41,19 @@ fn each_port_tried_is_named_while_it_is_tried() {
     let progress = Progress::default();
     progress.install();
     let mut seen = Vec::new();
-    let found = crate::providers::first_answering_port(&[8000, 8080, 9931], |port| {
-        let later = Instant::now() + SHOWN_AFTER;
-        seen.push(progress.current(later).map(|(text, _)| text));
-        if port == 8080 {
-            Ok(String::new())
-        } else {
-            Err(crate::runtime_diagnostics::ProbeIssue::Transport)
-        }
-    });
+    let found = crate::providers::first_answering_port_with(
+        &[8000, 8080, 9931],
+        crate::http_client::PollContext::default(),
+        |port, _| {
+            let later = Instant::now() + SHOWN_AFTER;
+            seen.push(progress.current(later).map(|(text, _)| text));
+            if port == 8080 {
+                Ok(String::new())
+            } else {
+                Err(crate::runtime_diagnostics::ProbeIssue::Transport)
+            }
+        },
+    );
     assert_eq!(found, Some(8080));
     assert_eq!(
         seen,

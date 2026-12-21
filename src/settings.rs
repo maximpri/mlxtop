@@ -13,6 +13,7 @@ use crate::config::{
     SWAP_WARN_RATE,
 };
 use crate::domain::MIB;
+use crate::temperature::Unit;
 use crate::theme::{
     draw_canvas_panel, heading_span, render_scrollbar, CYAN, DIM, GREEN, MUTED, RED, SELECTED_ROW,
     YELLOW,
@@ -35,6 +36,11 @@ pub(crate) enum Kind {
         default: u64,
         unit: &'static str,
     },
+    /// Stored in Celsius, edited in the selected display unit.
+    Temperature {
+        default: u64,
+        unit: Unit,
+    },
     /// Bytes per second in the file, MiB/s on screen.
     Rate {
         default: u64,
@@ -55,6 +61,7 @@ pub(crate) enum Kind {
     Secret,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Field {
     /// The JSON key; `section.key` lives in the `section` object (e.g. `provider.url`).
     pub(crate) key: &'static str,
@@ -120,6 +127,16 @@ pub(crate) const FIELDS: &[Field] = &[
         kind: Kind::Choice {
             options: &crate::theme::Theme::CHOICES,
             default: "auto",
+        },
+    },
+    Field {
+        key: "temperature_unit",
+        section: "General",
+        label: "Temperature unit",
+        help: "Choose Celsius (°C) or Fahrenheit (°F) for the display and text reports. JSON and Prometheus always use Celsius.",
+        kind: Kind::Choice {
+            options: &["celsius", "fahrenheit"],
+            default: "celsius",
         },
     },
     Field {
@@ -238,43 +255,132 @@ pub(crate) const FIELDS: &[Field] = &[
         kind: Kind::Toggle { default: true },
     },
     Field {
-        key: "memory_warn_load",
-        section: "Thresholds",
-        label: "Memory warning",
-        help: "Unavailable memory that turns Linux pressure to a warning. macOS uses its own pressure level.",
-        kind: percent(MEMORY_WARN_LOAD),
+        key: "cpu_temp_warm_c",
+        section: "Thresholds · temperature",
+        label: "CPU warm",
+        help: "CPU or host temperature that turns the header meter yellow.",
+        kind: Kind::Temperature { default: crate::config::CPU_TEMP_WARM_C, unit: Unit::Celsius },
     },
     Field {
-        key: "memory_critical_load",
-        section: "Thresholds",
-        label: "Memory critical",
-        help: "Unavailable memory that turns Linux pressure red. Never below the warning level.",
-        kind: percent(MEMORY_CRITICAL_LOAD),
+        key: "cpu_temp_hot_c",
+        section: "Thresholds · temperature",
+        label: "CPU hot",
+        help: "CPU or host temperature that turns the header meter red. The OS reports throttling separately.",
+        kind: Kind::Temperature { default: crate::config::CPU_TEMP_HOT_C, unit: Unit::Celsius },
+    },
+    Field {
+        key: "gpu_temp_warm_c",
+        section: "Thresholds · temperature",
+        label: "GPU warm",
+        help: "The GPU temperature marker turns yellow at this reading.",
+        kind: Kind::Temperature { default: crate::config::GPU_TEMP_WARM_C, unit: Unit::Celsius },
+    },
+    Field {
+        key: "gpu_temp_hot_c",
+        section: "Thresholds · temperature",
+        label: "GPU hot",
+        help: "The GPU temperature marker turns red at this reading. Hardware limits are independent.",
+        kind: Kind::Temperature { default: crate::config::GPU_TEMP_HOT_C, unit: Unit::Celsius },
+    },
+    Field {
+        key: "cpu_warn_load",
+        section: "Thresholds · load",
+        label: "CPU busy",
+        help: "Share of all logical CPUs used by the runtime that turns the CPU meter yellow.",
+        kind: percent(crate::config::CPU_WARN_LOAD),
+    },
+    Field {
+        key: "cpu_critical_load",
+        section: "Thresholds · load",
+        label: "CPU saturated",
+        help: "Runtime share of total CPU capacity that turns the CPU meter red.",
+        kind: percent(crate::config::CPU_CRITICAL_LOAD),
     },
     Field {
         key: "gpu_warn_load",
-        section: "Thresholds",
+        section: "Thresholds · load",
         label: "GPU busy",
         help: "GPU load reported as busy.",
         kind: percent(GPU_WARN_LOAD),
     },
     Field {
         key: "gpu_critical_load",
-        section: "Thresholds",
+        section: "Thresholds · load",
         label: "GPU saturated",
         help: "GPU load reported as saturated and shown in red. Never an alarm by itself.",
         kind: percent(GPU_CRITICAL_LOAD),
     },
     Field {
         key: "gpu_warn_exit",
-        section: "Thresholds",
+        section: "Thresholds · load",
         label: "GPU busy clears below",
         help: "GPU load below which GPU BUSY clears.",
         kind: percent(GPU_WARN_EXIT),
     },
     Field {
+        key: "gpu_memory_warn",
+        section: "Thresholds · load",
+        label: "GPU memory warning",
+        help: "Share of the GPU memory limit that turns the memory reading yellow.",
+        kind: percent(crate::config::GPU_MEMORY_WARN),
+    },
+    Field {
+        key: "gpu_memory_critical",
+        section: "Thresholds · load",
+        label: "GPU memory critical",
+        help: "Share of the GPU memory limit that turns the memory reading red.",
+        kind: percent(crate::config::GPU_MEMORY_CRITICAL),
+    },
+    Field {
+        key: "memory_warn_load",
+        section: "Thresholds · load",
+        label: "Memory warning",
+        help: "Unavailable memory that turns Linux pressure to a warning. macOS uses its own pressure level.",
+        kind: percent(MEMORY_WARN_LOAD),
+    },
+    Field {
+        key: "memory_critical_load",
+        section: "Thresholds · load",
+        label: "Memory critical",
+        help: "Unavailable memory that turns Linux pressure red. Never below the warning level.",
+        kind: percent(MEMORY_CRITICAL_LOAD),
+    },
+    Field {
+        key: "cache_low_percent",
+        section: "Thresholds · cache",
+        label: "Cache reuse low",
+        help: "Reuse below this percentage is red. At or above it, reuse is yellow until it reaches the good level.",
+        kind: percent(crate::config::CACHE_LOW_PERCENT),
+    },
+    Field {
+        key: "cache_good_percent",
+        section: "Thresholds · cache",
+        label: "Cache reuse good",
+        help: "Reuse at or above this percentage is green.",
+        kind: percent(crate::config::CACHE_GOOD_PERCENT),
+    },
+    Field {
+        key: "cache_graded_prompt",
+        section: "Thresholds · cache",
+        label: "Grade prompts from",
+        help: "Shorter prompts and new conversations keep a neutral cache label in Requests.",
+        kind: Kind::Number {
+            min: 1,
+            max: u64::MAX,
+            default: crate::config::CACHE_GRADED_PROMPT,
+            unit: "tokens",
+        },
+    },
+    Field {
+        key: "tight_free_percent",
+        section: "Thresholds · paging",
+        label: "Low memory available",
+        help: "With normal pressure, file paging counts when space is this low and traffic is heavy, or when availability falls to half this level.",
+        kind: percent(crate::config::TIGHT_FREE_PERCENT as u64),
+    },
+    Field {
         key: "swap_warn_rate",
-        section: "Thresholds",
+        section: "Thresholds · paging",
         label: "Light paging",
         help: "Swap churn that counts as light paging.",
         kind: Kind::Rate {
@@ -282,8 +388,15 @@ pub(crate) const FIELDS: &[Field] = &[
         },
     },
     Field {
+        key: "paging_active_rate",
+        section: "Thresholds · paging",
+        label: "Paging active",
+        help: "Swap traffic that enters active paging. Set it above the rate that clears paging.",
+        kind: Kind::Rate { default: crate::config::PAGING_ACTIVE_ENTER_RATE },
+    },
+    Field {
         key: "swap_critical_rate",
-        section: "Thresholds",
+        section: "Thresholds · paging",
         label: "Swap thrashing",
         help: "Swap rate, in and out, that counts as thrashing and turns the paging chart red.",
         kind: Kind::Rate {
@@ -292,7 +405,7 @@ pub(crate) const FIELDS: &[Field] = &[
     },
     Field {
         key: "swap_warn_exit",
-        section: "Thresholds",
+        section: "Thresholds · paging",
         label: "Paging clears below",
         help: "Swap churn below which PAGING ACTIVE clears.",
         kind: Kind::Rate {
@@ -301,7 +414,7 @@ pub(crate) const FIELDS: &[Field] = &[
     },
     Field {
         key: "compression_warn_rate",
-        section: "Thresholds",
+        section: "Thresholds · paging",
         label: "Compression active",
         help: "Compression churn that raises COMPRESSION ACTIVE.",
         kind: Kind::Rate {
@@ -310,11 +423,23 @@ pub(crate) const FIELDS: &[Field] = &[
     },
     Field {
         key: "compression_warn_exit",
-        section: "Thresholds",
+        section: "Thresholds · paging",
         label: "Compression clears below",
         help: "Compression churn below which COMPRESSION ACTIVE clears.",
         kind: Kind::Rate {
             default: COMPRESSION_WARN_EXIT,
+        },
+    },
+    Field {
+        key: "file_thrash_samples",
+        section: "Thresholds · paging",
+        label: "Heavy file paging after",
+        help: "Consecutive samples of heavy file reads with tight memory before reporting heavy paging.",
+        kind: Kind::Number {
+            min: 1,
+            max: 255,
+            default: crate::config::FILE_THRASH_SAMPLES as u64,
+            unit: "samples",
         },
     },
     Field {
@@ -410,11 +535,22 @@ fn mib(bytes: u64) -> String {
 }
 
 impl Field {
+    fn in_unit(mut self, display_unit: Unit) -> Self {
+        if let Kind::Temperature { ref mut unit, .. } = self.kind {
+            *unit = display_unit;
+        }
+        self
+    }
+
     /// The value as the user types it, without a unit.
     fn edit_text(&self, value: &Value) -> String {
         match (self.kind, value) {
             // A stored credential is replaced, never loaded for editing.
             (Kind::Secret, _) => String::new(),
+            (Kind::Temperature { unit, .. }, Value::Number(n)) => n
+                .as_f64()
+                .map(|c| unit.threshold_text(c))
+                .unwrap_or_default(),
             (Kind::Rate { .. }, Value::Number(n)) => n.as_u64().map(mib).unwrap_or_default(),
             (_, Value::String(text)) => text.clone(),
             (_, other) => other.to_string(),
@@ -424,6 +560,9 @@ impl Field {
     /// The value as shown in the list, with its unit.
     pub(crate) fn display(&self, value: &Value) -> String {
         match (self.kind, value) {
+            (Kind::Temperature { unit, .. }, _) => {
+                format!("{}{}", self.edit_text(value), unit.suffix())
+            }
             (Kind::Number { unit: "%", .. }, _) => format!("{}%", self.edit_text(value)),
             (Kind::Number { unit, .. }, _) => format!("{} {unit}", self.edit_text(value)),
             (Kind::Rate { .. }, _) => format!("{} MiB/s", self.edit_text(value)),
@@ -435,7 +574,9 @@ impl Field {
 
     pub(crate) fn default_display(&self) -> String {
         match self.kind {
-            Kind::Number { default, .. } => self.display(&Value::from(default)),
+            Kind::Temperature { default, .. } | Kind::Number { default, .. } => {
+                self.display(&Value::from(default))
+            }
             Kind::Rate { default } => self.display(&Value::from(default)),
             Kind::Toggle { default } => self.display(&Value::from(default)),
             Kind::Choice { default, .. } => default.into(),
@@ -452,6 +593,31 @@ impl Field {
                 _ if unit == "%" => Err(format!("Enter a whole number from {min} to {max}%")),
                 _ => Err(format!("Enter a whole number from {min} to {max} {unit}")),
             },
+            Kind::Temperature { unit, .. } => {
+                let error = || {
+                    format!(
+                        "Enter {} to {} with at most one decimal place",
+                        unit.threshold(0.0),
+                        unit.threshold(125.0)
+                    )
+                };
+                let n = text.parse::<f64>().map_err(|_| error())?;
+                if !n.is_finite() || (n * 10.0).fract() != 0.0 {
+                    return Err(error());
+                }
+                let c = match unit {
+                    Unit::Celsius => n,
+                    Unit::Fahrenheit => (n * 10.0 - 320.0) / 18.0,
+                };
+                if !(0.0..=125.0).contains(&c) {
+                    return Err(error());
+                }
+                Ok(if c.fract() == 0.0 {
+                    Value::from(c as u64)
+                } else {
+                    Value::from(c)
+                })
+            }
             Kind::Rate { .. } => match text.parse::<f64>() {
                 Ok(n) if n.is_finite() && n >= 0.0 && n * (MIB as f64) < u64::MAX as f64 => {
                     Ok(Value::from((n * MIB as f64).round() as u64))
@@ -603,11 +769,15 @@ impl Settings {
         };
     }
 
+    fn unit(&self) -> Unit {
+        Unit::from_name(self.doc.get("temperature_unit").and_then(Value::as_str))
+    }
+
     pub(crate) fn start_editing(&mut self) {
         let field = self.field();
         self.editing = Some(
             self.value(field)
-                .map(|value| field.edit_text(value))
+                .map(|value| field.in_unit(self.unit()).edit_text(value))
                 .unwrap_or_default(),
         );
         self.status = None;
@@ -651,6 +821,7 @@ impl Settings {
         }
         let config = serde_json::from_value::<Config>(Value::Object(doc.clone()))
             .map_err(|error| format!("Not saved: {error}"))?;
+        config.check_threshold_edit(key)?;
         self.write(&doc)
             .map_err(|error| format!("Not saved: {error}"))?;
         self.doc = doc;
@@ -696,7 +867,7 @@ impl App {
                 KeyCode::Enter => {
                     let text = text.clone();
                     let field = self.settings.field();
-                    match field.parse(&text) {
+                    match field.in_unit(self.settings.unit()).parse(&text) {
                         Ok(value) => self.save_setting(field, Some(value)),
                         Err(message) => self.settings.status = Some(Status::Error(message)),
                     }
@@ -711,6 +882,25 @@ impl App {
         }
         let field = self.settings.field();
         match code {
+            KeyCode::PageDown => {
+                if let Some(next) = FIELDS
+                    .iter()
+                    .enumerate()
+                    .skip(self.settings.selected + 1)
+                    .find(|(_, f)| f.section != field.section)
+                {
+                    self.settings.selected = next.0;
+                }
+            }
+            KeyCode::PageUp => {
+                let previous = FIELDS[..self.settings.selected]
+                    .iter()
+                    .rev()
+                    .find(|f| f.section != field.section);
+                self.settings.selected = previous
+                    .and_then(|prev| FIELDS.iter().position(|f| f.section == prev.section))
+                    .unwrap_or(0);
+            }
             KeyCode::Up => self.settings.move_selection(false),
             KeyCode::Down => self.settings.move_selection(true),
             KeyCode::Home => self.settings.selected = 0,
@@ -780,10 +970,11 @@ impl App {
     }
 
     fn save_setting(&mut self, field: &'static Field, value: Option<Value>) {
+        let display = field.in_unit(self.settings.unit());
         let shown = value
             .as_ref()
-            .map(|value| field.display(value))
-            .unwrap_or_else(|| format!("default ({})", field.default_display()));
+            .map(|value| display.display(value))
+            .unwrap_or_else(|| format!("default ({})", display.default_display()));
         match self.settings.store(field, value) {
             Ok(config) => {
                 self.settings.editing = None;
@@ -807,7 +998,9 @@ impl App {
         let mut rows = Vec::new();
         let mut selected_row = 0;
         let mut section = "";
+        let unit = settings.unit();
         for (index, field) in FIELDS.iter().enumerate() {
+            let field = &field.in_unit(unit);
             if field.section != section {
                 if !section.is_empty() {
                     rows.push(Row::new(vec![
@@ -848,9 +1041,17 @@ impl App {
                         format!("{shown}▏"),
                         Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
                     )];
-                    if let Kind::Rate { .. } = field.kind {
-                        spans.push(Span::styled(" MiB/s", Style::default().fg(MUTED)));
-                    }
+                    let suffix = match field.kind {
+                        Kind::Rate { .. } => " MiB/s",
+                        Kind::Temperature { unit, .. } => unit.suffix(),
+                        Kind::Number { unit: "%", .. } => "%",
+                        Kind::Number {
+                            unit: "samples", ..
+                        } => " samples",
+                        Kind::Number { unit: "tokens", .. } => " tokens",
+                        _ => "",
+                    };
+                    spans.push(Span::styled(suffix, Style::default().fg(MUTED)));
                     Cell::from(Line::from(spans))
                 }
                 _ => match settings.value(field) {
@@ -862,16 +1063,13 @@ impl App {
                     None => Cell::from(field.default_display()).style(Style::default().fg(MUTED)),
                 },
             };
-            let default_cell = if settings.editing.is_none() || !selected {
-                Cell::from(if settings.value(field).is_some() {
-                    format!("default {}", field.default_display())
+            let default_cell =
+                if settings.value(field).is_some() && (settings.editing.is_none() || !selected) {
+                    Cell::from(format!("default {}", field.default_display()))
+                        .style(Style::default().fg(DIM))
                 } else {
-                    "default".into()
-                })
-                .style(Style::default().fg(DIM))
-            } else {
-                Cell::from("")
-            };
+                    Cell::from("")
+                };
             rows.push(Row::new(vec![label_cell, value_cell, default_cell]));
         }
         let list_inner = draw_canvas_panel(
@@ -893,8 +1091,18 @@ impl App {
         } else {
             list_inner
         };
+        // Keep the selected group together. Landing on the first setting
+        // should leave the following settings in view even on a short screen.
+        let group_left = FIELDS
+            .iter()
+            .skip(settings.selected)
+            .take_while(|f| f.section == settings.field().section)
+            .count();
+        let offset = (selected_row + group_left)
+            .saturating_sub(visible)
+            .min(selected_row.saturating_sub(1));
         let table = Table::new(
-            rows,
+            rows.into_iter().skip(offset),
             [
                 Constraint::Length(label_width as u16),
                 Constraint::Min(24),
@@ -903,9 +1111,15 @@ impl App {
         )
         .column_spacing(1)
         .row_highlight_style(Style::default().bg(SELECTED_ROW));
-        let mut table_state = TableState::default().with_selected(Some(selected_row));
+        let mut table_state = TableState::default().with_selected(Some(selected_row - offset));
         frame.render_stateful_widget(table, table_area, &mut table_state);
-        render_scrollbar(frame, list_inner, total_rows, visible, table_state.offset());
+        render_scrollbar(
+            frame,
+            list_inner,
+            total_rows,
+            visible,
+            offset + table_state.offset(),
+        );
 
         let field = settings.field();
         let mut detail = vec![Line::from(Span::styled(
@@ -958,15 +1172,15 @@ impl App {
         }
         detail.push(Line::from(Span::styled(
             if settings.editing.is_some() && field.kind == Kind::Secret {
-                "Type or paste the key · Enter save · Esc cancel"
+                "Type or paste the key"
             } else if settings.editing.is_some() {
-                "Enter save · Esc cancel"
+                "Editing value"
             } else if matches!(field.kind, Kind::Toggle { .. }) {
-                "Enter / Space toggle · x reset to default · changes apply now and are saved"
+                "Space toggles this setting. Changes apply immediately and are saved."
             } else if matches!(field.kind, Kind::Choice { .. }) {
-                "←→ / Enter / Space choose · x reset to default · changes apply now and are saved"
+                "←→ cycles through values. Changes apply immediately and are saved."
             } else {
-                "Enter edit · x reset to default · changes apply now and are saved"
+                "Changes apply immediately and are saved."
             },
             Style::default().fg(MUTED),
         )));
@@ -975,13 +1189,16 @@ impl App {
             let last = detail.len() - 1;
             detail[..last].rotate_right(1);
         }
+        let mut path = settings.display_path();
+        if Line::from(path.as_str()).width() > usize::from(detail_area.width.saturating_sub(4)) {
+            if let Some(name) = settings.path.file_name() {
+                path = format!("…{}{}", std::path::MAIN_SEPARATOR, name.to_string_lossy());
+            }
+        }
         let detail_inner = draw_canvas_panel(
             frame,
             detail_area,
-            Line::from(Span::styled(
-                settings.display_path(),
-                Style::default().fg(MUTED),
-            )),
+            Line::from(Span::styled(path, Style::default().fg(MUTED))),
             None,
             None,
         );

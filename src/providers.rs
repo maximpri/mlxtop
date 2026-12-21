@@ -15,7 +15,7 @@ use std::{env, fs};
 #[path = "provider_llama.rs"]
 pub(crate) mod llama;
 #[path = "provider_native.rs"]
-mod native;
+pub(crate) mod native;
 #[path = "provider_splash.rs"]
 mod splash;
 use llama::LlamaRate;
@@ -25,28 +25,6 @@ const MAX_USAGE_BYTES: u64 = 256 * 1024;
 /// The time one runtime poll may take, all of its requests together: a
 /// runtime that stops answering costs the host charts one short wait.
 pub(crate) const POLL_BUDGET: Duration = Duration::from_millis(1500);
-
-thread_local! {
-    static POLL_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
-}
-
-/// Run `poll` with one deadline shared by every request it makes.
-pub(crate) fn with_poll_deadline<T>(poll: impl FnOnce() -> T) -> T {
-    POLL_DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + POLL_BUDGET)));
-    let result = poll();
-    POLL_DEADLINE.with(|deadline| deadline.set(None));
-    result
-}
-
-/// Time left for a request: at most `limit`, less when the poll it belongs
-/// to is nearly out of time; `None` when none is left.
-pub(crate) fn request_budget(limit: Duration) -> Option<Duration> {
-    let left = POLL_DEADLINE.with(Cell::get).map_or(limit, |deadline| {
-        deadline.saturating_duration_since(Instant::now())
-    });
-    let budget = left.min(limit);
-    (!budget.is_zero()).then_some(budget)
-}
 
 /// After a failed poll: a refused connection costs nothing to retry, so a
 /// runtime that starts is seen within seconds; one that timed out waits
@@ -360,6 +338,7 @@ pub(super) fn omlx_requests(stats: &Value) -> Vec<RequestUsage> {
                         .unwrap_or(now),
                 ),
                 tools: None,
+                ..RequestUsage::default()
             });
         }
     }
@@ -367,48 +346,10 @@ pub(super) fn omlx_requests(stats: &Value) -> Vec<RequestUsage> {
 }
 
 /// Every provider choice offered in Settings (`auto` plus all 17 supported engines).
-pub(crate) const PROVIDER_CHOICES: [&str; 18] = [
-    "auto",
-    "omlx",
-    "splash",
-    "llama.cpp",
-    "ollama",
-    "lmstudio",
-    "vllm",
-    "sglang",
-    "mlx-lm",
-    "mlx-serve",
-    "koboldcpp",
-    "localai",
-    "jan",
-    "gpt4all",
-    "tensorfold",
-    "strata",
-    "basalt",
-    "magnitude",
-];
+pub(crate) use crate::provider_registry::PROVIDER_CHOICES;
 
 pub(crate) fn canonical_provider(name: &str) -> Option<&'static str> {
-    match name.to_ascii_lowercase().as_str() {
-        "omlx" => Some("oMLX"),
-        "tensorfold" => Some("TensorFold"),
-        "strata" => Some("Strata"),
-        "basalt" => Some("Basalt"),
-        "magnitude" => Some("Magnitude"),
-        "mlx-lm" | "mlx_lm.server" | "mlx_lm" => Some("mlx-lm"),
-        "ollama" => Some("Ollama"),
-        "llama.cpp" | "llama-server" => Some("llama.cpp"),
-        "lm studio" | "lmstudio" | "llmster" => Some("LM Studio"),
-        "koboldcpp" => Some("KoboldCpp"),
-        "localai" => Some("LocalAI"),
-        "vllm" => Some("vLLM"),
-        "mlx-serve" | "mlx_serve" | "mlxserve" => Some("mlx-serve"),
-        "sglang" => Some("SGLang"),
-        "splash" => Some("Splash"),
-        "jan" => Some("Jan"),
-        "gpt4all" => Some("GPT4All"),
-        _ => None,
-    }
+    crate::provider_registry::canonical_name(name)
 }
 
 pub(super) struct Adapter {
@@ -543,7 +484,14 @@ impl Adapter {
                 .unwrap_or_else(|| {
                     // Only a port that answered is kept: with none, the
                     // next poll tries them all again.
-                    let found = first_answering_port(ports, |port| self.endpoint.get(port, path));
+                    let found = first_answering_port_with(
+                        ports,
+                        self.endpoint.poll.get(),
+                        |port, share| {
+                            self.endpoint
+                                .with_poll(share, || self.endpoint.get(port, path))
+                        },
+                    );
                     self.found.set(found);
                     found.unwrap_or(ports[0])
                 }),
@@ -688,9 +636,9 @@ impl Adapter {
                     }
                     telemetry
                 }
-                Some("Ollama") => self
-                    .get_json(11434, "/api/ps")
-                    .and_then(|value| native::ollama(&value)),
+                Some("Ollama") => self.get_json(11434, "/api/ps").and_then(|value| {
+                    native::ollama_with_shown(&value, &self.endpoint.ollama_shown.borrow())
+                }),
                 Some("LM Studio") => self
                     .get_json(1234, "/api/v1/models")
                     .and_then(|value| native::lm_studio(&value))
@@ -757,7 +705,7 @@ impl Adapter {
         let provider = self
             .selected
             .as_deref()
-            .filter(|provider| crate::proxy::ENGINES.contains(provider));
+            .filter(|provider| crate::provider_registry::is_proxy_eligible(provider));
         let state = provider
             .zip(self.proxy_folder.as_deref())
             .and_then(|(provider, folder)| {
@@ -858,7 +806,11 @@ impl Adapter {
             .get()
             .filter(|port| ports.contains(port))
             .unwrap_or_else(|| {
-                let port = first_answering_port(ports, |port| self.endpoint.get(port, path))
+                let port =
+                    first_answering_port_with(ports, self.endpoint.poll.get(), |port, share| {
+                        self.endpoint
+                            .with_poll(share, || self.endpoint.get(port, path))
+                    })
                     .unwrap_or(ports[0]);
                 self.answered.set(Some(port));
                 port
@@ -1004,6 +956,16 @@ impl Adapter {
         Some(result)
     }
 
+    pub(crate) fn poll_with_budget(&mut self, budget: Duration) -> Option<LlmTelemetry> {
+        let previous = self
+            .endpoint
+            .poll
+            .replace(crate::http_client::PollContext::with_budget(budget));
+        let result = self.poll();
+        self.endpoint.poll.set(previous);
+        result
+    }
+
     fn poll_llama(&mut self, now: Instant) -> Option<LlmTelemetry> {
         // Builds from 2026-10 listen on 9931 by default, older ones on 8080.
         // /health answers whichever monitoring endpoints are disabled, and
@@ -1020,9 +982,10 @@ impl Adapter {
 
 /// The first port with a server on it: any HTTP reply counts, so a server
 /// that wants a key (401) or is still loading a model (503) is found.
-pub(crate) fn first_answering_port(
+pub(crate) fn first_answering_port_with(
     ports: &[u16],
-    mut probe: impl FnMut(u16) -> Result<String, ProbeIssue>,
+    poll: crate::http_client::PollContext,
+    mut probe: impl FnMut(u16, crate::http_client::PollContext) -> Result<String, ProbeIssue>,
 ) -> Option<u16> {
     // Each try has an even share of the time left, so a port that takes
     // the connection and never answers cannot use it all and leave none for
@@ -1030,15 +993,8 @@ pub(crate) fn first_answering_port(
     ports.iter().enumerate().find_map(|(at, &port)| {
         let _step =
             crate::progress::step(|| format!("trying port {port}, {} of {}", at + 1, ports.len()));
-        let previous = POLL_DEADLINE.with(Cell::get);
-        let now = Instant::now();
-        let left = previous.map_or(POLL_BUDGET, |deadline| {
-            deadline.saturating_duration_since(now)
-        });
-        let share = left / u32::try_from(ports.len() - at).unwrap_or(u32::MAX);
-        POLL_DEADLINE.with(|deadline| deadline.set(Some(now + share)));
-        let answered = matches!(probe(port), Ok(_) | Err(ProbeIssue::Http(_)));
-        POLL_DEADLINE.with(|deadline| deadline.set(previous));
+        let share = poll.share(POLL_BUDGET, ports.len() - at);
+        let answered = matches!(probe(port, share), Ok(_) | Err(ProbeIssue::Http(_)));
         answered.then_some(port)
     })
 }
@@ -1068,6 +1024,7 @@ fn parse_kobold(perf: &Value) -> Option<LlmTelemetry> {
             ttft_ms: None,
             observed_at: None,
             tools: None,
+            ..RequestUsage::default()
         })
         .into_iter()
         .collect();
@@ -1266,6 +1223,14 @@ fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
             };
             request_rate(usage, &[seconds]).and_then(native::seconds_to_ms)
         });
+    let reasoning_tokens = counter(usage, &["completion_tokens_details", "reasoning_tokens"])
+        .or_else(|| counter(usage, &["output_tokens_details", "reasoning_tokens"]))
+        .or_else(|| counter(usage, &["reasoning_tokens"]));
+    let first_visible_token_ms =
+        timings.and_then(|timings| counter(timings, &["first_visible_token_ms"]));
+    let finish_reason = timings
+        .and_then(|timings| identifier(timings, "finish_reason"))
+        .or_else(|| identifier(record, "finish_reason"));
     let request_timings = (prefill_tps.is_some() || load_ms.is_some())
         .then(|| RequestTiming {
             provider: provider.into(),
@@ -1307,6 +1272,9 @@ fn parse_usage(record: &Value) -> Option<LlmTelemetry> {
             }),
             observed_at: Some(observed_at),
             tools: None,
+            reasoning_tokens,
+            first_visible_token_ms,
+            finish_reason,
         }],
         ..LlmTelemetry::default()
     })
@@ -1376,6 +1344,24 @@ pub(crate) fn proxied(
         .map(str::to_owned)
         .or_else(|| result.model.clone())
         .unwrap_or_else(|| "unknown".into());
+    // A live proxy can report a real zero even on its first idle poll.
+    // Preserve native totals when the proxy has no failures of its own.
+    if alive || state.http_4xx_total > 0 || state.http_5xx_total > 0 {
+        result.extras.http_4xx_total = Some(state.http_4xx_total);
+        result.extras.http_5xx_total = Some(state.http_5xx_total);
+    }
+    if state.truncated_total > 0 || (alive && result.extras.truncated_total.is_none()) {
+        result.extras.truncated_total = Some(state.truncated_total);
+    }
+    let proxy_errors = state
+        .errors_total
+        .max(state.http_4xx_total.saturating_add(state.http_5xx_total));
+    if proxy_errors > 0 || (alive && result.extras.errors_total.is_none()) {
+        result.extras.errors_total = Some(proxy_errors);
+    }
+    if state.aborts_total > 0 || (alive && result.extras.aborts_total.is_none()) {
+        result.extras.aborts_total = Some(state.aborts_total);
+    }
     if running.is_empty() {
         // A proxy that is there and has nothing passing: the engine is
         // idle, as far as its clients go through the proxy. One that
@@ -1411,6 +1397,15 @@ pub(crate) fn proxied(
         result.output_tokens = (only.pieces > 0).then_some(only.pieces);
         result.prompt_tokens = only.prompt.or(result.prompt_tokens);
     }
+    // Surface live streaming ITL percentiles from active proxy requests.
+    let itl_p50: Vec<f64> = running.iter().filter_map(|r| r.itl_p50_ms).collect();
+    let itl_p95: Vec<f64> = running.iter().filter_map(|r| r.itl_p95_ms).collect();
+    if let Some(p50) = crate::stats::median(itl_p50) {
+        let p95 = crate::stats::median(itl_p95);
+        let mut lat = result.latency.unwrap_or_default();
+        lat.inter_token = Some((p50, p95));
+        result.latency = Some(lat);
+    }
     result
         .requests
         .extend(running.iter().map(|request| RequestUsage {
@@ -1430,6 +1425,9 @@ pub(crate) fn proxied(
             // Seen when the proxy wrote it, not when the dashboard read it.
             observed_at: Some(at(state.written_ms)),
             tools: None,
+            reasoning_tokens: None,
+            first_visible_token_ms: request.first_visible_token_ms,
+            finish_reason: None,
         }));
     result
 }

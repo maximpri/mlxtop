@@ -376,6 +376,14 @@ fn doubles_print_as_llama_server_prints_them() {
     );
 }
 
+fn metric(text: &str, name: &str) -> Option<f64> {
+    crate::prometheus::Metrics::parse(text).sum(name)
+}
+
+fn averages(rate: &mut LlamaRate, text: &str) -> Option<(Option<f64>, Option<f64>)> {
+    rate.averages_parsed(&crate::prometheus::Metrics::parse(text))
+}
+
 #[test]
 fn answering_slots_become_requests_with_their_exact_prompt_and_cache() {
     let server = busy_server();
@@ -765,12 +773,15 @@ fn draft_presence_is_known_from_slots_or_finished_requests() {
 /// `passes` verify passes and `predicted` tokens written.
 fn drafts_after(passes: Option<f64>, predicted: f64) -> Option<bool> {
     let mut llama = LlamaRate::default();
-    llama.averages(&format!(
-        "llamacpp:tokens_predicted_total {predicted}\n\
+    averages(
+        &mut llama,
+        &format!(
+            "llamacpp:tokens_predicted_total {predicted}\n\
          llamacpp:tokens_predicted_seconds_total 1\n\
          llamacpp:prompt_tokens_total 1\n\
          llamacpp:prompt_seconds_total 1\n"
-    ));
+        ),
+    );
     llama.drafts(&Counters {
         passes,
         ..Counters::default()

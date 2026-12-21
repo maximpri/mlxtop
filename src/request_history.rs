@@ -160,6 +160,8 @@ pub(crate) fn observed_output_speed(
 
 #[derive(Clone, Default)]
 pub(super) struct History {
+    /// Per-request prefill rates in tenths of a token/s, aligned with prefill_history.
+    pub(crate) prefill_requests: VecDeque<Vec<(String, u64)>>,
     pub(crate) entries: VecDeque<Entry>,
     pub(crate) next_number: u64,
     /// The conversations the requests were inferred to belong to.
@@ -182,7 +184,19 @@ pub(super) struct History {
 }
 
 pub(crate) fn same_request(a: &domain::RequestUsage, b: &domain::RequestUsage) -> bool {
-    a.id == b.id && a.provider == b.provider && a.model == b.model
+    if a.id != b.id || a.provider != b.provider {
+        return false;
+    }
+    // The proxy assigns a session and sequence before the upstream model
+    // is known. A reply can resolve a missing model or expand an alias.
+    // Native runtimes can reuse IDs across models, so keep their scope.
+    a.model == b.model
+        || a.id
+            .strip_prefix("proxy-")
+            .and_then(|id| id.split_once('-'))
+            .is_some_and(|(session, sequence)| {
+                session.parse::<u64>().is_ok() && sequence.parse::<u64>().is_ok()
+            })
 }
 
 impl History {
@@ -756,12 +770,24 @@ impl History {
             // runtime's totals as it ended) stays known.
             let cached = entry.usage.cached;
             let ttft = entry.usage.ttft_ms;
+            let reasoning = entry.usage.reasoning_tokens;
+            let first_visible = entry.usage.first_visible_token_ms;
+            let finish_reason = entry.usage.finish_reason.clone();
             entry.usage = usage.clone();
             if entry.usage.cached.is_none() {
                 entry.usage.cached = cached;
             }
             if entry.usage.ttft_ms.is_none() {
                 entry.usage.ttft_ms = ttft;
+            }
+            if entry.usage.reasoning_tokens.is_none() {
+                entry.usage.reasoning_tokens = reasoning;
+            }
+            if entry.usage.first_visible_token_ms.is_none() {
+                entry.usage.first_visible_token_ms = first_visible;
+            }
+            if entry.usage.finish_reason.is_none() {
+                entry.usage.finish_reason = finish_reason;
             }
             // A request joins its conversation once its size is known, and keeps
             // the conversation active while it is in the server.

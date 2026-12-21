@@ -139,9 +139,9 @@ impl App {
             .llm_latency
             .map(|latency| latency.readings())
             .unwrap_or_default();
+        let activity = self.collector.run.engine_readings(sample, true).join(" · ");
         let pairs: Vec<(f64, Option<f64>)> = readings.iter().map(|(_, pair, _)| *pair).collect();
         let ranges: Vec<Line> = latency_cells(&pairs, room)
-            .filter(|_| details.is_some())
             .map(|cells| {
                 readings
                     .iter()
@@ -150,20 +150,32 @@ impl App {
             })
             .unwrap_or_default();
         // The line of readings, without those the ranges show.
-        let details = details.map(|text| {
-            readings
-                .iter()
-                .filter(|_| !ranges.is_empty())
-                .fold(text.to_owned(), |text, (_, _, words)| {
-                    without_reading(&text, words)
-                })
-        });
-        let strip = match &details {
-            Some(text) => {
-                // Top border/header + detail/range rows + bottom border/footer.
-                2 + u16::from(!text.is_empty()) + ranges.len() as u16
-            }
-            None => 0,
+        let details = details
+            .map(|text| {
+                readings
+                    .iter()
+                    .filter(|_| !ranges.is_empty())
+                    .fold(text.to_owned(), |text, (_, _, words)| {
+                        without_reading(&text, words)
+                    })
+            })
+            .unwrap_or_default();
+        let mut engine_lines: Vec<_> = [details, activity]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .map(|text| {
+                Line::from(Span::styled(
+                    whole_readings(&text, room),
+                    Style::default().fg(CYAN),
+                ))
+            })
+            .collect();
+        let has_ranges = !ranges.is_empty();
+        engine_lines.extend(ranges);
+        let strip = if engine_lines.is_empty() {
+            0
+        } else {
+            2 + engine_lines.len() as u16
         };
         let table_needs = (filtered.len() as u16).saturating_add(3).max(6);
         let spare = area
@@ -186,6 +198,7 @@ impl App {
         ])
         .split(area);
         let selected_area = rows[3];
+        let mut peak_shown = false;
         if let Some(reading) = measured.filter(|_| footprint_rows > 0) {
             let title = Line::from(vec![
                 heading_span("footprint"),
@@ -208,6 +221,7 @@ impl App {
             if peak_drawn {
                 let frame_bottom = frame.area().bottom().saturating_sub(1);
                 if let Some(footer_y) = panel_footer_row(rows[2], frame_bottom) {
+                    peak_shown = true;
                     frame.buffer_mut().set_string(
                         rows[2].x + 2,
                         footer_y,
@@ -220,16 +234,8 @@ impl App {
         let total_rss = filtered.iter().map(|p| p.rss).sum::<u64>();
         // An empty f64 sum is -0.0; adding 0.0 keeps the title at "0.0%".
         let total_cpu = filtered.iter().map(|p| p.cpu).sum::<f64>() + 0.0;
-        if let Some(text) = &details {
-            let mut lines = Vec::new();
-            if !text.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    whole_readings(text, room),
-                    Style::default().fg(CYAN),
-                )));
-            }
-            lines.extend(ranges);
-            let footer = (!lines.is_empty() && !readings.is_empty()).then(|| {
+        if !engine_lines.is_empty() {
+            let footer = has_ranges.then(|| {
                 Line::from(Span::styled(
                     "log scale, 1 ms to 100 s",
                     Style::default().fg(MUTED),
@@ -245,7 +251,7 @@ impl App {
                 None,
                 footer,
             );
-            frame.render_widget(Paragraph::new(lines), inner);
+            frame.render_widget(Paragraph::new(engine_lines), inner);
         }
         let selected = self.top_selected.min(filtered.len().saturating_sub(1));
         let visible = rows[1].height.saturating_sub(3).max(1) as usize;
@@ -286,13 +292,15 @@ impl App {
                     "PID", "PROCESS", "CPU", "RSS", "PAGEIN/s", "OS STATE", "PROVIDER",
                 ],
                 vec![
+                    // Leave space for both memory columns at 95 cells.
+                    // The process name takes any extra width.
                     Constraint::Length(7),
-                    Constraint::Min(20),
-                    Constraint::Length(8),
-                    Constraint::Length(12),
+                    Constraint::Min(12),
+                    Constraint::Length(7),
                     Constraint::Length(10),
-                    Constraint::Length(9),
-                    Constraint::Length(12),
+                    Constraint::Length(8),
+                    Constraint::Length(8),
+                    Constraint::Length(11),
                 ],
             ),
             _ => (
@@ -306,6 +314,17 @@ impl App {
                 ],
             ),
         };
+        // Per-process Metal GPU% on wide tables where macOS reports it.
+        let gpus = table_mode == 2 && filtered.iter().any(|p| p.gpu_percent.is_some());
+        if gpus {
+            let at = headers
+                .iter()
+                .position(|h| *h == "CPU")
+                .map_or(0, |i| i + 1);
+            headers.insert(at, "GPU%");
+            widths.insert(at, Constraint::Length(8));
+        }
+        let memory_width = Constraint::Length(if table_mode == 1 { 10 } else { 12 });
         if footprints {
             // After RSS, which it is read against.
             let at = headers
@@ -313,7 +332,7 @@ impl App {
                 .position(|h| *h == "RSS")
                 .map_or(0, |i| i + 1);
             headers.insert(at, "FOOTPRINT");
-            widths.insert(at, Constraint::Length(12));
+            widths.insert(at, memory_width);
         }
         // How much of each process's memory the OS holds compressed, where
         // it says (macOS): after the sizes it is a part of.
@@ -325,7 +344,7 @@ impl App {
                 .position(|h| *h == if footprints { "FOOTPRINT" } else { "RSS" })
                 .map_or(0, |i| i + 1);
             headers.insert(at, "COMPRESSED");
-            widths.insert(at, Constraint::Length(12));
+            widths.insert(at, memory_width);
         }
         let table_rows = filtered
             .iter()
@@ -348,6 +367,14 @@ impl App {
                     Cell::from(process.name.clone()),
                     Cell::from(format!("{:.1}%", process.cpu)),
                 ];
+                if gpus {
+                    cells.push(Cell::from(
+                        process
+                            .gpu_percent
+                            .map(|value| format!("{value:.1}%"))
+                            .unwrap_or_else(|| "—".into()),
+                    ));
+                }
                 if table_mode == 2 {
                     // A three-cell stippled meter beside the share of RAM.
                     cells.push(Cell::from(match process.memory_percent {
@@ -386,18 +413,17 @@ impl App {
                 Row::new(cells)
             })
             .collect::<Vec<_>>();
-        let mut meta = format!(
-            "{} · {}RSS {} · CPU {:.1}% · sort {}",
-            filtered.len(),
+        let mut meta = filtered.len().to_string();
+        if filtered.len() > 1 {
             if footprints {
-                format!("footprint {} · ", bytes(total_footprint))
-            } else {
-                String::new()
-            },
-            bytes(total_rss),
-            total_cpu,
-            self.top_sort.label()
-        );
+                meta.push_str(&format!(" · footprint {}", bytes(total_footprint)));
+            }
+            meta.push_str(&format!(
+                " · RSS {} · CPU {total_cpu:.1}%",
+                bytes(total_rss)
+            ));
+        }
+        meta.push_str(&format!(" · sort {}", self.top_sort.label()));
         if filtered.len() > visible {
             meta.push_str(&format!(
                 " · {}–{} of {}",
@@ -486,35 +512,39 @@ impl App {
         // The wide table already shows these; narrower ones drop some columns.
         let mut detail = Vec::new();
         if table_mode < 2 {
-            detail.push(Line::from(format!(
-                "CPU {:.1}% · RSS {} · RAM {} · OS {} · PAGEIN {} pages/s",
-                process.cpu,
-                bytes(process.rss),
-                process
-                    .memory_percent
-                    .map(|v| format!("{v:.1}%"))
-                    .unwrap_or_else(|| "—".into()),
-                process.state,
-                process
-                    .pagein_rate
-                    .map(|v| format!("{v:.1}"))
-                    .unwrap_or_else(|| "—".into())
-            )));
+            let mut fields = Vec::new();
+            if let Some(gpu) = process.gpu_percent {
+                fields.push(format!("GPU {gpu:.1}%"));
+            }
+            if let Some(ram) = process.memory_percent {
+                fields.push(format!("RAM {ram:.1}%"));
+            }
+            if table_mode == 0 {
+                if let Some(rate) = process.pagein_rate {
+                    fields.push(format!("PAGEIN {rate:.1} pages/s"));
+                }
+                if let Some(size) = process
+                    .footprint
+                    .filter(|_| !measured.is_some_and(|m| m.pid == process.pid))
+                {
+                    fields.push(format!("footprint {}", bytes(size)));
+                }
+            }
+            if !fields.is_empty() {
+                detail.push(Line::from(fields.join(" · ")));
+            }
         }
         // The narrow table has no compressed column: say it here.
         if let Some(held) = compressed.of(process.pid).filter(|_| !compressions) {
             detail.push(Line::from(format!("COMPRESSED {}", bytes(held))));
         }
-        if sample
-            .process_memory
-            .as_ref()
-            .is_some_and(|reading| reading.pid == process.pid)
-        {
-            detail.push(Line::from(format!(
-                "OS footprint {} · {}",
-                bytes(sample.process_memory.as_ref().unwrap().footprint),
-                process_memory::detail(sample, footprint_rows > 0)
-            )));
+        if let Some(reading) = measured.filter(|m| m.pid == process.pid && !peak_shown) {
+            let stats = process_memory::detail(sample, footprint_rows > 0);
+            detail.push(Line::from(if footprint_rows > 0 {
+                stats
+            } else {
+                format!("OS footprint {} · {stats}", bytes(reading.footprint))
+            }));
         }
         // Provider telemetry is runtime-wide; never attribute it to every PID.
         if provider.as_deref() == Some(sample.llm_provider.as_str()) {

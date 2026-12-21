@@ -180,6 +180,8 @@ fn recordings_hold_no_process_command_lines() {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     let line = serde_json::to_string(&sample).unwrap();
     assert!(!line.contains("SECRET"), "{line}");

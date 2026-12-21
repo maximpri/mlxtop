@@ -192,7 +192,7 @@ pub(crate) fn panel_icon(title: &str) -> Option<&'static str> {
         "queue" => Some("≡"),
         "generation" => Some("▸"),
         "prefill" => Some("▹"),
-        "GPU" => Some("◇"),
+        "GPU" | "GPU load" => Some("◇"),
         "GPU power" => Some("◈"),
         "recent journal" => Some("☰"),
         _ => None,

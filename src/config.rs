@@ -5,6 +5,17 @@ use crate::logging::diagnostics_log;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
+pub(crate) const CPU_TEMP_WARM_C: u64 = 75;
+pub(crate) const CPU_TEMP_HOT_C: u64 = 85;
+pub(crate) const GPU_TEMP_WARM_C: u64 = 75;
+pub(crate) const GPU_TEMP_HOT_C: u64 = 85;
+pub(crate) const CPU_WARN_LOAD: u64 = 75;
+pub(crate) const CPU_CRITICAL_LOAD: u64 = 90;
+pub(crate) const GPU_MEMORY_WARN: u64 = 90;
+pub(crate) const GPU_MEMORY_CRITICAL: u64 = 97;
+pub(crate) const CACHE_LOW_PERCENT: u64 = 20;
+pub(crate) const CACHE_GOOD_PERCENT: u64 = 50;
+pub(crate) const CACHE_GRADED_PROMPT: u64 = 4096;
 pub(crate) const MEMORY_WARN_LOAD: u64 = 70;
 pub(crate) const MEMORY_CRITICAL_LOAD: u64 = 85;
 pub(crate) const GPU_WARN_LOAD: u64 = 75;
@@ -73,6 +84,20 @@ pub(crate) struct Config {
     pub(crate) swap_warn_exit: Option<u64>,
     pub(crate) compression_warn_exit: Option<u64>,
     pub(crate) gpu_warn_exit: Option<u64>,
+    pub(crate) cpu_temp_warm_c: Option<f64>,
+    pub(crate) cpu_temp_hot_c: Option<f64>,
+    pub(crate) gpu_temp_warm_c: Option<f64>,
+    pub(crate) gpu_temp_hot_c: Option<f64>,
+    pub(crate) cpu_warn_load: Option<u64>,
+    pub(crate) cpu_critical_load: Option<u64>,
+    pub(crate) gpu_memory_warn: Option<u64>,
+    pub(crate) gpu_memory_critical: Option<u64>,
+    pub(crate) cache_low_percent: Option<u64>,
+    pub(crate) cache_good_percent: Option<u64>,
+    pub(crate) cache_graded_prompt: Option<u64>,
+    pub(crate) paging_active_rate: Option<u64>,
+    pub(crate) tight_free_percent: Option<u64>,
+    pub(crate) file_thrash_samples: Option<u64>,
     /// `false` silences the critical-condition bell and banner.
     pub(crate) alarms: Option<bool>,
     /// `false` keeps no usual speeds across runs: the baseline file is
@@ -80,6 +105,7 @@ pub(crate) struct Config {
     pub(crate) baselines: Option<bool>,
     /// The colour scheme: dark, light, contrast, colorblind or terminal.
     pub(crate) theme: Option<String>,
+    pub(crate) temperature_unit: Option<String>,
     /// Capture clicks, scrolling and border drags by default. With `false`
     /// the terminal handles text selection until the user presses `m`.
     pub(crate) mouse: Option<bool>,
@@ -286,13 +312,27 @@ pub(crate) fn config_path_in(home: Option<PathBuf>) -> PathBuf {
  * startup and then handed to the severity, alert and correlation code, so a
  * configured value changes what the user actually sees.
  */
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Thresholds {
     pub(crate) memory_warn_load: u64,
     pub(crate) memory_critical_load: u64,
     pub(crate) gpu_warn_load: u64,
     pub(crate) gpu_critical_load: u64,
     pub(crate) gpu_warn_exit: u64,
+    pub(crate) cpu_temp_warm_c: f64,
+    pub(crate) cpu_temp_hot_c: f64,
+    pub(crate) gpu_temp_warm_c: f64,
+    pub(crate) gpu_temp_hot_c: f64,
+    pub(crate) cpu_warn_load: u64,
+    pub(crate) cpu_critical_load: u64,
+    pub(crate) gpu_memory_warn: u64,
+    pub(crate) gpu_memory_critical: u64,
+    pub(crate) cache_low_percent: u64,
+    pub(crate) cache_good_percent: u64,
+    pub(crate) cache_graded_prompt: u64,
+    pub(crate) paging_active_rate: u64,
+    pub(crate) tight_free_percent: u64,
+    pub(crate) file_thrash_samples: u64,
     pub(crate) swap_warn_rate: u64,
     pub(crate) swap_critical_rate: u64,
     pub(crate) swap_warn_exit: u64,
@@ -308,6 +348,20 @@ impl Default for Thresholds {
             gpu_warn_load: GPU_WARN_LOAD,
             gpu_critical_load: GPU_CRITICAL_LOAD,
             gpu_warn_exit: GPU_WARN_EXIT,
+            cpu_temp_warm_c: CPU_TEMP_WARM_C as f64,
+            cpu_temp_hot_c: CPU_TEMP_HOT_C as f64,
+            gpu_temp_warm_c: GPU_TEMP_WARM_C as f64,
+            gpu_temp_hot_c: GPU_TEMP_HOT_C as f64,
+            cpu_warn_load: CPU_WARN_LOAD,
+            cpu_critical_load: CPU_CRITICAL_LOAD,
+            gpu_memory_warn: GPU_MEMORY_WARN,
+            gpu_memory_critical: GPU_MEMORY_CRITICAL,
+            cache_low_percent: CACHE_LOW_PERCENT,
+            cache_good_percent: CACHE_GOOD_PERCENT,
+            cache_graded_prompt: CACHE_GRADED_PROMPT,
+            paging_active_rate: PAGING_ACTIVE_ENTER_RATE,
+            tight_free_percent: u64::from(TIGHT_FREE_PERCENT),
+            file_thrash_samples: u64::from(FILE_THRASH_SAMPLES),
             swap_warn_rate: SWAP_WARN_RATE,
             swap_critical_rate: SWAP_CRITICAL_RATE,
             swap_warn_exit: SWAP_WARN_EXIT,
@@ -317,7 +371,75 @@ impl Default for Thresholds {
     }
 }
 
+impl Config {
+    /// Reject conflicting edits before saving. Other keys can still be
+    /// repaired independently if someone hand-edited the file.
+    pub(crate) fn check_threshold_edit(&self, key: &str) -> Result<(), String> {
+        let d = Thresholds::default();
+        let issue = match key {
+            "cpu_temp_warm_c" | "cpu_temp_hot_c"
+                if self.cpu_temp_warm_c.unwrap_or(d.cpu_temp_warm_c) + 1.0
+                    > self.cpu_temp_hot_c.unwrap_or(d.cpu_temp_hot_c) =>
+            {
+                Some("Keep CPU warm at least one sensor degree below CPU hot")
+            }
+            "gpu_temp_warm_c" | "gpu_temp_hot_c"
+                if self.gpu_temp_warm_c.unwrap_or(d.gpu_temp_warm_c) + 1.0
+                    > self.gpu_temp_hot_c.unwrap_or(d.gpu_temp_hot_c) =>
+            {
+                Some("Keep GPU warm at least one sensor degree below GPU hot")
+            }
+            "cpu_warn_load" | "cpu_critical_load"
+                if self.cpu_warn_load.unwrap_or(d.cpu_warn_load)
+                    >= self.cpu_critical_load.unwrap_or(d.cpu_critical_load) =>
+            {
+                Some("CPU busy must be below CPU saturated")
+            }
+            "gpu_memory_warn" | "gpu_memory_critical"
+                if self.gpu_memory_warn.unwrap_or(d.gpu_memory_warn)
+                    >= self.gpu_memory_critical.unwrap_or(d.gpu_memory_critical) =>
+            {
+                Some("GPU memory warning must be below critical")
+            }
+            "cache_low_percent" | "cache_good_percent"
+                if self.cache_low_percent.unwrap_or(d.cache_low_percent)
+                    >= self.cache_good_percent.unwrap_or(d.cache_good_percent) =>
+            {
+                Some("Low cache reuse must be below good cache reuse")
+            }
+            "paging_active_rate" | "swap_warn_exit"
+                if self.paging_active_rate.unwrap_or(d.paging_active_rate)
+                    <= self.swap_warn_exit.unwrap_or(d.swap_warn_exit) =>
+            {
+                Some("Paging active must be above the clearing rate")
+            }
+            _ => None,
+        };
+        issue.map_or(Ok(()), |msg| Err(msg.into()))
+    }
+}
+
 impl Thresholds {
+    pub(crate) fn cpu_tone(self, percent: f64) -> Tone {
+        if percent >= self.cpu_critical_load as f64 {
+            Tone::Red
+        } else if percent >= self.cpu_warn_load as f64 {
+            Tone::Yellow
+        } else {
+            Tone::Cyan
+        }
+    }
+
+    pub(crate) fn gpu_memory_tone(self, percent: f64) -> Option<Tone> {
+        if percent >= self.gpu_memory_critical as f64 {
+            Some(Tone::Red)
+        } else if percent >= self.gpu_memory_warn as f64 {
+            Some(Tone::Yellow)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn from_config(config: &Config) -> Self {
         let defaults = Self::default();
         Self {
@@ -330,6 +452,36 @@ impl Thresholds {
                 .gpu_critical_load
                 .unwrap_or(defaults.gpu_critical_load),
             gpu_warn_exit: config.gpu_warn_exit.unwrap_or(defaults.gpu_warn_exit),
+            cpu_temp_warm_c: config.cpu_temp_warm_c.unwrap_or(defaults.cpu_temp_warm_c),
+            cpu_temp_hot_c: config.cpu_temp_hot_c.unwrap_or(defaults.cpu_temp_hot_c),
+            gpu_temp_warm_c: config.gpu_temp_warm_c.unwrap_or(defaults.gpu_temp_warm_c),
+            gpu_temp_hot_c: config.gpu_temp_hot_c.unwrap_or(defaults.gpu_temp_hot_c),
+            cpu_warn_load: config.cpu_warn_load.unwrap_or(defaults.cpu_warn_load),
+            cpu_critical_load: config
+                .cpu_critical_load
+                .unwrap_or(defaults.cpu_critical_load),
+            gpu_memory_warn: config.gpu_memory_warn.unwrap_or(defaults.gpu_memory_warn),
+            gpu_memory_critical: config
+                .gpu_memory_critical
+                .unwrap_or(defaults.gpu_memory_critical),
+            cache_low_percent: config
+                .cache_low_percent
+                .unwrap_or(defaults.cache_low_percent),
+            cache_good_percent: config
+                .cache_good_percent
+                .unwrap_or(defaults.cache_good_percent),
+            cache_graded_prompt: config
+                .cache_graded_prompt
+                .unwrap_or(defaults.cache_graded_prompt),
+            paging_active_rate: config
+                .paging_active_rate
+                .unwrap_or(defaults.paging_active_rate),
+            tight_free_percent: config
+                .tight_free_percent
+                .unwrap_or(defaults.tight_free_percent),
+            file_thrash_samples: config
+                .file_thrash_samples
+                .unwrap_or(defaults.file_thrash_samples),
             swap_warn_rate: config.swap_warn_rate.unwrap_or(defaults.swap_warn_rate),
             swap_critical_rate: config
                 .swap_critical_rate
@@ -355,6 +507,24 @@ impl Thresholds {
     pub(crate) fn normalized(mut self) -> Self {
         self.memory_warn_load = self.memory_warn_load.min(100);
         self.memory_critical_load = self.memory_critical_load.clamp(self.memory_warn_load, 100);
+        self.cpu_temp_warm_c = self.cpu_temp_warm_c.clamp(0.0, 124.0);
+        self.cpu_temp_hot_c = self.cpu_temp_hot_c.clamp(self.cpu_temp_warm_c + 1.0, 125.0);
+        self.gpu_temp_warm_c = self.gpu_temp_warm_c.clamp(0.0, 124.0);
+        self.gpu_temp_hot_c = self.gpu_temp_hot_c.clamp(self.gpu_temp_warm_c + 1.0, 125.0);
+        self.cpu_warn_load = self.cpu_warn_load.min(99);
+        self.cpu_critical_load = self.cpu_critical_load.clamp(self.cpu_warn_load + 1, 100);
+        self.gpu_memory_warn = self.gpu_memory_warn.min(99);
+        self.gpu_memory_critical = self
+            .gpu_memory_critical
+            .clamp(self.gpu_memory_warn + 1, 100);
+        self.cache_low_percent = self.cache_low_percent.min(99);
+        self.cache_good_percent = self
+            .cache_good_percent
+            .clamp(self.cache_low_percent + 1, 100);
+        self.cache_graded_prompt = self.cache_graded_prompt.max(1);
+        self.tight_free_percent = self.tight_free_percent.min(100);
+        self.file_thrash_samples = self.file_thrash_samples.clamp(1, 255);
+        self.paging_active_rate = self.paging_active_rate.max(1);
         self.gpu_warn_load = self.gpu_warn_load.min(100);
         self.gpu_critical_load = self.gpu_critical_load.clamp(self.gpu_warn_load, 100);
         self.gpu_warn_exit = self.gpu_warn_exit.min(self.gpu_warn_load);

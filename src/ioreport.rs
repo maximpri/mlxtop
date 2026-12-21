@@ -278,6 +278,11 @@ pub(crate) fn snapshot() -> Option<Snapshot> {
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn temperatures() -> crate::host::AppleTemperatures {
+    native::temperatures()
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod native {
@@ -408,6 +413,93 @@ mod native {
         }
     }
 
+    // Read a single float sensor. Selector 2 receives an 80-byte SMC
+    // packet. Only key information (9) and read (5) are requested.
+    #[cfg(target_arch = "aarch64")]
+    fn smc_float(port: MachPort, key: [u8; 4], present: &mut bool) -> Option<f32> {
+        let mut request = [0u8; 80];
+        request[..4].copy_from_slice(&u32::from_be_bytes(key).to_ne_bytes());
+        for op in [9, 5] {
+            request[42] = op;
+            let mut reply = [0u8; 80];
+            let mut len = reply.len();
+            // SAFETY: the caller holds the open client. Both byte arrays
+            // live through the call. No scalar inputs or outputs are used.
+            let status = unsafe {
+                IOConnectCallMethod(
+                    port,
+                    2,
+                    std::ptr::null(),
+                    0,
+                    request.as_ptr().cast(),
+                    request.len(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    reply.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            if status != 0 || len != reply.len() || reply[40] != 0 {
+                return None;
+            }
+            if op == 9 {
+                if reply[28..32] != 4u32.to_ne_bytes()
+                    || reply[32..36] != u32::from_be_bytes(*b"flt ").to_ne_bytes()
+                {
+                    return None;
+                }
+                // An idle GPU can return no usable value for a valid key.
+                // Remember its presence before attempting to read it.
+                *present = true;
+                request[28..40].copy_from_slice(&reply[28..40]);
+            } else {
+                return Some(f32::from_le_bytes(reply[48..52].try_into().ok()?));
+            }
+        }
+        None
+    }
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn temperatures() -> crate::host::AppleTemperatures {
+        // SAFETY: matching consumes the dictionary. The returned service
+        // and client each have one matching release on every success path.
+        let service = unsafe {
+            IOServiceGetMatchingService(0, IOServiceMatching(c"AppleSMCKeysEndpoint".as_ptr()))
+        };
+        if service == 0 {
+            return crate::host::AppleTemperatures::default();
+        }
+        let mut port = 0;
+        let opened = unsafe { IOServiceOpen(service, mach_task_self_, 0, &raw mut port) };
+        unsafe { IOObjectRelease(service) };
+        if opened != 0 {
+            return crate::host::AppleTemperatures::default();
+        }
+        // Sensor names vary by chip. Ignore parked sensors and missing keys.
+        let hottest = |keys: &[&[u8; 4]]| {
+            let mut present = false;
+            let value = keys
+                .iter()
+                .filter_map(|k| smc_float(port, **k, &mut present))
+                .filter(|v| (10.0..=125.0).contains(v))
+                .map(|v| v.round() as u64)
+                .max();
+            (value, present)
+        };
+        let (cpu, _) = hottest(&[
+            b"Tp00", b"Tp04", b"Tp08", b"Tp0C", b"Tp0G", b"Tp0K", b"Tp0O", b"Tp0S", b"Tp1A",
+            b"Tp1E", b"Te04", b"Te0R",
+        ]);
+        let (gpu, gpu_sensor) = hottest(&[
+            b"Tg04", b"Tg0C", b"Tg0G", b"Tg0K", b"Tg0R", b"Tg0X", b"Tg0d", b"Tg0j", b"Tg1E",
+            b"Tg1U", b"Tg2H", b"Tg2P",
+        ]);
+        unsafe { IOServiceClose(port) };
+        crate::host::AppleTemperatures {
+            cpu,
+            gpu,
+            gpu_sensor,
+        }
+    }
     fn cf_string(text: &str) -> Option<Owned> {
         let text = CString::new(text).ok()?;
         // SAFETY: a NUL-terminated string; the result is owned.

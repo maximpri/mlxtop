@@ -104,7 +104,7 @@ pub(crate) fn of_sample(sample: &Sample) -> Option<Estimate> {
 /// verifies the drafted tokens and one of its own: from the tokens a pass
 /// emits and the share of drafted tokens accepted, `1 + (emitted − 1) /
 /// acceptance`. Unknown without the experts' bytes or the acceptance.
-fn verify_weights(sample: &Sample, weights: u64, tokens_per_pass: f64) -> Option<u64> {
+pub(crate) fn verify_weights(sample: &Sample, weights: u64, tokens_per_pass: f64) -> Option<u64> {
     let facts = &sample.model;
     let (experts, used) = (facts.experts?, facts.experts_per_token?);
     let all = facts.expert_bytes?;
@@ -382,12 +382,8 @@ impl Record {
 
 /// The `p` quantile of `values`, between the two nearest when it falls
 /// between them; `None` without values.
-fn percentile(mut values: Vec<f64>, p: f64) -> Option<f64> {
-    values.sort_by(f64::total_cmp);
-    let last = values.len().checked_sub(1)?;
-    let at = last as f64 * p.clamp(0.0, 1.0);
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    Some(values[low] + (values[high] - values[low]) * (at - low as f64))
+fn percentile(values: Vec<f64>, p: f64) -> Option<f64> {
+    crate::stats::percentile(values, p)
 }
 
 #[cfg(test)]

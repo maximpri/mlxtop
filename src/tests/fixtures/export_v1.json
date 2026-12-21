@@ -54,9 +54,11 @@
         "in_bytes_per_s": 524288,
         "out_bytes_per_s": 0
       },
+      "reactivated_bytes_per_s": 0,
       "compression": {
         "compress_bytes_per_s": 3145728,
-        "decompress_bytes_per_s": 1048576
+        "decompress_bytes_per_s": 1048576,
+        "logical_bytes": 2684354560
       }
     },
     "gpus": [
@@ -71,9 +73,15 @@
         "memory_total_bytes": null,
         "temperature_celsius": null,
         "power_w": 21.4,
+        "power_cap_w": null,
+        "memory_busy_ratio": null,
         "clock_mhz": 1578,
         "clock_max_mhz": 1578,
-        "throttle": null
+        "throttle": null,
+        "pcie_gen": null,
+        "pcie_gen_max": null,
+        "pcie_width": null,
+        "pcie_width_max": null
       }
     ],
     "thermal": {
@@ -97,12 +105,14 @@
         "clock_max_mhz": 4512
       }
     ],
+    "ane_active": null,
     "runtime_process": {
       "count": 1,
       "memory_bytes": 20401094656,
       "peak_bytes": 21474836480,
       "growth_bytes_per_s": 1048576,
       "cpu_cores": 0.45,
+      "gpu_busy_ratio": null,
       "disk_read_bytes_per_s": 0,
       "disk_write_bytes_per_s": 65536,
       "disk_weights_bytes_per_s": 0,
@@ -129,6 +139,11 @@
     "kv_free_tokens": 110528,
     "kv_free_bytes": 3678371840,
     "preemptions_total": 2,
+    "kv_occupancy_ratio": null,
+    "decode_batch_width": null,
+    "gpu_time_ratio": null,
+    "latency": null,
+    "outcomes": null,
     "model_facts": {
       "source": "estimate",
       "weight_bytes_per_pass": 15020479488,
@@ -174,7 +189,10 @@
           "output_tokens": 812,
           "tok_per_s": 61.8,
           "first_token_ms": 1840,
-          "idle_s": null
+          "idle_s": null,
+          "reasoning_tokens": null,
+          "first_visible_token_ms": null,
+          "finish_reason": null
         }
       ]
     },
@@ -185,7 +203,11 @@
       "prompt_tokens_total": 195000000,
       "cached_tokens_total": 178425000,
       "ssd_used_bytes": 42949672960,
-      "ssd_capacity_bytes": 107374182400
+      "ssd_capacity_bytes": 107374182400,
+      "ssd_loads": 0,
+      "ssd_saves": 0,
+      "ssd_evictions": 0,
+      "ssd_disk_hit_tokens": null
     },
     "draft": {
       "acceptance_ratio": 0.78,
@@ -255,5 +277,8 @@
       "what": "1 long prompt was read in full right after cached ones.",
       "step": "Their cached context was pushed out: more memory for the KV cache, or fewer sessions sharing it."
     }
-  ]
+  ],
+  "run": {
+    "energy": null
+  }
 }

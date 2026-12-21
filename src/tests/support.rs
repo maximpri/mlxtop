@@ -12,23 +12,44 @@ pub(crate) use crate::formatting::*;
 pub(crate) use crate::history::*;
 pub(crate) use crate::host::*;
 pub(crate) use crate::host::{Host, Platform};
+pub(crate) use crate::http_client::*;
 pub(crate) use crate::json::*;
 pub(crate) use crate::logging::*;
 pub(crate) use crate::omlx::*;
 pub(crate) use crate::parsing::*;
 pub(crate) use crate::platform::*;
 pub(crate) use crate::processes::*;
+pub(crate) use crate::prometheus::Metrics;
 pub(crate) use crate::report::*;
 pub(crate) use crate::sampler::*;
 pub(crate) use crate::terminal::*;
 pub(crate) use crate::theme::*;
-pub(crate) use crate::transport::*;
+
+pub(crate) fn metric_sum(text: &str, name: &str) -> Option<f64> {
+    Metrics::parse(text).sum(name)
+}
+
+pub(crate) trait UsualTestExt {
+    fn level(&self) -> Option<f64>;
+    fn spread(&self) -> f64;
+}
+
+impl UsualTestExt for crate::anomaly::Usual {
+    fn level(&self) -> Option<f64> {
+        self.range(0.0, 0.0).map(|(level, _)| level)
+    }
+
+    fn spread(&self) -> f64 {
+        self.range(0.0, 0.0)
+            .map_or(0.0, |(_, margin)| margin / crate::anomaly::DEVIATIONS)
+    }
+}
 pub(crate) use crate::{
     analysis, app, chart_navigation, chart_render, chart_scale, cli, collector, completion_log,
-    config, diagnosis, domain, formatting, gpu, gpu_dashboard, history, host, json, logging,
-    model_dashboard, omlx, operator_charts, operator_history, parsing, platform, process_memory,
-    processes, providers, report, request_dashboard, request_history, sampler, swap_usage,
-    terminal, theme, transport, ui,
+    config, diagnosis, domain, formatting, gpu, gpu_dashboard, history, host,
+    http_client as transport, json, logging, model_dashboard, omlx, operator_charts,
+    operator_history, parsing, platform, process_memory, processes, providers, report,
+    request_dashboard, request_history, sampler, swap_usage, terminal, theme, ui,
 };
 pub(crate) use crossterm::event;
 pub(crate) use crossterm::event::DisableMouseCapture;
@@ -124,6 +145,7 @@ use std::sync::Arc;
 /// script counters that advance between samples.
 #[derive(Clone, Default)]
 pub(crate) struct FakeHost {
+    pub(crate) temperatures: crate::host::AppleTemperatures,
     state: Arc<Mutex<FakeState>>,
 }
 
@@ -309,6 +331,10 @@ impl Host for FakeHost {
         }
     }
 
+    fn apple_temperatures(&self) -> crate::host::AppleTemperatures {
+        self.temperatures
+    }
+
     fn apple_soc(&self) -> Option<crate::ioreport::Snapshot> {
         let mut state = self.state.lock().unwrap();
         let queue = &mut state.soc;
@@ -382,9 +408,28 @@ pub(crate) fn serve(script: Vec<Exchange>) -> (u16, thread::JoinHandle<Vec<Strin
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
-            let mut bytes = [0; 8192];
-            let n = stream.read(&mut bytes).unwrap();
-            let request = String::from_utf8_lossy(&bytes[..n]).into_owned();
+            let mut raw = Vec::new();
+            let mut chunk = [0; 8192];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..pos]).to_ascii_lowercase();
+                    let content_len = head
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(k, _)| k.trim() == "content-length")
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if raw.len() >= pos + 4 + content_len {
+                        break;
+                    }
+                }
+            }
+            let request = String::from_utf8_lossy(&raw).into_owned();
             assert!(
                 request.starts_with(exchange.request),
                 "expected {:?}, got {request:?}",

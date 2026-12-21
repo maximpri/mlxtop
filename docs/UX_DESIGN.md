@@ -190,7 +190,7 @@ Use the existing palette; do not introduce per-widget color schemes.
 | Resident RAM | Bytes and percentage; the PRESSURE label and the history's ribbon carry OS pressure severity |
 | RAM composition | Wired blue, app cyan, compressed and cache two greys of different lightness, free empty; softened toward the panel in the history |
 | GPU utilization | Green/orange/red configured load bands with a numeric reading and load label (`within target`, `busy`, `saturated`) |
-| Throughput | Cyan for generation and blue for prefill. A single reading starts with a short horizontal stroke. Missing readings leave gaps. |
+| Throughput | Generation uses cyan bars and prefill uses blue bars. Both start at zero. Missing readings leave gaps. |
 | Impact | Yellow, on every time chart, and used for nothing else: the samples of a slowdown or stall on the generation chart, and the readings unusual beside it on their own charts. People react to colour, so a reading that is unusual while the model keeps its speed is not painted |
 | Cache reuse | Green from 50%, orange from 20%, red below 20% (prompt CACHED share from 4,096 tokens) |
 | Queue waiting series | Orange only while requests wait in view; muted at zero |
@@ -335,8 +335,8 @@ colors in time-series history instead of recoloring old samples on refresh.
   per-sample dashed line that stepped with the work was tried in 3.3.0 RCs
   and read as stray dots.
 - Several answers at once share the model, and the summed speed hides
-  which one gets less of it. While more than one generated at once in the
-  window, generation is a lane per request on one scale.
+  which one gets less of it. When concurrent requests have individual rates in the
+  window, generation and prefill each use one scale across request lanes.
 - Performance is the prompt read as well as the answer written. With no
   answer being written, prefill speed is judged by the same rule against
   earlier prefills of similar prompts, with its own usual values, and a slow

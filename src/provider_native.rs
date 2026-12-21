@@ -4,212 +4,17 @@
 //! once per model.
 use crate::domain::{LlmTelemetry, RequestUsage, Sample, TelemetrySource};
 use crate::formatting::{bytes, compact_tokens};
+pub(crate) use crate::http_client::Endpoint;
 use crate::json::json_value;
 use crate::logging::{diagnostics_log, log_field};
 use crate::model_facts::ModelFacts;
-use crate::omlx::{is_local_host, is_loopback_host};
+pub(crate) use crate::prometheus::Metrics;
 use crate::providers::{counter, identifier};
-use crate::runtime_diagnostics::ProbeIssue;
-use crate::transport::MAX_HTTP_RESPONSE_BYTES;
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::env;
 use std::time::{Duration, Instant, SystemTime};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-
-/// Routes mlxtop asks no runtime for, whatever answers on the port: GETs
-/// that change state (SGLang's cache flush and its profiler, garbage
-/// collector, slow-down, memory and session routes; llama-swap's unload and
-/// its pass-through, which loads the model it names; KoboldCpp's shutdown;
-/// Foundry Local's load, unload and device choice; exo's benchmark) and
-/// SGLang's health check that generates a token. A route ending in `/` covers
-/// every path under it. SGLang's plain `/health` generates a token too, but
-/// llama.cpp and oMLX answer `/health` without one, so it is not listed: the
-/// SGLang adapter asks for `/metrics` alone.
-pub(super) const NEVER_ASKED: [&str; 18] = [
-    "/health_generate",
-    "/flush_cache",
-    "/start_profile",
-    "/stop_profile",
-    "/freeze_gc",
-    "/slow_down",
-    "/release_memory_occupation",
-    "/resume_memory_occupation",
-    "/open_session",
-    "/close_session",
-    "/unload",
-    "/upstream/",
-    "/api/extra/shutdown",
-    "/openai/load/",
-    "/openai/unload/",
-    "/openai/unloadall",
-    "/openai/setgpudevice/",
-    "/bench/",
-];
-
-/// Whether `path`, its query aside, is one of [`NEVER_ASKED`].
-pub(super) fn never_asked(path: &str) -> bool {
-    let path = path.split_once('?').map_or(path, |(path, _)| path);
-    NEVER_ASKED.iter().any(|route| {
-        if route.ends_with('/') {
-            path.starts_with(route)
-        } else {
-            path.strip_prefix(route)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        }
-    })
-}
-
-#[derive(Default)]
-pub(super) struct Endpoint {
-    pub url: Option<String>,
-    pub host: Option<String>,
-    pub api_key: Option<String>,
-    pub allow_remote_auth: bool,
-}
-
-impl Endpoint {
-    /// The endpoint from environment variables, falling back to `config.json`.
-    pub fn from_config(config: &crate::config::Config) -> Self {
-        let env_url = env::var("MLXTOP_PROVIDER_URL")
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
-        let url = env_url.or_else(|| config.provider_url().map(str::to_owned));
-        let host = if url.is_none() {
-            config.provider_host().map(str::to_owned)
-        } else {
-            None
-        };
-        Self {
-            url,
-            host,
-            api_key: env::var("MLXTOP_PROVIDER_API_KEY")
-                .ok()
-                .filter(|key| !key.trim().is_empty())
-                .or_else(|| config.api_key()),
-            allow_remote_auth: env::var("MLXTOP_ALLOW_REMOTE_AUTH").is_ok_and(|value| value == "1")
-                || config.allow_remote_auth(),
-        }
-    }
-
-    /// Whether the server runs on another machine, so its load is not this
-    /// machine's hardware.
-    pub fn is_remote(&self) -> bool {
-        !self.host_is(is_local_host)
-    }
-
-    /// Credentials go only to loopback unless remote authentication is
-    /// allowed, even to a server on another of this machine's addresses.
-    fn off_loopback(&self) -> bool {
-        !self.host_is(is_loopback_host)
-    }
-
-    /// `test` of the configured URL or host; true with neither (the default
-    /// is loopback) or a URL that does not parse.
-    fn host_is(&self, test: fn(&str) -> bool) -> bool {
-        if let Some(url) = self.url.as_deref() {
-            return url
-                .parse::<ureq::http::Uri>()
-                .ok()
-                .and_then(|uri| uri.host().map(test))
-                .unwrap_or(true);
-        }
-        self.host.as_deref().map(test).unwrap_or(true)
-    }
-
-    pub fn base_url(&self, port: u16) -> Result<String, ProbeIssue> {
-        let built = match (&self.url, &self.host) {
-            (Some(url), _) => url.clone(),
-            (None, Some(host)) => {
-                let authority = if host.contains(':') && !host.starts_with('[') {
-                    format!("[{host}]")
-                } else {
-                    host.clone()
-                };
-                format!("http://{authority}:{port}")
-            }
-            (None, None) => format!("http://127.0.0.1:{port}"),
-        };
-        let base = built.trim_end_matches('/');
-        crate::runtime_diagnostics::safe_endpoint(base).ok_or(ProbeIssue::InvalidEndpoint)
-    }
-
-    pub fn get(&self, port: u16, path: &str) -> Result<String, ProbeIssue> {
-        let body = self.request(port, path, None)?;
-        if path == OLLAMA_RUNNING {
-            // The poll asks only for the models Ollama runs; what each one is
-            // comes from `/api/show`, asked here on the same endpoint.
-            ShownModels::learn(self, port, &body);
-        }
-        Ok(body)
-    }
-
-    /// A GET, or with `json` a POST of that body; refused for a route in
-    /// [`NEVER_ASKED`].
-    fn request(&self, port: u16, path: &str, json: Option<&str>) -> Result<String, ProbeIssue> {
-        if never_asked(path) {
-            return Err(ProbeIssue::InvalidEndpoint);
-        }
-        let base = self.base_url(port)?;
-        if self.api_key.is_some() && self.off_loopback() && !self.allow_remote_auth {
-            return Err(ProbeIssue::RemoteAuthBlocked);
-        }
-        let authorization = match &self.api_key {
-            Some(key) if key.is_empty() || key.chars().any(char::is_control) => {
-                return Err(ProbeIssue::InvalidCredential)
-            }
-            key => key.as_ref().map(|key| format!("Bearer {key}")),
-        };
-        // Whatever is left of this poll's time, at most two seconds.
-        let budget = super::request_budget(Duration::from_secs(2)).ok_or(ProbeIssue::Timeout)?;
-        // No redirects or proxies: credentials stay at the configured endpoint.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(budget))
-            .timeout_connect(Some(budget.min(Duration::from_millis(500))))
-            .max_redirects(0)
-            .proxy(None)
-            .build()
-            .into();
-        let url = format!("{base}{path}");
-        let reply = match json {
-            None => {
-                let mut request = agent.get(url);
-                if let Some(value) = &authorization {
-                    request = request.header("Authorization", value.as_str());
-                }
-                request.call()
-            }
-            Some(json) => {
-                let mut request = agent.post(url).header("Content-Type", "application/json");
-                if let Some(value) = &authorization {
-                    request = request.header("Authorization", value.as_str());
-                }
-                request.send(json)
-            }
-        };
-        let mut response = reply.map_err(request_issue)?;
-        if response.status() != 200 {
-            return Err(ProbeIssue::Http(response.status().as_u16()));
-        }
-        response
-            .body_mut()
-            .with_config()
-            .limit(MAX_HTTP_RESPONSE_BYTES as u64)
-            .read_to_string()
-            .map_err(request_issue)
-    }
-}
-
-fn request_issue(error: ureq::Error) -> ProbeIssue {
-    match error {
-        ureq::Error::StatusCode(status) => ProbeIssue::Http(status),
-        ureq::Error::Timeout(_) => ProbeIssue::Timeout,
-        ureq::Error::BodyExceedsLimit(_) => ProbeIssue::ResponseTooLarge,
-        _ => ProbeIssue::Transport,
-    }
-}
 
 fn inventory(provider: &str, names: Vec<String>, kind: &str) -> LlmTelemetry {
     let mut names = names;
@@ -249,7 +54,7 @@ fn small(value: &Value, path: &[&str]) -> Option<u32> {
         .and_then(|n| u32::try_from(n).ok())
 }
 
-pub(super) fn ollama(value: &Value) -> Option<LlmTelemetry> {
+pub(super) fn ollama_with_shown(value: &Value, shown_models: &ShownModels) -> Option<LlmTelemetry> {
     let models = value.get("models")?.as_array()?;
     let names = models
         .iter()
@@ -292,13 +97,21 @@ pub(super) fn ollama(value: &Value) -> Option<LlmTelemetry> {
             (None, Some(runner)) => details.push_str(&format!(" · on {runner}")),
             (None, None) => {}
         }
-        let shown = identifier(model, "digest")
-            .and_then(|digest| OLLAMA_SHOWN.with_borrow(|shown| shown.facts(&digest)));
+        let shown = identifier(model, "digest").and_then(|digest| shown_models.facts(&digest));
         result.model_facts = ModelFacts {
             quantization: text(model, &["details", "quantization_level"]),
             context_configured: counter(model, &["context_length"]).filter(|n| *n > 0),
             ..shown.unwrap_or_default()
         };
+        // Ollama reports `expires_at` (RFC 3339) when an idle unload timer is set.
+        if let Some(expires) = text(model, &["expires_at"]) {
+            if let Ok(ts) = expires.parse::<jiff::Timestamp>() {
+                let remaining = ts.as_second() - jiff::Timestamp::now().as_second();
+                if remaining > 0 {
+                    result.extras.engine_ttl_remaining_s = Some(remaining as u64);
+                }
+            }
+        }
         // A model with an n-gram table: what is on the CPU may be that table,
         // which is meant to stay off the GPU. Said as it is, not as a problem.
         if result.model_offloaded.is_some_and(|bytes| bytes > 0)
@@ -312,7 +125,7 @@ pub(super) fn ollama(value: &Value) -> Option<LlmTelemetry> {
 }
 
 /// The list of the models Ollama runs.
-const OLLAMA_RUNNING: &str = "/api/ps";
+pub(crate) const OLLAMA_RUNNING: &str = "/api/ps";
 
 /// What Ollama's `POST /api/show` said about each model it ran, by digest.
 ///
@@ -323,16 +136,12 @@ const OLLAMA_RUNNING: &str = "/api/ps";
 /// for `/api/ps` alone and hands its answer to [`ollama`], so the facts reach
 /// it through this table, kept on the sampler thread that polls.
 #[derive(Default)]
-struct ShownModels(VecDeque<(String, Shown)>);
+pub(crate) struct ShownModels(VecDeque<(String, Shown)>);
 
 enum Shown {
     Facts(Box<ModelFacts>),
     /// When an answer could not be read.
     Failed(Instant),
-}
-
-thread_local! {
-    static OLLAMA_SHOWN: RefCell<ShownModels> = RefCell::default();
 }
 
 /// Digests remembered at once: the model running and a few it switched from.
@@ -369,7 +178,7 @@ impl ShownModels {
     /// After `/api/ps` answered `body`: ask `/api/show` about the model Ollama
     /// runs, when it runs one and its digest is new. Facts are only shown for
     /// a lone model, so nothing is asked while several run.
-    fn learn(endpoint: &Endpoint, port: u16, body: &str) {
+    pub(crate) fn learn(cache: &RefCell<ShownModels>, endpoint: &Endpoint, port: u16, body: &str) {
         let Ok(running) = serde_json::from_str::<Value>(body) else {
             return;
         };
@@ -389,7 +198,7 @@ impl ShownModels {
         };
         let now = Instant::now();
         // Ollama answers for a cloud model by asking its cloud.
-        if cloud_model(name) || !OLLAMA_SHOWN.with_borrow(|shown| shown.wants(&digest, now)) {
+        if cloud_model(name) || !cache.borrow().wants(&digest, now) {
             return;
         }
         let mut ask = json!({ "model": name });
@@ -413,7 +222,7 @@ impl ShownModels {
                 facts.is_some()
             ),
         );
-        OLLAMA_SHOWN.with_borrow_mut(|shown| shown.record(digest, facts, now));
+        cache.borrow_mut().record(digest, facts, now);
     }
 }
 
@@ -558,9 +367,11 @@ pub(super) fn lm_studio(value: &Value) -> Option<LlmTelemetry> {
             details.push_str(&format!(" · {}", format.to_uppercase()));
         }
         if let Some(size) = counter(model, &["size_bytes"]).filter(|n| *n > 0) {
+            result.model_size = Some(size);
             details.push_str(&format!(" · weights {}", bytes(size)));
         }
         if let Some(parallel) = counter(instance, &["config", "parallel"]).filter(|n| *n > 0) {
+            result.max_concurrent = Some(parallel);
             details.push_str(&format!(" · up to {parallel} requests at once"));
         }
     }
@@ -597,176 +408,6 @@ pub(super) fn models(provider: &str, value: &Value) -> Option<LlmTelemetry> {
 pub(super) fn seconds_to_ms(seconds: f64) -> Option<u64> {
     let millis = seconds * 1000.0;
     (millis.is_finite() && millis >= 0.0 && millis < u64::MAX as f64).then_some(millis as u64)
-}
-
-#[derive(Default)]
-struct Metrics {
-    // Canonical label maps retain every series, including engine/rank identity.
-    values: BTreeMap<String, BTreeMap<BTreeMap<String, String>, f64>>,
-}
-
-impl Metrics {
-    fn parse(text: &str) -> Self {
-        let mut result = Self::default();
-        for line in text.lines().map(str::trim).filter(|s| !s.starts_with('#')) {
-            let Some(end) = line.find(['{', ' ', '\t']) else {
-                continue;
-            };
-            let name = &line[..end];
-            let mut tail = &line[end..];
-            let mut labels = BTreeMap::new();
-            let mut valid = true;
-            if tail.starts_with('{') {
-                let mut closed = false;
-                tail = &tail[1..];
-                loop {
-                    tail = tail.trim_start();
-                    if let Some(rest) = tail.strip_prefix('}') {
-                        tail = rest;
-                        closed = true;
-                        break;
-                    }
-                    let Some((key, rest)) = tail.split_once('=') else {
-                        break;
-                    };
-                    let rest = rest.trim_start();
-                    if !rest.starts_with('"') {
-                        break;
-                    }
-                    let mut end = 1;
-                    let mut escaped = false;
-                    for ch in rest[1..].chars() {
-                        end += ch.len_utf8();
-                        if ch == '"' && !escaped {
-                            break;
-                        }
-                        escaped = ch == '\\' && !escaped;
-                    }
-                    let Ok(value) = serde_json::from_str::<String>(&rest[..end]) else {
-                        break;
-                    };
-                    if labels.insert(key.trim().to_owned(), value).is_some() {
-                        valid = false;
-                    }
-                    tail = rest[end..].trim_start();
-                    if let Some(rest) = tail.strip_prefix(',') {
-                        tail = rest;
-                    } else if !tail.starts_with('}') {
-                        break;
-                    }
-                }
-                valid &= closed && tail.starts_with(char::is_whitespace);
-            }
-            let value = tail
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<f64>().ok());
-            // A malformed series invalidates this metric; never return a partial sum.
-            let value = value
-                .filter(|v| valid && v.is_finite() && *v >= 0.0)
-                .unwrap_or(f64::NAN);
-            let series = result.values.entry(name.to_owned()).or_default();
-            if series.insert(labels.clone(), value).is_some() {
-                series.insert(labels, f64::NAN);
-            }
-        }
-        result
-    }
-
-    fn sum(&self, name: &str) -> Option<f64> {
-        let sum: f64 = self.values.get(name)?.values().sum();
-        sum.is_finite().then_some(sum)
-    }
-
-    fn has_prefix(&self, prefix: &str) -> bool {
-        self.values.keys().any(|name| name.starts_with(prefix))
-    }
-
-    fn count(&self, name: &str) -> Option<u64> {
-        self.sum(name)
-            .filter(|v| v.fract() == 0.0 && *v < u64::MAX as f64)
-            .map(|v| v as u64)
-    }
-
-    fn max_fraction(&self, name: &str) -> Option<f64> {
-        self.values
-            .get(name)?
-            .values()
-            .try_fold(0.0_f64, |max, value| {
-                (value.is_finite() && (0.0..=1.0).contains(value)).then_some(max.max(*value))
-            })
-    }
-
-    fn delta(&self, previous: &Self, name: &str) -> Option<f64> {
-        self.delta_by(previous, name, |_| true)
-    }
-
-    /// How much the series of `name` that `keep` selects grew since
-    /// `previous`: `None` when one of them fell (a restart), the set of
-    /// series changed, or none is selected.
-    fn delta_by(
-        &self,
-        previous: &Self,
-        name: &str,
-        keep: impl Fn(&BTreeMap<String, String>) -> bool,
-    ) -> Option<f64> {
-        let current: Vec<_> = self
-            .values
-            .get(name)?
-            .iter()
-            .filter(|(labels, _)| keep(labels))
-            .collect();
-        let old: BTreeMap<_, _> = previous
-            .values
-            .get(name)?
-            .iter()
-            .filter(|(labels, _)| keep(labels))
-            .collect();
-        if current.is_empty() || current.len() != old.len() {
-            return None;
-        }
-        current.into_iter().try_fold(0.0, |sum, (key, value)| {
-            let delta = value - *old.get(key)?;
-            (delta.is_finite() && delta >= 0.0).then_some(sum + delta)
-        })
-    }
-
-    /// The sum of the series of `name` that `keep` selects; `None` when it
-    /// selects none.
-    fn sum_by(&self, name: &str, keep: impl Fn(&BTreeMap<String, String>) -> bool) -> Option<f64> {
-        let selected: Vec<f64> = self
-            .values
-            .get(name)?
-            .iter()
-            .filter(|(labels, _)| keep(labels))
-            .map(|(_, value)| *value)
-            .collect();
-        let sum: f64 = selected.iter().sum();
-        (!selected.is_empty() && sum.is_finite()).then_some(sum)
-    }
-
-    /// The mean of what a histogram observed since `previous`: the growth of
-    /// its `_sum` over the growth of its `_count`. `None` when it observed
-    /// nothing or was reset.
-    fn mean_since(&self, previous: &Self, histogram: &str) -> Option<f64> {
-        let count = self.delta(previous, &format!("{histogram}_count"))?;
-        let sum = self.delta(previous, &format!("{histogram}_sum"))?;
-        (count >= 1.0)
-            .then_some(sum / count)
-            .filter(|mean| mean.is_finite())
-    }
-
-    /// The one value every series of `name` reports: a constant each rank
-    /// of the server repeats.
-    fn constant(&self, name: &str) -> Option<f64> {
-        let mut values = self.values.get(name)?.values();
-        let first = *values.next()?;
-        (first.is_finite() && values.all(|value| *value == first)).then_some(first)
-    }
-}
-
-pub(super) fn metric_sum(text: &str, name: &str) -> Option<f64> {
-    Metrics::parse(text).sum(name)
 }
 
 /// The prefill in flight: where its gauge started, where it last advanced, and where it is now.
@@ -1295,6 +936,7 @@ impl MetricsHistory {
             .max_fraction(&format!("{prefix}{}", series.kv))
             .or_else(|| metrics.max_fraction(&format!("{prefix}gpu_cache_usage_perc")))
         {
+            result.extras.kv_occupancy_ratio = Some(usage);
             details.push(format!("KV occupancy max {:.1}%", usage * 100.0));
         }
         let hits = metrics.sum(&series.hits);
@@ -1317,10 +959,9 @@ impl MetricsHistory {
         let sum = metrics.sum(&format!("{prefix}time_to_first_token_seconds_sum"));
         let count = metrics.sum(&format!("{prefix}time_to_first_token_seconds_count"));
         if let Some((sum, count)) = sum.zip(count).filter(|(_, count)| *count > 0.0) {
-            details.push(format!(
-                "server mean TTFT {:.0} ms (cumulative)",
-                sum / count * 1000.0
-            ));
+            let mean_ms = sum / count * 1000.0;
+            result.extras.mean_ttft_ms = Some(mean_ms);
+            details.push(format!("server mean TTFT {mean_ms:.0} ms (cumulative)"));
         }
         if provider == "mlx-serve" {
             self.native_extras(&metrics, &series, &mut details, &mut result, now);
@@ -1417,6 +1058,77 @@ impl MetricsHistory {
                 &mut details,
             ),
             "TensorFold" => tensorfold_attribution(&metrics, interval, &mut result, &mut details),
+            "Strata" | "Basalt" => {
+                let prev = interval.map(|i| i.previous);
+                let (ttft_name, itl_name, drafted_name, accepted_name) = if provider == "Basalt" {
+                    (
+                        "basalt_time_to_first_token_seconds",
+                        "basalt_time_per_output_token_seconds",
+                        "basalt_draft_tokens_total",
+                        "basalt_draft_tokens_accepted_total",
+                    )
+                } else {
+                    (
+                        "vllm:time_to_first_token_seconds",
+                        "vllm:inter_token_latency_seconds",
+                        "vllm:spec_decode_num_draft_tokens_total",
+                        "vllm:spec_decode_num_accepted_tokens_total",
+                    )
+                };
+                result.latency = latency_from_histograms(&metrics, prev, ttft_name, itl_name);
+                if let Some(interval) = interval {
+                    let drafted = metrics
+                        .delta(interval.previous, drafted_name)
+                        .filter(|n| *n >= 1.0);
+                    let accepted = metrics
+                        .delta(interval.previous, accepted_name)
+                        .filter(|a| drafted.is_some_and(|d| *a <= d));
+                    if let Some((a, d)) = accepted.zip(drafted) {
+                        result.draft_acceptance = Some(a / d);
+                    }
+                }
+                if provider == "Basalt" {
+                    result.extras.experts_spilled = metrics.count("basalt_experts_spilled");
+                    collect_finished_reasons(
+                        &metrics,
+                        "basalt_requests_finished_total",
+                        &mut result.extras,
+                    );
+                    if let Some(interval) = interval {
+                        if let Some(mean) = metrics
+                            .mean_since(interval.previous, "basalt_time_to_first_token_seconds")
+                        {
+                            result.extras.mean_ttft_ms = Some(mean * 1000.0);
+                        }
+                        if let Some(mean) =
+                            metrics.mean_since(interval.previous, "basalt_request_duration_seconds")
+                        {
+                            result
+                                .extras
+                                .notes
+                                .push(format!("mean request {}", wait(mean)));
+                        }
+                    }
+                }
+                // Remote self-reported GPU/RAM memory on Strata/Basalt when
+                // local host counters don't see the remote server.
+                if result.model_memory.is_none() {
+                    result.model_memory = metrics
+                        .count("basalt_gpu_memory_used_bytes")
+                        .or_else(|| metrics.count("strata_gpu_memory_used_bytes"))
+                        .or_else(|| metrics.count("vllm:gpu_memory_used_bytes"))
+                        .filter(|bytes| *bytes > 0);
+                }
+                if let Some(util) = metrics
+                    .max_fraction("basalt_gpu_utilization")
+                    .or_else(|| metrics.max_fraction("strata_gpu_utilization"))
+                {
+                    result
+                        .extras
+                        .notes
+                        .push(format!("runtime GPU {:.0}%", util * 100.0));
+                }
+            }
             _ => {}
         }
         result.details = Some(details.join(" · "));
@@ -1470,6 +1182,54 @@ fn waits(metrics: &Metrics, interval: Interval, queue: &str, between_tokens: &st
 /// prompt counters move only when a request ends.
 const LIVE_DECODE: &str = "throughput: live decode tokens, prefill at completion";
 
+fn latency_from_histograms(
+    metrics: &Metrics,
+    previous: Option<&Metrics>,
+    ttft_base: &str,
+    itl_base: &str,
+) -> Option<crate::domain::Latency> {
+    let to_ms = |pair: (f64, Option<f64>)| (pair.0 * 1000.0, pair.1.map(|v| v * 1000.0));
+    let first_token = metrics
+        .histogram_percentiles(previous, ttft_base, 1.0)
+        .map(to_ms);
+    let inter_token = metrics
+        .histogram_percentiles(previous, itl_base, 1.0)
+        .map(to_ms);
+    (first_token.is_some() || inter_token.is_some()).then_some(crate::domain::Latency {
+        first_token,
+        inter_token,
+    })
+}
+
+/// Extract truncated (`length`), aborted (`abort`), and failed (`error`) request
+/// counters from a `*_finished_total` or `vllm:request_success_total` series.
+fn collect_finished_reasons(
+    metrics: &Metrics,
+    metric_name: &str,
+    extras: &mut crate::domain::EngineExtras,
+) {
+    let by_reason = |target: &str| {
+        metrics
+            .sum_by(metric_name, |labels| {
+                labels
+                    .get("finished_reason")
+                    .or_else(|| labels.get("reason"))
+                    .is_some_and(|r| r.eq_ignore_ascii_case(target))
+            })
+            .filter(|v| v.is_finite() && *v > 0.0 && *v < u64::MAX as f64)
+            .map(|v| v.round() as u64)
+    };
+    if let Some(n) = by_reason("length") {
+        extras.truncated_total = Some(extras.truncated_total.unwrap_or(0).saturating_add(n));
+    }
+    if let Some(n) = by_reason("abort") {
+        extras.aborts_total = Some(extras.aborts_total.unwrap_or(0).saturating_add(n));
+    }
+    if let Some(n) = by_reason("error") {
+        extras.errors_total = Some(extras.errors_total.unwrap_or(0).saturating_add(n));
+    }
+}
+
 /// What vLLM's own series add: requests preempted for KV room, the KV room
 /// left and the format the cache is stored in, and for the work since the
 /// last poll, the tokens a verify pass emitted with a draft, the share of
@@ -1483,6 +1243,31 @@ fn vllm_attribution(
     result.preemptions_total = metrics.count("vllm:num_preemptions_total");
     result.kv_free_tokens = vllm_kv_free_tokens(metrics);
     result.model_facts.kv_dtype = vllm_kv_dtype(metrics);
+    result.latency = latency_from_histograms(
+        metrics,
+        interval.map(|i| i.previous),
+        "vllm:time_to_first_token_seconds",
+        "vllm:inter_token_latency_seconds",
+    );
+    collect_finished_reasons(metrics, "vllm:request_success_total", &mut result.extras);
+    collect_finished_reasons(metrics, "vllm:requests_finished_total", &mut result.extras);
+    if let Some(series) = metrics.values.get("vllm:num_requests_waiting_by_reason") {
+        let mut by_reason: Vec<String> = series
+            .iter()
+            .filter(|(_, count)| count.is_finite() && **count >= 1.0)
+            .filter_map(|(labels, count)| {
+                let reason = labels.get("reason")?;
+                Some(format!("{reason}: {}", *count as u64))
+            })
+            .collect();
+        by_reason.sort();
+        if !by_reason.is_empty() {
+            result
+                .extras
+                .notes
+                .push(format!("waiting ({})", by_reason.join(", ")));
+        }
+    }
     // An engine registers its draft counters at start exactly when it has a
     // draft; one without them that names its usage gauge as vLLM's V1 engine
     // does has none.
@@ -1511,6 +1296,15 @@ fn vllm_attribution(
     result.tokens_per_pass = drafts
         .zip(accepted)
         .map(|(drafts, accepted)| 1.0 + accepted / drafts);
+    if let Some(mean) = metrics.mean_since(interval.previous, "vllm:request_queue_time_seconds") {
+        result.extras.queue_wait_ms = Some(mean * 1000.0);
+    }
+    if let Some(mean) = metrics.mean_since(interval.previous, "vllm:time_to_first_token_seconds") {
+        result.extras.mean_ttft_ms = Some(mean * 1000.0);
+    }
+    if let Some(mean) = metrics.mean_since(interval.previous, "vllm:inter_token_latency_seconds") {
+        result.extras.mean_itl_ms = Some(mean * 1000.0);
+    }
     let mut parts = waits(
         metrics,
         interval,
@@ -1518,6 +1312,7 @@ fn vllm_attribution(
         "vllm:inter_token_latency_seconds",
     );
     if let Some((accepted, drafted)) = accepted.zip(drafted) {
+        result.draft_acceptance = Some(accepted / drafted);
         parts.push(format!(
             "{:.0}% of draft tokens accepted",
             accepted / drafted * 100.0
@@ -1649,6 +1444,33 @@ fn sglang_attribution(
     if result.generation_tps_live && result.generation_tps.is_some_and(|rate| rate > 0.0) {
         result.tokens_per_pass =
             (!lengths.is_empty()).then(|| lengths.iter().sum::<f64>() / lengths.len() as f64);
+        result.draft_acceptance = metrics.max_fraction("sglang:spec_accept_rate");
+    }
+    result.latency = latency_from_histograms(
+        metrics,
+        interval.map(|i| i.previous),
+        "sglang:time_to_first_token_seconds",
+        "sglang:inter_token_latency_seconds",
+    );
+    // Live prefill throughput from realtime prefill_compute counter when exposed.
+    let prefilling_mode = |labels: &BTreeMap<String, String>| {
+        labels.get("mode").map(String::as_str) == Some("prefill_compute")
+    };
+    if let Some(interval) = interval {
+        if let Some(prefill_toks) =
+            metrics.delta_by(interval.previous, SGLANG_TOKENS, prefilling_mode)
+        {
+            if prefill_toks > 0.0 && interval.elapsed > 0.0 {
+                result.prefill_tps = Some(prefill_toks / interval.elapsed);
+                result.prefill_tps_live = true;
+                details[0] = match (counter, gauge) {
+                    (true, _) => "throughput: live decode tokens, live prefill",
+                    (_, Some(_)) => "throughput: engine decode gauge, live prefill",
+                    _ => "throughput: decode at completion, live prefill",
+                }
+                .into();
+            }
+        }
     }
     // SGLang names its active draft's size once it has decoded. Without a
     // draft it reads 0, as a server that has not decoded yet does, so only a
@@ -1661,6 +1483,19 @@ fn sglang_attribution(
         result.model_facts.draft = Some(true);
     }
     if let Some(interval) = interval {
+        if let Some(mean) = metrics.mean_since(interval.previous, "sglang:queue_time_seconds") {
+            result.extras.queue_wait_ms = Some(mean * 1000.0);
+        }
+        if let Some(mean) =
+            metrics.mean_since(interval.previous, "sglang:time_to_first_token_seconds")
+        {
+            result.extras.mean_ttft_ms = Some(mean * 1000.0);
+        }
+        if let Some(mean) =
+            metrics.mean_since(interval.previous, "sglang:inter_token_latency_seconds")
+        {
+            result.extras.mean_itl_ms = Some(mean * 1000.0);
+        }
         let mut parts = waits(
             metrics,
             interval,
@@ -1671,13 +1506,18 @@ fn sglang_attribution(
             .delta(interval.previous, "sglang:evicted_tokens_total")
             .filter(|tokens| *tokens >= 1.0)
         {
+            result.extras.kv_evicted_tokens_delta = Some(evicted as u64);
             parts.push(format!(
                 "{} cached tokens evicted",
                 compact_tokens(evicted as u64)
             ));
         }
+        let shares = scheduler_shares(metrics, interval);
+        result.extras.gpu_time_ratio = shares[0].map(|v| v.min(1.0));
+        result.extras.scheduler_idle_ratio = shares[1].map(|v| v.min(1.0));
+        result.extras.scheduler_cpu_ratio = shares[2];
         details.extend(since_last_poll(parts));
-        scheduler.observe(now, interval.elapsed, scheduler_shares(metrics, interval));
+        scheduler.observe(now, interval.elapsed, shares);
     }
     details.extend(scheduler.text(now));
 }
@@ -1823,13 +1663,16 @@ fn tensorfold_attribution(
         _ => None,
     };
     // A round emits the target's own token and the drafted tokens it kept.
-    result.tokens_per_pass = interval.and_then(|interval| {
+    if let Some(interval) = interval {
         let grown = |name: &str| metrics.delta(interval.previous, name);
-        let rounds = grown("tensorfold:decode_rounds_total").filter(|n| *n >= 1.0)?;
-        let drafted = grown("tensorfold:mtp_drafted_total").filter(|n| *n >= 1.0)?;
-        let accepted = grown("tensorfold:mtp_accepted_total").filter(|kept| *kept <= drafted)?;
-        Some(1.0 + accepted / rounds)
-    });
+        let rounds = grown("tensorfold:decode_rounds_total").filter(|n| *n >= 1.0);
+        let drafted = grown("tensorfold:mtp_drafted_total").filter(|n| *n >= 1.0);
+        let accepted = grown("tensorfold:mtp_accepted_total")
+            .filter(|kept| drafted.is_some_and(|d| *kept <= d));
+        result.tokens_per_pass = rounds.zip(accepted).map(|(r, a)| 1.0 + a / r);
+        result.draft_acceptance = accepted.zip(drafted).map(|(a, d)| a / d);
+    }
+    result.extras.aborts_total = metrics.count("tensorfold:client_disconnections_total");
     if metrics.values.contains_key(TENSORFOLD_RUNNING) {
         // Running plus finished tokens grow by what was decoded, however
         // many requests end between two polls.
@@ -1851,6 +1694,7 @@ fn tensorfold_attribution(
         .count("tensorfold:admission_rejected_total")
         .filter(|n| *n > 0)
     {
+        result.extras.rejections_total = Some(refused);
         details.push(format!(
             "{} refused admission since the server started",
             requests(refused)
@@ -1921,6 +1765,7 @@ pub(super) fn apply_mlx_serve_sessions(
                 ttft_ms: None,
                 observed_at: Some(now),
                 tools: None,
+                ..RequestUsage::default()
             })
         })
         .collect();

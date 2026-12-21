@@ -87,8 +87,8 @@ fn operator_grid_shows_available_metrics_and_conditionally_shows_latency() {
             resident: 16 * 1024 * 1024 * 1024,
             footprint: (12 + i / 10) * 1024 * 1024 * 1024,
             peak: 29 * 1024 * 1024 * 1024,
-            disk_read: 0,
-            disk_written: 0,
+            disk_read: Some(0),
+            disk_written: Some(0),
             at: Instant::now(),
         });
         app.collector
@@ -132,6 +132,7 @@ fn operator_grid_shows_available_metrics_and_conditionally_shows_latency() {
             ttft_ms: None,
             output_tps: None,
             tools: None,
+            ..domain::RequestUsage::default()
         }];
         app.collector
             .request_history
@@ -198,6 +199,8 @@ fn process_pagein_rates_are_pid_scoped() {
         pageins: Some(30),
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     let previous = vec![LlmProcess {
         pid: 123,
@@ -210,9 +213,66 @@ fn process_pagein_rates_are_pid_scoped() {
         pageins: Some(10),
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }];
     annotate_process_pagein_rates(&mut current, &previous, Duration::from_secs(2));
     assert_eq!(current[0].pagein_rate, Some(10.0));
+}
+
+#[test]
+fn process_gpu_rates_compute_deltas_clamp_and_handle_resets() {
+    use std::collections::HashMap;
+    let base = |pid: u32, gpu_time_ns: Option<u64>| LlmProcess {
+        pid,
+        name: "splash".into(),
+        command: "splash".into(),
+        rss: 1,
+        cpu: 0.0,
+        memory_percent: None,
+        state: "S".into(),
+        pageins: None,
+        pagein_rate: None,
+        footprint: None,
+        gpu_time_ns,
+        gpu_percent: None,
+    };
+    let mut first = vec![base(10, None), base(20, None), base(30, None)];
+    let times1 = HashMap::from([
+        (10, 1_000_000_000),
+        (20, 5_000_000_000),
+        (30, 8_000_000_000),
+    ]);
+    crate::processes::annotate_process_gpu_rates(&mut first, &[], &times1, None);
+    assert_eq!(first[0].gpu_time_ns, Some(1_000_000_000));
+    assert_eq!(first[0].gpu_percent, None);
+
+    // 10: +0.5s over 2s = 25%; 20: +3s over 2s clamped to 100%; 30: reset -> None.
+    let mut second = vec![base(10, None), base(20, None), base(30, None)];
+    let times2 = HashMap::from([
+        (10, 1_500_000_000),
+        (20, 8_000_000_000),
+        (30, 1_000_000_000),
+    ]);
+    crate::processes::annotate_process_gpu_rates(
+        &mut second,
+        &first,
+        &times2,
+        Some(Duration::from_secs(2)),
+    );
+    assert_eq!(second[0].gpu_percent, Some(25.0));
+    assert_eq!(second[1].gpu_percent, Some(100.0));
+    assert_eq!(second[2].gpu_percent, None);
+
+    // Zero elapsed time yields None rather than NaN/Inf.
+    let mut third = vec![base(10, None)];
+    crate::processes::annotate_process_gpu_rates(
+        &mut third,
+        &second,
+        &HashMap::from([(10, 2_000_000_000)]),
+        Some(Duration::ZERO),
+    );
+    assert_eq!(third[0].gpu_percent, None);
 }
 
 #[cfg(unix)]

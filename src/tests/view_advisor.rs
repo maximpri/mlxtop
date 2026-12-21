@@ -19,6 +19,7 @@ fn advisor_app() -> App {
     let sampler = Sampler {
         commands,
         views,
+        latest_view: Default::default(),
         handle: None,
         progress: Default::default(),
     };
@@ -76,6 +77,10 @@ fn advisor_shows_what_fits_for_quant_ctx_and_kv_cache_without_jargon() {
     for (w, h) in [(80, 24), (120, 36), (170, 42), (240, 60)] {
         let rendered = render_app(&app, w, h);
         assert!(rendered.contains("4 Advisor"), "{w}x{h}:\n{rendered}");
+        let banner = rendered.lines().nth(1).unwrap();
+        assert!(!banner.contains(" · budget "), "{banner}");
+        assert!(rendered.contains("of 32.0 GiB"), "{rendered}");
+        assert!(!rendered.contains("active ✓"), "{rendered}");
         assert!(rendered.contains("what fits"), "{w}x{h}:\n{rendered}");
         assert!(rendered.contains("FP16 KV"), "{w}x{h}:\n{rendered}");
         assert!(rendered.contains("int8 KV"), "{w}x{h}:\n{rendered}");

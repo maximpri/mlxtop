@@ -29,7 +29,10 @@ use crate::platform::{
     sample_macos_gpu_thermal, sample_macos_memory, sample_windows_gpu_thermal,
     sample_windows_memory,
 };
-use crate::processes::{annotate_process_pagein_rates, parse_processes, snapshot};
+use crate::processes::{
+    annotate_process_gpu_rates, annotate_process_pagein_rates, parse_processes,
+    parse_processes_with_names, snapshot,
+};
 use crate::{host, operator_history, process_memory, providers, request_history};
 use std::collections::VecDeque;
 use std::env;
@@ -41,6 +44,7 @@ pub(crate) struct PreviousCounters {
     pub(crate) swapouts: u64,
     pub(crate) pageins: u64,
     pub(crate) pageouts: u64,
+    linux_io_kib: Option<(u64, u64)>,
     pub(crate) compressions: u64,
     pub(crate) decompressions: u64,
     pub(crate) reactivations: u64,
@@ -117,9 +121,6 @@ pub(crate) struct CollectorView {
     pub(crate) draft_history: VecDeque<Option<f64>>,
     /// Swap traffic: swap-ins at the bottom of each bar, swap-outs above.
     pub(crate) swap_history: VecDeque<ChartPoint>,
-    /// Swap held (used, total) for each swap sample, aligned one to one with
-    /// `swap_history`: what a lane with no traffic draws.
-    pub(crate) swap_held_history: VecDeque<Option<(u64, u64)>>,
     /// File paging: page-ins at the bottom of each bar, page-outs above.
     pub(crate) file_history: VecDeque<ChartPoint>,
     pub(crate) compression_history: VecDeque<ChartPoint>,
@@ -132,6 +133,10 @@ pub(crate) struct CollectorView {
     /// The Apple GPU's own power in mW, aligned with `gpu_history`: red
     /// where its clock was held back (`SocReading::held_clock`).
     pub(crate) gpu_power_history: VecDeque<ChartPoint>,
+    /// A parked sensor keeps its place even after history rolls over.
+    pub(crate) gpu_temperature_seen: bool,
+    /// Hottest GPU sensor in Celsius. Missing samples keep the same time axis as power.
+    pub(crate) gpu_temperature_history: VecDeque<ChartPoint>,
     pub(crate) signals: VecDeque<SignalEvent>,
     pub(crate) request_history: request_history::History,
     pub(crate) operator_history: operator_history::History,
@@ -150,30 +155,112 @@ pub(crate) struct StallRecovery {
     summary: String,
 }
 
-/// The speed of each request writing its answer in `sample`, in tok/s × 10
-/// as the generation chart stores it. Empty unless the runtime is live and
-/// every generating request has a measured speed: a lane missing one would
-/// read as a request that stopped.
+/// Keep measured rates for the expanded chart. A missing sample leaves a
+/// gap only in its own lane, never a zero or a gap in the other lanes.
 fn generating_speeds(sample: &Sample) -> Vec<(String, u64)> {
     if !sample.llm_fresh() {
         return Vec::new();
     }
-    let generating = sample
+    sample
         .llm_requests
         .iter()
-        .filter(|request| !request.completed && !request.queued && request.prefilled.is_none())
-        .filter(|request| request.output.is_some());
-    let mut speeds = Vec::new();
-    for request in generating {
-        match request
-            .output_tps
-            .filter(|tps| tps.is_finite() && *tps >= 0.0)
-        {
-            Some(tps) => speeds.push((request.id.clone(), (tps * 10.0).round() as u64)),
-            None => return Vec::new(),
+        .filter(|r| !r.completed && !r.queued && r.prefilled.is_none() && r.output.is_some())
+        .filter_map(|r| {
+            let rate = r.output_tps.filter(|tps| tps.is_finite() && *tps >= 0.0)?;
+            Some((r.id.clone(), (rate * 10.0).round() as u64))
+        })
+        .collect()
+}
+
+// Splash publishes prompt progress once per chunk. Keep the elapsed
+// interval separate for each reader and discard it as soon as the
+// request leaves prefill, changes identity or resets its counter.
+#[derive(Default)]
+struct PrefillChunk {
+    elapsed: Duration,
+    rate: Option<u64>,
+}
+
+impl PrefillChunk {
+    fn advance(&mut self, delta: u64, dt: Duration) -> Option<u64> {
+        self.elapsed = self.elapsed.saturating_add(dt);
+        let seconds = self.elapsed.as_secs_f64();
+        if delta > 0 {
+            self.rate = Some((delta as f64 * 10.0 / seconds).round() as u64);
+            self.elapsed = Duration::ZERO;
+        } else if seconds >= request_history::WAITING_AFTER {
+            self.rate = None;
+        }
+        self.rate
+    }
+}
+
+// A single reader owns the live prefill measurement. In particular, Splash
+// times whole chunks. Dividing a chunk by one poll would alternate zeros
+// and spikes. Never assign the whole engine rate to one of several readers.
+fn prefilling_speeds(
+    sample: &Sample,
+    previous: Option<&Sample>,
+    roster: crate::domain::RequestRoster,
+    chunks: &mut std::collections::HashMap<String, PrefillChunk>,
+) -> Vec<(String, u64)> {
+    let mut prior_chunks = std::mem::take(chunks);
+    if !sample.llm_fresh() || roster.prefilling == 0 {
+        return vec![];
+    }
+    if roster.prefilling == 1
+        && sample
+            .llm_active_requests
+            .is_none_or(|active| active == roster.running as u64)
+    {
+        let reader = sample
+            .llm_requests
+            .iter()
+            .find(|r| !r.completed && !r.queued && r.prefilled.is_some());
+        if let Some((reader, rate)) = reader.zip(chart_rate_value(sample, ChartMetric::Prefill)) {
+            return vec![(reader.id.clone(), rate)];
         }
     }
-    speeds
+    // With several readers or no live rate, use each prompt's own progress.
+    // A newly credited cache prefix is not work done during this interval.
+    let Some(previous) = previous.filter(|p| {
+        p.llm_fresh() && p.llm_model == sample.llm_model && p.llm_provider == sample.llm_provider
+    }) else {
+        return vec![];
+    };
+    let Some(dt) = sample
+        .observed_at()
+        .zip(previous.observed_at())
+        .and_then(|(now, then)| now.duration_since(then).ok())
+        .filter(|d| !d.is_zero() && d.as_secs_f64() <= 10.0)
+    else {
+        return vec![];
+    };
+    sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed && !r.queued)
+        .filter_map(|r| {
+            let old = previous.llm_requests.iter().find(|old| {
+                !old.completed && !old.queued && request_history::same_request(r, old)
+            })?;
+            let done = r.prefilled?;
+            let start = old.prefilled?.max(r.cached.unwrap_or(0));
+            let delta = done.checked_sub(start)?;
+            if sample.llm_provider == "Splash" {
+                // An engine-wide observation cannot be assigned to any
+                // one reader. Count time even on polls between chunks.
+                let mut chunk = prior_chunks.remove(&r.id).unwrap_or_default();
+                let rate = chunk.advance(delta, dt);
+                chunks.insert(r.id.clone(), chunk);
+                return rate.map(|value| (r.id.clone(), value));
+            }
+            Some((
+                r.id.clone(),
+                (delta as f64 * 10.0 / dt.as_secs_f64()).round() as u64,
+            ))
+        })
+        .collect()
 }
 
 impl CollectorView {
@@ -273,6 +360,7 @@ pub(crate) struct Collector {
     /// Each prefilling request's progress when first seen: the tokens the
     /// prefix cache restored, or what was read before mlxtop looked.
     pub(crate) prefill_starts: Vec<(String, u64)>,
+    prefill_chunks: std::collections::HashMap<String, PrefillChunk>,
     pub(crate) correlation: CorrelationEngine,
     pub(crate) previous: Option<PreviousCounters>,
     pub(crate) previous_llm_cache: Option<CacheCounters>,
@@ -324,6 +412,8 @@ pub(crate) struct Collector {
     /// `collector.view.current`.
     pub(crate) view: CollectorView,
     pub(crate) history_limit: usize,
+    cpu_capacity: Option<std::num::NonZeroUsize>,
+    temperature_unit: crate::temperature::Unit,
     pub(crate) thresholds: Thresholds,
     /// The `provider` section the monitored inference server was resolved from.
     pub(crate) provider: Option<crate::config::ProviderConfig>,
@@ -444,6 +534,7 @@ impl Collector {
             metal,
             seen_requests: VecDeque::new(),
             prefill_starts: Vec::new(),
+            prefill_chunks: Default::default(),
             correlation: CorrelationEngine::default(),
             previous: None,
             previous_llm_cache: None,
@@ -471,6 +562,8 @@ impl Collector {
             },
             history_limit,
             thresholds: Thresholds::from_config(&config),
+            cpu_capacity: std::thread::available_parallelism().ok(),
+            temperature_unit: crate::temperature::Unit::from_config(&config),
             provider: config.provider.clone(),
             omx: config.omx.clone(),
             api_key: config.api_key.clone(),
@@ -484,6 +577,7 @@ impl Collector {
     /// endpoint only when `omx` changed, so other edits keep runtime state.
     pub(crate) fn apply_config(&mut self, config: &Config) {
         self.thresholds = Thresholds::from_config(config);
+        self.temperature_unit = crate::temperature::Unit::from_config(config);
         self.journal = config.journal.clone().unwrap_or_default();
         self.compressed.apply(config);
         // A new provider, endpoint or key starts the client over: the old login
@@ -515,6 +609,8 @@ impl Collector {
         }
         let mut sample = Sample {
             sequence: self.current.sequence + 1,
+            cpu_capacity: self.cpu_capacity,
+            temperature_unit: self.temperature_unit,
             total_memory: self.total_memory,
             metal: self.metal.clone(),
             ..Sample::default()
@@ -588,6 +684,23 @@ impl Collector {
                 self.page_size,
                 elapsed,
             );
+            // Linux counts I/O in KiB and swap in pages. Subtract rates
+            // only after both sets of counters have a complete interval.
+            if let Some(((read, written), (old_read, old_written))) =
+                counters.linux_io_kib.zip(previous.linux_io_kib)
+            {
+                if read >= old_read
+                    && written >= old_written
+                    && counters.swapins >= previous.swapins
+                    && counters.swapouts >= previous.swapouts
+                {
+                    sample.linux_file_paging = true;
+                    sample.page_in =
+                        rate_bytes(read - old_read, 1024, elapsed).saturating_sub(sample.swap_in);
+                    sample.page_out = rate_bytes(written - old_written, 1024, elapsed)
+                        .saturating_sub(sample.swap_out);
+                }
+            }
             sample.compress = rate_bytes(
                 delta(counters.compressions, previous.compressions),
                 self.page_size,
@@ -612,6 +725,7 @@ impl Collector {
             swapouts: counters.swapouts,
             pageins: counters.pageins,
             pageouts: counters.pageouts,
+            linux_io_kib: counters.linux_io_kib,
             compressions: counters.compressions,
             decompressions: counters.decompressions,
             reactivations: counters.reactivations,
@@ -625,7 +739,7 @@ impl Collector {
                 let slow = self
                     .slow_read_at
                     .is_none_or(|at| now.duration_since(at) >= SLOW_READ_INTERVAL);
-                sample_macos_gpu_thermal(host, &mut sample, slow);
+                self.view.gpu_temperature_seen |= sample_macos_gpu_thermal(host, &mut sample, slow);
                 // GPU power and clocks: one IOKit call a poll, compared with
                 // the counters of the poll before.
                 let soc = host.apple_soc();
@@ -648,7 +762,10 @@ impl Collector {
                 } else {
                     sample.thermal = self.current.thermal.clone();
                     sample.thermal_state = self.current.thermal_state;
+                    sample.cpu_celsius = self.current.cpu_celsius;
+                    sample.gpu_celsius = self.current.gpu_celsius;
                     sample.system_power_mw = self.current.system_power_mw;
+                    sample.ane_active = self.current.ane_active;
                 }
             }
             Platform::Linux => sample_linux_gpu_thermal(host, &mut sample, &self.current.gpus),
@@ -670,6 +787,31 @@ impl Collector {
         }
         // `ps` always lists itself: empty output is a failed read too.
         .filter(|text| !text.trim().is_empty());
+        // Parse `ps` once so both process detection and `compressed_memory`
+        // share the same PID -> executable name map.
+        let (process_snapshot, pid_names) = match (self.platform, listing) {
+            (Platform::Windows, _) => (
+                snapshot(windows.map(|reading| reading.processes).unwrap_or_default()),
+                None,
+            ),
+            (_, Some(text)) => {
+                let (fresh, names) = parse_processes_with_names(&text);
+                self.last_processes = Some((fresh.clone(), 0));
+                (fresh, Some(names))
+            }
+            // A failed listing is not an empty machine: keep the last one for
+            // a few samples so the runtime and its charts do not "vanish".
+            (_, None) => (
+                match self.last_processes.as_mut() {
+                    Some((last, failures)) if *failures < PROCESS_READ_RETRIES => {
+                        *failures += 1;
+                        last.clone()
+                    }
+                    _ => parse_processes(""),
+                },
+                None,
+            ),
+        };
         // Who holds compressed memory: read every few seconds, and at once
         // while the compressor moves, so a spike can be put on the processes
         // whose memory it moved. The listing names them in full.
@@ -677,27 +819,9 @@ impl Collector {
             let trigger = crate::compressed_memory::trigger(self.thresholds);
             let moving =
                 sample.rate_ready && (sample.compress >= trigger || sample.decompress >= trigger);
-            self.compressed.read(host, now, moving, listing.as_deref());
+            self.compressed
+                .read_with_names(host, now, moving, pid_names.as_ref());
         }
-        let process_snapshot = match (self.platform, listing) {
-            (Platform::Windows, _) => {
-                snapshot(windows.map(|reading| reading.processes).unwrap_or_default())
-            }
-            (_, Some(text)) => {
-                let fresh = parse_processes(&text);
-                self.last_processes = Some((fresh.clone(), 0));
-                fresh
-            }
-            // A failed listing is not an empty machine: keep the last one for
-            // a few samples so the runtime and its charts do not "vanish".
-            (_, None) => match self.last_processes.as_mut() {
-                Some((last, failures)) if *failures < PROCESS_READ_RETRIES => {
-                    *failures += 1;
-                    last.clone()
-                }
-                _ => parse_processes(""),
-            },
-        };
         sample.llm_count = process_snapshot.llm_count;
         sample.llm_rss = process_snapshot.llm_rss;
         sample.llm_cpu = process_snapshot.llm_cpu;
@@ -707,7 +831,7 @@ impl Collector {
             .as_ref()
             .map(|process| process.pid)
             .unwrap_or_default();
-        sample.process_memory = process_memory::read(sample.llm_pid);
+        sample.process_memory = process_memory::read_for(self.platform, host, sample.llm_pid);
         sample.process_memory_growth = sample.process_memory.as_ref().and_then(|reading| {
             process_memory::growth(reading, self.current.process_memory.as_ref())
         });
@@ -722,12 +846,30 @@ impl Collector {
         if let Some(elapsed) = process_elapsed {
             annotate_process_pagein_rates(&mut llm_processes, &self.current.llm_processes, elapsed);
         }
-        // Each process's footprint, read from the OS per process. Tests
-        // name process ids that are not theirs to read.
+        if self.platform == Platform::MacOs && !llm_processes.is_empty() {
+            if let Some(text) =
+                host.command("/usr/sbin/ioreg", &["-r", "-c", "AGXDeviceUserClient"])
+            {
+                let times = crate::platform::parse_agx_gpu_times(&text);
+                annotate_process_gpu_rates(
+                    &mut llm_processes,
+                    &self.current.llm_processes,
+                    &times,
+                    process_elapsed,
+                );
+            }
+        }
+        // Each process's footprint, read from the OS per process, reusing the
+        // top process reading we already fetched above. Tests name process ids
+        // that are not theirs to read.
         if !cfg!(test) {
             for process in &mut llm_processes {
-                process.footprint =
-                    process_memory::read(process.pid).map(|reading| reading.footprint);
+                process.footprint = sample
+                    .process_memory
+                    .as_ref()
+                    .filter(|reading| reading.pid == process.pid)
+                    .map(|reading| reading.footprint)
+                    .or_else(|| self.host.footprint(process.pid));
             }
         }
         sample.llm_processes = llm_processes;
@@ -952,6 +1094,7 @@ impl Collector {
         sample.llama = prefill_progress.map_or_else(Default::default, |stats| stats.llama.clone());
         sample.llm_request_timings =
             llm_stats.map_or_else(Vec::new, |stats| stats.request_timings.clone());
+        sample.llm_extras = llm_stats.map_or_else(Default::default, |stats| stats.extras.clone());
         if process_snapshot.hosted_splash_cpu.is_some() {
             apply_hosted_splash(&mut sample, self.thresholds);
         }
@@ -965,6 +1108,7 @@ impl Collector {
     /// recorded and logged, and becomes the current sample. Nothing here
     /// reads the machine, so a sample taken elsewhere goes the same way.
     pub(crate) fn conclude(&mut self, mut sample: Sample, sample_started: Instant) -> Sample {
+        sample.chart_thresholds = self.thresholds;
         let previous = if self.current.updated == "waiting" {
             None
         } else {
@@ -1000,7 +1144,12 @@ impl Collector {
         // A rate chart restarts when a different runtime or model produces a
         // rate. A sample without one (idle, or a runtime briefly not found)
         // cannot clear it.
-        if let Some(identity) = rate_identity(&sample) {
+        let roster = sample.request_roster();
+        let rates = prefilling_speeds(&sample, previous.as_ref(), roster, &mut self.prefill_chunks);
+        let identity = rate_identity(&sample).or_else(|| {
+            (!rates.is_empty()).then(|| (sample.llm_provider.clone(), sample.llm_model.clone()))
+        });
+        if let Some(identity) = identity {
             if self
                 .rate_identity
                 .as_ref()
@@ -1009,6 +1158,7 @@ impl Collector {
                 self.view.generation_history.clear();
                 self.view.generation_requests.clear();
                 self.view.prefill_history.clear();
+                self.view.request_history.prefill_requests.clear();
             }
             self.rate_identity = Some(identity);
         }
@@ -1026,9 +1176,30 @@ impl Collector {
         while self.view.generation_requests.len() > self.history_limit {
             self.view.generation_requests.pop_front();
         }
+        // Splash measures the engine over its own timed prefill work.
+        // Concurrent lanes use different wall-clock intervals and cannot
+        // replace that measurement with a sum of their estimates.
+        let measured = chart_rate_value(&sample, ChartMetric::Prefill);
+        let total =
+            if sample.llm_provider == "Splash" && (measured.is_some() || roster.prefilling > 1) {
+                measured
+            } else if !rates.is_empty() && roster.prefilling == rates.len() {
+                Some(
+                    rates
+                        .iter()
+                        .fold(0u64, |sum, (_, rate)| sum.saturating_add(*rate)),
+                )
+            } else {
+                measured
+            };
+        let lanes = &mut self.view.request_history.prefill_requests;
+        lanes.push_back(rates);
+        while lanes.len() > self.history_limit {
+            lanes.pop_front();
+        }
         push_history(
             &mut self.view.prefill_history,
-            chart_rate_value(&sample, ChartMetric::Prefill),
+            total,
             ChartMetric::Prefill,
             self.history_limit,
             self.thresholds,
@@ -1069,19 +1240,11 @@ impl Collector {
             },
             self.history_limit,
         );
-        if let Some(speed) = sample
-            .llm_generation_tps
-            .filter(|speed| speed.is_finite() && *speed > 0.0)
-            .filter(|_| sample.disk.read.is_some())
-        {
+        if let Some(read) = sample.decode_read() {
             while self.view.decode_reads.len() >= self.history_limit.max(1) {
                 self.view.decode_reads.pop_front();
             }
-            self.view.decode_reads.push_back(crate::domain::DecodeRead {
-                speed,
-                from_disk: sample.disk.weights > 0,
-                from_table: sample.disk.table > 0,
-            });
+            self.view.decode_reads.push_back(read);
         }
         push_history_with_tone(
             &mut self.view.load_history,
@@ -1135,13 +1298,6 @@ impl Collector {
             .push_back(sample.llm_draft_acceptance);
         while self.view.draft_history.len() > self.history_limit {
             self.view.draft_history.pop_front();
-        }
-        self.view.swap_held_history.push_back(
-            (sample.swap_available && sample.swap_total > 0)
-                .then_some((sample.swap_used, sample.swap_total)),
-        );
-        while self.view.swap_held_history.len() > self.history_limit {
-            self.view.swap_held_history.pop_front();
         }
         push_split_history(
             &mut self.view.swap_history,
@@ -1250,8 +1406,7 @@ impl Collector {
         let soc = sample.soc;
         push_history_with_tone(
             &mut self.view.gpu_power_history,
-            soc.and_then(|soc| soc.gpu_mw)
-                .or_else(|| crate::gpu::board_power_mw(&sample.gpus)),
+            sample.gpu_power_mw(),
             if soc.and_then(|soc| soc.held_clock()).is_some() {
                 Tone::Red
             } else {
@@ -1260,6 +1415,16 @@ impl Collector {
             self.history_limit,
         );
 
+        let temperature = sample.hottest_gpu_celsius();
+        self.view.gpu_temperature_seen |= temperature.is_some();
+        push_history_with_tone(
+            &mut self.view.gpu_temperature_history,
+            temperature,
+            temperature
+                .map(|c| self.thresholds.gpu_temp_tone(c))
+                .unwrap_or(Tone::Muted),
+            self.history_limit,
+        );
         self.mark_unusual(&sample);
         self.record_journal_events(previous.as_ref(), &sample);
         // The request history met this poll's new requests just above. A
@@ -1544,17 +1709,20 @@ impl Collector {
         let listed_running = |request: &crate::domain::RequestUsage| {
             previous.is_some_and(|previous| {
                 previous.llm_requests.iter().any(|earlier| {
-                    !earlier.completed && request_history::same_request(earlier, request)
+                    !earlier.completed
+                        && !earlier.queued
+                        && request_history::same_request(earlier, request)
                 })
             })
         };
-        for request in sample
-            .llm_requests
-            .iter()
-            .filter(|r| r.completed && !listed_running(r))
-        {
+        for request in sample.llm_requests.iter().filter(|r| r.completed) {
             if let Some(summary) = providers::new_request_summary(&mut self.seen_requests, request)
             {
+                // Remember the completion even when DONE below owns its row.
+                // The proxy retains this record for many more polls.
+                if listed_running(request) {
+                    continue;
+                }
                 let history = &self.view.request_history;
                 let summary = match history.entry_for(request) {
                     Some(entry) => {
@@ -1735,14 +1903,20 @@ impl Collector {
             // A runtime that lists its requests gets a PROMPT row for each,
             // with its size, so a bare "request started" would repeat it.
             let lists_requests = !sample.llm_requests.is_empty();
-            // Requests the runtime listed last time and no longer does have
-            // finished: one row each, with what they produced.
-            for done in previous.llm_requests.iter().filter(|request| {
-                !request.queued
-                    && !sample
-                        .llm_requests
-                        .iter()
-                        .any(|now| now.id == request.id && now.provider == request.provider)
+            // A final usage record settles a live request immediately.
+            // If the runtime only drops it from the list, use the last sighting.
+            for done in previous.llm_requests.iter().filter_map(|request| {
+                if request.queued || request.completed {
+                    return None;
+                }
+                match sample
+                    .llm_requests
+                    .iter()
+                    .find(|now| request_history::same_request(now, request))
+                {
+                    Some(now) => now.completed.then_some(now),
+                    None => Some(request),
+                }
             }) {
                 let history = &self.view.request_history;
                 let timing = history.timing(done);
@@ -2244,6 +2418,7 @@ impl Collector {
     /// machine, the runtime client and the settings stay.
     pub(crate) fn reset(&mut self) {
         self.view = CollectorView {
+            gpu_temperature_seen: self.view.gpu_temperature_seen,
             platform: self.platform,
             ..CollectorView::default()
         };
@@ -2605,7 +2780,7 @@ pub(crate) fn stands_out(
         crate::conversations::median(earlier_totals)
             .is_some_and(|median| median > 0.0 && timing.total() >= 2.0 * median)
     });
-    no_answer || waited || long || slowdown
+    done.at_token_limit() || no_answer || waited || long || slowdown
 }
 
 /// A finished request's row: what it was (its number, as every panel names
@@ -2634,13 +2809,16 @@ pub(crate) fn done_summary(
 
 /// What a finished request wrote, as its row says it after the prompt.
 pub(crate) fn done_tail(done: &crate::domain::RequestUsage) -> String {
-    match done.output.filter(|out| *out > 0) {
+    let output = match done.output.filter(|out| *out > 0) {
         Some(out) => format!("{} out", compact_tokens(out)),
         // Last seen reading its prompt: the answer may have come and gone
         // between two polls, so this says what was seen, not that it was cut off.
         None if done.prefilled.is_some() => "no answer seen".into(),
         None => "no output".into(),
-    }
+    };
+    let mut parts = vec![output];
+    parts.extend(done.output_notes());
+    parts.join(" · ")
 }
 
 /// A request's time in order: `waited 34s → prompt 2s → answer 12s`. Parts

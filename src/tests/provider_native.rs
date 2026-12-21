@@ -1,6 +1,12 @@
+use crate::http_client::{never_asked, NEVER_ASKED};
+use crate::runtime_diagnostics::ProbeIssue;
 use crate::test_support::*;
 // SPDX-License-Identifier: MIT
 use super::*;
+
+fn ollama(value: &Value) -> Option<LlmTelemetry> {
+    ollama_with_shown(value, &ShownModels::default())
+}
 
 #[test]
 fn inventories_distinguish_loaded_models_from_catalogues_and_capacity() {
@@ -616,6 +622,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
         host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
+        ..Endpoint::default()
     };
     assert_eq!(endpoint.get(1, "/v1/models").as_deref(), Ok("{}"));
     server.join().unwrap();
@@ -631,6 +638,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
             host: None,
             api_key: None,
             allow_remote_auth: false,
+            ..Endpoint::default()
         }
         .get(1, "/models")
         .is_err());
@@ -641,6 +649,7 @@ fn endpoint_supports_auth_prefix_chunked_body_and_refuses_bad_config() {
             host: None,
             api_key: Some(key.into()),
             allow_remote_auth: false,
+            ..Endpoint::default()
         }
         .get(1, "/models")
         .is_err());
@@ -661,6 +670,7 @@ fn remote_endpoints_are_distinguished_from_loopback() {
                 host: None,
                 api_key: None,
                 allow_remote_auth: false,
+                ..Endpoint::default()
             }
             .is_remote(),
             remote
@@ -705,6 +715,7 @@ fn remote_credentials_require_the_existing_explicit_opt_in() {
         host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
+        ..Endpoint::default()
     };
     assert_eq!(
         endpoint.get(1, "/models"),
@@ -1941,9 +1952,9 @@ fn ollama_running_model_gets_its_runner_quantization_and_shown_facts() {
     let ps: Value = serde_json::from_str(&OLLAMA_PS.replace("2ae6f6dd", "5eed5eed")).unwrap();
     let digest = ps["models"][0]["digest"].as_str().unwrap().to_owned();
     let show: Value = serde_json::from_str(OLLAMA_SHOW).unwrap();
-    OLLAMA_SHOWN
-        .with_borrow_mut(|shown| shown.record(digest.clone(), show_facts(&show), Instant::now()));
-    let result = ollama(&ps).unwrap();
+    let mut shown = ShownModels::default();
+    shown.record(digest.clone(), show_facts(&show), Instant::now());
+    let result = ollama_with_shown(&ps, &shown).unwrap();
     assert_eq!(
         result.details.as_deref(),
         Some("1 loaded models · resident VRAM 6.2 GiB · llama on llama.cpp")
@@ -2402,7 +2413,7 @@ fn no_production_source_names_a_route_that_changes_state() {
         }
         let mut text = fs::read_to_string(&path).unwrap();
         // The list of the routes itself.
-        if let Some(start) = text.find("pub(super) const NEVER_ASKED") {
+        if let Some(start) = text.find("pub(crate) const NEVER_ASKED") {
             let end = start + text[start..].find("];").unwrap();
             text.replace_range(start..end, "");
         }
@@ -2461,6 +2472,7 @@ fn ollama_show_carries_the_endpoints_key_and_the_model_in_a_json_body() {
         host: None,
         api_key: Some("test-token".into()),
         allow_remote_auth: false,
+        ..Endpoint::default()
     };
     assert!(endpoint.get(port, "/api/ps").is_ok());
     let heads = server.join().unwrap();
@@ -2469,7 +2481,7 @@ fn ollama_show_carries_the_endpoints_key_and_the_model_in_a_json_body() {
     assert!(show.contains("authorization: bearer test-token"), "{show}");
     assert!(show.contains("content-type: application/json"), "{show}");
     assert_eq!(body, r#"{"model":"llama3:8b","runner":"llamacpp"}"#);
-    let known = OLLAMA_SHOWN.with_borrow(|shown| shown.facts(&digest));
+    let known = endpoint.ollama_shown.borrow().facts(&digest);
     assert_eq!(
         known.and_then(|facts| facts.parameters),
         Some(8_030_261_248)
@@ -2489,6 +2501,7 @@ fn a_server_on_an_address_this_machine_holds_is_local_but_still_gets_no_credenti
         host: None,
         api_key: api_key.map(Into::into),
         allow_remote_auth: false,
+        ..Endpoint::default()
     };
     assert!(!endpoint(None).is_remote());
     // The credentials rule stays loopback only: the key needs the opt-in
@@ -2530,4 +2543,104 @@ fn strata_fills_request_history_from_its_json_metrics() {
     assert_eq!(request.output_tps, Some(80.5));
     assert!(request.completed);
     assert_eq!(result.request_timings[0].prefill_tps, Some(2000.0));
+}
+
+#[test]
+fn ollama_expires_at_and_vllm_basalt_finished_reasons_populate_extras() {
+    let future = (jiff::Timestamp::now() + jiff::SignedDuration::from_secs(300)).to_string();
+    let ps = json!({
+        "models": [{
+            "name": "llama3:8b",
+            "size": 8_000_000_000_u64,
+            "size_vram": 8_000_000_000_u64,
+            "expires_at": future
+        }]
+    });
+    let ol = ollama(&ps).unwrap();
+    let ttl = ol.extras.engine_ttl_remaining_s.expect("ttl parsed");
+    assert!((250..=305).contains(&ttl), "{ttl}");
+
+    let mut history = MetricsHistory::default();
+    let t0 = Instant::now();
+    let v1 = "\
+vllm:num_requests_running 1
+vllm:num_requests_waiting 2
+vllm:num_requests_waiting_by_reason{reason=\"kv_cache\"} 2
+vllm:request_success_total{finished_reason=\"length\"} 3
+vllm:request_success_total{finished_reason=\"abort\"} 1
+vllm:requests_finished_total{finished_reason=\"error\"} 2
+vllm:time_to_first_token_seconds_sum 1.0
+vllm:time_to_first_token_seconds_count 2
+";
+    let v2 = "\
+vllm:num_requests_running 1
+vllm:num_requests_waiting 2
+vllm:num_requests_waiting_by_reason{reason=\"kv_cache\"} 2
+vllm:request_success_total{finished_reason=\"length\"} 3
+vllm:request_success_total{finished_reason=\"abort\"} 1
+vllm:requests_finished_total{finished_reason=\"error\"} 2
+vllm:time_to_first_token_seconds_sum 2.5
+vllm:time_to_first_token_seconds_count 4
+";
+    let _ = history.observe("vLLM", v1, t0).unwrap();
+    let res = history
+        .observe("vLLM", v2, t0 + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(res.extras.truncated_total, Some(3));
+    assert_eq!(res.extras.aborts_total, Some(1));
+    assert_eq!(res.extras.errors_total, Some(2));
+    assert!((res.extras.mean_ttft_ms.unwrap() - 750.0).abs() < 1e-6);
+    assert!(res
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("waiting (kv_cache: 2)")));
+
+    let mut b_hist = MetricsHistory::default();
+    let b1 = "\
+basalt_requests_running 1
+basalt_requests_finished_total{finished_reason=\"length\"} 5
+basalt_request_duration_seconds_sum 2.0
+basalt_request_duration_seconds_count 1
+basalt_gpu_memory_used_bytes 16000000000
+basalt_gpu_utilization 0.85
+";
+    let b2 = "\
+basalt_requests_running 1
+basalt_requests_finished_total{finished_reason=\"length\"} 6
+basalt_request_duration_seconds_sum 6.0
+basalt_request_duration_seconds_count 3
+basalt_gpu_memory_used_bytes 16000000000
+basalt_gpu_utilization 0.85
+";
+    let _ = b_hist.observe("Basalt", b1, t0).unwrap();
+    let b_res = b_hist
+        .observe("Basalt", b2, t0 + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(b_res.extras.truncated_total, Some(6));
+    assert_eq!(b_res.model_memory, Some(16_000_000_000));
+    assert!(b_res
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("mean request 2.0 s")));
+    assert!(b_res
+        .extras
+        .notes
+        .iter()
+        .any(|n| n.contains("runtime GPU 85%")));
+}
+
+#[test]
+fn sglang_names_live_computed_prefill_separately_from_cached_tokens() {
+    let computed = SGLANG_1.replace(
+        "mode=\"prefill_compute\"} 900000.0",
+        "mode=\"prefill_compute\"} 901200.0",
+    );
+    let (_, sample) = scrapes("SGLang", SGLANG_0, &computed, 2);
+    assert!(sample.prefill_tps_live);
+    assert_eq!(sample.prefill_tps, Some(600.0));
+    let details = sample.details.unwrap();
+    assert!(details.contains("live prefill"), "{details}");
+    assert!(!details.contains("prefill at completion"));
 }

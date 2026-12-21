@@ -41,16 +41,17 @@ pub(crate) fn executable_name(command: &str) -> String {
 }
 
 pub(crate) fn parse_processes(text: &str) -> ProcessSnapshot {
-    snapshot(text.lines().filter_map(parse_ps_line).collect())
+    parse_processes_with_names(text).0
 }
 
-/// Each listed process's executable name by its pid: in full, where other
-/// tools cut it (`top` to 16 characters).
-pub(crate) fn process_names(text: &str) -> std::collections::HashMap<u32, String> {
-    text.lines()
-        .filter_map(parse_ps_line)
-        .map(|row| (row.pid, row.name))
-        .collect()
+/// Parse `ps` output once into both the `ProcessSnapshot` and a full
+/// `pid -> executable name` map for reuse by `compressed_memory`.
+pub(crate) fn parse_processes_with_names(
+    text: &str,
+) -> (ProcessSnapshot, std::collections::HashMap<u32, String>) {
+    let rows: Vec<ProcessRow> = text.lines().filter_map(parse_ps_line).collect();
+    let names = rows.iter().map(|row| (row.pid, row.name.clone())).collect();
+    (snapshot(rows), names)
 }
 
 fn parse_ps_line(line: &str) -> Option<ProcessRow> {
@@ -158,6 +159,8 @@ pub(crate) fn snapshot(rows: Vec<ProcessRow>) -> ProcessSnapshot {
                 pageins,
                 pagein_rate: None,
                 footprint: None,
+                gpu_time_ns: None,
+                gpu_percent: None,
             });
         }
 
@@ -216,6 +219,32 @@ pub(crate) fn annotate_process_pagein_rates(
                 .find(|old| old.pid == process.pid)
                 .and_then(|old| old.pageins)
                 .map(|old| delta(current, old) as f64 / seconds)
+        });
+    }
+}
+
+/// Attach cumulative Metal GPU nanoseconds and compute per-process GPU% over
+/// `elapsed` when a prior reading exists for the same PID. Counter resets or
+/// PID reuse (`current < previous`) leave `gpu_percent` as `None`.
+pub(crate) fn annotate_process_gpu_rates(
+    processes: &mut [LlmProcess],
+    previous: &[LlmProcess],
+    times: &std::collections::HashMap<u32, u64>,
+    elapsed: Option<Duration>,
+) {
+    let elapsed_ns = elapsed
+        .map(|duration| duration.as_secs_f64() * 1_000_000_000.0)
+        .filter(|ns| *ns > 0.0);
+    for process in processes {
+        let current = times.get(&process.pid).copied();
+        process.gpu_time_ns = current;
+        process.gpu_percent = current.zip(elapsed_ns).and_then(|(current, elapsed_ns)| {
+            let old = previous
+                .iter()
+                .find(|old| old.pid == process.pid)
+                .and_then(|old| old.gpu_time_ns)?;
+            let delta_ns = current.checked_sub(old)?;
+            Some(((delta_ns as f64 / elapsed_ns) * 100.0).clamp(0.0, 100.0))
         });
     }
 }

@@ -56,8 +56,9 @@ the queue from active prompts waiting for a first token. When the engine
 reports progress, you can see how much of each prompt it has read.
 
 **Whether the GPU is the limit.** mlxtop shows GPU load on every platform.
-On Apple silicon it also shows the GPU's power and clock speed, without
-sudo. `clock held` means the GPU is busy but running below its top speed.
+Where sensors are available, you can compare load with power and temperature.
+On Apple silicon it also shows the GPU’s clock speed without sudo.
+`clock held` means the GPU is busy but running below its top speed.
 
 **What happens when agents share a model.** Compare the server's total
 generation speed with each answer's speed when the engine reports it.
@@ -134,7 +135,7 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 
 | View | What it shows |
 | --- | --- |
-| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; live requests, queue and prompt history; generation, prefill, GPU load and GPU power; recent events |
+| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; live requests, queue and prompt history; generation, prefill, GPU load, power and temperature; recent events |
 | **2 · Processes** | Model processes and the CPU, memory, compressed memory and page-ins each one uses |
 | **3 · Journal** | Requests and resource changes since mlxtop started |
 | **4 · Advisor** | What fits on this server for the loaded model (`quant × context × KV cache`), a 5-row arrow-key tuner and engine-specific parameter guidance across all 17 engines |
@@ -177,19 +178,23 @@ what each engine adds.
 
 | Engine | Speed | Queue | Cache reuse | Engine memory | Also shows |
 | --- | :---: | :---: | :---: | :---: | --- |
-| [Ollama](https://github.com/ollama/ollama) | 🟢 proxy | ✅ proxy | ✅ proxy | ✅ | Loaded models, CPU/GPU placement, quantization, context size |
+| [Ollama](https://github.com/ollama/ollama) | 🟢 proxy | ✅ proxy | ✅ proxy | ✅ | Loaded models, time to unload, CPU/GPU placement, quantization, context size |
 | [LM Studio](https://lmstudio.ai) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Loaded instances, quantization, context size, parallel requests |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | 🟢 live | ✅ | ✅ | — | Active slots; queue, cache and averages need `--metrics` |
-| [vLLM](https://github.com/vllm-project/vllm) | 🟢 live | ✅ | ✅ | — | KV-cache room, preemptions, draft tokens per pass, first-token time |
-| [SGLang](https://github.com/sgl-project/sglang) | 🟢 live | ✅ | ✅ | — | KV-cache room, retractions, where the scheduler's time goes |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | 🟢 live | ✅ | ✅ | — | Active slots, decode batch width, queue and cache readings with `--metrics` |
+| [vLLM](https://github.com/vllm-project/vllm) | 🟢 live | ✅ | ✅ | — | KV-cache occupancy, preemptions, draft tokens per pass, p50/p95 latency |
+| [SGLang](https://github.com/sgl-project/sglang) | 🟢 live | ✅ | ✅ | — | Live prefill, draft acceptance, p50/p95 latency, KV-cache room and retractions |
 | [oMLX](https://github.com/jundot/omlx) | 🟢 live | ✅ | ✅ | ✅ | Requests with prefill progress; follows oMLX serving through Splash |
 | [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Model catalogue |
 | [KoboldCpp](https://github.com/LostRuins/koboldcpp) | 🟡 last request | ✅ | — | — | Model name, the last request's token counts |
-| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request live speed, prefill progress, DFlash acceptance, first-token time, quant, Engram table and loop adapter |
+| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request speed, prefill, draft acceptance, latency, KV occupancy, SSD cache and decode batches |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | 🟢 live | ✅ | ✅ | ✅ | Each running request's own speed (mlx-serve needs `--metrics`) |
 | [TensorFold](https://github.com/ashhart/TensorFold) | 🟢 live | ✅ | ✅ | ✅ | Draft tokens per pass, preemptions, refused requests |
-| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, first-token time, each finished request's prompt and cache share |
-| [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | First-token time; loading, asleep and unloaded models |
+| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, p50/p95 latency, each finished request's prompt and cache share |
+| [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | p50/p95 latency, spilled experts and model state |
+
+When the engine reports reasoning tokens, select a request to see how much
+of the output went to thinking. The Journal marks answers that hit the token
+limit. Processes and Diagnostics show energy per token during local inference.
 
 - 🟢 **live**: the speed while a request runs.
 - 🟢 **proxy**: live, once you run `mlxtop proxy`. See
@@ -318,20 +323,21 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.9.2
+## What's new in 3.10.0
 
-- **Follow a request from queue to answer.** At 1×, Overview shows up to
-  eight prompts beside live requests. Select a bar to see its exact token
-  count and cache reuse. Press `Enter` for a longer history.
-- **Read the speed lines.** Blue shows how fast the model reads prompts.
-  Cyan shows how fast it writes answers. A short stroke is one reading,
-  a gap means no reading, and a line at zero means a measured stop.
-- **Make room for the chart you need.** Drag the divider inside the requests
-  card without changing the rows above or below. Double-click to reset it.
-  Press `m` when you want to select terminal text.
-- **Check memory at a glance.** The unshaded line shows how much room
-  remains before swapping on supported systems. Its colour tracks pressure.
-  The RAM meter above it shows what occupies memory now.
+- **Compare prompt and answer speeds.** Overview shows one blue chart for
+  prefill and one cyan chart for generation. Press `Enter` on either chart
+  to compare overlapping requests by number.
+- **Follow a prompt.** Each column in Requests shows how many tokens came
+  from cache, how many the model read and how many remain.
+- **Compare GPU load, power and temperature.** On wide terminals the three
+  charts line up on the right. Press `5` to adjust warning levels or switch
+  between Celsius and Fahrenheit.
+- **Check a slow first token.** Processes shows median and 95th percentile
+  latency where available. On Splash, compare the engine’s prefill speed
+  with each prompt’s estimated rate.
+- **Try the new layout.** Press `L` to give Requests and throughput equal
+  space at 166×42. Your saved layout stays in place until you reset it.
 
 Every release is in the [changelog](CHANGELOG.md).
 

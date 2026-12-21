@@ -221,3 +221,45 @@ fn a_mac_sample_records_the_level_and_older_recordings_still_replay() {
     assert_eq!(samples[0].thermal_state, ThermalState::default());
     assert!(!samples[0].thermal_news());
 }
+
+#[test]
+fn agx_gpu_times_sum_entries_and_blocks_per_pid() {
+    let fixture = r#"+-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x1000011d9, !registered, !matched, active, busy 0, retain 5>
+      "AppUsage" = ()
+      "IOUserClientCreator" = "pid 443, WindowServer"
++-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x1000011da, !registered, !matched, active, busy 0, retain 5>
+      "AppUsage" = ({"API"="Metal","lastSubmittedTime"=3811244443639791,"accumulatedGPUTime"=1000},{"API"="Metal","lastSubmittedTime"=2613788594363333,"accumulatedGPUTime"=250})
+      "IOUserClientCreator" = "pid 443, WindowServer"
++-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x1000011db, !registered, !matched, active, busy 0, retain 5>
+      "AppUsage" = ({"API"="Metal","lastSubmittedTime"=1,"accumulatedGPUTime"=750})
+      "IOUserClientCreator" = "pid 443, WindowServer"
++-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x1000012bf, !registered, !matched, active, busy 0, retain 5>
+      "AppUsage" = ()
+      "IOUserClientCreator" = "pid 459, runningboardd"
++-o AGXDeviceUserClient  <class AGXDeviceUserClient, id 0x1000012de, !registered, !matched, active, busy 0, retain 5>
+      "AppUsage" = ({"API"="Metal","lastSubmittedTime"=3814728094167625,"accumulatedGPUTime"=14102978234833},{"API"="Metal","lastSubmittedTime"=3814401524576833,"accumulatedGPUTime"=46426291})
+      "IOUserClientCreator" = "pid 76888, splash"
+"#;
+    let times = parse_agx_gpu_times(fixture);
+    assert_eq!(times.get(&443), Some(&2000));
+    assert_eq!(times.get(&76888), Some(&(14_102_978_234_833 + 46_426_291)));
+    assert_eq!(times.get(&459), None);
+    assert!(parse_agx_gpu_times("").is_empty());
+}
+
+#[test]
+fn ane_power_state_reads_unprivileged_ioreg_output() {
+    let idle = r#"+-o H11ANE  <class H11ANEIn, id 0x1000004de, registered, matched, active, busy 0 (0 ms), retain 10>
+      "IOClass" = "H11ANEIn"
+      "IOPowerManagement" = {"DevicePowerState"=0,"CurrentPowerState"=0,"CapabilityFlags"=0,"MaxPowerState"=1}
+"#;
+    let active = idle.replace(r#""CurrentPowerState"=0"#, r#""CurrentPowerState"=1"#);
+    assert_eq!(parse_ane_active(idle), Some(false));
+    assert_eq!(parse_ane_active(&active), Some(true));
+    assert_eq!(parse_ane_active(""), None);
+
+    let mut sample = Sample::default();
+    let host = FakeHost::default().command("/usr/sbin/ioreg -r -d 1 -c H11ANEIn", &active);
+    sample_macos_gpu_thermal(&host, &mut sample, true);
+    assert_eq!(sample.ane_active, Some(true));
+}

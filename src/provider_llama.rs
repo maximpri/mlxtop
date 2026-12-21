@@ -347,15 +347,16 @@ struct Counters {
 }
 
 impl Counters {
-    fn read(text: &str) -> Self {
+    fn read_parsed(metrics: &crate::prometheus::Metrics) -> Self {
         Self {
-            prompt: metric(text, "llamacpp:prompt_tokens_total"),
-            cached: metric(text, "llamacpp:prompt_tokens_cached_total"),
-            busy_per_decode: metric(text, "llamacpp:n_busy_slots_per_decode")
+            prompt: metrics.sum("llamacpp:prompt_tokens_total"),
+            cached: metrics.sum("llamacpp:prompt_tokens_cached_total"),
+            busy_per_decode: metrics
+                .sum("llamacpp:n_busy_slots_per_decode")
                 .filter(|busy| *busy > 0.0),
-            drafted: metric(text, "llamacpp:spec_decode_num_draft_tokens_total"),
-            accepted: metric(text, "llamacpp:spec_decode_num_accepted_tokens_total"),
-            passes: metric(text, "llamacpp:spec_decode_num_drafts_total"),
+            drafted: metrics.sum("llamacpp:spec_decode_num_draft_tokens_total"),
+            accepted: metrics.sum("llamacpp:spec_decode_num_accepted_tokens_total"),
+            passes: metrics.sum("llamacpp:spec_decode_num_drafts_total"),
         }
     }
 }
@@ -418,12 +419,15 @@ pub(super) struct LlamaRate {
 impl LlamaRate {
     /// The average generation and prefill speeds from the counters' growth,
     /// held while nothing grows. `None` when the server has no counters.
-    pub(super) fn averages(&mut self, metrics: &str) -> Option<(Option<f64>, Option<f64>)> {
+    pub(super) fn averages_parsed(
+        &mut self,
+        metrics: &crate::prometheus::Metrics,
+    ) -> Option<(Option<f64>, Option<f64>)> {
         let totals = LlamaTotals {
-            predicted: metric(metrics, "llamacpp:tokens_predicted_total")?,
-            predicted_seconds: metric(metrics, "llamacpp:tokens_predicted_seconds_total")?,
-            prompt: metric(metrics, "llamacpp:prompt_tokens_total")?,
-            prompt_seconds: metric(metrics, "llamacpp:prompt_seconds_total")?,
+            predicted: metrics.sum("llamacpp:tokens_predicted_total")?,
+            predicted_seconds: metrics.sum("llamacpp:tokens_predicted_seconds_total")?,
+            prompt: metrics.sum("llamacpp:prompt_tokens_total")?,
+            prompt_seconds: metrics.sum("llamacpp:prompt_seconds_total")?,
         };
         let rate =
             |tokens: f64, seconds: f64| (tokens > 0.0 && seconds > 0.0).then(|| tokens / seconds);
@@ -730,6 +734,7 @@ impl LlamaRate {
                     ttft_ms: None,
                     observed_at: Some(observed),
                     tools: None,
+                    ..RequestUsage::default()
                 })
             })
             .collect()
@@ -744,16 +749,16 @@ impl LlamaRate {
         json: &dyn Fn(&str) -> Option<Value>,
     ) -> Option<LlmTelemetry> {
         // `/metrics` first: it neither wakes the server nor restarts its
-        // idle timer, and says whether a request is in flight.
+        // idle timer, and says whether a request is in flight. Parse once.
         let metrics = text("/metrics");
-        let metrics = metrics.as_deref();
-        let in_flight = metrics.and_then(|text| {
-            let processing = metric_count(text, "llamacpp:requests_processing")?;
-            let deferred = metric_count(text, "llamacpp:requests_deferred").unwrap_or(0);
+        let parsed = metrics.as_deref().map(crate::prometheus::Metrics::parse);
+        let in_flight = parsed.as_ref().and_then(|m| {
+            let processing = m.count("llamacpp:requests_processing")?;
+            let deferred = m.count("llamacpp:requests_deferred").unwrap_or(0);
             Some(processing > 0 || deferred > 0)
         });
         let before = self.totals;
-        let averages = metrics.and_then(|text| self.averages(text));
+        let averages = parsed.as_ref().and_then(|m| self.averages_parsed(m));
         if before
             .zip(self.totals)
             .is_some_and(|(old, new)| new.predicted < old.predicted || new.prompt < old.prompt)
@@ -793,7 +798,8 @@ impl LlamaRate {
             .and_then(|progress| self.growth(progress, now))
             .unwrap_or_default();
         let live = self.observe(progress, now);
-        let mut result = merge_llama_metrics(reply.as_ref().and_then(parse_llama_slots), metrics);
+        let mut result =
+            merge_llama_metrics_parsed(reply.as_ref().and_then(parse_llama_slots), parsed.as_ref());
         // The `*_tokens_seconds` gauges average the window since the last
         // scrape, and each scrape empties it: polled every second they read 0.
         // The cumulative counters' growth is the average instead.
@@ -840,7 +846,10 @@ impl LlamaRate {
         }
         result.model = model;
         result.kv_free_tokens = self.context_left(slots.as_deref(), in_flight);
-        let counters = metrics.map(Counters::read).unwrap_or_default();
+        let counters = parsed
+            .as_ref()
+            .map(Counters::read_parsed)
+            .unwrap_or_default();
         result.tokens_per_pass = self.tokens_per_pass(counters.accepted, counters.passes);
         // Prompt tokens served from the cache, over all prompt tokens served:
         // `prompt_tokens_total` counts only those computed.
@@ -868,6 +877,7 @@ impl LlamaRate {
                 })
                 .flatten()
         };
+        result.extras.decode_batch_width = counters.busy_per_decode;
         result.llama = LlamaReadings {
             asleep,
             slots: self
@@ -893,17 +903,17 @@ impl LlamaRate {
     }
 }
 
-pub(super) fn merge_llama_metrics(
+pub(super) fn merge_llama_metrics_parsed(
     slots: Option<LlmTelemetry>,
-    metrics: Option<&str>,
+    metrics: Option<&crate::prometheus::Metrics>,
 ) -> Option<LlmTelemetry> {
     let Some(metrics) = metrics else {
         return slots;
     };
-    let generation = metric(metrics, "llamacpp:predicted_tokens_seconds");
-    let prefill = metric(metrics, "llamacpp:prompt_tokens_seconds");
-    let active = metric_count(metrics, "llamacpp:requests_processing");
-    let waiting = metric_count(metrics, "llamacpp:requests_deferred");
+    let generation = metrics.sum("llamacpp:predicted_tokens_seconds");
+    let prefill = metrics.sum("llamacpp:prompt_tokens_seconds");
+    let active = metrics.count("llamacpp:requests_processing");
+    let waiting = metrics.count("llamacpp:requests_deferred");
     if generation.is_none() && prefill.is_none() && active.is_none() && waiting.is_none() {
         return slots;
     }
@@ -926,16 +936,6 @@ pub(super) fn merge_llama_metrics(
         .into(),
     );
     Some(result)
-}
-
-pub(super) fn metric_count(text: &str, name: &str) -> Option<u64> {
-    metric(text, name)
-        .filter(|n| n.fract() == 0.0 && *n < u64::MAX as f64)
-        .map(|n| n as u64)
-}
-
-pub(super) fn metric(text: &str, name: &str) -> Option<f64> {
-    super::native::metric_sum(text, name)
 }
 
 pub(super) fn parse_llama_slots(slots: &Value) -> Option<LlmTelemetry> {

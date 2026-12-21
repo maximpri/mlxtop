@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Shared observation and event types. Values remain independent of terminal widgets.
-use crate::config::{load_tone, Thresholds, TIGHT_FREE_PERCENT};
+use crate::config::{load_tone, Thresholds};
 use crate::{gpu, process_memory};
 use std::time::{Duration, SystemTime};
 pub(crate) const MIB: u64 = 1024 * 1024;
@@ -100,8 +100,8 @@ impl ChartMetric {
             // override the phase colour once the collector confirms them.
             Self::Generation => Tone::Cyan,
             Self::Prefill => Tone::Blue,
-            Self::Cache if value >= CACHE_GOOD_PERCENT => Tone::Green,
-            Self::Cache if value >= CACHE_LOW_PERCENT => Tone::Yellow,
+            Self::Cache if value >= thresholds.cache_good_percent => Tone::Green,
+            Self::Cache if value >= thresholds.cache_low_percent => Tone::Yellow,
             Self::Cache => Tone::Red,
             // Linux derives pressure from unavailable memory (MemAvailable),
             // using these bands. Resident RAM history records pressure from
@@ -111,7 +111,7 @@ impl ChartMetric {
                 thresholds.memory_warn_load,
                 thresholds.memory_critical_load,
             ),
-            // Saturation is graded on the GPU bars using configured thresholds;
+            // Saturation is graded on the GPU trace using configured thresholds;
             // it never rings the alarm or becomes a finding without a slowdown.
             Self::Gpu => load_tone(
                 value,
@@ -180,6 +180,12 @@ pub(crate) struct LlmProcess {
     /// size leaves that out. `None` where the OS gives no such figure.
     #[serde(default)]
     pub(crate) footprint: Option<u64>,
+    /// Cumulative Metal GPU time reported by macOS `AGXDeviceUserClient` in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_time_ns: Option<u64>,
+    /// Share of wall time this process spent on the Metal GPU since the last poll (0–100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_percent: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -506,6 +512,12 @@ pub(crate) struct CorrelationInsight {
     pub(crate) details: String,
     /// The first unusual signal, in words: the reason a slowdown is given.
     pub(crate) lead: String,
+    /// True when the leading cause already passed while speed stayed down
+    /// (replaces string-matching `lead.ends_with(" earlier")`).
+    pub(crate) stale_reason: bool,
+    /// True when a stall occurred while GPU utilization was below 10%
+    /// (replaces string-matching `lead.contains("GPU idle")`).
+    pub(crate) gpu_idle_at_stall: bool,
     /// How long a generating request has gone without a token, once stalled.
     pub(crate) stall_seconds: Option<f64>,
     pub(crate) event_key: Option<CorrelationKey>,
@@ -569,10 +581,6 @@ pub(crate) struct DropEnd {
     pub(crate) rate: f64,
     pub(crate) reference: f64,
 }
-
-/// Cache reuse bands, shared by the cache chart and the prompt's CACHED share.
-pub(crate) const CACHE_GOOD_PERCENT: u64 = 50;
-pub(crate) const CACHE_LOW_PERCENT: u64 = 20;
 
 /// Slow samples in a row that begin a slowdown, and samples back at the
 /// usual speed that end one: a single jumpy poll does neither.
@@ -711,6 +719,15 @@ pub(crate) struct DiskActivity {
     pub(crate) table_unmoved_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RequestRoster {
+    pub(crate) running: usize,
+    pub(crate) generating: usize,
+    pub(crate) prefilling: usize,
+    pub(crate) queued: usize,
+    pub(crate) in_flight_context: u64,
+}
+
 /// One decoding sample: its speed, and whether weights came from disk.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DecodeRead {
@@ -767,6 +784,134 @@ impl Latency {
             Some((name, (p50, p95), words))
         })
         .collect()
+    }
+}
+
+/// Structured engine telemetry carried alongside `Sample` and `LlmTelemetry`
+/// so analytics, diagnostics, UI views, JSON, and Prometheus never have to
+/// reverse-parse `llm_details`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct EngineExtras {
+    /// KV-cache occupancy share, 0.0..=1.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_occupancy_ratio: Option<f64>,
+    /// KV tokens evicted since the previous poll (or cumulative delta).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_evicted_tokens_delta: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_compactions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_compact_max_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_reclaimable_bytes: Option<u64>,
+    /// Current or running average decode/prefill batch width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) decode_batch_width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prefill_batch_width: Option<f64>,
+    /// GPU execution time as a share of wall time (0.0..=1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_time_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduler_idle_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduler_cpu_ratio: Option<f64>,
+    /// Structured outcome counters (cumulative where reported by engine/proxy).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) errors_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) http_4xx_total: Option<u64>,
+    /// Includes connection failures and dropped upstream responses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) http_5xx_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rejections_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) aborts_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) truncated_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) restarts_total: Option<u64>,
+    /// Mean queue wait / TTFT / ITL in milliseconds where histograms or sums exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) queue_wait_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mean_ttft_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mean_itl_ms: Option<f64>,
+    /// Countdown until idle model unload (seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) engine_ttl_remaining_s: Option<u64>,
+    /// Estimated remaining model-load time (seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) loading_remaining_s: Option<f64>,
+    /// Share of FFN work executed on the Apple Neural Engine (0.0..=1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ane_ffn_share: Option<f64>,
+    /// Experts spilled outside GPU memory (Basalt).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) experts_spilled: Option<u64>,
+    /// Human-readable engine notes that are not structured numeric metrics.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notes: Vec<String>,
+}
+
+impl EngineExtras {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Occupancy and work now, followed by the runtime's outcome counters.
+    pub(crate) fn activity_parts(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        if let Some(occ) = self.kv_occupancy_ratio {
+            parts.push(format!("KV occupancy {:.1}%", occ * 100.0));
+        }
+        if let Some(width) = self.decode_batch_width.filter(|n| *n > 0.0) {
+            parts.push(format!("batch {width:.1}").trim_end_matches(".0").into());
+        }
+        if let Some(err) = self.errors_total.filter(|n| *n > 0) {
+            let noun = if err == 1 { "error" } else { "errors" };
+            parts.push(format!("{err} {noun}"));
+        }
+        if let Some(rej) = self.rejections_total.filter(|n| *n > 0) {
+            parts.push(format!("{rej} refused"));
+        }
+        if let Some(abt) = self.aborts_total.filter(|n| *n > 0) {
+            parts.push(format!("{abt} aborted"));
+        }
+        if let Some(trunc) = self.truncated_total.filter(|n| *n > 0) {
+            parts.push(format!("{trunc} truncated"));
+        }
+        parts
+    }
+
+    pub(crate) fn summary_parts(&self) -> Vec<String> {
+        let mut parts = self.activity_parts();
+        if let Some(ratio) = self.gpu_time_ratio {
+            parts.push(format!("GPU time {:.0}%", ratio * 100.0));
+        }
+        if let Some(ttl) = self.engine_ttl_remaining_s {
+            parts.push(format!(
+                "unload in {}",
+                crate::formatting::duration_label(ttl as f64)
+            ));
+        }
+        if let Some(load) = self.loading_remaining_s.filter(|s| *s > 0.0) {
+            parts.push(format!(
+                "loading ~{}",
+                crate::formatting::duration_label(load)
+            ));
+        }
+        if let Some(ane) = self.ane_ffn_share.filter(|s| *s > 0.0) {
+            parts.push(format!("ANE {:.0}%", ane * 100.0));
+        }
+        if let Some(spilled) = self.experts_spilled.filter(|n| *n > 0) {
+            parts.push(format!("{spilled} experts spilled"));
+        }
+        parts.extend(self.notes.iter().cloned());
+        parts
     }
 }
 
@@ -829,6 +974,8 @@ pub(crate) struct LlmTelemetry {
     pub(crate) llama: crate::providers::llama::LlamaReadings,
     /// Timings finished requests reported beside their counts.
     pub(crate) request_timings: Vec<RequestTiming>,
+    /// Structured engine telemetry beyond the shared top-level fields.
+    pub(crate) extras: EngineExtras,
 }
 
 /// The recording format samples are written in. 1: each sample carries `ts`
@@ -869,6 +1016,8 @@ pub(crate) struct Sample {
     /// The platform has no page-in/page-out counters (Windows), so paging
     /// rates are unknown rather than zero.
     pub(crate) paging_unavailable: bool,
+    /// Both Linux vmstat snapshots supplied file I/O counters.
+    pub(crate) linux_file_paging: bool,
     pub(crate) swap_in: u64,
     pub(crate) swap_out: u64,
     /// Pages read from and written to disk outside swap, in bytes per second
@@ -906,12 +1055,23 @@ pub(crate) struct Sample {
     /// The thermal state in words, as recorded and shown: macOS's pressure
     /// level or CPU speed limit, or a temperature measured elsewhere.
     pub(crate) thermal: String,
+    #[serde(skip)]
+    pub(crate) temperature_unit: crate::temperature::Unit,
+    #[serde(skip)]
+    pub(crate) chart_thresholds: Thresholds,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cpu_celsius: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gpu_celsius: Option<u64>,
     /// What macOS says about heat. Recordings made before it was read have
     /// none: unknown, not nominal.
     #[serde(default)]
     pub(crate) thermal_state: ThermalState,
     /// Power the whole machine draws, in milliwatts, where macOS reports it.
     pub(crate) system_power_mw: Option<u64>,
+    /// Whether Apple's Neural Engine (`H11ANEIn`) reports an active power state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ane_active: Option<bool>,
     /// The Apple GPU's power and clock and the CPU clusters' clocks since
     /// the last poll, from IOReport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -929,6 +1089,9 @@ pub(crate) struct Sample {
     pub(crate) disk: DiskActivity,
     pub(crate) ssd_cache: Option<SsdCache>,
     pub(crate) llm_cpu: f64,
+    /// Available logical processors at collection time, for the local usage meter.
+    #[serde(skip)]
+    pub(crate) cpu_capacity: Option<std::num::NonZeroUsize>,
     /// Process rows carry full command lines, which can hold paths and
     /// keys; they are shown on screen but never written to a recording.
     #[serde(skip)]
@@ -991,6 +1154,9 @@ pub(crate) struct Sample {
     /// speed and model load, matched to `llm_requests` by request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) llm_request_timings: Vec<RequestTiming>,
+    /// Structured engine telemetry beyond the shared top-level fields.
+    #[serde(default, skip_serializing_if = "EngineExtras::is_empty")]
+    pub(crate) llm_extras: EngineExtras,
     pub(crate) llm_active_requests: Option<u64>,
     pub(crate) llm_waiting_requests: Option<u64>,
     pub(crate) llm_model_memory: Option<u64>,
@@ -1033,6 +1199,73 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
+    /// The Apple GPU's own draw or the board power of all discrete cards.
+    pub(crate) fn gpu_power_mw(&self) -> Option<u64> {
+        self.soc
+            .and_then(|soc| soc.gpu_mw)
+            .or_else(|| crate::gpu::board_power_mw(&self.gpus))
+    }
+
+    /// Advance a per-sample wall clock (`last`, `cadence`), returning the
+    /// sample's timestamp and the elapsed seconds when within `max_gap` (or
+    /// `2 * cadence`), avoiding duplicate gap/cadence logic across `Run` and
+    /// `limits::Tally`.
+    pub(crate) fn advance_tick(
+        &self,
+        last: &mut Option<SystemTime>,
+        cadence: &mut f64,
+        max_gap: f64,
+    ) -> (SystemTime, Option<f64>) {
+        let now = self.observed_at().unwrap_or_else(SystemTime::now);
+        let seconds = last
+            .replace(now)
+            .and_then(|prev| now.duration_since(prev).ok())
+            .map_or(0.0, |gap| gap.as_secs_f64());
+        let limit = max_gap.max(2.0 * *cadence);
+        if seconds > 0.0 {
+            *cadence = seconds;
+        }
+        let dt = (seconds > 0.0 && seconds <= limit).then_some(seconds);
+        (now, dt)
+    }
+
+    /// Canonical live-decode weights-read classification shared by
+    /// `CollectorView::decode_reads` and `limits::Tally::observe_answering`.
+    pub(crate) fn decode_read(&self) -> Option<DecodeRead> {
+        let speed = self
+            .llm_generation_tps
+            .filter(|speed| speed.is_finite() && *speed > 0.0)
+            .filter(|_| self.llm_generation_tps_live && self.disk.read.is_some())?;
+        Some(DecodeRead {
+            speed,
+            from_disk: self.disk.weights > 0,
+            from_table: self.disk.table > 0,
+        })
+    }
+
+    /// Single-pass partition of in-flight requests for analytics, limits, and
+    /// collector ledgers.
+    pub(crate) fn request_roster(&self) -> RequestRoster {
+        let mut roster = RequestRoster::default();
+        for request in &self.llm_requests {
+            if request.completed {
+                continue;
+            }
+            if request.queued {
+                roster.queued += 1;
+                continue;
+            }
+            roster.running += 1;
+            roster.in_flight_context = roster.in_flight_context.saturating_add(request.prompt);
+            if request.prefilled.is_some() {
+                roster.prefilling += 1;
+            } else {
+                roster.generating += 1;
+            }
+        }
+        roster
+    }
+
     /// What the runtime holds: the footprint of its largest process where
     /// the OS reports it (on Apple Silicon resident size leaves out memory
     /// the GPU holds for it), else the resident size of its processes.
@@ -1066,6 +1299,19 @@ impl Sample {
                     .unwrap_or_else(|| "—".into())
             ),
         }
+    }
+
+    /// When the runtime was observed, falling back to the sample's wall clock.
+    pub(crate) fn observed_at(&self) -> Option<SystemTime> {
+        self.llm_observed_at.or_else(|| self.wall_at())
+    }
+
+    /// When the sample was taken by this machine's clock (`ts`), falling back
+    /// to `llm_observed_at`.
+    pub(crate) fn wall_at(&self) -> Option<SystemTime> {
+        self.ts
+            .and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+            .or(self.llm_observed_at)
     }
 
     /// Whether the runtime's readings in this sample are current. Decided
@@ -1107,15 +1353,15 @@ impl Sample {
     pub(crate) fn memory_tight(&self) -> bool {
         let little_free = self
             .availability
-            .is_some_and(|free| free <= TIGHT_FREE_PERCENT);
+            .is_some_and(|free| u64::from(free) <= self.chart_thresholds.tight_free_percent);
         match self.pressure.as_str() {
             "YELLOW" | "RED" => true,
             "GREEN" => {
-                self.availability
-                    .is_some_and(|free| free <= TIGHT_FREE_PERCENT / 2)
-                    || little_free
-                        && self.page_in.saturating_add(self.page_out)
-                            >= crate::config::SWAP_CRITICAL_RATE
+                self.availability.is_some_and(|free| {
+                    u64::from(free) <= self.chart_thresholds.tight_free_percent / 2
+                }) || little_free
+                    && self.page_in.saturating_add(self.page_out)
+                        >= self.chart_thresholds.swap_critical_rate
             }
             _ => little_free,
         }
@@ -1188,6 +1434,7 @@ impl Default for Sample {
             swap_used: 0,
             swap_available: false,
             paging_unavailable: false,
+            linux_file_paging: false,
             swap_in: 0,
             swap_out: 0,
             page_in: 0,
@@ -1207,8 +1454,13 @@ impl Default for Sample {
             mlx: MlxTelemetry::default(),
             model: Default::default(),
             thermal: "unavailable".into(),
+            temperature_unit: Default::default(),
+            chart_thresholds: Thresholds::default(),
+            cpu_celsius: None,
+            gpu_celsius: None,
             thermal_state: ThermalState::default(),
             system_power_mw: None,
+            ane_active: None,
             soc: None,
             vm_counters: None,
             llm_count: 0,
@@ -1218,6 +1470,7 @@ impl Default for Sample {
             disk: DiskActivity::default(),
             ssd_cache: None,
             llm_cpu: 0.0,
+            cpu_capacity: None,
             llm_processes: Vec::new(),
             largest_consumer: None,
             largest_other: None,
@@ -1249,6 +1502,7 @@ impl Default for Sample {
             llm_max_concurrent: None,
             llama: Default::default(),
             llm_request_timings: Vec::new(),
+            llm_extras: EngineExtras::default(),
             llm_active_requests: None,
             llm_waiting_requests: None,
             llm_model_memory: None,
@@ -1290,9 +1544,15 @@ pub(crate) struct VmCounters {
     /// File-backed and anonymous pages read from / written to disk outside swap.
     pub(crate) pageins: u64,
     pub(crate) pageouts: u64,
+    pub(crate) linux_io_kib: Option<(u64, u64)>,
     pub(crate) compressions: u64,
     pub(crate) decompressions: u64,
     pub(crate) reactivations: u64,
+}
+
+/// OpenAI and Anthropic use different reasons for the same output limit.
+pub(crate) fn token_limit(reason: Option<&str>) -> bool {
+    matches!(reason, Some("length" | "max_tokens"))
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -1322,6 +1582,18 @@ pub(crate) struct RequestUsage {
     /// An agent and its subagents send different sets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<String>,
+    /// Reasoning / thinking tokens within `output`, when reported by the
+    /// engine or proxy (`completion_tokens_details.reasoning_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    /// Milliseconds from request start to the first visible (non-reasoning)
+    /// output token, when observed through `mlxtop proxy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_visible_token_ms: Option<u64>,
+    /// Completion stop reason (`stop`, `length`, `tool_calls`, etc.) when
+    /// reported by the engine or proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
 }
 
 /// What a finished request's runtime reported of its timing beyond its

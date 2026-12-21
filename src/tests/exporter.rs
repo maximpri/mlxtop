@@ -277,7 +277,8 @@ fn metric_names_follow_prometheus_conventions() {
                     let key = label.split('=').next().unwrap();
                     assert!(
                         ["provider", "model", "from", "to", "limiter", "gpu", "cluster"]
-                            .contains(&key),
+                            .contains(&key)
+                            || (name == "mlxtop_limit_lost_seconds" && key == "limit"),
                         "label {key} in {line}"
                     );
                 }
@@ -341,7 +342,7 @@ fn unknown_readings_are_left_out_never_written_as_zero() {
     let watched_quiet = served(&mac_no_runtime());
     assert!(!watched_quiet.contains("mlxtop_llm_"), "{watched_quiet}");
     assert!(quiet.contains("\nmlxtop_ram_total_bytes 38654705664\n"));
-    // Linux has no compressor and reads no file paging: left out.
+    // No compressor or measured file I/O interval in this Linux sample.
     let linux = self::text(&linux_workstation(), Platform::Linux);
     for absent in [
         "mlxtop_ram_compressed_bytes",
@@ -494,6 +495,7 @@ fn the_user_guide_lists_every_metric() {
             "mlxtop_up",
             "mlxtop_sample_age_seconds",
             "mlxtop_bottleneck",
+            "mlxtop_limit_lost_seconds",
             "mlxtop_llm_model_info",
             "mlxtop_llm_runtime_update_info",
         ])
@@ -1114,4 +1116,99 @@ fn serving_ends_with_an_error_when_sampling_stops() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let ended = serve(listener, Duration::from_secs(1), build(host), &|| false).unwrap_err();
     assert_eq!(ended.to_string(), "sampling stopped; the log says why");
+}
+
+#[test]
+fn session_readings_reach_json_and_metrics_without_request_or_process_labels() {
+    let mut sample = splash_slowdown();
+    sample.ane_active = Some(false);
+    sample.llm_extras.http_4xx_total = Some(2);
+    sample.llm_extras.http_5xx_total = Some(0);
+    sample.reactivated = 8192;
+    sample.llm_processes[0].gpu_percent = Some(82.5);
+    sample.ssd_cache.as_mut().unwrap().disk_hit_tokens = Some(512);
+    let request = &mut sample.llm_requests[0];
+    request.completed = true;
+    request.reasoning_tokens = Some(609);
+    request.first_visible_token_ms = Some(2140);
+    request.finish_reason = Some("length".into());
+
+    let mut collector = watching(watched());
+    let mut writing = sample.clone();
+    writing.llm_generation_tps = Some(50.0);
+    writing.system_power_mw = Some(25_000);
+    collector.run.observe(&writing);
+    writing.llm_observed_at = writing
+        .llm_observed_at
+        .map(|at| at + Duration::from_secs(2));
+    collector.run.observe(&writing);
+    let mut taken = taken(&sample, Platform::MacOs);
+    let once = serde_json::to_value(&taken.snapshot).unwrap();
+    assert!(once["run"].is_null());
+    assert_eq!(once["host"]["runtime_process"]["gpu_busy_ratio"], 0.825);
+    assert_eq!(once["host"]["memory"]["reactivated_bytes_per_s"], 8192);
+    let request = &once["runtime"]["requests"]["list"][0];
+    assert_eq!(request["reasoning_tokens"], 609);
+    assert_eq!(request["first_visible_token_ms"], 2140);
+    assert_eq!(request["finish_reason"], "length");
+    assert_eq!(once["runtime"]["cache"]["ssd_disk_hit_tokens"], 512);
+    taken.snapshot = crate::export::run_snapshot(&collector, &sample, 1);
+    let json = serde_json::to_value(&taken.snapshot).unwrap();
+    assert_eq!(json["run"]["energy"]["joules"], 50.0);
+    assert_eq!(json["run"]["energy"]["joules_per_token"], 0.5);
+    assert_eq!(json["run"]["energy"]["scope"], "system");
+    let output = metrics(Some(&taken), taken.at);
+    let written = values(&output);
+    for (name, expected) in [
+        ("mlxtop_energy_joules", 50.0),
+        ("mlxtop_energy_joules_per_token", 0.5),
+        ("mlxtop_ane_active", 0.0),
+        ("mlxtop_llm_requests_http_4xx_total", 2.0),
+        ("mlxtop_llm_requests_http_5xx_total", 0.0),
+        ("mlxtop_runtime_process_gpu_busy_ratio", 0.825),
+        ("mlxtop_memory_reactivated_bytes_per_second", 8192.0),
+        ("mlxtop_llm_ssd_cache_disk_hit_tokens_total", 512.0),
+        ("mlxtop_limit_lost_seconds{limit=\"lost_cache\"}", 124.0),
+    ] {
+        assert_eq!(written.get(name), Some(&expected), "{name}");
+    }
+    for private in [
+        "req-7f3a",
+        "4242",
+        "omlx-worker",
+        "sk-private-key",
+        "length=\"",
+    ] {
+        assert!(!output.contains(private), "{private}");
+    }
+}
+
+#[test]
+fn pcie_limits_and_linux_file_paging_are_exported_when_measured() {
+    let mut sample = linux_workstation();
+    sample.linux_file_paging = true;
+    let link = &mut sample.gpus[0].limits;
+    link.link_gen = Some(3);
+    link.link_gen_max = Some(4);
+    link.link_width = Some(8);
+    link.link_width_max = Some(16);
+    let written = values(&text(&sample, Platform::Linux));
+    for (name, expected) in [
+        ("generation", 3.0),
+        ("generation_max", 4.0),
+        ("width", 8.0),
+        ("width_max", 16.0),
+    ] {
+        assert_eq!(
+            written[&format!("mlxtop_gpu_pcie_{name}{{gpu=\"0\"}}")],
+            expected
+        );
+        assert!(!written.contains_key(&format!("mlxtop_gpu_pcie_{name}{{gpu=\"1\"}}")));
+    }
+    assert_eq!(
+        written["mlxtop_file_paging_in_bytes_per_second"],
+        sample.page_in as f64
+    );
+    sample.paging_unavailable = true;
+    assert!(!text(&sample, Platform::Linux).contains("mlxtop_file_paging_"));
 }

@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: MIT
 use crate::config::Thresholds;
 use crate::domain::{ChartMetric, Sample};
-
-/// Prompts smaller than this keep a neutral CACHED color.
-const CACHE_GRADED_PROMPT: u64 = 4096;
 use crate::formatting::token_count as exact;
 use crate::formatting::{
     compact_label, compact_tokens, duration_label, progress_percent, telemetry_age, time_left_label,
 };
 use crate::request_history::{same_request, Entry, History};
-use crate::theme::{
-    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, DIM, EDGE, GREEN, MUTED, PANEL,
-};
+use crate::theme::{draw_canvas_panel, heading_span, BLUE, CYAN, DIM, EDGE, GREEN, MUTED, PANEL};
 use crate::{chart_scale, domain};
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -19,6 +14,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::time::SystemTime;
+
+impl Thresholds {
+    pub(crate) fn request_cache_tone(self, prompt: u64, cached: u64, opens: bool) -> domain::Tone {
+        if prompt < self.cache_graded_prompt || opens {
+            return domain::Tone::Cyan;
+        }
+        ChartMetric::Cache.tone((u128::from(cached) * 100 / u128::from(prompt)) as u64, self)
+    }
+}
 
 /// Local time when the offset is known, matching Journal; otherwise labeled UTC.
 fn clock_stamp(at: SystemTime, utc_offset: Option<i32>) -> String {
@@ -53,6 +57,7 @@ fn compact_comparison(
         return String::new();
     };
     if !comparable(current, &previous.usage)
+        || current.prompt == previous.usage.prompt
         || pending_size(current)
         || pending_size(&previous.usage)
     {
@@ -109,7 +114,12 @@ const TOTALS_MIN_WIDTH: u16 = 21;
 const TOTALS_GAP: u16 = 3;
 pub(crate) const UNIFIED_MIN_WIDTH: u16 = 76;
 
-fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
+fn size_summary(
+    history: &History,
+    index: usize,
+    width: u16,
+    shown: Option<usize>,
+) -> Line<'static> {
     let current = &history.entries[index].usage;
     let mut sizes: Vec<_> = history
         .entries
@@ -134,7 +144,9 @@ fn size_summary(history: &History, index: usize, width: u16) -> Line<'static> {
         format!("median {median} tokens"),
         Style::default().fg(MUTED),
     ));
-    append_detail(&mut line, format!("recent {}", sizes.len()), MUTED, width);
+    if shown != Some(sizes.len()) {
+        append_detail(&mut line, format!("recent {}", sizes.len()), MUTED, width);
+    }
     line
 }
 
@@ -277,6 +289,14 @@ fn repeats_generation_rate(entry: &Entry, sample: &Sample) -> bool {
 /// rate. A prefill reads only what the prefix cache does not hold, so the
 /// time is over the new tokens. `None` without a live rate.
 fn prefill_left(usage: &domain::RequestUsage, sample: &Sample) -> Option<f64> {
+    let roster = sample.request_roster();
+    if roster.prefilling > 1
+        || sample
+            .llm_active_requests
+            .is_some_and(|n| n > roster.running as u64)
+    {
+        return None;
+    }
     let done = usage.prefilled.filter(|done| *done < usage.prompt)?;
     let cached = usage.cached.unwrap_or(0).min(done);
     let (done, prompt) = (done - cached, (usage.prompt - cached).max(1));
@@ -465,10 +485,17 @@ impl PromptPhase {
     }
 }
 
-/// A live request still prefilling: how far its prompt has got as a bar,
+/// A live request still prefilling: exact progress beside its column,
 /// with the time left at the current prefill rate. Other requests show their
 /// output instead.
-fn progress_or_output(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Line<'static> {
+fn progress_or_output(
+    entry: &Entry,
+    live: bool,
+    sample: &Sample,
+    width: u16,
+    rates: Option<&[(String, u64)]>,
+    output_listed: bool,
+) -> Line<'static> {
     let usage = &entry.usage;
     if pending_size(usage) {
         return Line::default();
@@ -477,43 +504,71 @@ fn progress_or_output(entry: &Entry, live: bool, sample: &Sample, width: u16) ->
         .prefilled
         .filter(|done| live && !usage.queued && *done < usage.prompt)
     else {
-        return output_summary(entry, live, sample, width);
+        return output_summary(entry, live, sample, width, output_listed);
     };
     // A prefill reads only what the prefix cache does not hold: progress and
     // time left are over the new tokens, or a 67.8k cached prefix would read
     // 98% before any work is done.
     let cached = usage.cached.unwrap_or(0).min(done);
     let (done, prompt) = (done - cached, (usage.prompt - cached).max(1));
+    // The roster gives the percentage. The prompt column shows the unread part.
+    if let Some(rates) = rates {
+        let remaining = prompt - done;
+        let mut line = Line::from(Span::styled(
+            format!("{} remaining", exact(remaining)),
+            Style::default().fg(CYAN),
+        ));
+        let rate = rates
+            .iter()
+            .find(|(id, _)| *id == usage.id)
+            .map(|(_, v)| *v as f64 / 10.0);
+        if let Some(tps) = rate {
+            let prefix =
+                if sample.llm_provider == "Splash" && sample.request_roster().prefilling > 1 {
+                    "≈"
+                } else {
+                    ""
+                };
+            append_detail(&mut line, format!("{prefix}{tps:.1} tok/s"), BLUE, width);
+        }
+        let eta = match rate {
+            Some(tps) => (tps > 0.0).then(|| remaining as f64 / tps),
+            None => prefill_left(usage, sample),
+        };
+        if let Some(seconds) = eta {
+            append_detail(
+                &mut line,
+                format!("ETA {}", time_left_label(seconds)),
+                CYAN,
+                width,
+            );
+        }
+        return line;
+    }
     let percent = progress_percent(done, prompt);
     let left = prefill_left(usage, sample).map(time_left_label);
     let left = left
         .map(|left| format!(" · {left} left"))
         .unwrap_or_default();
-    let label = "prefill ";
-    // Whole details fit or drop: the percentage and time left outrank counts.
-    let width = usize::from(width);
     let counts = format!(" · {} / {}", exact(done), exact(prompt));
-    let tail = [
-        format!(" {percent}%{counts}{left}"),
-        format!(" {percent}%{left}"),
-        format!(" {percent}%"),
+    let text = [
+        format!("prefill {percent}%{counts}{left}"),
+        format!("prefill {percent}%{left}"),
+        format!("prefill {percent}%"),
     ]
     .into_iter()
-    .find(|tail| label.len() + 6 + Line::from(tail.as_str()).width() <= width)
-    .unwrap_or_else(|| format!(" {percent}%"));
-    let bar = width
-        .saturating_sub(label.len() + Line::from(tail.as_str()).width())
-        .min(30);
-    let mut line = Line::from(Span::styled(label, Style::default().fg(CYAN)));
-    if bar >= 6 {
-        line.spans.extend(stipple_meter(percent as f64, bar, CYAN));
-    }
-    line.spans
-        .push(Span::styled(tail, Style::default().fg(CYAN)));
-    line
+    .find(|v| v.chars().count() <= usize::from(width))
+    .unwrap_or_else(|| format!("{percent}%"));
+    Line::styled(text, Style::default().fg(CYAN))
 }
 
-fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Line<'static> {
+fn output_summary(
+    entry: &Entry,
+    live: bool,
+    sample: &Sample,
+    width: u16,
+    output_listed: bool,
+) -> Line<'static> {
     let live_duplicate = live && repeats_generation_rate(entry, sample);
     let speed = entry.output_speed.map(|speed| {
         let state = if speed.completed {
@@ -537,11 +592,34 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
             .map(compact_tokens)
             .unwrap_or_else(|| "—".into());
     }
+    let listed = live && output_listed;
     let mut line = Line::from(Span::styled(
-        format!("out {count}"),
+        // The live row abbreviates thousands. Keep the exact count here.
+        if listed && entry.usage.output.is_some_and(|n| n < 1_000) {
+            if entry.timing.decode > 0.0 {
+                format!(
+                    "answer {}",
+                    crate::formatting::phase_seconds(entry.timing.decode)
+                )
+            } else {
+                "answer started".to_owned()
+            }
+        } else {
+            format!("out {count}")
+        },
         Style::default().fg(CYAN),
     ));
-    if !(live_duplicate && speed.as_ref().is_some_and(|(_, state)| *state == "live")) {
+    // While output is moving, its speed wins the available space. Once
+    // finished, the cutoff and thinking share lead the final average.
+    let notes = |line: &mut Line<'static>| {
+        for note in entry.usage.output_notes() {
+            append_detail(line, note, CYAN, width);
+        }
+    };
+    if !live {
+        notes(&mut line);
+    }
+    if !(listed || live_duplicate && speed.as_ref().is_some_and(|(_, state)| *state == "live")) {
         append_detail(
             &mut line,
             speed_label.into(),
@@ -549,7 +627,10 @@ fn output_summary(entry: &Entry, live: bool, sample: &Sample, width: u16) -> Lin
             width,
         );
     }
-    if speed.is_some_and(|(_, state)| state == "last") {
+    if live {
+        notes(&mut line);
+    }
+    if !listed && speed.is_some_and(|(_, state)| state == "last") {
         append_detail(
             &mut line,
             telemetry_age(entry.output_speed.map(|speed| speed.observed_at)),
@@ -623,6 +704,7 @@ fn prompt_legend(
     let Some((start, visible, _)) = window else {
         return;
     };
+    let mut reading = false;
     let (mut cached, mut computed, mut live, mut unknown, mut queued) =
         (false, false, false, false, false);
     for entry in history.entries.iter().skip(start).take(visible) {
@@ -641,6 +723,7 @@ fn prompt_legend(
         }
         if is_live(entry, sample) {
             live = true;
+            reading |= usage.prefilled.is_some_and(|n| n < usage.prompt);
         } else if share.is_none() {
             unknown = true;
         } else {
@@ -652,8 +735,9 @@ fn prompt_legend(
         (cached, "▪", "cached", GREEN),
         (computed, "▪", "computed", BLUE),
         (live, "▪", "live", CYAN),
+        (reading, "░", "unread", DIM),
         (unknown, "▪", "unknown", MUTED),
-        (queued, "░", "queued", MUTED),
+        (queued, "▒", "queued", MUTED),
     ] {
         if shown {
             legend.push(Span::styled(
@@ -677,14 +761,18 @@ fn load_label(ms: u64) -> String {
     }
 }
 
-fn draw_bar(
-    frame: &mut Frame,
-    area: Rect,
-    usage: &domain::RequestUsage,
-    color: Color,
-    ceiling: u64,
-    cut_mark: bool,
-) {
+fn prompt_color(usage: &domain::RequestUsage, live: bool) -> Color {
+    if live {
+        CYAN
+    } else if cache_unknown(usage) {
+        MUTED
+    } else {
+        BLUE
+    }
+}
+
+fn draw_bar(frame: &mut Frame, area: Rect, usage: &domain::RequestUsage, live: bool, ceiling: u64) {
+    let color = prompt_color(usage, live);
     let queued = usage.queued;
     if area.is_empty() {
         return;
@@ -693,17 +781,28 @@ fn draw_bar(
     // contain two segment colors without painting above the measured value.
     let total = (u128::from(usage.prompt.min(ceiling)) * u128::from(area.height) * 8)
         .div_ceil(u128::from(ceiling.max(1))) as u64;
+    // Scale both boundaries inside the visible column. An above-scale
+    // prompt keeps its progress even when the plot caps its total height.
+    let progress = usage
+        .prefilled
+        .filter(|n| live && !queued && *n < usage.prompt);
+    let units =
+        |n: u64| (u128::from(n) * u128::from(total) / u128::from(usage.prompt.max(1))) as u64;
+    let read = progress.map_or(total, units);
     let cached = usage
         .cached
         .filter(|n| *n <= usage.prompt)
-        .filter(|_| usage.prompt > 0)
-        .map(|n| (u128::from(n) * u128::from(total) / u128::from(usage.prompt)) as u64)
-        .unwrap_or(0);
+        .map(units)
+        .unwrap_or(0)
+        .min(read);
     let blocks = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
     if total == 0 {
-        frame.buffer_mut()[(area.x, area.bottom() - 1)]
-            .set_symbol("·")
-            .set_fg(DIM);
+        for x in area.left()..area.right() {
+            frame.buffer_mut()[(x, area.bottom() - 1)]
+                .set_symbol("·")
+                .set_fg(DIM);
+        }
+        return;
     }
     for row in 0..area.height {
         let part = total.saturating_sub(u64::from(row) * 8).min(8) as usize;
@@ -713,8 +812,20 @@ fn draw_bar(
         let cached_part = cached.saturating_sub(u64::from(row) * 8).min(8) as usize;
         // Full cells are filled backgrounds: terminals leave a gap between
         // rows of block glyphs. A queued request is hatched: not running yet.
+        let read_part = read.saturating_sub(u64::from(row) * 8).min(8) as usize;
         let (glyph, fg, bg) = if queued {
-            (if part == 8 { "░" } else { blocks[part] }, color, PANEL)
+            (if part == 8 { "▒" } else { blocks[part] }, color, PANEL)
+        } else if read_part == 0 {
+            (if part == 8 { "░" } else { blocks[part] }, DIM, PANEL)
+        } else if read_part < part {
+            // A cell has two colours. Prioritize the moving boundary
+            // over a cache split that falls inside the same cell.
+            let fill = if cached_part == read_part {
+                GREEN
+            } else {
+                CYAN
+            };
+            (blocks[read_part], fill, EDGE)
         } else if cached_part == part && part == 8 {
             (" ", GREEN, GREEN)
         } else if cached_part == part {
@@ -729,18 +840,36 @@ fn draw_bar(
             // color with rounding. The readout retains exact reuse.
             (blocks[part], color, PANEL)
         };
-        frame.buffer_mut()[(area.x, area.bottom() - 1 - row)]
-            .set_symbol(glyph)
-            .set_fg(fg)
-            .set_bg(bg);
+        for x in area.left()..area.right() {
+            let cell = &mut frame.buffer_mut()[(x, area.bottom() - 1 - row)];
+            if part < 8 && read_part > 0 && read_part < part {
+                // The top cell also has empty space above the prompt.
+                // Share its width at the boundary to preserve its height.
+                let across = usize::from(x - area.left()) * part;
+                let fill = if across < cached_part * usize::from(area.width) {
+                    GREEN
+                } else if across < read_part * usize::from(area.width) {
+                    CYAN
+                } else {
+                    DIM
+                };
+                cell.set_symbol(blocks[part]).set_fg(fill).set_bg(PANEL);
+            } else {
+                cell.set_symbol(glyph).set_fg(fg).set_bg(bg);
+            }
+        }
     }
     // Above the scale: the bar is cut at the top of the plot, and says so
     // with one arrow cut out of its top cell, in its middle column (in the
     // bar's colour where that cell is not filled, as on a queued request's
     // hatching).
-    if cut_mark && usage.prompt > ceiling {
-        let cell = &mut frame.buffer_mut()[(area.x, area.y)];
-        let arrow = if cell.bg == PANEL { color } else { PANEL };
+    if usage.prompt > ceiling {
+        let cell = &mut frame.buffer_mut()[(area.x + area.width / 2, area.y)];
+        let arrow = if cell.bg == PANEL || cell.bg == EDGE {
+            color
+        } else {
+            PANEL
+        };
         cell.set_symbol("↑").set_fg(arrow);
     }
 }
@@ -781,16 +910,217 @@ fn draw_request_totals(frame: &mut Frame, area: Rect, shown: &[(usize, &Entry)])
         ("median tok/s", median, CYAN),
         ("computed", computed.map(compact_tokens), BLUE),
     ] {
-        let value = value.filter(|s| label.len() + 1 + s.len() <= usize::from(area.width));
-        let style = Style::default().fg(if value.is_some() { color } else { DIM });
-        let value = value.as_deref().unwrap_or("—");
+        let Some(value) = value.filter(|s| label.len() + 1 + s.len() <= usize::from(area.width))
+        else {
+            continue;
+        };
         let pad = usize::from(area.width) - value.chars().count();
         lines.push(Line::from(vec![
             Span::styled(format!("{label:<pad$}"), Style::default().fg(MUTED)),
-            Span::styled(value.to_owned(), style),
+            Span::styled(value, Style::default().fg(color)),
         ]));
     }
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// A manually reduced three-row card still follows the selected request.
+fn draw_request_strip(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    operator: &crate::operator_history::History,
+    sample: &Sample,
+    scroll: usize,
+    zoom: u16,
+) {
+    let mut title = Line::from(heading_span("requests & queue"));
+    let status = crate::operator_charts::live_status_summary(
+        operator,
+        sample,
+        usize::from(area.width.saturating_sub(28)),
+    );
+    let room = area.width.saturating_sub(status.width() as u16 + 7);
+    let index = history.len().saturating_sub(scroll.saturating_add(1));
+    let selected = history.entries.get(index);
+    let current = selected.filter(|entry| is_live(entry, sample));
+    let count = operator.stretches.len();
+    if let Some(entry) = current {
+        append_detail(&mut title, history.entry_name(entry), CYAN, room);
+    } else if count > 0 {
+        append_detail(&mut title, format!("{count} in 10m"), MUTED, room);
+        let waited = operator
+            .stretches
+            .iter()
+            .filter(|s| s.waiting >= 1.0)
+            .count();
+        if waited > 0 {
+            append_detail(&mut title, format!("{waited} waited"), MUTED, room);
+        }
+    }
+    let inner = crate::theme::draw_bordered_panel(frame, area, title, Some(status), None);
+    let width = inner.width.saturating_sub(2);
+    let mut line = Line::default();
+    if let Some(entry) = current {
+        if entry.waiting() || pending_size(&entry.usage) {
+            let label = if entry.usage.queued {
+                "queued"
+            } else if entry.stalled() {
+                "waiting for first token"
+            } else {
+                "waiting for prompt size"
+            };
+            append_detail(&mut line, label.into(), crate::theme::YELLOW, width);
+            if !pending_size(&entry.usage) {
+                append_detail(
+                    &mut line,
+                    format!("{} prompt", exact(entry.usage.prompt)),
+                    Color::White,
+                    width,
+                );
+            }
+        } else {
+            if entry.usage.prefilled.is_none() {
+                append_detail(
+                    &mut line,
+                    format!("{} prompt", exact(entry.usage.prompt)),
+                    Color::White,
+                    width,
+                );
+                line.spans
+                    .push(Span::styled(" · ", Style::default().fg(DIM)));
+            }
+            let room = width.saturating_sub(line.width() as u16);
+            line.spans
+                .extend(progress_or_output(entry, true, sample, room, None, false).spans);
+        }
+    } else if let Some(entry) = selected {
+        let usage = &entry.usage;
+        let state = if scroll > 0 {
+            "Selected"
+        } else if usage.completed {
+            "Last"
+        } else {
+            "Last seen"
+        };
+        append_detail(
+            &mut line,
+            format!("{state} {}", history.entry_name(entry)),
+            BLUE,
+            width,
+        );
+        if (usage.provider != sample.llm_provider || usage.model != sample.llm_model)
+            && (!usage.provider.is_empty() || !usage.model.is_empty())
+        {
+            let source = format!("{} {}", usage.provider, usage.model);
+            append_detail(&mut line, compact_label(source.trim(), 24), MUTED, width);
+        }
+        if !pending_size(usage) {
+            append_detail(
+                &mut line,
+                format!("{} prompt", exact(usage.prompt)),
+                Color::White,
+                width,
+            );
+        }
+        if let Some(out) = usage.output {
+            if out > 0 {
+                append_detail(
+                    &mut line,
+                    format!("{} out", exact(out)),
+                    Color::White,
+                    width,
+                );
+            } else if usage.completed {
+                append_detail(&mut line, "no output".into(), MUTED, width);
+            }
+        }
+        for note in usage.output_notes() {
+            append_detail(&mut line, note, CYAN, width);
+        }
+        if let Some(cached) = usage
+            .cached
+            .filter(|n| usage.prompt > 0 && *n <= usage.prompt)
+        {
+            append_detail(
+                &mut line,
+                format!("{:.0}% cached", cached as f64 * 100.0 / usage.prompt as f64),
+                sample
+                    .chart_thresholds
+                    .request_cache_tone(usage.prompt, cached, history.opens_conversation(usage))
+                    .color(),
+                width,
+            );
+        }
+        if let Some(speed) = entry
+            .output_speed
+            .filter(|s| s.tps > 0.0 && usage.output != Some(0))
+        {
+            let kind = if speed.completed { "avg" } else { "last" };
+            append_detail(
+                &mut line,
+                format!("{kind} {:.1} tok/s", speed.tps),
+                CYAN,
+                width,
+            );
+        }
+        append_detail(
+            &mut line,
+            telemetry_age(Some(entry.last_seen)),
+            MUTED,
+            width,
+        );
+
+        // Keep the direction of recent prompt growth without gratuitous
+        // axes. Never mix different runtimes or draw a missing size as zero.
+        let sizes: Vec<_> = history
+            .entries
+            .iter()
+            .take(index + 1)
+            .rev()
+            .take(RECENT_REQUESTS.div_ceil(usize::from(zoom.max(1))))
+            .take_while(|e| comparable(usage, &e.usage) && !pending_size(&e.usage))
+            .map(|e| e.usage.prompt)
+            .collect();
+        if let Some(&peak) = sizes.iter().max().filter(|n| sizes.len() > 1 && **n > 0) {
+            let bars: String = sizes
+                .iter()
+                .rev()
+                .map(|n| {
+                    let percent = (100 * u128::from(*n) / u128::from(peak)) as u64;
+                    crate::chart_render::bar_cells(percent, 1)
+                        .first()
+                        .copied()
+                        .unwrap_or('▁')
+                })
+                .collect();
+            let mut trend = Line::from(vec![
+                Span::styled("prompts ", Style::default().fg(MUTED)),
+                Span::styled(bars, Style::default().fg(BLUE)),
+            ]);
+            let room = width.saturating_sub(line.width() as u16 + 3);
+            let median = size_summary(history, index, room, Some(sizes.len()));
+            append_detail(&mut trend, median.to_string(), MUTED, room);
+            if trend.width() <= usize::from(room) {
+                frame.render_widget(
+                    Paragraph::new(trend).alignment(Alignment::Right),
+                    Rect::new(inner.right() - room - 1, inner.y, room, 1),
+                );
+            }
+        }
+    } else {
+        let label = if sample.llm_active_requests.unwrap_or(0) > 0
+            || sample.llm_waiting_requests.unwrap_or(0) > 0
+        {
+            "Aggregate counts only"
+        } else {
+            "No requests yet"
+        };
+        append_detail(&mut line, label.into(), MUTED, width);
+    }
+    frame.render_widget(
+        Paragraph::new(line),
+        Rect::new(inner.x + 1, inner.y, width, 1),
+    );
 }
 
 /// Unified Row 2 `requests` card: live in-flight requests + queue depth on the
@@ -810,17 +1140,15 @@ pub(super) fn draw_unified(
     queue_window: Option<usize>,
 ) -> Option<[Rect; 2]> {
     use crate::overview_layout::{apportion, REQUEST_MINS};
+    if area.height == 3 && !expanded && area.width >= UNIFIED_MIN_WIDTH {
+        draw_request_strip(frame, area, history, operator_history, sample, scroll, zoom);
+        return None;
+    }
     let inner_w = area.width.saturating_sub(2);
     // Exclude the divider and its padding from both pane shares.
     let available = inner_w.saturating_sub(2);
-    let [left_w, right_w] = if let Some(share) = live_share {
-        apportion(available, [share, 1.0 - share], REQUEST_MINS)
-    } else {
-        let left = ((u32::from(inner_w) * 36 / 100) as u16)
-            .clamp(REQUEST_MINS[0], 54)
-            .min(available.saturating_sub(REQUEST_MINS[1]));
-        [left, available - left]
-    };
+    let share = live_share.unwrap_or(crate::overview_layout::DEFAULT_REQUEST_SHARE);
+    let [left_w, right_w] = apportion(available, [share, 1.0 - share], REQUEST_MINS);
     let selected = history
         .len()
         .checked_sub(1)
@@ -845,14 +1173,10 @@ pub(super) fn draw_unified(
         (start + count - visible, visible, slot)
     });
     let summarize = compact_history
-        && area.height >= 9
+        && area.height >= 8
         && window.is_some_and(|(_, count, slot)| {
             count >= 2
-                && right_w
-                    >= ROW_LABEL_GUTTER
-                        + RECENT_REQUESTS as u16 * slot
-                        + TOTALS_MIN_WIDTH
-                        + TOTALS_GAP
+                && right_w >= ROW_LABEL_GUTTER + count as u16 * slot + TOTALS_MIN_WIDTH + TOTALS_GAP
         });
     let shown_prompts = || {
         window.into_iter().flat_map(|(start, visible, _)| {
@@ -900,7 +1224,14 @@ pub(super) fn draw_unified(
         prompt_legend(&mut title, title_budget, history, sample, window);
     }
     let mut footer = selected
-        .map(|index| size_summary(history, index, inner_w))
+        .map(|index| {
+            size_summary(
+                history,
+                index,
+                inner_w,
+                window.filter(|_| summarize).map(|(_, count, _)| count),
+            )
+        })
         .unwrap_or_default();
     for note in crate::operator_charts::extra_footer_notes(operator_history) {
         if footer.spans.is_empty() {
@@ -919,13 +1250,15 @@ pub(super) fn draw_unified(
         return None;
     }
     let left = Rect::new(inner.x, inner.y, left_w, inner.height);
-    crate::operator_charts::draw_live_and_queue_pane(
+    let selected_name = selected.map(|index| history.entry_name(&history.entries[index]));
+    let (spare, output_listed) = crate::operator_charts::draw_live_and_queue_pane(
         frame,
         left,
         operator_history,
         history,
         sample,
         queue_window,
+        selected_name.as_deref(),
     );
     // Quiet hairline divider separating LIVE/QUEUE from RECENT TURNS.
     let divider_x = inner.x + left_w;
@@ -937,7 +1270,20 @@ pub(super) fn draw_unified(
     }
     let right = Rect::new(divider_x + 2, inner.y, right_w, inner.height);
     draw_prompt_body(
-        frame, right, history, sample, selected, window, ceiling, live, cached, zoom, summarize,
+        frame,
+        right,
+        history,
+        sample,
+        selected,
+        window,
+        ceiling,
+        live,
+        cached,
+        zoom,
+        summarize,
+        true,
+        output_listed,
+        spare,
     );
     Some([left, right])
 }
@@ -1016,13 +1362,27 @@ pub(super) fn draw(
             window,
         );
     }
-    let footer = selected.map(|index| size_summary(history, index, area.width.saturating_sub(2)));
+    let footer =
+        selected.map(|index| size_summary(history, index, area.width.saturating_sub(2), None));
     let inner = draw_canvas_panel(frame, area, title, None, footer);
     if inner.is_empty() {
         return;
     }
     draw_prompt_body(
-        frame, inner, history, sample, selected, window, ceiling, live, cached, zoom, false,
+        frame,
+        inner,
+        history,
+        sample,
+        selected,
+        window,
+        ceiling,
+        live,
+        cached,
+        zoom,
+        false,
+        false,
+        false,
+        Rect::default(),
     );
 }
 
@@ -1039,7 +1399,17 @@ fn draw_prompt_body(
     cached: Option<u64>,
     zoom: u16,
     summarize: bool,
+    unified: bool,
+    output_listed: bool,
+    spare: Rect,
 ) {
+    let rates = unified.then(|| {
+        history
+            .prefill_requests
+            .back()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    });
     let Some(index) = selected else {
         // Nothing to chart yet: one line says why, and the Overview gives
         // this panel no more rows than that line needs.
@@ -1119,16 +1489,17 @@ fn draw_prompt_body(
     // The cache chart's bands; reuse barely matters for small prompts.
     let cache_color = match cached {
         None => MUTED,
-        Some(_) if entry.usage.prompt < CACHE_GRADED_PROMPT || opens => CYAN,
-        Some(n) => ChartMetric::Cache
-            .tone(
-                (u128::from(n) * 100 / u128::from(entry.usage.prompt)) as u64,
-                Thresholds::default(),
-            )
+        Some(n) => sample
+            .chart_thresholds
+            .request_cache_tone(entry.usage.prompt, n, opens)
             .color(),
     };
     let cache_span = Span::styled(cache_label, Style::default().fg(cache_color));
     // Plain `#16` request numbering across all panels — no letter-matching.
+    let progress = entry
+        .usage
+        .prefilled
+        .filter(|done| unified && live && !entry.usage.queued && *done < entry.usage.prompt);
     let mut headline = Line::from(vec![
         Span::styled("#", Style::default().fg(color).add_modifier(Modifier::BOLD)),
         Span::styled(
@@ -1138,12 +1509,21 @@ fn draw_prompt_body(
         Span::styled(
             if pending_size(&entry.usage) {
                 "Awaiting prompt size".into()
+            } else if let Some(done) = progress {
+                format!("{} / {} tokens", exact(done), exact(entry.usage.prompt))
             } else {
                 format!("{} tokens", exact(entry.usage.prompt))
             },
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" · {state}"), Style::default().fg(color)),
+        Span::styled(
+            if progress.is_some() || (live && output_listed) {
+                String::new()
+            } else {
+                format!(" · {state}")
+            },
+            Style::default().fg(color),
+        ),
     ]);
     // Cache and observation age outrank the clock on narrow primary panels.
     // Reserve cache space before adding optional metadata to the headline.
@@ -1207,7 +1587,9 @@ fn draw_prompt_body(
         inner.width
     };
     let comparison = compact_comparison(&entry.usage, previous, conversation_letter.as_deref());
-    let mut details = if other_runtime {
+    let mut details = if progress.is_some() && !other_runtime {
+        Line::default()
+    } else if other_runtime {
         let cache_width = if cache_in_header {
             0
         } else {
@@ -1243,15 +1625,25 @@ fn draw_prompt_body(
             details_room,
         );
     }
-    let metadata_height = if one_row {
+    let metadata_height = if one_row || (unified && details.width() == 0) {
         // The output leads: it is what moves while the request runs. It
         // keeps the row's width less what the details after it take.
-        let taken = match details.width() {
+        let mut taken = match details.width() {
             0 => 0,
             width => width as u16 + 3,
         };
+        // Leave room for a reported cutoff and thinking share before
+        // comparing this prompt with the one before it.
+        if inner.width.saturating_sub(taken) < 42
+            && (entry.usage.at_token_limit() || entry.usage.reasoning_tokens.is_some_and(|n| n > 0))
+            && !other_runtime
+            && cache_in_header
+        {
+            details = Line::default();
+            taken = 0;
+        }
         let room = inner.width - taken;
-        let mut output = progress_or_output(entry, live, sample, room);
+        let mut output = progress_or_output(entry, live, sample, room, rates, output_listed);
         if !clock_in_header {
             append_detail(&mut output, timestamp, MUTED, room);
             append_detail(
@@ -1279,7 +1671,7 @@ fn draw_prompt_body(
             Paragraph::new(details),
             Rect::new(inner.x, inner.y + 1, inner.width, 1),
         );
-        let mut output = progress_or_output(entry, live, sample, inner.width);
+        let mut output = progress_or_output(entry, live, sample, inner.width, rates, output_listed);
         if !clock_in_header {
             append_detail(&mut output, timestamp, MUTED, inner.width);
             append_detail(
@@ -1295,7 +1687,7 @@ fn draw_prompt_body(
         );
         3
     } else {
-        let mut output = progress_or_output(entry, live, sample, inner.width);
+        let mut output = progress_or_output(entry, live, sample, inner.width, rates, output_listed);
         if other_runtime {
             append_detail(
                 &mut output,
@@ -1319,8 +1711,27 @@ fn draw_prompt_body(
         .skip(start)
         .take(visible)
         .collect();
+    // Give the recent columns enough width to show a partial fill.
+    // Keep a stable eight-slot grid as the first requests arrive.
+    let totals_left = summarize
+        && spare.height >= inner.height - metadata_height
+        && spare.width >= TOTALS_MIN_WIDTH;
+    let slot_width = if unified && zoom == 1 && visible <= RECENT_REQUESTS {
+        let reserved = ROW_LABEL_GUTTER
+            + if summarize && !totals_left {
+                TOTALS_MIN_WIDTH + TOTALS_GAP
+            } else {
+                0
+            };
+        slot_width.max((inner.width.saturating_sub(reserved) / RECENT_REQUESTS as u16).min(14))
+    } else {
+        slot_width
+    };
     let first_x = inner.right() - visible as u16 * slot_width;
-    let label_x = if summarize {
+    let label_x = if totals_left {
+        draw_request_totals(frame, spare, &shown);
+        first_x - ROW_LABEL_GUTTER
+    } else if summarize {
         let label_x = first_x - ROW_LABEL_GUTTER;
         let width = (label_x - inner.x - TOTALS_GAP).min(32);
         let area = Rect::new(
@@ -1374,7 +1785,20 @@ fn draw_prompt_body(
             || sized
                 .iter()
                 .any(|(_, entry)| entry.usage.output.is_some_and(|n| n > 0)));
-    let footer = 1 + u16::from(show_speeds) + u16::from(show_outputs);
+    // Link concurrent live rows to their columns. If no answer speeds
+    // exist the request numbers can use that space even at eight rows.
+    let show_ids = unified
+        && sized.len() > 1
+        && inner.height
+            >= metadata_height
+                + 4
+                + u16::from(show_speeds && with_speed > 0)
+                + u16::from(show_outputs)
+        && sized
+            .iter()
+            .all(|(_, e)| format!("#{}", e.number).len() < usize::from(slot_width));
+    let show_speeds = show_speeds && (!show_ids || with_speed > 0);
+    let footer = 1 + u16::from(show_speeds) + u16::from(show_outputs) + u16::from(show_ids);
     if inner.height < metadata_height + footer + 1 {
         return;
     }
@@ -1382,7 +1806,7 @@ fn draw_prompt_body(
     // selection marker. History remains ordinal, with new requests at right.
     let plot = Rect::new(
         inner.x,
-        inner.y + metadata_height,
+        inner.y + metadata_height + u16::from(show_ids),
         inner.width,
         inner.height - metadata_height - footer,
     );
@@ -1445,28 +1869,20 @@ fn draw_prompt_body(
         let x = first_x + offset as u16 * slot_width;
         // A finished request whose cached share was never seen is neither
         // cached nor computed as far as anyone here knows.
-        let color = if is_live(old, sample) {
-            CYAN
-        } else if cache_unknown(&old.usage) {
-            MUTED
-        } else {
-            BLUE
-        };
+        let live = is_live(old, sample);
+        let color = prompt_color(&old.usage, live);
         let bar_width = slot_width
             .saturating_sub(2)
             .min(12_u16.saturating_mul(zoom.max(1)))
             .max(1);
         let bar_x = x + slot_width.saturating_sub(bar_width) / 2;
-        for column in 0..bar_width {
-            draw_bar(
-                frame,
-                Rect::new(bar_x + column, plot.y, 1, plot.height),
-                &old.usage,
-                color,
-                ceiling,
-                column == bar_width / 2,
-            );
-        }
+        draw_bar(
+            frame,
+            Rect::new(bar_x, plot.y, bar_width, plot.height),
+            &old.usage,
+            live,
+            ceiling,
+        );
         let selected = position == index;
         let size = format!(
             "{}{}",
@@ -1482,6 +1898,18 @@ fn draw_prompt_body(
         } else {
             Style::default().fg(MUTED)
         };
+        if show_ids {
+            frame.render_widget(
+                Paragraph::new(format!("#{}", old.number))
+                    .alignment(Alignment::Center)
+                    .style(if live {
+                        Style::default().fg(CYAN)
+                    } else {
+                        size_style
+                    }),
+                Rect::new(x, plot.y - 1, slot_width, 1),
+            );
+        }
         let label = Line::from(Span::styled(size, size_style));
         frame.render_widget(
             Paragraph::new(label).alignment(Alignment::Center),

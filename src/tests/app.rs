@@ -481,6 +481,7 @@ fn static_report_lists_memory_paging_runtime_and_diagnosis() {
             ttft_ms: Some(150),
             observed_at: None,
             tools: None,
+            ..domain::RequestUsage::default()
         }],
         process_memory: Some(process_memory::Reading {
             pid: 42,
@@ -488,8 +489,8 @@ fn static_report_lists_memory_paging_runtime_and_diagnosis() {
             resident: 2 * 1024 * MIB,
             footprint: 3 * 1024 * MIB,
             peak: 4 * 1024 * MIB,
-            disk_read: 0,
-            disk_written: 0,
+            disk_read: Some(0),
+            disk_written: Some(0),
             at: Instant::now(),
         }),
         process_memory_growth: Some(1024),
@@ -825,6 +826,8 @@ fn process(pid: u32, name: &str, rss: u64, cpu: f64) -> LlmProcess {
         pageins: None,
         pagein_rate: None,
         footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
     }
 }
 
@@ -936,12 +939,13 @@ fn journal_keys_scroll_newest_first_and_cycle_filters() {
     press(&mut app, &[KeyCode::Home]);
     let newest = render_app(&app, 120, 30);
     assert!(newest.contains("journal"));
-    assert!(newest.contains("30 events · latest"));
+    assert!(newest.contains("latest") && newest.contains("of 30 events"));
+    assert!(!newest.contains("◆ journal"));
     assert!(
         !newest.contains("SCOPE"),
         "no description of the journal itself"
     );
-    assert!(newest.contains("events  ALL · 1–"));
+    assert!(newest.contains("journal  ALL · 1–"));
     assert!(newest.contains("of 30"));
 
     let mut seen = Vec::new();
@@ -968,14 +972,14 @@ fn journal_keys_scroll_newest_first_and_cycle_filters() {
     );
     assert_eq!(app.journal_filter, JournalFilter::Paging);
     let paging = render_app(&app, 120, 30);
-    assert!(paging.contains("15 PAGING of 30 events"));
+    assert!(paging.contains("journal  PAGING · 15 of 30 events"));
     assert!(paging.contains("│  event 28") && !paging.contains("event 29"));
     press(&mut app, &[KeyCode::Char(']')]);
     assert_eq!(app.filtered_journal_events().len(), 15, "GPU events");
     press(&mut app, &[KeyCode::Char(']')]);
     let thermal = render_app(&app, 120, 30);
     assert!(thermal.contains("No events yet."));
-    assert!(thermal.contains("events  THERMAL · 0–0 of 0"));
+    assert!(thermal.contains("journal  THERMAL · 0 of 30 events"));
     assert!(
         !thermal.contains("age —"),
         "no placeholder age without an event"
@@ -993,6 +997,7 @@ fn global_keys_pause_resize_interval_switch_tabs_and_reset() {
     app.sampler = Sampler {
         commands,
         views,
+        latest_view: Default::default(),
         handle: None,
         progress: Default::default(),
     };
@@ -1717,7 +1722,9 @@ fn help_text_names_every_view_and_the_runtime_variables() {
     let help = crate::cli::help_text(Platform::MacOs);
     for word in [
         "2 processes",
-        "4 settings",
+        "3 journal",
+        "4 advisor",
+        "5 settings",
         "p pause",
         "r reset",
         "MLXTOP_PROVIDER",
@@ -1738,6 +1745,7 @@ fn mouse_capture_defaults_on_for_resizing_and_m_toggles_live() {
         Sampler {
             commands: cmd_tx,
             views,
+            latest_view: Default::default(),
             handle: None,
             progress: Default::default(),
         },
