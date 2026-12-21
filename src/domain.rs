@@ -139,6 +139,9 @@ impl ChartMetric {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ChartPoint {
+    /// The finding when a speed sample turned yellow. The live verdict can
+    /// change while this sample is still visible.
+    pub(crate) slowdown: Option<CorrelationCause>,
     pub(crate) value: Option<u64>,
     pub(crate) tone: Tone,
     pub(crate) observed_at: SystemTime,

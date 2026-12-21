@@ -1537,6 +1537,9 @@ impl Collector {
                 // A power sample whose clock was held keeps its red.
                 .filter(|point| chart != Chart::GpuPower || point.tone != Tone::Red)
             {
+                if matches!(chart, Chart::Generation | Chart::Prefill) {
+                    point.slowdown.get_or_insert(insight.cause);
+                }
                 point.tone = Tone::Unusual;
                 if let Some(split) = &mut point.split {
                     split.lower_tone = Tone::Unusual;

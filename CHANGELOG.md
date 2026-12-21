@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.11.0-rc.2 — 2026-12-21
+
+Yellow bars in Generation and Prefill now keep their explanation when the live verdict changes. The label disappears when those bars leave the chart.
+
+- **Read earlier slowdowns.** A yellow square marks the reason under the chart. When the visible bars cover several causes, the label names the latest one.
+
 ## 3.11.0-rc.1 — 2026-12-21
 
 You can now see which GPU is busiest and which runs hottest. Each card keeps its history even when the driver changes the device order.

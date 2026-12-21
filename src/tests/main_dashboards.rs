@@ -3469,6 +3469,7 @@ fn one_moment_sits_at_the_same_place_on_every_chart() {
         value: Some(value),
         tone,
         observed_at: now,
+        slowdown: None,
         split: None,
     };
     let collector = &mut app.collector;
@@ -6129,4 +6130,64 @@ fn gpu_temperature_without_watts_regrades_the_marker_reading_and_history() {
             .count(),
         3
     );
+}
+
+#[test]
+fn yellow_speed_bars_keep_their_explanation_during_sharing_and_after_recovery() {
+    let mut collector = crate::collector::Collector::with_host(
+        60,
+        offline_config(),
+        Box::new(FakeHost::default()),
+        Platform::MacOs,
+        None,
+    );
+    let mut app = test_app(0);
+    let mut drop = slowed_by_paging();
+    drop.correlation.episode.as_mut().unwrap().samples = 3;
+    for (metric, phase, name) in [
+        (
+            ChartMetric::Generation,
+            crate::domain::Phase::Generation,
+            "generation",
+        ),
+        (
+            ChartMetric::Prefill,
+            crate::domain::Phase::Prefill,
+            "prefill",
+        ),
+    ] {
+        drop.correlation.phase = phase;
+        collector.view.generation_history = history_with_drop(500, 250, Tone::Cyan);
+        collector.view.prefill_history = history_with_drop(500, 250, Tone::Blue);
+        collector.mark_unusual(&drop);
+        let history = if metric == ChartMetric::Generation {
+            &mut collector.view.generation_history
+        } else {
+            &mut collector.view.prefill_history
+        };
+        history.push_back(ChartPoint::new(Some(480), Tone::Cyan));
+        app.collector.current = drop.clone();
+        app.collector.current.correlation.cause = CorrelationCause::ConcurrentPrefill;
+        app.collector.current.correlation.lead = "sharing the model".into();
+        app.collector.current.llm_draft_acceptance = Some(0.43);
+        app.charts.overview_samples.set(Some(4));
+        let buffer = chart_buffer(&app, 54, 10, name, history, metric);
+        let edge = &buffer_rows(&buffer)[9];
+        assert!(edge.contains("■ earlier slowdown · paging"), "{edge}");
+        assert!(!edge.contains("sharing") && !edge.contains('▼'));
+        if metric == ChartMetric::Generation {
+            assert!(edge.contains("draft 43%"), "{edge}");
+        }
+        app.collector.current.correlation = CorrelationInsight::default();
+        let compact = chart_buffer(&app, 22, 5, name, history, metric);
+        assert!(buffer_rows(&compact)[4].contains("■ slowdown"));
+        let swatch = edge.chars().position(|c| c == '■').unwrap() as u16;
+        assert_eq!(buffer[(swatch, 9)].fg, crate::theme::UNUSUAL);
+        history.iter_mut().rev().nth(1).unwrap().slowdown = Some(CorrelationCause::Thermal);
+        let mixed = chart_buffer(&app, 54, 10, name, history, metric);
+        assert!(buffer_rows(&mixed)[9].contains("slowdowns · latest · thermal limiting"));
+        app.charts.overview_samples.set(Some(1));
+        let clear = chart_buffer(&app, 54, 10, name, history, metric);
+        assert!(!buffer_rows(&clear).join("\n").contains("slowdown"));
+    }
 }

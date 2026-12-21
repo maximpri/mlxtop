@@ -131,6 +131,65 @@ fn chart_legend(
     }
 }
 
+/// The latest visible marked speed carries its own reason, even after the
+/// live verdict has moved on. Do not attribute old bars to new work.
+fn past_slowdown(
+    history: &VecDeque<ChartPoint>,
+    visible: usize,
+    summary: &str,
+    room: usize,
+) -> Option<Line<'static>> {
+    let mut marked = history
+        .iter()
+        .rev()
+        .take(visible)
+        .filter(|point| point.value.is_some() && point.tone == Tone::Unusual);
+    let cause = marked.next()?.slowdown;
+    let mixed = marked.any(|point| point.slowdown != cause);
+    let reason = match cause {
+        Some(crate::domain::CorrelationCause::None) => "cause unknown",
+        Some(cause) => cause.label(),
+        None => "",
+    };
+    let label = if mixed {
+        "slowdowns · latest"
+    } else {
+        "earlier slowdown"
+    };
+    let short = if mixed { "slowdowns" } else { "slowdown" };
+    let key = if reason.is_empty() {
+        short.to_owned()
+    } else if label.len() + reason.len() + 5 <= room {
+        format!("{label} · {reason}")
+    } else if !mixed && short.len() + reason.len() + 5 <= room {
+        format!("{short} · {reason}")
+    } else {
+        short.to_owned()
+    };
+    // With an abbreviated rate in the title, keep the unit on the edge.
+    let key = if summary.starts_with("tok/s") && room < "■ slowdown · tok/s".chars().count() {
+        "slow".to_owned()
+    } else {
+        key
+    };
+    let mut line = Line::from(vec![
+        Span::styled("■ ", Style::default().fg(UNUSUAL)),
+        Span::styled(key, Style::default().fg(MUTED)),
+    ]);
+    if line.width() > room {
+        return None;
+    }
+    let remaining = room.saturating_sub(line.width() + 3);
+    let extra = whole_fields(summary, remaining);
+    if !extra.is_empty() && Line::from(extra.as_str()).width() <= remaining {
+        line.spans.push(Span::styled(
+            format!(" · {extra}"),
+            Style::default().fg(MUTED),
+        ));
+    }
+    Some(line)
+}
+
 /// A bar that always stands on the baseline: a measured zero is the thinnest
 /// sliver in its grade (a missing sample draws nothing), and any rate at all
 /// is taller than that. Zero and a trickle then sit on one line instead of
@@ -2128,7 +2187,20 @@ impl App {
         };
         let mut title = Line::from(vec![heading_span(name)]);
         // Which colour or shade is which source, where the edge holds it.
-        let legend = chart_legend(metric, history, visible_count);
+        let legend = if slowed
+            && history
+                .iter()
+                .rev()
+                .take(visible_count)
+                .any(|p| p.tone == Tone::Unusual)
+        {
+            vec![
+                Span::styled("■ ", Style::default().fg(UNUSUAL)),
+                Span::styled("slowdown", Style::default().fg(MUTED)),
+            ]
+        } else {
+            chart_legend(metric, history, visible_count)
+        };
         let legend_width: usize = legend.iter().map(Span::width).sum();
         let reading_width = Line::from(current_label.as_str()).width();
         if !legend.is_empty() && title.width() + 2 + legend_width + reading_width <= room {
@@ -2261,23 +2333,27 @@ impl App {
             // While generation is slow, its chart says why under the trace
             // that shows it, in the anomaly colour: ▼ and what else is unusual.
             let room = usize::from(area.width.saturating_sub(4));
-            let reason =
-                (insight.concerns(metric) && insight.is_material_drop() && !insight.is_sharing())
-                    .then(|| {
-                        let lead = insight.lead.split(" → ").next().unwrap_or("");
-                        let mut reasons = Vec::new();
-                        if !lead.is_empty() {
-                            reasons.push(format!("▼ {lead}"));
-                            reasons.push(format!("▼ {}", lead.split(" · ").next().unwrap_or("")));
-                            reasons.push(format!("▼ {}", lead.split(" (").next().unwrap_or("")));
-                        }
-                        reasons.push(format!("▼ {}", insight.cause.label()));
-                        reasons.push("▼".to_owned());
-                        reasons
-                            .into_iter()
-                            .find(|text| Line::from(text.as_str()).width() + 2 <= room)
-                    })
-                    .flatten();
+            if rate_chart && !slowed {
+                if let Some(legend) = past_slowdown(history, visible_count, &summary, room) {
+                    return legend;
+                }
+            }
+            let reason = slowed
+                .then(|| {
+                    let lead = insight.lead.split(" → ").next().unwrap_or("");
+                    let mut reasons = Vec::new();
+                    if !lead.is_empty() {
+                        reasons.push(format!("▼ {lead}"));
+                        reasons.push(format!("▼ {}", lead.split(" · ").next().unwrap_or("")));
+                        reasons.push(format!("▼ {}", lead.split(" (").next().unwrap_or("")));
+                    }
+                    reasons.push(format!("▼ {}", insight.cause.label()));
+                    reasons.push("▼".to_owned());
+                    reasons
+                        .into_iter()
+                        .find(|text| Line::from(text.as_str()).width() + 2 <= room)
+                })
+                .flatten();
             match reason {
                 Some(reason) => Line::from(Span::styled(
                     reason,
