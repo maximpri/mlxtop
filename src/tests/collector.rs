@@ -1068,9 +1068,11 @@ fn omlx_client_rejects_failed_or_unrecognized_health() {
 }
 
 #[test]
-fn omlx_client_backs_off_while_the_server_is_unreachable() {
-    let config = offline_config();
-    let mut client = LlmTelemetryClient::from_config(&config, None);
+fn omlx_client_backs_off_while_the_server_is_unavailable() {
+    // Windows may time out connecting to a closed loopback port. A 503
+    // reliably exercises the fast failure path on every platform.
+    let (port, server) = serve((0..13).map(|_| reply("GET /health ", 503, "")).collect());
+    let mut client = omlx_client(port, None);
     assert!(client.poll(None).is_none());
     assert_eq!(client.retry_backoff, Duration::from_secs(2));
     client.next_poll = Instant::now();
@@ -1083,7 +1085,7 @@ fn omlx_client_backs_off_while_the_server_is_unreachable() {
     assert_eq!(
         client.retry_backoff,
         Duration::from_secs(4),
-        "a refused connection is retried within seconds"
+        "a fast failure is retried within seconds"
     );
     // A cached success survives a failed poll.
     client.cached = Some(LlmTelemetry {
@@ -1092,6 +1094,7 @@ fn omlx_client_backs_off_while_the_server_is_unreachable() {
     });
     client.next_poll = Instant::now();
     assert_eq!(client.poll(None).unwrap().model.as_deref(), Some("kept"));
+    server.join().unwrap();
 }
 
 #[test]
@@ -2140,24 +2143,26 @@ fn an_unread_view_channel_holds_one_snapshot() {
 
 #[test]
 fn sampler_try_recv_latest_prefers_newer_parked_frame_over_stale_queued_one() {
-    let host = linux_host();
-    let sampler = Sampler::start(Duration::from_millis(5), move || {
-        collector(host, Platform::Linux, None)
-    });
-    // Let several ticks accumulate while unread so a newer frame parks.
-    thread::sleep(Duration::from_millis(200));
-    sampler.send(SamplerCommand::SetPaused(true));
-    thread::sleep(Duration::from_millis(50));
-    let expected = sampler
-        .latest_view
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|v| v.current.sequence);
-    let received = sampler.try_recv_latest().unwrap();
-    if let Some(seq) = expected {
-        assert_eq!(received.current.sequence, seq);
-    }
+    let (commands, _receiver) = mpsc::channel();
+    let (sender, views) = mpsc::sync_channel(1);
+    let sampler = Sampler {
+        commands,
+        views,
+        latest_view: Default::default(),
+        handle: None,
+        progress: Default::default(),
+    };
+    let mut stale = empty_view();
+    stale.current.sequence = 1;
+    sender.send(stale).unwrap();
+    let mut newer = empty_view();
+    newer.current.sequence = 2;
+    *sampler.latest_view.lock().unwrap() = Some(newer);
+    assert_eq!(sampler.try_recv_latest().unwrap().current.sequence, 2);
+    assert!(matches!(
+        sampler.try_recv_latest(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
 }
 
 #[test]

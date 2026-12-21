@@ -131,6 +131,7 @@ pub(crate) fn advice(
         None => {
             // The run's biggest limit drops its numbers before its key.
             let next = crate::limits::fit_line(&finding.next, room)
+                .or_else(|| short_remedy(&finding.next, room))
                 .unwrap_or_else(|| fit_words(&finding.next, room));
             if finding.actionable {
                 Line::from(Span::styled(
@@ -146,6 +147,25 @@ pub(crate) fn advice(
         }
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+/// Keep a complete remedy on narrow screens by dropping an alternative
+/// first, then the parenthesized measurement if necessary.
+fn short_remedy(text: &str, room: usize) -> Option<String> {
+    if Line::from(text).width() <= room {
+        return None;
+    }
+    if let Some(short) = text.strip_suffix(" at this time.") {
+        return Some(fit_words(&format!("{short}."), room));
+    }
+    let (first, _) = text.split_once(", or ")?;
+    let short = format!("{first}.");
+    if Line::from(short.as_str()).width() <= room {
+        return Some(short);
+    }
+    let (cause, rest) = first.split_once(" (")?;
+    let (_, action) = rest.split_once("): ")?;
+    Some(fit_words(&format!("{cause}: {action}."), room))
 }
 
 /// `text` as it fits in `room` cells: whole, or cut at a word with `…`.

@@ -74,7 +74,7 @@ fn slowed(mut app: App, cause: CorrelationCause, lead: &str) -> App {
         marked.push(&mut app.collector.swap_history);
     }
     for history in marked {
-        for point in history.iter_mut().rev().take(3) {
+        for point in history.iter_mut().rev().take(6) {
             if point.value.is_some() {
                 point.tone = Tone::Unusual;
             }
@@ -400,6 +400,19 @@ fn every_screen_passes_the_qa_judge() {
         }
     }
     assert!(failures.is_empty(), "QA judge:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn narrow_overview_keeps_complete_slowdown_advice() {
+    for case in cases()
+        .into_iter()
+        .filter(|c| c.name.starts_with("slowdown-") || c.name == "stall")
+    {
+        for width in [80, 100] {
+            let rows = text(&draw(&case.app, width, 24));
+            assert!(!rows[3].contains('…'), "{}", rows[3]);
+        }
+    }
 }
 
 #[test]
