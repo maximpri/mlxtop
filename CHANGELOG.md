@@ -1,17 +1,12 @@
 # Changelog
 
-## 3.11.0-rc.2 — 2026-12-21
+## 3.10.1-rc.1 — 2026-12-21
 
-Yellow bars in Generation and Prefill now keep their explanation when the live verdict changes. The label disappears when those bars leave the chart.
+You can now compare individual GPUs in Overview. Yellow bars in Generation and Prefill keep their explanation when the live verdict changes.
 
-- **Read earlier slowdowns.** A yellow square marks the reason under the chart. When the visible bars cover several causes, the label names the latest one.
-
-## 3.11.0-rc.1 — 2026-12-21
-
-You can now see which GPU is busiest and which runs hottest. Each card keeps its history even when the driver changes the device order.
-
-- **Compare GPUs.** Overview now plots each card’s load, power and temperature separately. Press `Enter` on a GPU chart to compare memory use too. Use `[` and `]` to bring another card into view.
-- **Keep missing readings separate.** If one sensor stops reporting, the other cards keep their histories. A gap marks a missing reading.
+- **Compare GPUs.** Overview plots each card’s load, power and temperature separately. Press `Enter` on a GPU chart to compare memory use too. Use `[` and `]` to bring another card into view.
+- **Follow each card.** The history stays with the card when the driver changes the device order. A missing reading leaves a gap only on the affected chart.
+- **Read earlier slowdowns.** A yellow square marks the latest reason until the highlighted bars leave the chart.
 
 ## 3.10.0 — 2026-12-20
 
