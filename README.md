@@ -14,9 +14,9 @@ engines on macOS, Linux and Windows.
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-[![mlxtop shows a 34-second first-token wait while two other requests generate answers](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
+[![mlxtop shows a 22-second first-token wait, then expands Generation to show each request’s speed](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
 
-<sub>mlxtop 3.9.2 monitoring five simulated agent sessions on a real M4 Max running Splash with Qwen4-35B-A3B. Across seven requests, the median time to first token was 20 seconds. [Watch the full demo (74 s)](assets/demo/mlxtop-demo.mp4)</sub>
+<sub>Five simulated agent sessions sent eight requests to Splash on an M4 Max. mlxtop 3.10.0 measured a median time to first token of 7 seconds and a longest wait of 48 seconds. [Watch the full demo (73 s)](assets/demo/mlxtop-demo.mp4)</sub>
 
 </div>
 
