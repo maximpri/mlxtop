@@ -42,7 +42,7 @@ pub(super) fn read(pid: u32) -> Option<Reading> {
 pub(super) fn read(pid: u32) -> Option<Reading> {
     #[cfg(target_os = "linux")]
     {
-        return read_linux(&crate::host::System, pid);
+        read_linux(&crate::host::System, pid)
     }
     #[cfg(not(target_os = "linux"))]
     {

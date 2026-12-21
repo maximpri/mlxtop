@@ -133,7 +133,7 @@ fn constraint(column: Column, width: u16) -> Constraint {
         Column::Name => Constraint::Fill(if width >= 120 { 3 } else { 2 }),
         Column::Utilization if width >= 100 => Constraint::Fill(2),
         Column::Utilization => Constraint::Length(17),
-        Column::State => Constraint::Length(13),
+        Column::State => Constraint::Length(14), // 13 for "thermal limit" plus a gap
         Column::MemoryLoad => Constraint::Fill(2),
         Column::Memory => Constraint::Length(21),
         Column::Power => Constraint::Length(12),

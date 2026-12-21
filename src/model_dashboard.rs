@@ -293,7 +293,8 @@ fn machine(sample: &Sample, width: usize) -> Line<'static> {
     let unusual = sample
         .correlation
         .impact(CorrelationCause::Thermal)
-        .is_some();
+        .is_some()
+        && !crate::gpu::heat_limited(&sample.gpus);
     let news = sample.thermal_news();
     let color = if unusual {
         Tone::Unusual.color()

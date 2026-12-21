@@ -403,6 +403,23 @@ fn every_screen_passes_the_qa_judge() {
 }
 
 #[test]
+fn gpu_heat_leaves_host_temperature_neutral_and_state_separate() {
+    let case = device_cases()
+        .into_iter()
+        .find(|c| c.name == "nvidia-heat-slowdown")
+        .unwrap();
+    for (width, height) in SIZES {
+        let buffer = draw_devices(&case.app, width, height);
+        assert!((0..width).all(|x| buffer[(x, 1)].fg != UNUSUAL));
+        let rows = text(&buffer);
+        if rows.iter().any(|r| r.contains("STATE")) {
+            let row = rows.iter().find(|r| r.contains("RTX 4090 #0")).unwrap();
+            assert!(row.contains("thermal limit "), "{row}");
+        }
+    }
+}
+
+#[test]
 fn the_qa_judge_catches_what_it_is_for() {
     // Yellow on a healthy screen.
     let mut app = test_app(0);
