@@ -19,7 +19,7 @@ pub(crate) fn height(count: usize, available: u16) -> u16 {
     (count.min(8) as u16 + 3).min(available)
 }
 
-fn visible(count: usize, rows: usize, selected: usize) -> Range<usize> {
+pub(crate) fn visible(count: usize, rows: usize, selected: usize) -> Range<usize> {
     if count == 0 || rows == 0 {
         return 0..0;
     }

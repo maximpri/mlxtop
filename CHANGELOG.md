@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.11.0-rc.1 — 2026-12-21
+
+You can now see which GPU is busiest and which runs hottest. Each card keeps its history even when the driver changes the device order.
+
+- **Compare GPUs.** Overview now plots each card’s load, power and temperature separately. Press `Enter` on a GPU chart to compare memory use too. Use `[` and `]` to bring another card into view.
+- **Keep missing readings separate.** If one sensor stops reporting, the other cards keep their histories. A gap marks a missing reading.
+
 ## 3.10.0 — 2026-12-20
 
 You can now follow several prompts through the same model and see which one is still waiting. Overview puts GPU load, power and temperature on the same timeline so you can compare them with generation speed.

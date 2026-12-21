@@ -559,31 +559,66 @@ impl App {
         let sample = &self.collector.current;
         let wide = Rect::new(0, 0, 200, 1);
         let mut fields = Vec::new();
-        let load = self.collector.gpu_history.back();
-        fields.push(Field::new(
-            " · ",
-            0,
-            vec![
-                name("GPU "),
-                Span::styled(
-                    self.chart_reading(wide, &self.collector.gpu_history, ChartMetric::Gpu),
-                    Style::default()
-                        .fg(load.map_or(MUTED, |point| point.tone.color()))
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ],
-        ));
-        if let Some(power) = self
-            .collector
-            .gpu_power_history
-            .back()
-            .and_then(|point| point.value)
+        if let Some(g) = sample
+            .gpus
+            .get(self.gpu_selected)
+            .filter(|_| self.multi_gpu())
         {
+            let load = g
+                .utilization
+                .map_or_else(|| "—".into(), |v| format!("{v}%"));
+            fields.push(Field::text(
+                " · ",
+                0,
+                format!("GPU {} {load}", g.index),
+                CYAN,
+            ));
+            if let Some(v) = g.limits.power_mw {
+                fields.push(Field::text(
+                    " · ",
+                    2,
+                    crate::ioreport::watts_label(v),
+                    MUTED,
+                ));
+            }
+            if let Some(c) = g.temperature {
+                fields.push(Field::text(
+                    " · ",
+                    2,
+                    self.temperature_unit.format(c),
+                    self.thresholds.gpu_temp_tone(c).color(),
+                ));
+            }
+            if let Some(v) = g.memory_percent() {
+                fields.push(Field::text(" · ", 3, format!("VRAM {v}%"), MUTED));
+            }
+        } else {
+            let load = self.collector.gpu_history.back();
             fields.push(Field::new(
                 " · ",
-                3,
-                vec![white(crate::ioreport::watts_label(power))],
+                0,
+                vec![
+                    name("GPU "),
+                    Span::styled(
+                        self.chart_reading(wide, &self.collector.gpu_history, ChartMetric::Gpu),
+                        Style::default()
+                            .fg(load.map_or(MUTED, |point| point.tone.color()))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ],
             ));
+            if let Some(power) = self
+                .collector
+                .gpu_power_history
+                .back()
+                .and_then(|point| point.value)
+            {
+                fields.push(Field::new(
+                    " · ",
+                    3,
+                    vec![white(crate::ioreport::watts_label(power))],
+                ));
+            }
         }
         // The hit rate while the runtime reports one at all.
         let cache = self.chart_reading(wide, &self.collector.cache_history, ChartMetric::Cache);
@@ -714,7 +749,7 @@ impl App {
             )
         };
         let label = |text: String| Span::styled(text, Style::default().fg(MUTED));
-        vec![
+        let mut hints = vec![
             Field::new(" · ", 0, vec![key("q"), label(" quit".into())]),
             Field::new(
                 " · ",
@@ -733,7 +768,11 @@ impl App {
                 })],
             ),
             Field::new(" · ", 3, vec![key("?"), label(" help".into())]),
-        ]
+        ];
+        if self.multi_gpu() {
+            hints.push(Field::new(" · ", 1, vec![key("[ ]"), label(" GPU".into())]));
+        }
+        hints
     }
 
     /// What runs, for the last row's right end: the runtime and its model,
@@ -927,14 +966,18 @@ impl App {
                 ChartMetric::Generation,
             );
             if let Some(second) = second {
-                self.digest_chart(
-                    frame,
-                    second,
-                    "GPU",
-                    gpu,
-                    &self.collector.gpu_history,
-                    ChartMetric::Gpu,
-                );
+                if self.multi_gpu() {
+                    self.gpu_lanes(frame, second, crate::gpu_series::Metric::Load);
+                } else {
+                    self.digest_chart(
+                        frame,
+                        second,
+                        "GPU",
+                        gpu,
+                        &self.collector.gpu_history,
+                        ChartMetric::Gpu,
+                    );
+                }
             }
             y += chart_rows;
         }

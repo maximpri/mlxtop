@@ -465,6 +465,16 @@ impl App {
         }
     }
 
+    fn select_gpu(&mut self, key: char) {
+        self.gpu_selected = if key == '[' {
+            self.gpu_selected.saturating_sub(1)
+        } else {
+            self.gpu_selected
+                .saturating_add(1)
+                .min(self.collector.current.gpus.len().saturating_sub(1))
+        };
+    }
+
     pub(crate) fn handle_key(&mut self, key: KeyEvent) {
         if key.kind != KeyEventKind::Press {
             return;
@@ -496,7 +506,7 @@ impl App {
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         // Below the dashboard's size the digest is drawn, whatever the view,
         // and only what it shows acts: quitting, pausing (its verdict says
-        // PAUSED), acknowledging the alarm it leads with, and its help. A
+        // PAUSED), GPU selection, acknowledging alarms and opening help. A
         // key whose effect cannot be seen must not act: r clears the
         // run's history, a digit changes a view nobody sees, and Space
         // would toggle a setting if the Settings view were the one hidden.
@@ -517,6 +527,7 @@ impl App {
             }
             match key.code {
                 _ if quit_key => self.quit = true,
+                KeyCode::Char(key @ ('[' | ']')) if self.multi_gpu() => self.select_gpu(key),
                 KeyCode::Esc | KeyCode::Char('p' | ' ' | 'a' | '?' | 'h') => {
                     self.handle_global_action(key)
                 }
@@ -713,13 +724,7 @@ impl App {
         if self.tab == 0 {
             let last = self.collector.request_history.len().saturating_sub(1);
             match key.code {
-                KeyCode::Char('[') => self.gpu_selected = self.gpu_selected.saturating_sub(1),
-                KeyCode::Char(']') => {
-                    self.gpu_selected = self
-                        .gpu_selected
-                        .saturating_add(1)
-                        .min(self.collector.current.gpus.len().saturating_sub(1));
-                }
+                KeyCode::Char(key @ ('[' | ']')) => self.select_gpu(key),
                 KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
                     self.charts.focused = Chart::Prompt;
                     self.request_scroll = if key.code == KeyCode::Up {

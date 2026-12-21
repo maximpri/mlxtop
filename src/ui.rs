@@ -717,6 +717,23 @@ impl App {
     }
 
     pub(crate) fn draw_selected_chart(&self, frame: &mut Frame, area: Rect) {
+        if self.multi_gpu() && self.charts.focused == Chart::Memory && area.height >= 12 {
+            let [host, devices] = crate::overview_layout::stacked(area, None);
+            self.render_indicator_chart(
+                frame,
+                host,
+                "memory",
+                &self.collector.load_history,
+                ChartMetric::Memory,
+            );
+            self.gpu_lanes(frame, devices, crate::gpu_series::Metric::Memory);
+            self.charts.register(Chart::Memory, area);
+            return;
+        }
+        if self.multi_gpu() && matches!(self.charts.focused, Chart::Gpu | Chart::GpuPower) {
+            self.charts.register(self.charts.focused, area);
+            return self.compare_gpus(frame, area);
+        }
         match self.charts.focused {
             Chart::Prompt
                 if area.width >= request_dashboard::UNIFIED_MIN_WIDTH
@@ -882,7 +899,7 @@ impl App {
         .unwrap_or(1)
         .max(1);
         let samples = if rail {
-            samples.min(area.width - main.width - 8)
+            samples.min(area.width - main.width - if self.multi_gpu() { 14 } else { 8 })
         } else {
             samples
         };
@@ -1173,13 +1190,33 @@ impl App {
             || crate::cache_impact::weights(&self.collector.decode_reads).is_some()
     }
 
+    pub(crate) fn has_gpu_temperature(&self) -> bool {
+        self.collector.gpu_temperature_seen
+            || (self.multi_gpu()
+                && self
+                    .collector
+                    .current
+                    .gpus
+                    .iter()
+                    .any(|g| g.temperature.is_some()))
+    }
+
     fn shows_gpu_sensors(&self) -> bool {
-        self.collector.gpu_temperature_seen || self.shows_gpu_power()
+        self.has_gpu_temperature() || self.shows_gpu_power()
     }
 
     /// Whether the GPU has a power reading anywhere in the history: the
     /// Apple GPU's own, or the cards' board power.
     pub(crate) fn shows_gpu_power(&self) -> bool {
+        if self.multi_gpu() {
+            return self
+                .collector
+                .current
+                .gpus
+                .iter()
+                .any(|g| g.limits.power_mw.is_some())
+                || self.collector.gpu_series.has_power();
+        }
         self.collector
             .gpu_power_history
             .iter()
@@ -1657,7 +1694,7 @@ impl App {
     /// selection, so either opens the larger pair with Enter.
     fn draw_gpu_stack(&self, frame: &mut Frame, area: Rect) {
         let watts = self.shows_gpu_power();
-        let temp = self.collector.gpu_temperature_seen;
+        let temp = self.has_gpu_temperature();
         let pair = watts && temp;
         let share =
             self.charts
@@ -1698,7 +1735,9 @@ impl App {
                 ChartMetric::GpuPower,
             );
         }
-        if temp {
+        if temp && self.multi_gpu() {
+            self.gpu_lanes(frame, temperature, crate::gpu_series::Metric::Temperature);
+        } else if temp {
             let count = self
                 .charts
                 .visible_samples(Chart::GpuPower, usize::from(temperature.width - 8));
@@ -1742,10 +1781,7 @@ impl App {
     /// Two independent axes, one focus target and one time window.
     pub(crate) fn draw_gpu_power_chart(&self, frame: &mut Frame, area: Rect) {
         let has_power = self.shows_gpu_power();
-        let pair = has_power
-            && self.collector.gpu_temperature_seen
-            && area.width >= 36
-            && area.height >= 4;
+        let pair = has_power && self.has_gpu_temperature() && area.width >= 36 && area.height >= 4;
         // Leave the degree axis one extra cell for three-digit Fahrenheit values.
         let mut power = area;
         let mut temperature = area;
@@ -1753,6 +1789,21 @@ impl App {
             power.width = (area.width - 2) / 2;
             temperature.x = power.right() + 1;
             temperature.width = area.right() - temperature.x;
+        }
+        if self.multi_gpu() {
+            if has_power && self.has_gpu_temperature() && !pair && area.height >= 4 {
+                power.height = area.height / 2;
+                temperature.y = power.bottom();
+                temperature.height = area.bottom() - temperature.y;
+            }
+            if has_power {
+                self.gpu_lanes(frame, power, crate::gpu_series::Metric::Power);
+            }
+            if !has_power || pair || temperature != power {
+                self.gpu_lanes(frame, temperature, crate::gpu_series::Metric::Temperature);
+            }
+            self.charts.register(Chart::GpuPower, area);
+            return;
         }
         if pair || !has_power {
             // The two panels show the same polls, even after zooming.
@@ -1940,6 +1991,16 @@ impl App {
         metric: ChartMetric,
     ) {
         self.charts.register(Chart::from(metric), area);
+        if self.multi_gpu() && matches!(metric, ChartMetric::Gpu | ChartMetric::GpuPower) {
+            let kind = if metric == ChartMetric::Gpu {
+                crate::gpu_series::Metric::Load
+            } else {
+                crate::gpu_series::Metric::Power
+            };
+            self.gpu_lanes(frame, area, kind);
+            self.mark_if_linked(frame, area, Chart::from(metric));
+            return;
+        }
         let zoom = usize::from(self.charts.zoom(Chart::from(metric)));
         let sample = &self.collector.current;
         let current = history.back().and_then(|point| point.value);

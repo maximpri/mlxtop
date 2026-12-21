@@ -257,11 +257,20 @@ pub(crate) fn merge(mut devices: Vec<Device>, mut amd: Vec<Device>) -> Vec<Devic
     if devices.iter().chain(&amd).any(|gpu| !gpu.unified) {
         amd.retain(|gpu| !gpu.unified);
     }
-    let offset = devices.len() as u32;
-    devices.extend(amd.into_iter().enumerate().map(|(index, gpu)| Device {
-        index: offset + index as u32,
-        ..gpu
-    }));
+    // NVIDIA's visible indices may be sparse when the driver filters cards.
+    let mut next = devices
+        .iter()
+        .map(|g| g.index)
+        .max()
+        .map_or(0, |i| i.wrapping_add(1));
+    for mut card in amd {
+        while devices.iter().any(|g| g.index == next) {
+            next = next.wrapping_add(1);
+        }
+        card.index = next;
+        devices.push(card);
+        next = next.wrapping_add(1);
+    }
     devices
 }
 
