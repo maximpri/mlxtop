@@ -263,24 +263,14 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
         CorrelationCause::None if sample.correlation.phase == crate::domain::Phase::Prefill => {
             "Compare prompt depth and cache reuse with earlier requests.".into()
         }
-        // Judged per verify pass, how well the draft guesses is already
-        // allowed for: the passes themselves ran slower.
-        CorrelationCause::None if judged_per_pass(sample) => {
-            "Nothing on the machine explains it, and it is slower per verify pass, so not the text: the runtime or its draft model; check the runtime's log at this time.".into()
-        }
-        CorrelationCause::None => {
-            "Nothing on the machine explains it: the text, the draft model or the runtime itself; check the runtime's log at this time.".into()
-        }
+        CorrelationCause::None => match sample.correlation.pass_timing {
+            Some(timing) => format!(
+                "Verify passes took ~{:.1} ms vs {:.1} ms usual at {:.1} tok/pass. No matching signal. Check the runtime log for this interval.",
+                timing.slow_ms, timing.usual_ms, timing.tokens
+            ),
+            None => "Cause unknown. No matching signal. Check the runtime log for this interval.".into(),
+        },
     }
-}
-
-/// Whether generation speed was judged per verify pass: the runtime counts
-/// the tokens each pass emits, so the draft's guessing is allowed for.
-fn judged_per_pass(sample: &Sample) -> bool {
-    sample.correlation.phase == crate::domain::Phase::Generation
-        && sample
-            .llm_tokens_per_pass
-            .is_some_and(|tokens| tokens.is_finite() && tokens >= 1.0)
 }
 
 /// The wired-limit advice for Diagnostics, unless the assessment's next
@@ -1041,7 +1031,7 @@ fn measured_slowdown(sample: &Sample, finding: &mut Finding) -> bool {
         } else if sample.correlation.cause == CorrelationCause::EarlierRuns {
             "Usual from earlier sessions".into()
         } else if sample.correlation.lead.is_empty() {
-            "Nothing else unusual".into()
+            "Cause unknown".into()
         } else {
             format!("WITH {}", sample.correlation.lead)
         };

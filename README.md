@@ -68,7 +68,17 @@ On Apple silicon it also shows the GPU’s clock speed without sudo.
 `clock held` means the GPU is busy but running below its top speed.
 
 **What yellow bars mean.** Yellow bars in Generation or Prefill mark a
-detected slowdown. Once the live verdict changes, the chart keeps the
+detected slowdown. The warning compares usual speed with the median of
+the last three slow readings. The chart’s live rate can recover first.
+Three readings back at usual speed clear the warning.
+
+For a single answer with draft statistics, mlxtop compares readings at
+the same tokens per verify pass and context depth when available.
+If no other signal explains the drop, it shows estimated milliseconds
+per pass alongside the usual time. Longer passes explain the lower
+token rate, but the measurements alone cannot identify the cause.
+
+Once the live verdict changes, the chart keeps the
 earlier reason beside a yellow square while those bars are visible.
 If several causes appear in the window, the label names the latest one.
 

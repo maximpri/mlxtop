@@ -2078,7 +2078,7 @@ impl Collector {
                 } else if insight.lead.is_empty() {
                     (
                         "SLOWDOWN",
-                        format!("{} · nothing else unusual", insight.rate_label()),
+                        format!("{} · usual → slow median", insight.rate_label()),
                     )
                 } else {
                     (

@@ -2347,7 +2347,15 @@ impl App {
                         reasons.push(format!("▼ {}", lead.split(" · ").next().unwrap_or("")));
                         reasons.push(format!("▼ {}", lead.split(" (").next().unwrap_or("")));
                     }
-                    reasons.push(format!("▼ {}", insight.cause.label()));
+                    if insight.cause == crate::domain::CorrelationCause::None {
+                        reasons.push(format!(
+                            "▼ usual → median of last {} slow samples",
+                            crate::domain::SLOW_SAMPLES
+                        ));
+                        reasons.push("▼ cause unknown".into());
+                    } else {
+                        reasons.push(format!("▼ {}", insight.cause.label()));
+                    }
                     reasons.push("▼".to_owned());
                     reasons
                         .into_iter()

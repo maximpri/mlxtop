@@ -592,7 +592,14 @@ fn a_slowdown_draws_its_usual_speed_and_its_samples_in_the_anomaly_colour() {
             ChartMetric::Generation,
         );
         let text = buffer_rows(&buffer).join("\n");
-        assert!(text.contains("▼ nothing else unusual"), "{text}");
+        assert!(
+            text.contains(if width == 60 {
+                "▼ usual → median of last 3 slow samples"
+            } else {
+                "▼ cause unknown"
+            }),
+            "{text}"
+        );
     }
 
     // Once the slowdown is over the line and the reason go; the samples
@@ -860,7 +867,7 @@ fn speed_that_jumps_about_is_usual_and_a_steady_runtime_shows_a_small_drop() {
     assert!(slowed.is_material_drop());
     assert_eq!(
         slowed.summary,
-        "gen ↓24.0% (50.0→38.0 tok/s) · nothing else unusual"
+        "gen ↓24.0% (50.0→38.0 tok/s) · cause unknown"
     );
     assert_eq!(slowed.cause, CorrelationCause::None);
     assert!(slowed.lead.is_empty() && slowed.details.is_empty());
@@ -896,7 +903,7 @@ fn a_slowdown_with_nothing_else_unusual_becomes_the_usual_speed_after_thirty_sec
         vec![
             (
                 "SLOWDOWN".to_owned(),
-                "gen ↓40.0% (50.0→30.0 tok/s) · nothing else unusual → Nothing on the machine explains it: the text, the draft model or the runtime itself; check the runtime's log at this time.".to_owned()
+                "gen ↓40.0% (50.0→30.0 tok/s) · usual → slow median → Cause unknown. No matching signal. Check the runtime log for this interval.".to_owned()
             ),
             (
                 "SETTLED".to_owned(),
@@ -2211,7 +2218,7 @@ fn speed_is_judged_against_earlier_samples_of_similar_work() {
     );
     assert_eq!(
         slowdown.summary,
-        "gen ↓60.0% (30.0→12.0 tok/s) · nothing else unusual"
+        "gen ↓60.0% (30.0→12.0 tok/s) · cause unknown"
     );
 }
 

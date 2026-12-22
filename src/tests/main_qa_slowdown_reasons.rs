@@ -7,7 +7,7 @@ use super::qa::{judge, Case, SIZES};
 use super::*;
 
 const KV_FULL: &str = "The KV cache was full, so requests were recomputed: give the runtime more KV memory, or run fewer requests at once.";
-const PER_PASS: &str = "Nothing on the machine explains it, and it is slower per verify pass, so not the text: the runtime or its draft model; check the runtime's log at this time.";
+const PER_PASS: &str = "Verify passes took ~220.0 ms vs 110.0 ms usual at 5.5 tok/pass. No matching signal. Check the runtime log for this interval.";
 
 /// The dashboard fixture slowed for `cause`, as the engine leaves it: its
 /// insight, and its samples marked on the generation chart.
@@ -23,7 +23,7 @@ fn slowed(cause: CorrelationCause, lead: &str) -> App {
         cause,
         lead: lead.into(),
         summary: if lead.is_empty() {
-            "gen ↓50.0% (50.0→25.0 tok/s) · nothing else unusual".into()
+            "gen ↓50.0% (50.0→25.0 tok/s) · cause unknown".into()
         } else {
             format!("gen ↓50.0% (50.0→25.0 tok/s) · unusual: {lead}")
         },
@@ -59,6 +59,11 @@ fn kv_full() -> App {
 fn per_pass() -> App {
     let mut app = slowed(CorrelationCause::None, "");
     app.collector.current.llm_tokens_per_pass = Some(5.5);
+    app.collector.current.correlation.pass_timing = Some(domain::PassTiming {
+        usual_ms: 110.0,
+        slow_ms: 220.0,
+        tokens: 5.5,
+    });
     app
 }
 
@@ -114,7 +119,7 @@ fn a_full_kv_cache_and_per_pass_advice_read_where_a_slowdown_does() {
     ] {
         assert!(diagnostics.contains(line), "{line}\n{diagnostics}");
     }
-    // Nothing else unusual, judged per verify pass: not the text.
+    // Nothing else unusual, judged per verify pass: show the timing.
     let pass = render_app(&per_pass(), 200, 60);
     assert!(pass.contains(&format!("→ {PER_PASS}")), "{pass}");
 }

@@ -234,7 +234,7 @@ fn slowdown_findings_recommend_a_check_for_each_cause() {
             CorrelationCause::GpuIdle,
             "The GPU is waiting on the runtime",
         ),
-        (CorrelationCause::None, "Nothing on the machine explains it"),
+        (CorrelationCause::None, "Cause unknown"),
     ] {
         let mut sample = busy_sample();
         sample.impact = "LLM READY".into();
@@ -257,7 +257,7 @@ fn slowdown_findings_recommend_a_check_for_each_cause() {
         assert!(finding.next.contains(next), "{cause:?}: {}", finding.next);
         assert!(finding.actionable);
         if cause == CorrelationCause::None {
-            assert_eq!(finding.context, "Nothing else unusual");
+            assert_eq!(finding.context, "Cause unknown");
         } else {
             assert_eq!(finding.context, "WITH x", "{cause:?}");
         }

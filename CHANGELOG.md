@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.10.1-rc.2 — 2026-12-22
+
+Generation now shows how much longer verify passes took during an unexplained slowdown. The chart explains why the warning can outlast a dip in live speed.
+
+- **Compare like workloads.** For a single answer with draft statistics, the comparison accounts for changes in tokens per pass across the last three slow readings.
+- **See the evidence.** Overview and Journal show estimated pass times alongside the usual time when available. An unknown cause stays unknown.
+
 ## 3.10.1-rc.1 — 2026-12-21
 
 You can now compare individual GPUs in Overview. Yellow bars in Generation and Prefill keep their explanation when the live verdict changes.
