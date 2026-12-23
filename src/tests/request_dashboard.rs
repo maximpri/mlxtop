@@ -1672,6 +1672,7 @@ fn point(value: Option<u64>) -> domain::ChartPoint {
             domain::Tone::Muted
         },
         observed_at: SystemTime::now(),
+        slowdown: None,
         split: None,
     }
 }

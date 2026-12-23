@@ -223,6 +223,10 @@ color must never replace its measured severity.** Match the current reading, tra
 | Red | Highest defined load band or a measured critical condition |
 | Muted | Missing/unavailable data; never a healthy zero |
 
+Keep a separate history for each GPU by device identity. Leave a gap
+only in the affected series when a sensor misses a poll. The expanded
+view compares cards and includes memory. Use `[` and `]` to page.
+
 Grade every GPU load and temperature sample and the current reading with
 the same settings. Each nonempty band gets at least one distinct dot level,
 including when thresholds are adjacent. A step crossing several rows changes
@@ -259,7 +263,12 @@ Generation uses cyan for answers and prefill uses blue for prompts, matching
 the Journal. Neither rate has a fixed warning threshold. Yellow marks impact on any time chart and is used for nothing
 else: on the generation chart, the samples of a slowdown or stall; on another
 chart, the samples whose reading was unusual beside it. A reading that is
-unusual while the model keeps its speed keeps its ordinary colour. The generation chart's
+unusual while the model keeps its speed keeps its ordinary colour. When the live verdict changes, keep the latest reason beside a yellow
+square until the last highlighted bar leaves the visible window. For a
+slowdown without a matching signal, label the comparison as usual speed
+against the median of the last three slow samples when space permits.
+
+The generation chart's
 reference line is the usual speed, with its value on the axis: a grey dashed
 line (`┄`) while the speed is healthy, one solid yellow line (`━`) during a
 slowdown. Until a usual speed is known the chart keeps the grey midline every

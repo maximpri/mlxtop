@@ -361,6 +361,10 @@ same moment. The column needs 21 rows across the main charts, a throughput
 panel and a power or temperature sensor. The saved Requests height stays in
 place. Smaller layouts keep the GPU in the throughput row.
 
+With multiple GPUs, press `Enter` on a GPU chart to compare load, power,
+temperature and memory by card. Use `[` and `]` to see more cards.
+History follows each device if the driver changes their order.
+
 **GPU load** shows a stepped trace on a fixed 0–100% scale. Each sample and
 the current percentage follow the same limits in **Settings → Thresholds**.
 Even in a short chart, 74% and 75% occupy different heights at the default
@@ -760,13 +764,18 @@ SLOWDOWN   gen ↓50.0% (50.0→25.0 tok/s) · paging 96.0 MiB/s (usual 2.0 MiB/
 RECOVERED  generation back to 50.0 tok/s after 42s · low 25.0 tok/s
 ```
 
-When nothing else is unusual the row says `nothing else unusual`, and if the
-lower speed holds for 30 seconds it becomes the usual speed for that work
-(`SETTLED`). Its next step names what is left: the text, the draft model or
-the runtime itself; judged per verify pass, how well the draft guesses is
-already allowed for, so the text is ruled out and the runtime or its draft
-model remain. This
-is what happens together, not proof of cause. mlxtop needs eight samples of
+When no other signal matches, the cause remains unknown. For one answer
+with comparable draft statistics, Overview and Journal show the estimated
+time per verify pass alongside the usual time. The warning compares the
+last three slow readings at the same draft yield and context depth when
+available. The live rate can recover first. Three readings back at the
+usual speed clear the warning. If the lower speed holds without another
+unusual signal for 30 seconds, it becomes the usual speed (`SETTLED`).
+
+The chart keeps the latest explanation beside a yellow square while
+highlighted bars remain visible.
+
+mlxtop needs eight samples of
 generation before it has a usual speed to compare with, unless it keeps
 usual speeds from earlier sessions. Where speed is not judged per verify
 pass, those samples must also come from more than one request: one
@@ -1235,7 +1244,11 @@ recorded once it worked a fifth of the time.
 
 The GPU charts share a time window.
 
-- **GPU load** shows the busy share on a 0–100% scale. The trace and
+- With multiple GPUs, press `Enter` on a GPU chart to compare load, power,
+temperature and memory by card. Use `[` and `]` to see more cards.
+History follows each device if the driver changes their order.
+
+**GPU load** shows the busy share on a 0–100% scale. The trace and
   current percentage use your busy and saturated thresholds.
 - **GPU power** shows the Apple GPU’s own watts or the combined board
   power of discrete cards. Its scale starts at zero and reaches at least

@@ -9,6 +9,7 @@ impl ChartPoint {
             value,
             tone,
             observed_at: SystemTime::now(),
+            slowdown: None,
             split: None,
         }
     }

@@ -82,6 +82,7 @@ pub(crate) fn push_history_with_tone(
         tone: if value.is_some() { tone } else { Tone::Muted },
         value,
         observed_at: SystemTime::now(),
+        slowdown: None,
         split: None,
     });
     while history.len() > limit {

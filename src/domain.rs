@@ -139,6 +139,9 @@ impl ChartMetric {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ChartPoint {
+    /// The finding when a speed sample turned yellow. The live verdict can
+    /// change while this sample is still visible.
+    pub(crate) slowdown: Option<CorrelationCause>,
     pub(crate) value: Option<u64>,
     pub(crate) tone: Tone,
     pub(crate) observed_at: SystemTime,
@@ -502,8 +505,17 @@ impl Phase {
     }
 }
 
+/// Estimated verify time at the workload of the last slow reading.
+#[derive(Clone, Copy)]
+pub(crate) struct PassTiming {
+    pub(crate) usual_ms: f64,
+    pub(crate) slow_ms: f64,
+    pub(crate) tokens: f64,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct CorrelationInsight {
+    pub(crate) pass_timing: Option<PassTiming>,
     /// The work this finding is about.
     pub(crate) phase: Phase,
     pub(crate) direction: ThroughputDirection,

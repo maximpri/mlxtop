@@ -143,7 +143,7 @@ fn a_slowdown_judged_per_pass_is_never_put_down_to_the_draft() {
     // 15.8 passes a second at 5.5 tokens a pass is 86.7 tok/s.
     assert_eq!(
         slowed.summary,
-        "gen ↓42.4% (86.7→50.0 tok/s) · nothing else unusual"
+        "gen ↓42.4% (86.7→50.0 tok/s) · cause unknown"
     );
 }
 
@@ -230,7 +230,7 @@ fn a_second_writer_halves_each_requests_passes_and_is_judged_in_its_own_bucket()
     assert!(slowed[2].is_material_drop(), "{}", slowed[2].summary);
     assert_eq!(
         slowed[2].summary,
-        "gen ↓56.7% (115.6→50.0 tok/s) · nothing else unusual"
+        "gen ↓56.7% (115.6→50.0 tok/s) · cause unknown"
     );
     // A lone answer is still judged against lone ones.
     observe(alone(33));
@@ -432,11 +432,33 @@ fn a_usual_speed_judged_per_pass_passes_the_qa_judge_at_every_size() {
     assert!(failures.is_empty(), "QA judge:\n{}", failures.join("\n"));
 }
 
-/// With nothing else unusual, the next step names what is left. Judged per
-/// verify pass, how well the draft guesses is already allowed for, so the
-/// text is ruled out; judged per token, it is not.
 #[test]
-fn nothing_else_unusual_rules_out_the_text_only_when_judged_per_pass() {
+fn pass_times_use_the_slow_window_even_during_recovery() {
+    let facts = server_facts();
+    let poll = |second, rate, tokens| writing("a", second, rate, 1_500, &facts, Some(tokens));
+    let mut samples: Vec<_> = (0..15).map(|s| poll(s, 123.0, 7.8)).collect();
+    // Each slow reading is 100 ms/pass despite a changing draft yield.
+    samples.extend([
+        poll(15, 50.0, 5.0),
+        poll(16, 60.0, 6.0),
+        poll(17, 70.0, 7.0),
+    ]);
+    samples.extend((18..21).map(|s| poll(s, 123.0, 7.8)));
+    observe_all(&mut CorrelationEngine::default(), &mut samples);
+    for sample in &samples[17..20] {
+        assert!(
+            sample.correlation.summary.contains("110.4→70.0 tok/s"),
+            "{}",
+            sample.correlation.summary
+        );
+        assert!(crate::diagnosis::slowdown_next_step(sample)
+            .contains("~100.0 ms vs 63.4 ms usual at 7.0 tok/pass"));
+    }
+    assert!(samples[20].correlation.pass_timing.is_none());
+}
+
+#[test]
+fn unknown_cause_only_reports_pass_times_with_comparable_measurements() {
     let facts = server_facts();
     let poll = |second: u64, tps: f64, tokens: Option<f64>| {
         writing("a", second, tps, 1_500, &facts, tokens)
@@ -451,13 +473,13 @@ fn nothing_else_unusual_rules_out_the_text_only_when_judged_per_pass() {
     assert_eq!(per_pass.correlation.cause, CorrelationCause::None);
     assert_eq!(
         crate::diagnosis::slowdown_next_step(&per_pass),
-        "Nothing on the machine explains it, and it is slower per verify pass, so not the text: the runtime or its draft model; check the runtime's log at this time."
+        "Verify passes took ~156.0 ms vs 63.4 ms usual at 7.8 tok/pass. No matching signal. Check the runtime log for this interval."
     );
     let per_token = slowdown(None);
     assert_eq!(per_token.correlation.cause, CorrelationCause::None);
     assert_eq!(
         crate::diagnosis::slowdown_next_step(&per_token),
-        "Nothing on the machine explains it: the text, the draft model or the runtime itself; check the runtime's log at this time."
+        "Cause unknown. No matching signal. Check the runtime log for this interval."
     );
     // A prompt is not read per verify pass.
     let mut prefill = per_pass.clone();

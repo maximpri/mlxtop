@@ -130,6 +130,7 @@ pub(crate) struct CollectorView {
     /// Which host counters exist; Linux has no compressor counters to chart.
     pub(crate) platform: Platform,
     pub(crate) gpu_history: VecDeque<ChartPoint>,
+    pub(crate) gpu_series: crate::gpu_series::History,
     /// The Apple GPU's own power in mW, aligned with `gpu_history`: red
     /// where its clock was held back (`SocReading::held_clock`).
     pub(crate) gpu_power_history: VecDeque<ChartPoint>,
@@ -1415,6 +1416,9 @@ impl Collector {
             self.history_limit,
         );
 
+        self.view
+            .gpu_series
+            .observe(&sample.gpus, self.history_limit);
         let temperature = sample.hottest_gpu_celsius();
         self.view.gpu_temperature_seen |= temperature.is_some();
         push_history_with_tone(
@@ -1533,6 +1537,9 @@ impl Collector {
                 // A power sample whose clock was held keeps its red.
                 .filter(|point| chart != Chart::GpuPower || point.tone != Tone::Red)
             {
+                if matches!(chart, Chart::Generation | Chart::Prefill) {
+                    point.slowdown.get_or_insert(insight.cause);
+                }
                 point.tone = Tone::Unusual;
                 if let Some(split) = &mut point.split {
                     split.lower_tone = Tone::Unusual;
@@ -2071,7 +2078,7 @@ impl Collector {
                 } else if insight.lead.is_empty() {
                     (
                         "SLOWDOWN",
-                        format!("{} · nothing else unusual", insight.rate_label()),
+                        format!("{} · usual → slow median", insight.rate_label()),
                     )
                 } else {
                     (

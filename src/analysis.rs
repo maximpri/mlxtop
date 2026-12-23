@@ -805,7 +805,7 @@ impl CorrelationEngine {
                     open.reference = level;
                     open.back.clear();
                     open.low = open.low.min(speed);
-                    open.lows.push_back(speed);
+                    open.lows.push_back((speed, work));
                 } else if !quiet {
                     open.back.push(current.clone());
                 }
@@ -816,10 +816,10 @@ impl CorrelationEngine {
                 if self.pending.len() < SLOW_SAMPLES {
                     return steady(usual, baseline_progress, watched, against);
                 }
-                let speeds: Vec<f64> = self
+                let speeds: Vec<_> = self
                     .pending
                     .iter()
-                    .filter_map(|o| o.generation_tps)
+                    .filter_map(|o| o.generation_tps.map(|rate| (rate, Work::of(o))))
                     .collect();
                 let began = self.pending[0].at;
                 let samples = self.pending.len() as u32;
@@ -830,7 +830,7 @@ impl CorrelationEngine {
                     reference,
                     began,
                     samples,
-                    low: speeds.iter().copied().fold(speed, f64::min),
+                    low: speeds.iter().map(|(rate, _)| *rate).fold(speed, f64::min),
                     lows: speeds.into(),
                     back: Vec::new(),
                     reported: Vec::new(),
@@ -941,7 +941,38 @@ impl CorrelationEngine {
             };
         }
 
-        let shown = median(open.lows.iter().copied().collect());
+        // Compare all three readings at the same draft yield and depth as
+        // the reference. A recovery poll can already have a different yield.
+        let comparison = open.lows.back().and_then(|&(_, last)| {
+            let tokens = last.tokens_per_pass?;
+            if last.requests != 1 {
+                return None;
+            }
+            let rates = open
+                .lows
+                .iter()
+                .map(|&(rate, from)| {
+                    if !from.like(last) {
+                        return None;
+                    }
+                    from.speed_at(rate, last)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let shown = median(rates);
+            let usual_ms = 1000.0 * tokens / open.reference;
+            let slow_ms = 1000.0 * tokens / shown;
+            (usual_ms.is_finite() && slow_ms.is_finite() && slow_ms > usual_ms).then_some((
+                shown,
+                crate::domain::PassTiming {
+                    usual_ms,
+                    slow_ms,
+                    tokens,
+                },
+            ))
+        });
+        let shown = comparison
+            .map(|(rate, _)| rate)
+            .unwrap_or_else(|| median(open.lows.iter().map(|(rate, _)| *rate).collect()));
         let percent = (shown - open.reference) / open.reference * 100.0;
         let rate_label = format!(
             "gen ↓{:.1}% ({:.1}→{shown:.1} tok/s)",
@@ -1011,7 +1042,7 @@ impl CorrelationEngine {
             } else if cause == CorrelationCause::EarlierRuns {
                 format!("{rate_label} · {}", cause.label())
             } else if texts.is_empty() {
-                format!("{rate_label} · nothing else unusual")
+                format!("{rate_label} · cause unknown")
             } else {
                 format!(
                     "{rate_label} · unusual: {}",
@@ -1042,6 +1073,7 @@ impl CorrelationEngine {
                 cause,
             }),
             delta_percent: Some(percent),
+            pass_timing: comparison.map(|(_, timing)| timing),
             episode: Some(DropEpisode {
                 reference: open.reference,
                 low: open.low,
@@ -1303,6 +1335,7 @@ impl CorrelationEngine {
             }
         });
         CorrelationInsight {
+            pass_timing: None,
             phase: Phase::Generation,
             direction: ThroughputDirection::Down,
             cause: CorrelationCause::Stall,

@@ -563,6 +563,18 @@ fn linux_cards(count: usize) -> App {
         })
         .collect();
     gpu::apply_limits(&mut app.collector.current.gpus, &rows, Instant::now());
+    // Feed per-device samples as well as the machine-wide histories.
+    for tick in 0..60 {
+        let mut cards = app.collector.current.gpus.clone();
+        if tick != 59 {
+            for gpu in &mut cards {
+                gpu.utilization = Some(((tick * 3 + gpu.index * 17) % 101) as u8);
+                gpu.temperature = Some(48 + u64::from((tick + gpu.index * 4) % 30));
+                gpu.limits.power_mw = Some(35000 + u64::from(gpu.utilization.unwrap()) * 4000);
+            }
+        }
+        app.collector.gpu_series.observe(&cards, 60);
+    }
     // The first card is held at its power cap.
     app.collector.current.gpus[0].throttle_reasons = Some(0x4);
     app
@@ -711,3 +723,110 @@ mod runtime_attribution;
 // llama-server's readings in prompt load and Diagnostics, judged as every screen is.
 #[path = "main_qa_llama.rs"]
 mod llama;
+
+#[test]
+fn multiple_gpu_charts_keep_each_reading_when_one_sensor_is_missing() {
+    use crate::chart_navigation::Chart;
+    let mut app = linux_cards(2);
+    app.collector.current.gpus[1].limits.power_mw = None;
+    app.collector.current.gpus[0].temperature = None;
+    for _ in 0..6 {
+        app.collector
+            .gpu_series
+            .observe(&app.collector.current.gpus, 60);
+    }
+    let overview = text(&draw_devices(&app, 166, 42)).join("\n");
+    for reading in ["GPU load", "GPU power", "GPU temp", "448 W", "63°C", "▸0"] {
+        assert!(overview.contains(reading), "{reading}\n{overview}");
+    }
+    assert!(!overview.contains("750/900 W"));
+    for chart in [Chart::Gpu, Chart::GpuPower] {
+        app.charts.focused = chart;
+        app.charts.expanded = true;
+        for (w, h) in SIZES {
+            let screen = text(&draw(&app, w, h)).join("\n");
+            for label in [
+                "GPU load",
+                "GPU power",
+                "GPU temp",
+                "VRAM",
+                "97%",
+                "62%",
+                "448 W",
+                "63°C",
+                "89%",
+                "68%",
+                "—",
+            ] {
+                assert!(screen.contains(label), "{label}\n{screen}");
+            }
+        }
+    }
+}
+
+#[test]
+fn multiple_gpu_selection_pages_the_charts_and_converts_temperatures() {
+    use crate::chart_navigation::Chart;
+    let mut app = linux_cards(12);
+    app.charts.focused = Chart::Gpu;
+    app.charts.expanded = true;
+    app.temperature_unit = crate::temperature::Unit::Fahrenheit;
+    for _ in 0..11 {
+        app.handle_key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+    }
+    let screen = text(&draw(&app, 80, 24)).join("\n");
+    assert_eq!(screen.matches("▸11").count(), 4, "{screen}");
+    assert!(screen.contains("160°F"), "{screen}");
+    assert!(screen.contains("403 W"), "{screen}");
+    app.handle_key(KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE));
+    assert!(text(&draw(&app, 80, 24)).join("\n").contains("▸10"));
+}
+
+#[test]
+fn multiple_gpu_digest_and_memory_follow_selection() {
+    use crate::chart_navigation::Chart;
+    let mut app = linux_cards(4);
+    let small = text(&draw(&app, 68, 19)).join("\n");
+    assert!(small.contains("GPU 0 97%"), "{small}");
+    app.handle_key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+    let small = text(&draw(&app, 68, 19)).join("\n");
+    for field in ["GPU 1 62%", "302 W", "63°C", "VRAM 68%"] {
+        assert!(small.contains(field), "{field}\n{small}");
+    }
+    app.charts.focused = Chart::Memory;
+    app.charts.expanded = true;
+    let screen = text(&draw(&app, 100, 30)).join("\n");
+    for field in ["memory", "VRAM", "▸1", "GPU 1 · 16.4/24.0 GiB"] {
+        assert!(screen.contains(field), "{field}\n{screen}");
+    }
+}
+
+#[test]
+fn multiple_gpu_temperature_and_power_fit_a_narrow_sensor_panel() {
+    let app = linux_cards(2);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(28, 4)).unwrap();
+    terminal
+        .draw(|f| app.draw_gpu_power_chart(f, f.area()))
+        .unwrap();
+    let screen = text(terminal.backend().buffer()).join("\n");
+    assert!(
+        screen.contains("448 W") && screen.contains("76°C"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn advisor_keeps_the_last_cache_size_visible_at_120_columns() {
+    let case = cases()
+        .into_iter()
+        .find(|case| case.name == "advisor")
+        .unwrap();
+    let screen = text(&draw(&case.app, 120, 40)).join("\n");
+    let cache = screen
+        .lines()
+        .find(|line| line.contains("KV Cache"))
+        .unwrap();
+    assert!(cache.contains("1021.4 MiB"), "{cache}");
+    assert!(!screen.contains("engin┃"));
+    assert!(!screen.contains("up to 246.│"));
+}

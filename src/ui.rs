@@ -131,6 +131,65 @@ fn chart_legend(
     }
 }
 
+/// The latest visible marked speed carries its own reason, even after the
+/// live verdict has moved on. Do not attribute old bars to new work.
+fn past_slowdown(
+    history: &VecDeque<ChartPoint>,
+    visible: usize,
+    summary: &str,
+    room: usize,
+) -> Option<Line<'static>> {
+    let mut marked = history
+        .iter()
+        .rev()
+        .take(visible)
+        .filter(|point| point.value.is_some() && point.tone == Tone::Unusual);
+    let cause = marked.next()?.slowdown;
+    let mixed = marked.any(|point| point.slowdown != cause);
+    let reason = match cause {
+        Some(crate::domain::CorrelationCause::None) => "cause unknown",
+        Some(cause) => cause.label(),
+        None => "",
+    };
+    let label = if mixed {
+        "slowdowns · latest"
+    } else {
+        "earlier slowdown"
+    };
+    let short = if mixed { "slowdowns" } else { "slowdown" };
+    let key = if reason.is_empty() {
+        short.to_owned()
+    } else if label.len() + reason.len() + 5 <= room {
+        format!("{label} · {reason}")
+    } else if !mixed && short.len() + reason.len() + 5 <= room {
+        format!("{short} · {reason}")
+    } else {
+        short.to_owned()
+    };
+    // With an abbreviated rate in the title, keep the unit on the edge.
+    let key = if summary.starts_with("tok/s") && room < "■ slowdown · tok/s".chars().count() {
+        "slow".to_owned()
+    } else {
+        key
+    };
+    let mut line = Line::from(vec![
+        Span::styled("■ ", Style::default().fg(UNUSUAL)),
+        Span::styled(key, Style::default().fg(MUTED)),
+    ]);
+    if line.width() > room {
+        return None;
+    }
+    let remaining = room.saturating_sub(line.width() + 3);
+    let extra = whole_fields(summary, remaining);
+    if !extra.is_empty() && Line::from(extra.as_str()).width() <= remaining {
+        line.spans.push(Span::styled(
+            format!(" · {extra}"),
+            Style::default().fg(MUTED),
+        ));
+    }
+    Some(line)
+}
+
 /// A bar that always stands on the baseline: a measured zero is the thinnest
 /// sliver in its grade (a missing sample draws nothing), and any rate at all
 /// is taller than that. Zero and a trickle then sit on one line instead of
@@ -717,6 +776,23 @@ impl App {
     }
 
     pub(crate) fn draw_selected_chart(&self, frame: &mut Frame, area: Rect) {
+        if self.multi_gpu() && self.charts.focused == Chart::Memory && area.height >= 12 {
+            let [host, devices] = crate::overview_layout::stacked(area, None);
+            self.render_indicator_chart(
+                frame,
+                host,
+                "memory",
+                &self.collector.load_history,
+                ChartMetric::Memory,
+            );
+            self.gpu_lanes(frame, devices, crate::gpu_series::Metric::Memory);
+            self.charts.register(Chart::Memory, area);
+            return;
+        }
+        if self.multi_gpu() && matches!(self.charts.focused, Chart::Gpu | Chart::GpuPower) {
+            self.charts.register(self.charts.focused, area);
+            return self.compare_gpus(frame, area);
+        }
         match self.charts.focused {
             Chart::Prompt
                 if area.width >= request_dashboard::UNIFIED_MIN_WIDTH
@@ -882,7 +958,7 @@ impl App {
         .unwrap_or(1)
         .max(1);
         let samples = if rail {
-            samples.min(area.width - main.width - 8)
+            samples.min(area.width - main.width - if self.multi_gpu() { 14 } else { 8 })
         } else {
             samples
         };
@@ -1173,13 +1249,33 @@ impl App {
             || crate::cache_impact::weights(&self.collector.decode_reads).is_some()
     }
 
+    pub(crate) fn has_gpu_temperature(&self) -> bool {
+        self.collector.gpu_temperature_seen
+            || (self.multi_gpu()
+                && self
+                    .collector
+                    .current
+                    .gpus
+                    .iter()
+                    .any(|g| g.temperature.is_some()))
+    }
+
     fn shows_gpu_sensors(&self) -> bool {
-        self.collector.gpu_temperature_seen || self.shows_gpu_power()
+        self.has_gpu_temperature() || self.shows_gpu_power()
     }
 
     /// Whether the GPU has a power reading anywhere in the history: the
     /// Apple GPU's own, or the cards' board power.
     pub(crate) fn shows_gpu_power(&self) -> bool {
+        if self.multi_gpu() {
+            return self
+                .collector
+                .current
+                .gpus
+                .iter()
+                .any(|g| g.limits.power_mw.is_some())
+                || self.collector.gpu_series.has_power();
+        }
         self.collector
             .gpu_power_history
             .iter()
@@ -1657,7 +1753,7 @@ impl App {
     /// selection, so either opens the larger pair with Enter.
     fn draw_gpu_stack(&self, frame: &mut Frame, area: Rect) {
         let watts = self.shows_gpu_power();
-        let temp = self.collector.gpu_temperature_seen;
+        let temp = self.has_gpu_temperature();
         let pair = watts && temp;
         let share =
             self.charts
@@ -1698,7 +1794,9 @@ impl App {
                 ChartMetric::GpuPower,
             );
         }
-        if temp {
+        if temp && self.multi_gpu() {
+            self.gpu_lanes(frame, temperature, crate::gpu_series::Metric::Temperature);
+        } else if temp {
             let count = self
                 .charts
                 .visible_samples(Chart::GpuPower, usize::from(temperature.width - 8));
@@ -1742,10 +1840,7 @@ impl App {
     /// Two independent axes, one focus target and one time window.
     pub(crate) fn draw_gpu_power_chart(&self, frame: &mut Frame, area: Rect) {
         let has_power = self.shows_gpu_power();
-        let pair = has_power
-            && self.collector.gpu_temperature_seen
-            && area.width >= 36
-            && area.height >= 4;
+        let pair = has_power && self.has_gpu_temperature() && area.width >= 36 && area.height >= 4;
         // Leave the degree axis one extra cell for three-digit Fahrenheit values.
         let mut power = area;
         let mut temperature = area;
@@ -1753,6 +1848,21 @@ impl App {
             power.width = (area.width - 2) / 2;
             temperature.x = power.right() + 1;
             temperature.width = area.right() - temperature.x;
+        }
+        if self.multi_gpu() {
+            if has_power && self.has_gpu_temperature() && !pair && area.height >= 4 {
+                power.height = area.height / 2;
+                temperature.y = power.bottom();
+                temperature.height = area.bottom() - temperature.y;
+            }
+            if has_power {
+                self.gpu_lanes(frame, power, crate::gpu_series::Metric::Power);
+            }
+            if !has_power || pair || temperature != power {
+                self.gpu_lanes(frame, temperature, crate::gpu_series::Metric::Temperature);
+            }
+            self.charts.register(Chart::GpuPower, area);
+            return;
         }
         if pair || !has_power {
             // The two panels show the same polls, even after zooming.
@@ -1940,6 +2050,16 @@ impl App {
         metric: ChartMetric,
     ) {
         self.charts.register(Chart::from(metric), area);
+        if self.multi_gpu() && matches!(metric, ChartMetric::Gpu | ChartMetric::GpuPower) {
+            let kind = if metric == ChartMetric::Gpu {
+                crate::gpu_series::Metric::Load
+            } else {
+                crate::gpu_series::Metric::Power
+            };
+            self.gpu_lanes(frame, area, kind);
+            self.mark_if_linked(frame, area, Chart::from(metric));
+            return;
+        }
         let zoom = usize::from(self.charts.zoom(Chart::from(metric)));
         let sample = &self.collector.current;
         let current = history.back().and_then(|point| point.value);
@@ -2067,7 +2187,20 @@ impl App {
         };
         let mut title = Line::from(vec![heading_span(name)]);
         // Which colour or shade is which source, where the edge holds it.
-        let legend = chart_legend(metric, history, visible_count);
+        let legend = if slowed
+            && history
+                .iter()
+                .rev()
+                .take(visible_count)
+                .any(|p| p.tone == Tone::Unusual)
+        {
+            vec![
+                Span::styled("■ ", Style::default().fg(UNUSUAL)),
+                Span::styled("slowdown", Style::default().fg(MUTED)),
+            ]
+        } else {
+            chart_legend(metric, history, visible_count)
+        };
         let legend_width: usize = legend.iter().map(Span::width).sum();
         let reading_width = Line::from(current_label.as_str()).width();
         if !legend.is_empty() && title.width() + 2 + legend_width + reading_width <= room {
@@ -2200,23 +2333,35 @@ impl App {
             // While generation is slow, its chart says why under the trace
             // that shows it, in the anomaly colour: ▼ and what else is unusual.
             let room = usize::from(area.width.saturating_sub(4));
-            let reason =
-                (insight.concerns(metric) && insight.is_material_drop() && !insight.is_sharing())
-                    .then(|| {
-                        let lead = insight.lead.split(" → ").next().unwrap_or("");
-                        let mut reasons = Vec::new();
-                        if !lead.is_empty() {
-                            reasons.push(format!("▼ {lead}"));
-                            reasons.push(format!("▼ {}", lead.split(" · ").next().unwrap_or("")));
-                            reasons.push(format!("▼ {}", lead.split(" (").next().unwrap_or("")));
-                        }
+            if rate_chart && !slowed {
+                if let Some(legend) = past_slowdown(history, visible_count, &summary, room) {
+                    return legend;
+                }
+            }
+            let reason = slowed
+                .then(|| {
+                    let lead = insight.lead.split(" → ").next().unwrap_or("");
+                    let mut reasons = Vec::new();
+                    if !lead.is_empty() {
+                        reasons.push(format!("▼ {lead}"));
+                        reasons.push(format!("▼ {}", lead.split(" · ").next().unwrap_or("")));
+                        reasons.push(format!("▼ {}", lead.split(" (").next().unwrap_or("")));
+                    }
+                    if insight.cause == crate::domain::CorrelationCause::None {
+                        reasons.push(format!(
+                            "▼ usual → median of last {} slow samples",
+                            crate::domain::SLOW_SAMPLES
+                        ));
+                        reasons.push("▼ cause unknown".into());
+                    } else {
                         reasons.push(format!("▼ {}", insight.cause.label()));
-                        reasons.push("▼".to_owned());
-                        reasons
-                            .into_iter()
-                            .find(|text| Line::from(text.as_str()).width() + 2 <= room)
-                    })
-                    .flatten();
+                    }
+                    reasons.push("▼".to_owned());
+                    reasons
+                        .into_iter()
+                        .find(|text| Line::from(text.as_str()).width() + 2 <= room)
+                })
+                .flatten();
             match reason {
                 Some(reason) => Line::from(Span::styled(
                     reason,

@@ -434,6 +434,13 @@ fn an_apu_is_listed_only_without_a_card_of_its_own() {
             .collect::<Vec<_>>(),
         [(0, "GPU-a"), (1, "GPU-b"), (2, "AMD-card")]
     );
+    // A filtered NVIDIA list can start at index 1. The AMD card must
+    // still have a unique number on every chart.
+    let sparse = merge(
+        parse("1, GPU-b, NVIDIA RTX 4090, 97, 22000, 24564, 78\n"),
+        vec![dgpu.clone()],
+    );
+    assert_eq!(sparse[1].index, 2);
     let merged = merge(Vec::new(), vec![apu.clone(), dgpu]);
     assert_eq!(merged.len(), 1);
     assert_eq!((merged[0].index, merged[0].uuid.as_str()), (0, "AMD-card"));

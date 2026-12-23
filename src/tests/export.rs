@@ -206,6 +206,7 @@ pub(crate) fn mac_studio_slowdown() -> Sample {
         llm_engine: Some("Splash".into()),
         llm_remote: false,
         correlation: CorrelationInsight {
+            pass_timing: None,
             phase: Phase::Generation,
             direction: ThroughputDirection::Down,
             cause: CorrelationCause::Paging,

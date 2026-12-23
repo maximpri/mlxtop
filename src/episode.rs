@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Slowdown episode state machine (with multi-cause preservation) and Page's
 //! one-sided CUSUM gradual-drift detector extracted from `analysis.rs`.
-use super::CorrelationObservation;
+use super::{CorrelationObservation, Work};
 use crate::domain::CorrelationCause;
 use std::collections::VecDeque;
 use std::time::SystemTime;
@@ -15,7 +15,7 @@ pub(super) struct Episode {
     pub(super) samples: u32,
     pub(super) low: f64,
     /// Its latest slow speeds: their middle is the speed it is reported at.
-    pub(super) lows: VecDeque<f64>,
+    pub(super) lows: VecDeque<(f64, Work)>,
     /// Samples back at the usual speed, in a row.
     pub(super) back: Vec<CorrelationObservation>,
     /// Reasons already journaled for this slowdown.
