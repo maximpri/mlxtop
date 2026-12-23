@@ -814,3 +814,19 @@ fn multiple_gpu_temperature_and_power_fit_a_narrow_sensor_panel() {
         "{screen}"
     );
 }
+
+#[test]
+fn advisor_keeps_the_last_cache_size_visible_at_120_columns() {
+    let case = cases()
+        .into_iter()
+        .find(|case| case.name == "advisor")
+        .unwrap();
+    let screen = text(&draw(&case.app, 120, 40)).join("\n");
+    let cache = screen
+        .lines()
+        .find(|line| line.contains("KV Cache"))
+        .unwrap();
+    assert!(cache.contains("1021.4 MiB"), "{cache}");
+    assert!(!screen.contains("engin┃"));
+    assert!(!screen.contains("up to 246.│"));
+}

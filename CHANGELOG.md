@@ -8,6 +8,7 @@ Overview now shows how each GPU behaves during a request. When generation slows,
 - **Keep each card’s history.** A change in driver order no longer mixes readings between cards. A missing reading leaves a gap on just that card’s trace.
 - **Explain a dip in speed.** For one answer with draft statistics, mlxtop accounts for changes in tokens per pass across the last three slow readings. When no other signal matches, Overview and Journal show estimated pass times if available.
 - **Read earlier slowdowns.** A yellow square keeps the latest explanation visible while highlighted bars remain on the chart, even after live speed recovers.
+- **Read the full cache estimate.** Advisor keeps the last KV cache size visible at 120 columns and leaves room for the scrollbar beside tuning tips.
 
 ## 3.10.0 — 2026-12-20
 

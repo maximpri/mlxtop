@@ -365,7 +365,12 @@ fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     }
 
     let width = usize::from(inner.width);
-    let show_verdict = width >= 68;
+    // Leave the optional verdict out unless the whole column fits.
+    let show_verdict = width >= 63
+        && report
+            .quant_impact
+            .iter()
+            .all(|row| 63 + Line::from(row.verdict.as_str()).width() <= width);
     let show_speed = width >= 58;
     let roomy = width >= 76;
     let name_w: u16 = 13;
@@ -564,13 +569,22 @@ fn draw_tune_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         true,
     );
 
-    // 3. KV cache precision selector.
+    // 3. Reclaim the label padding before shortening cache options.
+    let kv_chips = render_kv_chips(report, false);
+    let kv_width = kv_chips.iter().map(Span::width).sum::<usize>();
+    let kv_label = width
+        .saturating_sub(kv_width + 2)
+        .clamp("KV Cache".len(), label_w);
     push_knob(
         &mut lines,
         report.focus == AdvisorFocus::Kv,
         "KV Cache",
-        label_w,
-        render_kv_chips(report),
+        kv_label,
+        if kv_width + kv_label + 2 <= width {
+            kv_chips
+        } else {
+            render_kv_chips(report, true)
+        },
         kv_detail_line(report),
         width,
         spaced,
@@ -718,11 +732,11 @@ fn render_context_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
     spans
 }
 
-fn render_kv_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
+fn render_kv_chips(report: &AdvisorReport, compact: bool) -> Vec<Span<'static>> {
     let focused = report.focus == AdvisorFocus::Kv;
     let mut spans = Vec::new();
     for (idx, row) in report.kv_impact.iter().enumerate() {
-        if idx > 0 {
+        if !compact && idx > 0 {
             spans.push(Span::raw(" "));
         }
         let grade = if row.max_context == 0 {
@@ -732,7 +746,12 @@ fn render_kv_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
         } else {
             FitGrade::Comfortable
         };
-        let label = format!("{} ({})", row.label, bytes(row.kv_bytes));
+        let size = bytes(row.kv_bytes);
+        let label = if compact {
+            format!("{} {size}", row.label)
+        } else {
+            format!("{} ({size})", row.label)
+        };
         spans.push(chip_span(label, row.selected, focused, grade));
     }
     spans
@@ -997,7 +1016,7 @@ fn draw_advice_column(
         if idx > 0 {
             lines.push(Line::from(""));
         }
-        render_advice_item(&mut lines, item, width);
+        render_advice_item(&mut lines, item, width - 1);
     }
 
     let visible = usize::from(inner.height);
