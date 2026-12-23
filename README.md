@@ -345,21 +345,16 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.10.0
+## What's new in 3.10.1
 
-- **Compare prompt and answer speeds.** Overview shows one blue chart for
-  prefill and one cyan chart for generation. Press `Enter` on either chart
-  to compare overlapping requests by number.
-- **Follow a prompt.** Each column in Requests shows how many tokens came
-  from cache, how many the model read and how many remain.
-- **Compare GPU load, power and temperature.** On wide terminals the three
-  charts line up on the right. Press `5` to adjust warning levels or switch
-  between Celsius and Fahrenheit.
-- **Check a slow first token.** Processes shows median and 95th percentile
-  latency where available. On Splash, compare the engine’s prefill speed
-  with each prompt’s estimated rate.
-- **Try the new layout.** Press `L` to give Requests and throughput equal
-  space at 166×42. Your saved layout stays in place until you reset it.
+- **Compare GPUs.** Press `Enter` on a GPU chart to see each card’s load,
+  power, temperature and memory. Use `[` and `]` to bring more cards into view.
+- **Understand slow generation.** When draft statistics are available for a
+  single answer, compare estimated milliseconds per verify pass with the usual
+  time. The warning uses the last three slow readings, so live speed can
+  recover before the warning clears.
+- **Review yellow bars.** The chart keeps the latest slowdown explanation
+  visible until the highlighted bars scroll away.
 
 Every release is in the [changelog](CHANGELOG.md).
 

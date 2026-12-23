@@ -1,19 +1,13 @@
 # Changelog
 
-## 3.10.1-rc.2 — 2026-12-22
+## 3.10.1 — 2026-12-22
 
-Generation now shows how much longer verify passes took during an unexplained slowdown. The chart explains why the warning can outlast a dip in live speed.
+Overview now shows how each GPU behaves during a request. When generation slows, you can compare the time per verify pass with the usual time for similar work.
 
-- **Compare like workloads.** For a single answer with draft statistics, the comparison accounts for changes in tokens per pass across the last three slow readings.
-- **See the evidence.** Overview and Journal show estimated pass times alongside the usual time when available. An unknown cause stays unknown.
-
-## 3.10.1-rc.1 — 2026-12-21
-
-You can now compare individual GPUs in Overview. Yellow bars in Generation and Prefill keep their explanation when the live verdict changes.
-
-- **Compare GPUs.** Overview plots each card’s load, power and temperature separately. Press `Enter` on a GPU chart to compare memory use too. Use `[` and `]` to bring another card into view.
-- **Follow each card.** The history stays with the card when the driver changes the device order. A missing reading leaves a gap only on the affected chart.
-- **Read earlier slowdowns.** A yellow square marks the latest reason until the highlighted bars leave the chart.
+- **Compare GPUs.** Follow load, power and temperature separately for each card. Press `Enter` on a GPU chart to compare memory too. Use `[` and `]` to see more cards.
+- **Keep each card’s history.** A change in driver order no longer mixes readings between cards. A missing reading leaves a gap on just that card’s trace.
+- **Explain a dip in speed.** For one answer with draft statistics, mlxtop accounts for changes in tokens per pass across the last three slow readings. When no other signal matches, Overview and Journal show estimated pass times if available.
+- **Read earlier slowdowns.** A yellow square keeps the latest explanation visible while highlighted bars remain on the chart, even after live speed recovers.
 
 ## 3.10.0 — 2026-12-20
 
