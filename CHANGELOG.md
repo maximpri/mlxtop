@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.10.3-rc.3 — 2026-12-25
+
+mlxtop now recognizes idle time when Splash reports live rates of zero. The session report also hides shortcuts you cannot use.
+
+### Fixed
+
+- Replay used to count idle samples as prompt reading. It now counts prefill only when the live rate is positive.
+- A zero generation rate used to hide idle time while requests waited. Press `b` to see what the GPU and disk did during those waits.
+- The limits panel now shows scrolling shortcuts only when the report extends below the window.
+
 ## 3.10.3-rc.2 — 2026-12-25
 
 mlxtop now shows what it can measure before your engine connects. The session report separates time requests spent waiting from estimates of lost work.
