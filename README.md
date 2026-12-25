@@ -345,17 +345,16 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.10.2
+## What's new in 3.10.3
 
-- **Paste full access tokens.** Settings no longer cuts off keys at 512
-  characters and ignores trailing newlines. You can leave Host and Port blank
-  to restore automatic detection.
-- **Validate saved addresses.** If a saved Host, Port or URL is invalid,
-  Settings names the field to fix before saving a token.
-- **Keep Splash prefill speeds accurate.** When back-to-back prompts change,
-  Overview waits for a fresh timed reading instead of reusing the previous
-  rate. With no timed engine rate, it shows `measuring` while Requests keeps
-  individual `≈` estimates.
+- **See what mlxtop can measure.** With no engine connected, Overview shows
+  `Host monitoring only`, setup shortcuts and more space for host charts.
+- **Press `b` for session limits.** See how long requests waited, including
+  overlapping waits, separately from estimates of lost work. Disk estimates
+  compare similar workloads. Use `mlxtop replay FILE` to check a recording.
+- **Catch gradual slowdowns.** mlxtop keeps slower samples from pulling down
+  the baseline, handles requests turning over on busy servers and scales GPU
+  power checks from laptops to multi-GPU hosts.
 
 Every release is in the [changelog](CHANGELOG.md).
 
