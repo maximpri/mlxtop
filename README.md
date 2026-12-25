@@ -42,8 +42,8 @@ on your machine.
 
 **Why the model is slow.** The top line says `✓ Healthy` or names the
 problem, for example heavy paging or requests waiting for their first token.
-Press `b` to see what slowed the server down, ranked by the time it cost,
-with one fix for each.
+With no engine connected, it says `Host monitoring only`. Press `b` to see
+how long requests waited, which slowdowns cost the most work, and what to try.
 
 **Whether a model fits — and how far you can push it.** The memory panel shows
 how many GiB are left before the OS starts to swap, and flags when a model is
@@ -347,17 +347,14 @@ work. For local inference, it is the only one of these that reads the engine.
 
 ## What's new in 3.10.3
 
-- **Explain cold-start and gradual slowdowns.** When saved speeds catch a slow
-  start, mlxtop immediately names active heat, memory pressure, paging or a
-  full KV cache. Gradual drift no longer pulls the baseline down before raising
-  a warning, and drift tracking resets across workload changes and idle gaps.
-- **Scale power-drop detection and busy batches.** GPU power drops now use a
-  relative scale from 15 W laptops to multi-GPU servers above 1,000 W, and busy
-  multi-user servers keep judging through rolling request turnover.
-- **Keep session limits accurate across hardware.** The `b` limits view now
-  tracks discrete GPU thermal throttling and held clocks, includes heavy
-  swapping or compression under green pressure, and compares disk-weight decode
-  speeds within matching context bands.
+- **See what mlxtop can measure.** With no engine connected, Overview shows
+  `Host monitoring only`, setup shortcuts and more space for host charts.
+- **Press `b` for session limits.** See how long requests waited, including
+  overlapping waits, separately from estimates of lost work. Disk estimates
+  compare similar workloads. Use `mlxtop replay FILE` to check a recording.
+- **Catch gradual slowdowns.** mlxtop keeps slower samples from pulling down
+  the baseline, handles requests turning over on busy servers and scales GPU
+  power checks from laptops to multi-GPU hosts.
 
 Every release is in the [changelog](CHANGELOG.md).
 

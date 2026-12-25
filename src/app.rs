@@ -195,6 +195,7 @@ pub(crate) struct App {
     /// What limits this server (`b`): the run's findings, ranked.
     pub(crate) limits_open: bool,
     pub(crate) limits_scroll: u16,
+    pub(crate) limits_max_scroll: std::cell::Cell<u16>,
     pub(crate) diagnostics_open: bool,
     pub(crate) diagnostics_scroll: u16,
     pub(crate) diagnostics_max_scroll: std::cell::Cell<u16>,
@@ -277,6 +278,7 @@ impl App {
             summary_open: false,
             limits_open: false,
             limits_scroll: 0,
+            limits_max_scroll: Default::default(),
             diagnostics_open: false,
             diagnostics_scroll: 0,
             diagnostics_max_scroll: Default::default(),
@@ -379,6 +381,9 @@ impl App {
                                 .min(view.current.gpus.len().saturating_sub(1))
                         });
                     self.collector = view;
+                    if !self.collector.runtime_seen {
+                        self.focus_a_shown_chart();
+                    }
                     self.collector.current.temperature_unit = self.temperature_unit;
                     self.collector.current.chart_thresholds = self.thresholds;
                     self.sampler_disconnected = false;
@@ -624,17 +629,20 @@ impl App {
         // What limits this server: the arrows scroll a long list, any
         // other key closes it.
         if self.limits_open {
+            let last = self.limits_max_scroll.get();
+            let scroll = self.limits_scroll.min(last);
             match key.code {
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.quit = true
                 }
                 KeyCode::Char('q') => self.quit = true,
                 KeyCode::Char('m') => self.set_mouse_capture(!self.mouse_capture),
-                KeyCode::Up => self.limits_scroll = self.limits_scroll.saturating_sub(1),
-                KeyCode::Down => self.limits_scroll = self.limits_scroll.saturating_add(1),
-                KeyCode::PageUp => self.limits_scroll = self.limits_scroll.saturating_sub(10),
-                KeyCode::PageDown => self.limits_scroll = self.limits_scroll.saturating_add(10),
+                KeyCode::Up => self.limits_scroll = scroll.saturating_sub(1),
+                KeyCode::Down => self.limits_scroll = scroll.saturating_add(1).min(last),
+                KeyCode::PageUp => self.limits_scroll = scroll.saturating_sub(10),
+                KeyCode::PageDown => self.limits_scroll = scroll.saturating_add(10).min(last),
                 KeyCode::Home => self.limits_scroll = 0,
+                KeyCode::End => self.limits_scroll = last,
                 _ => self.limits_open = false,
             }
             return;
@@ -726,6 +734,12 @@ impl App {
             match key.code {
                 KeyCode::Char(key @ ('[' | ']')) => self.select_gpu(key),
                 KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    if !self
+                        .visible_panels()
+                        .shown(crate::panels::Dashboard::PromptLoad)
+                    {
+                        return;
+                    }
                     self.charts.focused = Chart::Prompt;
                     self.request_scroll = if key.code == KeyCode::Up {
                         self.request_scroll.saturating_sub(1)
@@ -746,6 +760,7 @@ impl App {
                 KeyCode::Char('L') | KeyCode::Char('l') => {
                     self.set_arrangement(Default::default());
                     self.show_every_dashboard();
+                    self.focus_a_shown_chart();
                 }
                 direction @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
                     if self.charts.expanded {
@@ -1318,8 +1333,9 @@ impl App {
     /// footer names a panel that is drawn and not one that is not.
     pub(crate) fn focus_a_shown_chart(&mut self) {
         use crate::panels::Dashboard;
-        if !self.panels().shown(Dashboard::of(self.charts.focused)) {
-            if let Some(chart) = self.panels().shown_chart() {
+        let panels = self.visible_panels();
+        if !panels.shown(Dashboard::of(self.charts.focused)) {
+            if let Some(chart) = panels.shown_chart() {
                 self.charts.focused = chart;
             }
         }

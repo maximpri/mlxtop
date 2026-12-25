@@ -894,7 +894,7 @@ impl App {
             .saturating_sub(info_height + summary_height + device_height);
         // Which dashboards are on (`panels` in the config): a row with none
         // left in it takes no rows, and what it had goes to the rest.
-        let panels = self.panels();
+        let panels = self.visible_panels();
         let request_row = panels.row(1);
         let shown = [
             panels.row_shown(0),
@@ -1742,6 +1742,30 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    /// Give the empty runtime panels' space to host readings on first use.
+    /// Only filter the default layout, never the selection saved to disk.
+    pub(crate) fn visible_panels(&self) -> crate::panels::Selection {
+        use crate::panels::Dashboard;
+        let mut panels = self.panels();
+        if !self.collector.runtime_seen
+            && self.collector.current.no_runtime()
+            && self.collector.current.rate_ready
+            && panels.is_default()
+            && self.charts.arrangement.get().is_default()
+        {
+            for dashboard in [
+                Dashboard::KvCache,
+                Dashboard::PromptLoad,
+                Dashboard::Sessions,
+                Dashboard::Generation,
+                Dashboard::Prefill,
+            ] {
+                panels.toggle(dashboard.id());
+            }
+        }
+        panels
     }
 
     /// Which dashboards the Overview shows (`panels` in the config).

@@ -66,12 +66,9 @@ impl Run {
             return;
         };
         let insight = &sample.correlation;
-        let writing = sample.llm_generation_tps_live
-            && sample.llm_generation_tps.is_some_and(|tps| tps > 0.0);
+        let writing = sample.generation_moving();
         let stalled = insight.is_material_drop() && insight.cause == CorrelationCause::Stall;
-        let reading = !writing
-            && sample.llm_prefill_tps_live
-            && sample.llm_prefill_tps.is_some_and(|tps| tps > 0.0);
+        let reading = !writing && sample.prefill_moving();
         if writing || stalled {
             self.generating += seconds;
             self.tokens += sample.llm_generation_tps.unwrap_or(0.0) * seconds;

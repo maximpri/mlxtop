@@ -1347,7 +1347,8 @@ pub(crate) const GPU_READINGS: &[Metric<Gpu>] = &[
 pub(crate) fn verdicts() -> impl Iterator<Item = Verdict> {
     use Verdict::*;
     std::iter::successors(Some(Healthy), |verdict| match verdict {
-        Healthy => Some(NoBottleneck),
+        Healthy => Some(NoRuntime),
+        NoRuntime => Some(NoBottleneck),
         NoBottleneck => Some(CollectingBaseline),
         CollectingBaseline => Some(CountersIncomplete),
         CountersIncomplete => Some(GenerationSlowed),

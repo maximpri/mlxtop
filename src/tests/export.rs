@@ -851,6 +851,11 @@ fn the_verdict_is_the_one_the_screen_shows() {
     assert_eq!(state(&mac_studio_slowdown()), "generation_slowed");
     assert_eq!(severity(&mac_studio_slowdown()), "critical");
     assert_eq!(state(&mac_studio_stall()), "generation_stalled");
+    assert_eq!(state(&mac_no_runtime()), "no_runtime");
+    assert_eq!(severity(&mac_no_runtime()), "neutral");
+    let mut offline = mac_no_runtime();
+    offline.pressure = "RED".into();
+    assert_eq!(state(&offline), "memory_bottleneck");
     assert_eq!(state(&mac_studio_idle()), "healthy");
     assert_eq!(severity(&mac_studio_idle()), "ok");
     assert_eq!(state(&mac_remote_runtime()), "requests_waiting");

@@ -2,22 +2,28 @@
 
 ## 3.10.3 — 2026-12-25
 
-Slowdown detection and session limits now handle cold starts, busy multi-user servers and discrete GPUs more accurately.
+mlxtop now separates time spent waiting for a first token from estimates of lost work. It also catches gradual slowdowns and explains what it can measure before an engine connects.
 
 ### Highlights
 
-- **Name startup slowdowns sooner.** When saved speeds caught a slow start, mlxtop used to report an unknown cause before learning host baselines. It now names active heat, memory pressure, paging or full KV cache right away.
-- **Track gradual slowdowns reliably.** Slow thermal or memory drift used to pull the baseline down before raising a warning. mlxtop now holds drifting samples out of the baseline and resets drift tracking across workload changes and idle gaps.
-- **Scale GPU power drops to your hardware.** Power-drop detection used to fail on multi-GPU servers above 1,000 W and miss drops on low-wattage laptops. mlxtop now measures relative drops in busy GPU power across all machines.
-- **Detect slowdowns under steady request churn.** Busy servers where one request turns over every few polls used to stall baseline learning and recovery. mlxtop now keeps judging when most concurrent writers stay active across a poll.
-- **Keep session limits fair across platforms.** The `b` limits view now counts discrete GPU thermal throttling and held clocks, includes heavy swapping or compression under green pressure, and compares disk-weight decode speeds within matching context bands.
+- **Start with a clearer Overview.** When no engine connects, mlxtop says `Host monitoring only` and shows setup shortcuts. The default layout gives memory, paging and GPU charts more space until an engine appears.
+- **Check session limits with `b`.** The cyan meter shows the share of request time spent waiting. Overlapping waits count separately. Amber bars compare estimates of lost work. Narrow terminals keep the full cost visible below the title.
+- **Compare similar workloads.** Disk estimates now use only periods with comparable concurrency and context length. Previously, mlxtop could apply a slowdown to all disk reads, even when only some had a baseline.
+- **Catch slow starts and gradual drift.** With saved speeds, mlxtop can identify heat, memory pressure, paging or a full KV cache during startup. A gradual slowdown no longer pulls the baseline down before a warning appears.
+- **Check a recording again.** `mlxtop replay FILE` now includes session findings and their estimated costs when the recording has enough data.
+
+### Also improved
+
+- Busy servers keep learning normal speeds as requests come and go. The GPU power check now scales from low-power laptops to multi-GPU servers drawing over 1,000 W.
+- Session limits now include busy GPUs that throttle or hold down their clocks. They also flag heavy swapping or compression while reported memory pressure stays normal.
 
 ### Fixed
 
-- Speeds measured with a draft model are no longer compared directly when draft counts stop reporting.
-- Batch memory estimates now count per-sequence fixed state for each active request on hybrid and recurrent models.
-- Idle discrete GPUs with stale throttle flags no longer trigger thermal slowdown reasons.
-- A sharp jump in an already elevated signal now counts as aligned with the slowdown onset.
+- Splash can report live rates of zero between requests. Replay now excludes those idle samples from prompt processing, and zero generation rates no longer hide idle waits.
+- mlxtop stops comparing draft speeds directly when draft counts disappear. Batch memory estimates now include each active request’s fixed state on hybrid and recurrent models.
+- Idle GPU throttle flags no longer trigger heat warnings. A sudden increase in an already high reading can now help explain a slowdown.
+
+Update with `mlxtop update` or, for Homebrew installations, `brew upgrade maximpri/tap/mlxtop`.
 
 ## 3.10.2 — 2026-12-25
 

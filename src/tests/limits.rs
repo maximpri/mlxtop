@@ -100,7 +100,7 @@ fn weights_read_from_disk_are_costed_by_both_speeds() {
     );
     assert_eq!(
         limit.step,
-        "A model or quantisation that fits in memory answers at the faster speed: about 29.6 GiB or less here (27.0 GiB held now + 2.6 GiB left for models)."
+        "Try a model or quantisation of about 29.6 GiB or less (27.0 GiB held now + 2.6 GiB left for models)."
     );
     assert_eq!(
         limit.measured,
@@ -110,6 +110,59 @@ fn weights_read_from_disk_are_costed_by_both_speeds() {
         overview_line(&limits).unwrap(),
         "Biggest limit this session: weights read from disk while answering, 31% slower in 75% of the time · b for all"
     );
+}
+
+#[test]
+fn disk_cost_uses_only_matched_work_and_elapsed_time() {
+    let mut run = Run::default();
+    observe(&mut run, [quiet(0)]);
+    // Two seconds per poll. The first 20 seconds with reads have controls.
+    // The remaining 60 with four concurrent writers have no control.
+    observe(&mut run, (1..=10).map(|i| answering(2 * i, 100.0, 0)));
+    observe(&mut run, (11..=20).map(|i| answering(2 * i, 50.0, MIB)));
+    observe(
+        &mut run,
+        (21..=50).map(|i| {
+            let mut s = answering(2 * i, 20.0, MIB);
+            s.llm_active_requests = Some(4);
+            s
+        }),
+    );
+    let limits = limits_of(&run, &quiet(101), &History::default());
+    let limit = find(&limits, "weights_from_disk");
+    assert_eq!(limit.lost_s, Some(10.0));
+    assert!(limit.what.contains("20s of 1m 20s"), "{}", limit.what);
+    assert!(
+        limit.measured.contains("100 answering seconds"),
+        "{}",
+        limit.measured
+    );
+    assert!(!limit.headline.contains("80% of the time"));
+}
+
+#[test]
+fn disk_time_is_estimated_per_comparable_workload() {
+    let mut run = Run::default();
+    observe(&mut run, [quiet(0)]);
+    observe(
+        &mut run,
+        (1..=40).map(|i| {
+            let fast = i <= 20;
+            let reads = (i - 1) % 20 >= 10;
+            let tps = match (fast, reads) {
+                (true, false) => 200.,
+                (true, true) => 180.,
+                (false, false) => 50.,
+                (false, true) => 25.,
+            };
+            let mut s = answering(i, tps, if reads { MIB } else { 0 });
+            s.llm_active_requests = Some(if fast { 1 } else { 2 });
+            s
+        }),
+    );
+    let limits = limits_of(&run, &quiet(41), &History::default());
+    // 10s × 10% + 10s × 50%. A ratio of pooled speeds yields 3.6s.
+    assert_eq!(find(&limits, "weights_from_disk").lost_s, Some(6.0));
 }
 
 #[test]
@@ -176,7 +229,7 @@ fn a_model_larger_than_memory_is_said_before_anything_is_measured() {
     assert_eq!(limit.title, "The model does not fit in memory");
     assert_eq!(
         limit.what,
-        "The model's files are 42.3 GiB on 36.0 GiB of memory. The part that does not fit is read from disk as it answers."
+        "The model's files are 42.3 GiB on 36.0 GiB of memory. Watch for disk reads while it answers."
     );
     assert_eq!(limit.lost_s, None);
     assert_eq!(
@@ -220,7 +273,7 @@ fn a_model_larger_than_memory_is_said_before_anything_is_measured() {
     sample.model.loaded_bytes = Some(23 * GIB);
     assert_eq!(
         find(&limits_of(&Run::default(), &sample, &History::default()), "weights_from_disk").what,
-        "The model's files are 43.3 GiB on 36.0 GiB of memory. The part that does not fit is read from disk as it answers."
+        "The model's files are 43.3 GiB on 36.0 GiB of memory. Watch for disk reads while it answers."
     );
     sample.model.loaded_bytes = None;
     sample.model.engram = Some(crate::model_variant::Engram {
@@ -365,16 +418,19 @@ fn waiting_for_a_first_token_is_costed_and_set_against_the_crowd() {
         limit.what,
         "Requests waited for the model for 70% of their time: a first token took a median 44s (worst 44s) over 16 requests. With 5 requests in the server it took a median 44s; with 2, 1.6s."
     );
-    assert_eq!(limit.cost, "6m 42s waited");
+    assert_eq!(limit.cost, "6m 42s across requests");
     assert!((limit.lost_s.unwrap() - 402.4).abs() < 0.01);
-    assert_eq!(limit.step, "Fewer requests at once shortens the wait.");
+    assert_eq!(
+        limit.step,
+        "Try fewer simultaneous requests and compare first-token times."
+    );
     assert_eq!(
         limit.headline,
         "requests waited for a first token, a median 44s"
     );
     assert_eq!(
         limit.measured,
-        "from 16 finished requests: their time in the runtime's queue and in the prompt phase with no token read, or to a first token beyond reading the prompt alone"
+        "across 16 finished requests. Overlapping waits count separately. Includes queue time, stalled prompts and estimated extra time reading prompts together."
     );
 }
 
@@ -398,6 +454,8 @@ fn what_the_machine_did_while_requests_waited_is_said_as_seen() {
         let mut sample = quiet(1_000 + second);
         sample.llm_requests = vec![queued.clone()];
         sample.gpu_util = Some(0);
+        sample.llm_generation_tps_live = true;
+        sample.llm_generation_tps = Some(0.0);
         sample.disk.read = Some(36 * MIB);
         run.limits.observe(&sample, &watching);
     }
@@ -414,7 +472,7 @@ fn what_the_machine_did_while_requests_waited_is_said_as_seen() {
     );
     assert_eq!(
         limit.step,
-        "Fewer requests at once shortens the wait. The runtime reads from disk while they wait: a faster disk for its cache shortens it too."
+        "Try fewer simultaneous requests and compare first-token times. Check disk latency during the wait."
     );
     // An answer being written meanwhile is not idle waiting.
     let mut busy = Run::default();
@@ -425,6 +483,23 @@ fn what_the_machine_did_while_requests_waited_is_said_as_seen() {
     }
     assert_eq!(busy.limits.waiting, 40.0);
     assert_eq!(busy.limits.waiting_idle, 0.0);
+}
+
+#[test]
+fn overlapping_request_seconds_do_not_set_the_work_scale() {
+    let mut history = History::default();
+    for number in 1..=5 {
+        history
+            .entries
+            .push_back(finished(number, 60, 7.0, 1.0, 2.0));
+    }
+    let limits = limits_of(&owners_answers(), &quiet(300), &history);
+    assert_eq!(limits[0].wait_share, Some(0.7));
+    assert_eq!(limits[0].lost_s, Some(35.0));
+    assert!(limits[1].lost_s.unwrap() > 35.0);
+    let line = overview_line(&limits).unwrap();
+    assert!(line.starts_with("This session:"));
+    assert!(fit_line(&line, 60).unwrap().ends_with("b for all"));
 }
 
 #[test]
@@ -676,7 +751,7 @@ fn the_list_as_text_gives_each_finding_its_cost_what_and_step() {
             "  1. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s",
             "     While it answers, the runtime reads the model's weights from disk in 75% of the seconds, at a median 118 tok/s against 172 without (31% slower).",
             // What the model holds is not known here, so no size is named.
-            "     → A smaller model or quantisation keeps its weights in memory.",
+            "     → Try a smaller model or quantisation and compare generation speed.",
         ]
     );
 }
@@ -832,7 +907,7 @@ fn the_owners_server_reads_as_it_was_measured() {
         limits[0].what,
         "Requests waited for the model for 82% of their time: a first token took a median 44s (worst 1m 52s) over 26 requests. With 5 requests in the server it took a median 44s; with 2, 1.6s. In 67% of the waiting nothing was read or written: the GPU was idle and the runtime read a median 36.1 MiB/s from disk."
     );
-    assert_eq!(limits[0].cost, "17m 54s waited");
+    assert_eq!(limits[0].cost, "17m 54s across requests");
     assert_eq!(
         limits[1].what,
         "While it answers, the runtime reads the model's weights from disk in 75% of the seconds, at a median 118 tok/s against 172 without (31% slower). The model's files are 42.3 GiB on 36.0 GiB of memory."
@@ -843,7 +918,7 @@ fn the_owners_server_reads_as_it_was_measured() {
     );
     assert_eq!(
         overview_line(&limits).unwrap(),
-        "Biggest limit this session: requests waited for a first token, a median 44s · b for all"
+        "This session: requests waited for a first token, a median 44s · b for all"
     );
     if let Some(path) = std::env::var_os("MLXTOP_RENDER_FULL") {
         let mut text = Vec::new();
@@ -920,7 +995,7 @@ mod on_screen {
             std::fs::write(path, &screen).unwrap();
         }
         for text in [
-            "1. Requests waited for a first token · 17m 54s waited",
+            "1. Requests waited for a first token · 17m 54s across requests",
             "2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s",
             "3. Memory ran short",
             "4. Answers share the model",
@@ -934,7 +1009,9 @@ mod on_screen {
             std::fs::write(path, &screen).unwrap();
         }
         assert!(
-            screen.contains("Biggest limit this session: requests waited for a first token, a median 44s · b for all"),
+            screen.contains(
+                "This session: requests waited for a first token, a median 44s · b for all"
+            ),
             "{screen}"
         );
     }
@@ -948,17 +1025,22 @@ mod on_screen {
         let screen = render_app(&app, 166, 42);
         for text in [
             "what limits this server",
-            "1. Requests waited for a first token · 6m 42s waited",
+            "1. Requests waited for a first token · 6m 42s across requests",
             "Requests waited for the model for 70% of their time",
-            "→ Fewer requests at once shortens the wait.",
+            "→ Try fewer simultaneous requests and compare first-token times.",
             "2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s",
             "measured from 213 answering seconds",
-            "↑↓ scroll · any other key closes",
+            "Esc close",
         ] {
             assert!(screen.contains(text), "missing {text:?}\n{screen}");
         }
+        assert!(!screen.contains("Home/End jump"));
         // The first finding is above the second.
         assert!(screen.find("1. Requests wait").unwrap() < screen.find("2. Weights").unwrap());
+        // There is no scroll offset to accumulate when all the text fits.
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.limits_scroll, 0);
+        render_app(&app, 72, 24);
         // The arrows scroll, and do not close it.
         app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         assert!(app.limits_open && app.limits_scroll == 1);
@@ -972,10 +1054,7 @@ mod on_screen {
         fresh.collector.run = Default::default();
         fresh.limits_open = true;
         let screen = render_app(&fresh, 166, 42);
-        assert!(
-            screen.contains("Nothing has limited this server so far."),
-            "{screen}"
-        );
+        assert!(screen.contains("No limits measured yet."), "{screen}");
         // A slowdown the Journal holds is said before any finding is ranked
         // (2026-12-06: `b` said nothing limited the server beside a 65% drop).
         fresh
@@ -984,10 +1063,7 @@ mod on_screen {
             .lost
             .insert("prefill beside generation", 9.4);
         let screen = render_app(&fresh, 166, 42);
-        assert!(
-            !screen.contains("Nothing has limited this server so far."),
-            "{screen}"
-        );
+        assert!(!screen.contains("No limits measured yet."), "{screen}");
         assert!(
             screen.contains("Slowdowns cost 9s of work so far, most of it to prefill beside"),
             "{screen}"
@@ -996,6 +1072,29 @@ mod on_screen {
         fresh.limits_open = false;
         fresh.help = true;
         assert!(render_app(&fresh, 120, 40).contains("b  what limits this server"));
+    }
+
+    #[test]
+    fn narrow_limits_keep_costs_and_scroll_back_from_the_end() {
+        let mut app = idle_app();
+        app.collector.request_history = owners_requests();
+        app.limits_open = true;
+        let screen = render_app(&app, 72, 24);
+        assert!(screen.contains("6m 42s across requests"), "{screen}");
+        assert!(screen.contains("70% of request time"), "{screen}");
+        assert!(screen.contains("Home/End jump"), "{screen}");
+        assert!(screen.contains("┃"), "{screen}");
+        for _ in 0..10 {
+            app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        }
+        let end = render_app(&app, 72, 24);
+        assert!(end.contains("≈50s of answering lost in 3m 33s"), "{end}");
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_ne!(render_app(&app, 72, 24), end);
+        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        assert_eq!(render_app(&app, 72, 24), end);
+        app.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        assert_eq!(render_app(&app, 72, 24), screen);
     }
 
     #[test]
