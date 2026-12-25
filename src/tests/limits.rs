@@ -1030,10 +1030,11 @@ mod on_screen {
             "→ Try fewer simultaneous requests and compare first-token times.",
             "2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s",
             "measured from 213 answering seconds",
-            "↑↓ scroll · Home/End jump · Esc close",
+            "Esc close",
         ] {
             assert!(screen.contains(text), "missing {text:?}\n{screen}");
         }
+        assert!(!screen.contains("Home/End jump"));
         // The first finding is above the second.
         assert!(screen.find("1. Requests wait").unwrap() < screen.find("2. Weights").unwrap());
         // There is no scroll offset to accumulate when all the text fits.
@@ -1081,6 +1082,7 @@ mod on_screen {
         let screen = render_app(&app, 72, 24);
         assert!(screen.contains("6m 42s across requests"), "{screen}");
         assert!(screen.contains("70% of request time"), "{screen}");
+        assert!(screen.contains("Home/End jump"), "{screen}");
         assert!(screen.contains("┃"), "{screen}");
         for _ in 0..10 {
             app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));

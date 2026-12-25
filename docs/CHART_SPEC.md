@@ -34,7 +34,8 @@ In the limits panel, a cyan meter shows wait time as a percentage of total
 request time. When there are at least two work estimates, amber bars compare each with
 the largest estimate.
 Label each scale in words. Wrap the cost below its title when space runs out.
-Show the scrollbar only when the report extends below the panel.
+Show the scrollbar and scroll shortcuts only when the report extends below
+the panel.
 
 Drag a border or use Ctrl/Alt+arrows to adjust the layout. Only visible
 borders respond. The `layout` setting saves row heights, grid widths and

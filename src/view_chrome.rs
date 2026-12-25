@@ -419,12 +419,14 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )),
             DIM,
-        )
-        .title_bottom(Line::from(Span::styled(
-            " ↑↓ scroll · Home/End jump · Esc close ",
-            Style::default().fg(MUTED),
-        )));
+        );
         let inner = block.inner(popup);
+        let keys = if text.len() > usize::from(inner.height) {
+            " ↑↓ scroll · Home/End jump · Esc close "
+        } else {
+            " Esc close "
+        };
+        let block = block.title_bottom(Line::from(Span::styled(keys, Style::default().fg(MUTED))));
         frame.render_widget(block, popup);
         let content = Rect::new(
             inner.x + 1,
