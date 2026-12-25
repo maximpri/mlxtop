@@ -3365,3 +3365,57 @@ fn onset_step_up_ranks_ahead_of_flat_elevated_signal() {
         drop.summary
     );
 }
+
+#[test]
+fn rolling_multi_user_request_churn_still_learns_detects_and_recovers() {
+    let thresholds = defaults();
+    let batch = |second: u64, ids: [&str; 3], tps: f64| {
+        let mut s = paging(second, tps, 0);
+        let template = s.llm_requests[0].clone();
+        s.llm_requests = ids
+            .into_iter()
+            .map(|id| crate::domain::RequestUsage {
+                id: id.into(),
+                ..template.clone()
+            })
+            .collect();
+        s.llm_active_requests = Some(3);
+        s
+    };
+    let mut engine = CorrelationEngine::default();
+    // Rolling 3-writer window where one request turns over every single poll
+    // (`[r0,r1,r2] -> [r1,r2,r3] -> ...`): exact-set gating previously starved
+    // baseline learning and slowdown confirmation completely.
+    let ids = |i: usize| {
+        [
+            format!("r{i}"),
+            format!("r{}", i + 1),
+            format!("r{}", i + 2),
+        ]
+    };
+    for sec in 0..12usize {
+        let r = ids(sec);
+        engine.observe(&batch(sec as u64, [&r[0], &r[1], &r[2]], 120.0), thresholds);
+    }
+    // Drop to 60 tok/s while requests keep rolling over every poll: must confirm
+    // by sample 3.
+    let mut confirmed = false;
+    for sec in 12..16usize {
+        let r = ids(sec);
+        let insight = engine.observe(&batch(sec as u64, [&r[0], &r[1], &r[2]], 60.0), thresholds);
+        if insight.is_material_drop() {
+            confirmed = true;
+        }
+    }
+    assert!(confirmed, "rolling multi-user batch must confirm slowdown");
+    // Recover to 120 tok/s while requests keep rolling over: must close episode.
+    let mut recovered = false;
+    for sec in 16..20usize {
+        let r = ids(sec);
+        let insight = engine.observe(&batch(sec as u64, [&r[0], &r[1], &r[2]], 120.0), thresholds);
+        if insight.ended.is_some_and(|e| !e.settled && !e.finished) {
+            recovered = true;
+        }
+    }
+    assert!(recovered, "rolling multi-user batch must confirm recovery");
+}

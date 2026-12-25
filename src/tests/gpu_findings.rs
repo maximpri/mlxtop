@@ -376,4 +376,11 @@ fn heat_on_a_card_names_a_slowdown_only_when_generation_slowed() {
         heat_step(&anonymous),
         "A GPU slows its clocks for heat: improve its cooling or airflow."
     );
+    // An idle GPU with a thermal/fault throttle reason must not trigger
+    // correlation heat or gpu_throttled (consistent with gpu_findings::throttled).
+    let mut idle_gpu = generating(0, 50.0, Some(0x40));
+    idle_gpu.gpus[0].utilization = Some(5);
+    let obs = CorrelationObservation::from_sample(&idle_gpu);
+    assert_eq!(obs.gpu_heat, Some(false));
+    assert!(!obs.gpu_throttled);
 }

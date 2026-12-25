@@ -197,6 +197,32 @@ impl CorrelationObservation {
     }
 }
 
+/// Whether two consecutive polls cover a whole decoding interval with
+/// comparable concurrency: either the exact same writers ran at both ends,
+/// or a multi-user batch (`>= 3` listed writers, or `>= MANY_REQUESTS` in the
+/// same request bucket) had rolling request turnover while at least two
+/// writers—and at least half the larger set—stayed continuously active.
+fn continuous_writers(previous: &[String], current: &[String]) -> bool {
+    if current.is_empty() {
+        return false;
+    }
+    if current == previous {
+        return true;
+    }
+    let listed = |writers: &[String]| {
+        !writers.is_empty() && !(writers.len() == 1 && writers[0].ends_with(" active"))
+    };
+    if !listed(previous) || !listed(current) || previous.len() < 2 || current.len() < 2 {
+        return false;
+    }
+    let bucket = |len: usize| len.min(MANY_REQUESTS as usize);
+    if bucket(previous.len()) != bucket(current.len()) {
+        return false;
+    }
+    let overlap = current.iter().filter(|id| previous.contains(id)).count();
+    overlap >= 2 && overlap * 2 >= previous.len().max(current.len())
+}
+
 fn running(observation: &CorrelationObservation) -> u64 {
     observation.prefilling + observation.generating
 }
@@ -629,9 +655,10 @@ impl CorrelationEngine {
     ) -> CorrelationInsight {
         // A request that began or ended between two polls wrote for only
         // part of the interval its speed is divided over: such a sample is
-        // shown, never judged or learned. The same writers at both ends of
-        // the interval make it whole.
-        let whole = !current.writers.is_empty() && current.writers == self.writers;
+        // shown, never judged or learned. The same writers at both ends—or a
+        // steady multi-user batch where most writers persisted across the
+        // interval—make it whole.
+        let whole = continuous_writers(&self.writers, &current.writers);
         if !whole {
             self.interrupt_run();
         }
@@ -1624,17 +1651,27 @@ impl CorrelationObservation {
             compression_rate: sample.compress,
             pressure: pressure_rank(&sample.pressure),
             thermal: sample.thermal_state,
-            // A card holding its clocks down for heat, where the cards say
-            // why they are held back; unknown without such a card.
+            // A busy card holding its clocks down for heat, where the cards say
+            // why they are held back; unknown without such a card. Idle cards
+            // are excluded so an unused secondary GPU cannot trigger Thermal.
             gpu_heat: sample
                 .gpus
                 .iter()
                 .any(|gpu| gpu.throttle_reasons.is_some())
-                .then(|| crate::gpu::heat_limited(&sample.gpus)),
+                .then(|| {
+                    sample.gpus.iter().any(|gpu| {
+                        gpu.utilization
+                            .is_none_or(|util| util >= crate::gpu::BUSY_PERCENT)
+                            && gpu.throttle() == Some(crate::gpu::Throttle::Thermal)
+                    })
+                }),
             clock_held: sample.soc.and_then(|soc| soc.held_clock()),
             gpu_throttled: sample.gpus.iter().any(|gpu| {
-                gpu.throttle().is_some_and(crate::gpu::Throttle::is_fault)
-                    || gpu.clock_held().is_some()
+                gpu.clock_held().is_some()
+                    || (gpu
+                        .utilization
+                        .is_none_or(|util| util >= crate::gpu::BUSY_PERCENT)
+                        && gpu.throttle().is_some_and(crate::gpu::Throttle::is_fault))
             }),
             gpu_power_mw: sample.gpu_power_mw(),
             kv_occupancy_ratio: sample.llm_extras.kv_occupancy_ratio,

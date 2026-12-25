@@ -29,21 +29,22 @@ pub(crate) struct Work {
 
 impl Work {
     pub(super) fn of(o: &CorrelationObservation) -> Self {
-        let requests = if o.generating > 0 {
+        let raw_requests = if o.generating > 0 {
             o.generating
         } else {
             o.active_requests.unwrap_or(1)
-        };
+        }
+        .max(1);
         let bytes = o.pass_weights.zip(o.kv_per_token).zip(o.context);
         let fixed = o.fixed_state_bytes.unwrap_or(0) as f64;
         Self {
-            requests: requests.clamp(1, MANY_REQUESTS),
+            requests: raw_requests.min(MANY_REQUESTS),
             context: o.context,
             tokens_per_pass: o.tokens_per_pass,
-            // A batch reads the weights once plus fixed state and each
-            // sequence's KV cache.
+            // A batch reads the weights once, each active sequence's fixed
+            // recurrent state, and the summed KV cache of all active sequences.
             pass_bytes: bytes.map(|((weights, kv), context)| {
-                weights as f64 + fixed + kv as f64 * context as f64
+                weights as f64 + fixed * raw_requests as f64 + kv as f64 * context as f64
             }),
             kv: bytes.map(|((_, kv), _)| kv as f64),
         }
@@ -100,8 +101,8 @@ impl Work {
     pub(super) fn speed_at(self, speed: f64, to: Self) -> Option<f64> {
         let text = match (self.tokens_per_pass, to.tokens_per_pass) {
             (Some(from), Some(to)) => to / from,
-            (None, Some(_)) => return None,
-            _ => 1.0,
+            (None, None) => 1.0,
+            _ => return None,
         };
         let depth = match (self.pass_bytes, to.pass_bytes) {
             (Some(from), Some(to)) => from / to,

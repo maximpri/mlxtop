@@ -537,3 +537,73 @@ fn the_generation_edge_gives_the_draft_acceptance_and_its_trend() {
     let narrow = render_app(&app, 120, 40);
     assert!(narrow.contains("draft 64% · ┄ usual 87.5"), "{narrow}");
 }
+
+#[test]
+fn drafted_speeds_are_not_compared_when_tokens_per_pass_disappears() {
+    let facts = server_facts();
+    let mut engine = CorrelationEngine::default();
+    // Learn 15 drafted samples at 120 tok/s (6.0 tok/pass).
+    for second in 0..15 {
+        engine.observe(
+            &writing("a", second, 120.0, 1_500, &facts, Some(6.0)),
+            defaults(),
+        );
+    }
+    // Draft reporting stops (`tokens_per_pass = None`), speed is 40 tok/s:
+    // must NOT compare undrafted speed against drafted per-pass samples.
+    for second in 15..20 {
+        let insight = engine.observe(&writing("a", second, 40.0, 1_500, &facts, None), defaults());
+        assert!(
+            !insight.slow && !insight.is_material_drop(),
+            "second {second}: {}",
+            insight.summary
+        );
+        assert_eq!(insight.usual_speed, None, "second {second}");
+    }
+}
+
+#[test]
+fn batch_fixed_state_scales_with_concurrent_requests() {
+    let facts = ModelFacts {
+        bytes_per_pass: Some(4_000_000_000),
+        kv_layers: Some(16),
+        kv_heads: Some(4),
+        head_dim: Some(256),
+        kv_bytes_per_element: Some(1.0),
+        fixed_state_bytes: Some(2_000_000_000),
+        draft: Some(false),
+        ..ModelFacts::default()
+    };
+    let make_batch = |second: u64, tps: f64, total_context: u64| {
+        let each = total_context / 3;
+        let mut s = writing("r1", second, tps, each, &facts, None);
+        for id in ["r2", "r3"] {
+            s.llm_requests.push(crate::domain::RequestUsage {
+                provider: s.llm_requests[0].provider.clone(),
+                model: s.llm_requests[0].model.clone(),
+                id: id.into(),
+                prompt: each - 200,
+                output: Some(200),
+                ..Default::default()
+            });
+        }
+        s.llm_active_requests = Some(3);
+        s
+    };
+    let kv = facts.kv_bytes_per_token().unwrap() as f64;
+    let pass_1_30k = 4e9 + 2e9 + kv * 30_000.0;
+    let pass_3_30k = 4e9 + 3.0 * 2e9 + kv * 30_000.0;
+    let pass_3_60k = 4e9 + 3.0 * 2e9 + kv * 60_000.0;
+    let mut engine = CorrelationEngine::default();
+    for second in 0..12 {
+        engine.observe(&make_batch(second, 90.0, 30_000), defaults());
+    }
+    let expected = 90.0 * pass_3_30k / pass_3_60k;
+    let unscaled = 90.0 * pass_1_30k / (pass_1_30k + kv * 30_000.0);
+    let deeper = engine.observe(&make_batch(12, expected, 60_000), defaults());
+    let actual = deeper.usual_speed.unwrap().0;
+    assert!(
+        (actual - expected).abs() < 0.05 && (actual - unscaled).abs() > 1.0,
+        "actual={actual} expected={expected} unscaled={unscaled}"
+    );
+}
