@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.10.3-rc.2 — 2026-12-25
+
+mlxtop now shows what it can measure before your engine connects. The session report separates time requests spent waiting from estimates of lost work.
+
+### Highlights
+
+- **Start with the host.** With no engine detected, Overview used to say `Healthy · no bottleneck`. It now says `Host monitoring only` and shows setup shortcuts. The default layout gives empty panels’ space to host charts until an engine connects.
+- **Find session limits with `b`.** Overview now shows the shortcut even during a warning. On narrow screens, long time estimates move below the title. Use Home and End to jump through the report.
+- **Read wait times across requests.** The cyan meter shows how much of their time requests spent waiting. Overlapping waits used to compete with lost work on one scale. Amber bars now compare work estimates separately.
+- **Check disk slowdowns against similar work.** mlxtop used to apply a speed drop to all disk reads, including work with no comparable baseline. It now estimates time lost separately for each matching workload and excludes unmatched time.
+- **Recheck a recording.** `mlxtop replay FILE` now includes session findings and their costs when the recording has enough data.
+
 ## 3.10.3-rc.1 — 2026-12-25
 
 Slowdown detection and session limits now handle cold starts, busy multi-user servers and discrete GPUs more accurately.
