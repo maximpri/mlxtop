@@ -516,7 +516,7 @@ it names no cause mlxtop did not see.
 
 | Finding | Its rule | Its cost | The step |
 | --- | --- | --- | --- |
-| Weights are read from disk while it answers | The runtime read the model's weights from disk in at least a tenth of the seconds it answered (thirty or more watched, ten of them with reads), and answered at least 10% slower in them across comparable concurrency and context bands | The answering seconds lost: the seconds with reads, times how much slower they were | A model or quantisation that fits in memory, with the size that fits here: what the model holds now plus what is [left for models](#memory) |
+| Weights are read from disk while it answers | The runtime read the model's weights from disk in at least a tenth of the seconds it answered (thirty or more watched, ten samples with reads), and answered at least 10% slower in them across comparable concurrency and context bands | Estimated time lost in comparable work. For each context and concurrency group, mlxtop multiplies the seconds with reads by the fractional speed drop in that group | A model or quantisation that fits in memory, with the size that fits here: what the model holds now plus what is [left for models](#memory) |
 | Requests waited for a first token | Five or more finished requests spent at least a tenth of their time, and 30 s in all, in the runtime's queue, in the prompt phase with [no token read](#operator-charts), or to a first token beyond what reading the prompt alone takes | The seconds they lost: waited, or beyond reading alone | Fewer sessions at once, said when a first token took at least twice as long with more requests in the server; a faster disk for the runtime's cache when the runtime read from disk while they waited and nothing was read or written |
 | Memory ran short | The OS reported memory pressure above normal, heavy compression, or active swapping for 10 s or more. It says how long, in how many episodes, what was compressed and swapped, the largest prompt in the server, and how much GPU memory grew in the five minutes before | The seconds a [slowdown](#slowdowns) was put on memory (paging, compression, pressure), where there was one | A smaller context or a smaller model, with what is left for models now |
 | Prompts lost their cache | Long prompts were read in full right after cached ones for 5 s or more, or the runtime recomputed requests because its KV cache was full (see [time lost before the first token](#time-lost-before-the-first-token)) | The reading time repeated | More memory for the KV cache, or fewer sessions sharing it |
@@ -543,9 +543,8 @@ five agent sessions shared a model too large for its memory, the list read:
    While it answers, the runtime reads the model's weights from disk in 75%
    of the seconds, at a median 118 tok/s against 172 without (31% slower).
    The model's files are 42.3 GiB on 36.0 GiB of memory.
-   → A model or quantisation that fits in memory answers at the faster
-     speed: about 29.6 GiB or less here (27.0 GiB held now + 2.6 GiB left
-     for models).
+   → Try a model or quantisation of about 29.6 GiB or less (27.0 GiB held
+     now + 2.6 GiB left for models).
    measured from 213 answering seconds, by whether the runtime read weights
             from disk in each
 
@@ -558,6 +557,12 @@ five agent sessions shared a model too large for its memory, the list read:
    measured from the OS's memory pressure level and its compression and swap
             counters
 ```
+
+For disk reads, mlxtop needs at least ten samples on each side of the
+comparison, with at least five on each side per group. Only matched time
+contributes to the estimate. If 20 of 80 seconds with reads have a comparable
+baseline and those answers were 50% slower, mlxtop reports about 10 seconds
+lost. The remaining 60 seconds have no estimate.
 
 A model too large for memory needs nothing measured: where the size of the
 model's weight files is known (Ollama reports it; for a local oMLX, mlxtop

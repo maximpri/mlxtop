@@ -42,7 +42,7 @@ const KEPT: usize = 3_600;
 
 /// Answering seconds watched before weights from disk are judged.
 pub(crate) const ANSWERING_ENOUGH: f64 = 30.0;
-/// Seconds of each kind (weights read, not read) before their speeds are
+/// Samples of each kind (weights read, not read) before their speeds are
 /// compared.
 pub(crate) const GROUP_ENOUGH: usize = 10;
 /// The least share of answering seconds that read weights from disk.
@@ -129,23 +129,19 @@ impl BucketSpeeds {
     }
 }
 
-/// Answering seconds of one kind, and their speeds (total and by workload).
+/// Time and sample count are distinct when the interval is not one second.
 #[derive(Clone, Debug, Default)]
 struct Speeds {
     seconds: f64,
-    speeds: VecDeque<f64>,
+    samples: usize,
     by_work: BTreeMap<WorkBucket, BucketSpeeds>,
 }
 
 impl Speeds {
     fn add(&mut self, speed: f64, seconds: f64, work: WorkBucket) {
         self.seconds += seconds;
-        push(&mut self.speeds, speed);
+        self.samples += 1;
         self.by_work.entry(work).or_default().add(speed, seconds);
-    }
-
-    fn median(&self) -> Option<f64> {
-        median(&self.speeds)
     }
 }
 
@@ -172,24 +168,26 @@ fn answering_work(sample: &Sample) -> WorkBucket {
     (requests, crate::baseline_store::Band::of(context))
 }
 
-/// Compare decode speeds with vs. without disk reads across matching workload
-/// buckets (same concurrency and context band), avoiding false penalties when
-/// small contexts fit in RAM and large contexts both slow down and spill.
-fn matched_speeds(disk: &Speeds, memory: &Speeds) -> Option<(f64, f64)> {
-    if disk.speeds.len() < GROUP_ENOUGH || memory.speeds.len() < GROUP_ENOUGH {
+struct DiskComparison {
+    matched_s: f64,
+    lost_s: f64,
+    /// A single pair of medians is meaningful only for one workload.
+    medians: Option<(f64, f64)>,
+}
+
+/// Estimate the time the same tokens would take at each workload's own
+/// in-memory speed. Unmatched disk time contributes neither cost nor speed.
+fn matched_speeds(disk: &Speeds, memory: &Speeds) -> Option<DiskComparison> {
+    if disk.samples < GROUP_ENOUGH || memory.samples < GROUP_ENOUGH {
         return None;
     }
-    if disk.by_work.len() == 1
-        && memory.by_work.len() == 1
-        && disk.by_work.keys().next() == memory.by_work.keys().next()
-    {
-        return disk.median().zip(memory.median());
-    }
-    let mut matched_disk = 0usize;
-    let mut matched_mem = 0usize;
-    let mut weight_sum = 0.0;
-    let mut weighted_disk = 0.0;
-    let mut weighted_mem = 0.0;
+    let mut matched_disk = 0;
+    let mut matched_mem = 0;
+    let mut result = DiskComparison {
+        matched_s: 0.0,
+        lost_s: 0.0,
+        medians: None,
+    };
     for (bucket, d) in &disk.by_work {
         let Some(m) = memory.by_work.get(bucket) else {
             continue;
@@ -197,17 +195,17 @@ fn matched_speeds(disk: &Speeds, memory: &Speeds) -> Option<(f64, f64)> {
         if d.speeds.len() < BUCKET_ENOUGH || m.speeds.len() < BUCKET_ENOUGH {
             continue;
         }
-        let (Some(d_med), Some(m_med)) = (d.median(), m.median()) else {
+        let (Some(with), Some(without)) = (d.median(), m.median()) else {
             continue;
         };
+        result.medians = (matched_disk == 0).then_some((with, without));
         matched_disk += d.speeds.len();
         matched_mem += m.speeds.len();
-        weight_sum += d.seconds;
-        weighted_disk += d.seconds * d_med;
-        weighted_mem += d.seconds * m_med;
+        result.matched_s += d.seconds;
+        result.lost_s += d.seconds * ((without - with) / without);
     }
-    (matched_disk >= GROUP_ENOUGH && matched_mem >= GROUP_ENOUGH && weight_sum > 0.0)
-        .then_some((weighted_disk / weight_sum, weighted_mem / weight_sum))
+    (matched_disk >= GROUP_ENOUGH && matched_mem >= GROUP_ENOUGH && result.matched_s > 0.0)
+        .then_some(result)
 }
 
 fn push(kept: &mut VecDeque<f64>, value: f64) {
@@ -586,21 +584,20 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
         .or(Some(sample.runtime_memory()).filter(|held| *held > 0));
     let step = match (held, inputs.room) {
         (Some(held), Some(room)) => format!(
-            "A model or quantisation that fits in memory answers at the faster speed: about {} or less here ({} held now + {} left for models).",
+            "Try a model or quantisation of about {} or less ({} held now + {} left for models).",
             bytes(held.saturating_add(room)),
             bytes(held),
             bytes(room)
         ),
-        _ => "A smaller model or quantisation keeps its weights in memory.".to_owned(),
+        _ => "Try a smaller model or quantisation and compare generation speed.".to_owned(),
     };
     let share = if answering > 0.0 {
         disk.seconds / answering
     } else {
         0.0
     };
-    let watched = answering >= ANSWERING_ENOUGH
-        && disk.speeds.len() >= GROUP_ENOUGH
-        && share >= WEIGHTS_SHARE;
+    let watched =
+        answering >= ANSWERING_ENOUGH && disk.samples >= GROUP_ENOUGH && share >= WEIGHTS_SHARE;
     if !watched {
         // Not measured yet: the fact alone, where the files say it.
         let (headline, measured) = match resident {
@@ -617,7 +614,7 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
             id: "weights_from_disk",
             title: "The model does not fit in memory".into(),
             headline: headline.into(),
-            what: format!("{files} The part that does not fit is read from disk as it answers."),
+            what: format!("{files} Watch for disk reads while it answers."),
             cost: String::new(),
             lost_s: None,
             step,
@@ -627,7 +624,7 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
     }
     let measured = format!(
         "from {} answering seconds, by whether the runtime read weights from disk in each",
-        disk.speeds.len() + memory.speeds.len()
+        answering.round() as u64
     );
     let speeds = matched_speeds(disk, memory);
     let mut limit = Limit {
@@ -642,19 +639,23 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
         informational: false,
     };
     match speeds {
-        Some((with, without)) if without > 0.0 && with <= without * (1.0 - WEIGHTS_SLOWER) => {
-            let slower = 1.0 - with / without;
-            let lost = disk.seconds * slower;
-            limit.headline = format!(
-                "weights read from disk while answering, {} slower in {} of the time",
-                percent(slower),
-                percent(share)
-            );
-            limit.what = format!(
-                "While it answers, the runtime reads the model's weights from disk in {} of the seconds, at a median {with:.0} tok/s against {without:.0} without ({} slower).",
-                percent(share),
-                percent(slower)
-            );
+        Some(comparison) if comparison.lost_s >= comparison.matched_s * WEIGHTS_SLOWER => {
+            let lost = comparison.lost_s;
+            let slower = percent(lost / comparison.matched_s);
+            let partial = disk.seconds - comparison.matched_s > 0.001;
+            limit.headline = if partial {
+                format!("weights read from disk while answering, {slower} slower in matched work")
+            } else {
+                format!(
+                    "weights read from disk while answering, {slower} slower in {} of the time",
+                    percent(share)
+                )
+            };
+            let reading = format!("While it answers, the runtime reads the model's weights from disk in {} of the seconds", percent(share));
+            limit.what = match (partial, comparison.medians) {
+                (false, Some((with, without))) => format!("{reading}, at a median {with:.0} tok/s against {without:.0} without ({slower} slower)."),
+                _ => format!("{reading}. Matched {} of {} with disk reads to similar work in memory. Answers were {slower} slower in those samples.", duration_label(comparison.matched_s), duration_label(disk.seconds)),
+            };
             limit.cost = format!(
                 "≈{} of answering lost in {}",
                 duration_label(lost),
@@ -669,7 +670,7 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
                 "weights read from disk in {} of the answering time",
                 percent(share)
             );
-            let reason = if memory.speeds.len() < GROUP_ENOUGH {
+            let reason = if memory.samples < GROUP_ENOUGH {
                 "too few seconds went without it to compare speeds."
             } else {
                 "too few comparable seconds went without it to compare speeds."

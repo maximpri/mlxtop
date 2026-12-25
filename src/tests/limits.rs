@@ -100,7 +100,7 @@ fn weights_read_from_disk_are_costed_by_both_speeds() {
     );
     assert_eq!(
         limit.step,
-        "A model or quantisation that fits in memory answers at the faster speed: about 29.6 GiB or less here (27.0 GiB held now + 2.6 GiB left for models)."
+        "Try a model or quantisation of about 29.6 GiB or less (27.0 GiB held now + 2.6 GiB left for models)."
     );
     assert_eq!(
         limit.measured,
@@ -110,6 +110,59 @@ fn weights_read_from_disk_are_costed_by_both_speeds() {
         overview_line(&limits).unwrap(),
         "Biggest limit this session: weights read from disk while answering, 31% slower in 75% of the time · b for all"
     );
+}
+
+#[test]
+fn disk_cost_uses_only_matched_work_and_elapsed_time() {
+    let mut run = Run::default();
+    observe(&mut run, [quiet(0)]);
+    // Two seconds per poll. The first 20 seconds with reads have controls.
+    // The remaining 60 with four concurrent writers have no control.
+    observe(&mut run, (1..=10).map(|i| answering(2 * i, 100.0, 0)));
+    observe(&mut run, (11..=20).map(|i| answering(2 * i, 50.0, MIB)));
+    observe(
+        &mut run,
+        (21..=50).map(|i| {
+            let mut s = answering(2 * i, 20.0, MIB);
+            s.llm_active_requests = Some(4);
+            s
+        }),
+    );
+    let limits = limits_of(&run, &quiet(101), &History::default());
+    let limit = find(&limits, "weights_from_disk");
+    assert_eq!(limit.lost_s, Some(10.0));
+    assert!(limit.what.contains("20s of 1m 20s"), "{}", limit.what);
+    assert!(
+        limit.measured.contains("100 answering seconds"),
+        "{}",
+        limit.measured
+    );
+    assert!(!limit.headline.contains("80% of the time"));
+}
+
+#[test]
+fn disk_time_is_estimated_per_comparable_workload() {
+    let mut run = Run::default();
+    observe(&mut run, [quiet(0)]);
+    observe(
+        &mut run,
+        (1..=40).map(|i| {
+            let fast = i <= 20;
+            let reads = (i - 1) % 20 >= 10;
+            let tps = match (fast, reads) {
+                (true, false) => 200.,
+                (true, true) => 180.,
+                (false, false) => 50.,
+                (false, true) => 25.,
+            };
+            let mut s = answering(i, tps, if reads { MIB } else { 0 });
+            s.llm_active_requests = Some(if fast { 1 } else { 2 });
+            s
+        }),
+    );
+    let limits = limits_of(&run, &quiet(41), &History::default());
+    // 10s × 10% + 10s × 50%. A ratio of pooled speeds yields 3.6s.
+    assert_eq!(find(&limits, "weights_from_disk").lost_s, Some(6.0));
 }
 
 #[test]
@@ -176,7 +229,7 @@ fn a_model_larger_than_memory_is_said_before_anything_is_measured() {
     assert_eq!(limit.title, "The model does not fit in memory");
     assert_eq!(
         limit.what,
-        "The model's files are 42.3 GiB on 36.0 GiB of memory. The part that does not fit is read from disk as it answers."
+        "The model's files are 42.3 GiB on 36.0 GiB of memory. Watch for disk reads while it answers."
     );
     assert_eq!(limit.lost_s, None);
     assert_eq!(
@@ -220,7 +273,7 @@ fn a_model_larger_than_memory_is_said_before_anything_is_measured() {
     sample.model.loaded_bytes = Some(23 * GIB);
     assert_eq!(
         find(&limits_of(&Run::default(), &sample, &History::default()), "weights_from_disk").what,
-        "The model's files are 43.3 GiB on 36.0 GiB of memory. The part that does not fit is read from disk as it answers."
+        "The model's files are 43.3 GiB on 36.0 GiB of memory. Watch for disk reads while it answers."
     );
     sample.model.loaded_bytes = None;
     sample.model.engram = Some(crate::model_variant::Engram {
@@ -676,7 +729,7 @@ fn the_list_as_text_gives_each_finding_its_cost_what_and_step() {
             "  1. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s",
             "     While it answers, the runtime reads the model's weights from disk in 75% of the seconds, at a median 118 tok/s against 172 without (31% slower).",
             // What the model holds is not known here, so no size is named.
-            "     → A smaller model or quantisation keeps its weights in memory.",
+            "     → Try a smaller model or quantisation and compare generation speed.",
         ]
     );
 }
