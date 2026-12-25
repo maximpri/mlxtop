@@ -345,16 +345,17 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.10.1
+## What's new in 3.10.2
 
-- **Compare GPUs.** Press `Enter` on a GPU chart to see each card’s load,
-  power, temperature and memory. Use `[` and `]` to bring more cards into view.
-- **Understand slow generation.** When draft statistics are available for a
-  single answer, compare estimated milliseconds per verify pass with the usual
-  time. The warning uses the last three slow readings, so live speed can
-  recover before the warning clears.
-- **Review yellow bars.** The chart keeps the latest slowdown explanation
-  visible until the highlighted bars scroll away.
+- **Paste full access tokens.** Settings no longer cuts off keys at 512
+  characters and ignores trailing newlines. You can leave Host and Port blank
+  to restore automatic detection.
+- **Validate saved addresses.** If a saved Host, Port or URL is invalid,
+  Settings names the field to fix before saving a token.
+- **Keep Splash prefill speeds accurate.** When back-to-back prompts change,
+  Overview waits for a fresh timed reading instead of reusing the previous
+  rate. With no timed engine rate, it shows `measuring` while Requests keeps
+  individual `≈` estimates.
 
 Every release is in the [changelog](CHANGELOG.md).
 
