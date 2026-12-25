@@ -255,6 +255,30 @@ fn replay_reports_findings_after_hundreds_of_requests() {
 }
 
 #[test]
+fn live_zero_rates_do_not_count_as_work_in_replay() {
+    let mut samples: Vec<Sample> = (0..=241)
+        .map(|s| {
+            let mut idle = decoding(s, 0.0, 0);
+            idle.llm_status = "idle".into();
+            idle.llm_requests.clear();
+            idle.llm_active_requests = Some(0);
+            idle.llm_prefill_tps_live = s > 0;
+            idle.llm_prefill_tps = Some(0.0);
+            idle
+        })
+        .collect();
+    let mut reading = samples.last().unwrap().clone();
+    reading.llm_status = "prefilling".into();
+    reading.llm_prefill_tps = Some(400.);
+    reading.llm_observed_at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(242));
+    samples.push(reading);
+    let result = replay(&mut samples, Thresholds::from_config(&Config::default()));
+    assert_eq!(result.prefilling, 1);
+    assert_eq!(result.generating, 0);
+    assert!(result.limits.is_empty());
+}
+
+#[test]
 fn replay_includes_session_costs_from_recorded_work() {
     let mut report = Vec::new();
     run(

@@ -454,6 +454,8 @@ fn what_the_machine_did_while_requests_waited_is_said_as_seen() {
         let mut sample = quiet(1_000 + second);
         sample.llm_requests = vec![queued.clone()];
         sample.gpu_util = Some(0);
+        sample.llm_generation_tps_live = true;
+        sample.llm_generation_tps = Some(0.0);
         sample.disk.read = Some(36 * MIB);
         run.limits.observe(&sample, &watching);
     }

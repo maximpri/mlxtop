@@ -2187,6 +2187,11 @@ mlxtop replay FILE [--baselines KEPT]
 [JSON output](#json-output), and `mlxtop serve` under
 [Prometheus endpoint](#prometheus-endpoint).
 
+Replay counts positive live rates as work. A live zero between requests,
+as reported by Splash, contributes no generation or prefill sample. The
+session limits panel still counts time spent waiting in the queue while
+the engine reports zero.
+
 When there are session findings, `mlxtop replay FILE` ends with
 `WHAT LIMITS THIS SERVER`. Compare the same recording across builds to
 check changes in the wait totals and estimates from `b`.

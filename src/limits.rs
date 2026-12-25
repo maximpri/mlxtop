@@ -314,10 +314,12 @@ impl Tally {
             return;
         }
         self.waiting += seconds;
-        let writing = sample.llm_generation_tps_live
+        let writing = sample.generation_moving()
             || running().any(|r| !r.queued && r.prefilled.is_none() && r.output.is_some());
-        let reading = running()
-            .any(|r| !r.queued && r.prefilled.is_some() && entry(r).is_some_and(|e| !e.stalled()));
+        let reading = sample.prefill_moving()
+            || running().any(|r| {
+                !r.queued && r.prefilled.is_some() && entry(r).is_some_and(|e| !e.stalled())
+            });
         if writing || reading {
             return;
         }

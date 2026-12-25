@@ -1332,6 +1332,15 @@ impl Sample {
             .or(self.llm_observed_at)
     }
 
+    /// Splash keeps reporting live rates of zero between requests.
+    pub(crate) fn generation_moving(&self) -> bool {
+        self.llm_generation_tps_live && self.llm_generation_tps.is_some_and(|rate| rate > 0.0)
+    }
+
+    pub(crate) fn prefill_moving(&self) -> bool {
+        self.llm_prefill_tps_live && self.llm_prefill_tps.is_some_and(|rate| rate > 0.0)
+    }
+
     /// No engine to assess. A connected, idle engine still has a provider.
     pub(crate) fn no_runtime(&self) -> bool {
         self.llm_source == TelemetrySource::None
