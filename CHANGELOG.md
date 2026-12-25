@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.10.3-rc.1 — 2026-12-25
+
+Slowdown detection and session limits now handle cold starts, busy multi-user servers and discrete GPUs more accurately.
+
+### Highlights
+
+- **Name startup slowdowns sooner.** When saved speeds caught a slow start, mlxtop used to report an unknown cause before learning host baselines. It now names active heat, memory pressure, paging or full KV cache right away.
+- **Track gradual slowdowns reliably.** Slow thermal or memory drift used to pull the baseline down before raising a warning. mlxtop now holds drifting samples out of the baseline and resets drift tracking across workload changes and idle gaps.
+- **Scale GPU power drops to your hardware.** Power-drop detection used to fail on multi-GPU servers above 1,000 W and miss drops on low-wattage laptops. mlxtop now measures relative drops in busy GPU power across all machines.
+- **Detect slowdowns under steady request churn.** Busy servers where one request turns over every few polls used to stall baseline learning and recovery. mlxtop now keeps judging when most concurrent writers stay active across a poll.
+- **Keep session limits fair across platforms.** The `b` limits view now counts discrete GPU thermal throttling and held clocks, includes heavy swapping or compression under green pressure, and compares disk-weight decode speeds within matching context bands.
+
+### Fixed
+
+- Speeds measured with a draft model are no longer compared directly when draft counts stop reporting.
+- Batch memory estimates now count per-sequence fixed state for each active request on hybrid and recurrent models.
+- Idle discrete GPUs with stale throttle flags no longer trigger thermal slowdown reasons.
+- A sharp jump in an already elevated signal now counts as aligned with the slowdown onset.
+
 ## 3.10.2 — 2026-12-25
 
 Settings now saves complete access tokens and lets you leave Host and Port blank. On Splash, Overview keeps prefill speeds tied to the active prompts.
