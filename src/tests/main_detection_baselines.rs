@@ -588,3 +588,53 @@ fn kept_speeds_over_a_corpus() {
         );
     }
 }
+
+#[test]
+fn cold_start_slowdown_from_kept_baselines_attributes_hard_host_stress() {
+    let dir = TempDir::new("cold-start-host-stress");
+    let (mut engine, _) = keeping(&dir, &[entry("oMLX 0.7.3", Per::Token, &[100.0; 20])]);
+    let thresholds = defaults();
+    // Machine starts already thermally limited (Heavy) and slow at 55 tok/s:
+    // no healthy host baseline exists yet, yet Thermal must still be blamed
+    // instead of falling back to EarlierRuns / cause unknown.
+    let mut last = CorrelationInsight::default();
+    for second in 0..4 {
+        let mut sample = on("oMLX 0.7.3", "hot", second, 55.0, 30_000);
+        sample.thermal_state.level = Some(ThermalLevel::Heavy);
+        last = engine.observe(&sample, thresholds);
+    }
+    assert!(last.is_material_drop(), "{}", last.summary);
+    assert_eq!(last.cause, CorrelationCause::Thermal, "{}", last.summary);
+    assert_eq!(last.lead, "thermal pressure heavy");
+
+    // Same for RED memory pressure on cold start.
+    let (mut engine, _) = keeping(&dir, &[entry("oMLX 0.7.3", Per::Token, &[100.0; 20])]);
+    for second in 0..4 {
+        let mut sample = on("oMLX 0.7.3", "mem", second, 55.0, 30_000);
+        sample.pressure = "RED".into();
+        last = engine.observe(&sample, thresholds);
+    }
+    assert!(last.is_material_drop(), "{}", last.summary);
+    assert_eq!(
+        last.cause,
+        CorrelationCause::MemoryPressure,
+        "{}",
+        last.summary
+    );
+
+    // If the same stress level was already observed twice while running fast
+    // in this session, cold-start fallback must not blame it.
+    let (mut engine, _) = keeping(&dir, &[entry("oMLX 0.7.3", Per::Token, &[100.0; 20])]);
+    for second in 0..4 {
+        let mut sample = on("oMLX 0.7.3", "warm", second, 100.0, 30_000);
+        sample.thermal_state.level = Some(ThermalLevel::Moderate);
+        engine.observe(&sample, thresholds);
+    }
+    for second in 4..8 {
+        let mut sample = on("oMLX 0.7.3", "warm", second, 55.0, 30_000);
+        sample.thermal_state.level = Some(ThermalLevel::Moderate);
+        last = engine.observe(&sample, thresholds);
+    }
+    assert!(last.is_material_drop(), "{}", last.summary);
+    assert_ne!(last.cause, CorrelationCause::Thermal, "{}", last.summary);
+}

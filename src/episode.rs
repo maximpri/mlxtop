@@ -76,6 +76,8 @@ impl CusumDrift {
     const ALLOWANCE_K: f64 = 0.5;
     /// Decision threshold (`h`) in standard deviations before declaring drift.
     const THRESHOLD_H: f64 = 8.0;
+    /// Upper cap so prolonged drift cannot keep `stat` inflated indefinitely.
+    const MAX_STAT: f64 = Self::THRESHOLD_H * 2.0;
     /// Minimum relative slowdown (8%) required before a drift reading counts.
     const MIN_DRIFT_SHARE: f64 = 0.08;
 
@@ -89,8 +91,19 @@ impl CusumDrift {
         // on 1–2% rounding jitter.
         let sigma = (spread / expected).clamp(0.05, 0.50);
         let z = (observed / expected).ln() / sigma;
-        self.stat = (self.stat + (-z - Self::ALLOWANCE_K)).max(0.0);
+        self.stat = (self.stat + (-z - Self::ALLOWANCE_K)).clamp(0.0, Self::MAX_STAT);
         self.stat >= Self::THRESHOLD_H && observed <= expected * (1.0 - Self::MIN_DRIFT_SHARE)
+    }
+
+    /// Whether CUSUM has accumulated meaningful negative drift on a sample
+    /// already >= `MIN_DRIFT_SHARE` below expected, so the sample should be
+    /// held back from learning into the baseline until drift resolves or fires.
+    pub(crate) fn is_drifting(&self, observed: f64, expected: f64) -> bool {
+        self.stat >= Self::THRESHOLD_H / 2.0
+            && observed.is_finite()
+            && expected.is_finite()
+            && expected > 0.0
+            && observed <= expected * (1.0 - Self::MIN_DRIFT_SHARE)
     }
 
     pub(crate) fn reset(&mut self) {

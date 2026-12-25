@@ -57,9 +57,15 @@ pub(crate) const SIGNALS: [Signal; 16] = [
     Signal::GpuIdle,
 ];
 
-/// Reference offset (watts) used to invert busy GPU power into a rising signal
-/// for `Usual::above`: a power drop from 35 W to 25 W rises from 965 to 975.
-const POWER_DROP_BASE_W: f64 = 1000.0;
+/// Log-wattage offset used to invert busy GPU power into a positive rising
+/// signal for `Usual::above`: `v(W) = POWER_LOG_OFFSET - ln(W)`, so any drop
+/// from `W_usual` to `W_now` rises by `ln(W_usual / W_now)` regardless of
+/// whether the machine draws 15 W (laptop) or 3,600 W (multi-GPU node).
+const POWER_LOG_OFFSET: f64 = 12.0;
+/// Ignore sub-2 W power noise near zero before taking `ln(watts)`.
+const POWER_MIN_WATTS: f64 = 2.0;
+/// Relative GPU power drop (`ln(1 / 0.80) ≈ 0.223`, ~20%) required for `PowerDrop`.
+const POWER_DROP_LOG_LEAST: f64 = 0.22;
 
 /// When a signal's value matters: the level it must reach at all, and how
 /// far above its usual value it must be (a share of that value, and at least
@@ -104,6 +110,18 @@ impl Signal {
                 | Self::KvPreemption
                 | Self::KvPressure
         )
+    }
+
+    /// Healthy nominal value for hard stress signals whose normal state is
+    /// known before eight healthy samples are observed in this session (e.g.
+    /// when persistent baselines catch a slowdown immediately at startup).
+    /// `PowerDrop` is excluded because healthy wattage is hardware-specific.
+    pub(super) fn nominal_baseline(self) -> Option<f64> {
+        match self {
+            Self::Thermal | Self::Paging | Self::KvPreemption | Self::KvPressure => Some(0.0),
+            Self::Pressure => Some(1.0),
+            _ => None,
+        }
     }
 
     /// Causal priority tier: host hard limits (`0`) and KV saturation (`1`)
@@ -162,8 +180,8 @@ impl Signal {
             Self::PowerDrop => {
                 let busy = o.gpu_util.filter(|util| *util >= 75)?;
                 let _ = busy;
-                let watts = o.gpu_power_mw.filter(|mw| *mw > 0)? as f64 / 1000.0;
-                Some((POWER_DROP_BASE_W - watts).max(0.0))
+                let watts = o.gpu_power_mw? as f64 / 1000.0;
+                (watts >= POWER_MIN_WATTS).then(|| (POWER_LOG_OFFSET - watts.ln()).max(0.0))
             }
             Self::Pressure => Some(f64::from(o.pressure)),
             Self::Paging => Some(o.paging_rate as f64),
@@ -235,7 +253,7 @@ impl Signal {
         let (from, share, least) = match self {
             // One request recomputed is already a full cache.
             Self::Thermal | Self::Prefill | Self::Queue | Self::KvPreemption => (1.0, 0.0, 1.0),
-            Self::PowerDrop => (1.0, 0.0, 8.0),
+            Self::PowerDrop => (0.0, 0.0, POWER_DROP_LOG_LEAST),
             Self::Pressure => (2.0, 0.0, 1.0),
             Self::Paging => (thresholds.swap_warn_rate as f64, 0.5, 0.0),
             Self::KvPressure => (0.90, 0.0, 0.05),
@@ -270,7 +288,7 @@ impl Signal {
             }
             Self::PowerDrop => {
                 let now_w = o.gpu_power_mw.unwrap_or(0) as f64 / 1000.0;
-                let usual_w = (POWER_DROP_BASE_W - usual).max(0.0);
+                let usual_w = (POWER_LOG_OFFSET - usual).exp().max(0.0);
                 format!("GPU power dropped to {now_w:.0} W (usual {usual_w:.0} W)")
             }
             Self::Pressure => format!(

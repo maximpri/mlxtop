@@ -502,6 +502,13 @@ pub(crate) struct CorrelationEngine {
     gpu_idle_before: bool,
     /// One-sided Page's CUSUM detector for gradual downward speed drift.
     cusum: CusumDrift,
+    /// Workload the active CUSUM accumulator belongs to; switching to unlike
+    /// work resets CUSUM so residuals never bleed across unrelated workloads.
+    cusum_work: Option<Work>,
+    /// Samples held back from `speed` and `baselines` while CUSUM is
+    /// accumulating significant downward drift. Replayed into `learn()` if
+    /// drift clears without firing, or discarded once a slowdown opens.
+    drift_held: Vec<CorrelationObservation>,
 }
 
 impl CorrelationEngine {
@@ -604,6 +611,8 @@ impl CorrelationEngine {
         self.pending.clear();
         if self.prompts {
             self.cusum.reset();
+            self.cusum_work = None;
+            self.drift_held.clear();
         }
         self.gpu_idle_before = false;
         if let Some(open) = &mut self.episode {
@@ -648,6 +657,9 @@ impl CorrelationEngine {
                 .and_then(|open| open.primary_reason())
                 .is_some_and(|(cause, _)| *cause == CorrelationCause::ConcurrentPrefill);
             if current.idle() && shared {
+                self.cusum.reset();
+                self.cusum_work = None;
+                self.drift_held.clear();
                 if let Some(open) = self.episode.take() {
                     if open.earlier {
                         self.speed.forget_earlier();
@@ -676,6 +688,9 @@ impl CorrelationEngine {
         let gap = seconds_between(self.seen, current.at);
         if gap >= SETTLE_SECONDS.max(3.0 * self.cadence) {
             self.keep_pending(thresholds);
+            self.cusum.reset();
+            self.cusum_work = None;
+            self.drift_held.clear();
             if let Some(open) = self.episode.take() {
                 // Ended below earlier runs' usual: this run differs from
                 // them, and is judged against itself from now on.
@@ -710,6 +725,10 @@ impl CorrelationEngine {
         // or another request writing beside it is expected to be slower.
         let work = Work::of(&current);
         self.work = work;
+        if self.cusum_work.is_some_and(|previous| !previous.like(work)) {
+            self.cusum.reset();
+            self.drift_held.clear();
+        }
         let (expected, earlier_runs) = self.speed.judged(work);
         // Work this run has no usual speed for yet is judged against
         // earlier runs': the runtime version they were measured on.
@@ -720,6 +739,7 @@ impl CorrelationEngine {
         let mut low = expected
             .below(speed, SLOW_SHARE, SLOW_MIN_TPS)
             .filter(|_| !quiet && (self.prompts || !self.speed.one_request(work)));
+        let mut hold_drift = false;
         // Gradual downward drift (e.g., 10–18% thermal soak or slow KV leak
         // below the 20% sudden-drop threshold): Page's CUSUM catches sustained
         // negative log-speed residuals before they are re-learned as normal.
@@ -729,26 +749,29 @@ impl CorrelationEngine {
             && expected.values().count() >= crate::anomaly::LEARN_SAMPLES
         {
             if let Some((level, spread)) = crate::stats::median_and_scaled_mad(expected.values()) {
+                self.cusum_work = Some(work);
+                let has_signal = !self.prompts
+                    || self.episode.is_some()
+                    || !self
+                        .reasons(&current, thresholds, self.gpu_idle_before)
+                        .is_empty()
+                    || self
+                        .pending
+                        .iter()
+                        .any(|poll| !self.reasons(poll, thresholds, false).is_empty());
                 // Prompt chunks can slow as the context grows. Only open a
                 // sub-threshold prefill episode with an accompanying signal.
                 // Keep brief evidence from pending polls, just as reasons are
                 // retained when an episode confirms below.
-                if self.cusum.observe(speed, level, spread)
-                    && (!self.prompts
-                        || self.episode.is_some()
-                        || !self
-                            .reasons(&current, thresholds, self.gpu_idle_before)
-                            .is_empty()
-                        || self
-                            .pending
-                            .iter()
-                            .any(|poll| !self.reasons(poll, thresholds, false).is_empty()))
-                {
+                if self.cusum.observe(speed, level, spread) && has_signal {
                     low = Some(level);
+                } else if has_signal && self.cusum.is_drifting(speed, level) {
+                    hold_drift = true;
                 }
             }
         } else if low.is_some() {
             self.cusum.reset();
+            self.drift_held.clear();
         }
         // A sample clearly below earlier runs' usual says so from the
         // first: a slowdown it becomes only as any other does.
@@ -812,6 +835,7 @@ impl CorrelationEngine {
                 open
             }
             (None, Some(reference)) => {
+                self.drift_held.clear();
                 self.pending.push(current.clone());
                 if self.pending.len() < SLOW_SAMPLES {
                     return steady(usual, baseline_progress, watched, against);
@@ -843,8 +867,23 @@ impl CorrelationEngine {
             (None, None) => {
                 // An ordinary sample; a slow one or two before it were too.
                 if !quiet {
-                    self.keep_pending(thresholds);
-                    self.learn(&current, thresholds);
+                    if hold_drift {
+                        // Hold drifting samples out of the speed baseline while
+                        // CUSUM accumulates, so gradual drift does not shift the
+                        // median or pollute persistent baselines before firing.
+                        self.learn_host(&current, thresholds);
+                        self.drift_held.push(current);
+                        let extra = self.drift_held.len().saturating_sub(WINDOW);
+                        self.drift_held.drain(..extra);
+                    } else {
+                        if self.cusum.stat == 0.0 && !self.drift_held.is_empty() {
+                            for held in std::mem::take(&mut self.drift_held) {
+                                self.learn_speed(&held);
+                            }
+                        }
+                        self.keep_pending(thresholds);
+                        self.learn(&current, thresholds);
+                    }
                 }
                 let updated_progress = usual.is_none().then(|| self.speed.progress(work));
                 return steady(usual, updated_progress, watched, None);
@@ -868,6 +907,8 @@ impl CorrelationEngine {
         // Back at its usual speed for three samples: it recovered.
         if open.back.len() >= SLOW_SAMPLES {
             self.cusum.reset();
+            self.cusum_work = None;
+            self.drift_held.clear();
             // Told below earlier runs once: the run judges itself.
             if open.earlier {
                 self.speed.forget_earlier();
@@ -926,6 +967,9 @@ impl CorrelationEngine {
                 })
                 .collect();
             self.speed.settle(&quiet);
+            self.cusum.reset();
+            self.cusum_work = None;
+            self.drift_held.clear();
             // Settled below earlier runs' usual: this run differs from
             // them, and is judged against itself from now on.
             // Keep host baselines intact: an unexplained speed change must not
@@ -1110,8 +1154,18 @@ impl CorrelationEngine {
     }
 
     /// The signals that are unusual in this sample, ranked by causal tier,
-    /// onset alignment, and normalized excess strength.
-    fn findings(&self, current: &CorrelationObservation, thresholds: Thresholds) -> Vec<Finding> {
+    /// onset alignment, and normalized excess strength. When `cold_fallback` is
+    /// true (explaining an active slowdown), hard stress signals with a known
+    /// healthy nominal baseline still fire before eight healthy samples have
+    /// been collected in this run (e.g., slowdowns caught on startup via
+    /// persistent baselines), provided the same stress level was not already
+    /// seen running fast.
+    fn findings(
+        &self,
+        current: &CorrelationObservation,
+        thresholds: Thresholds,
+        cold_fallback: bool,
+    ) -> Vec<Finding> {
         let mut findings: Vec<Finding> = SIGNALS
             .iter()
             .zip(&self.host)
@@ -1119,15 +1173,52 @@ impl CorrelationEngine {
             .filter_map(|((signal, usual), (_, held))| {
                 let value = signal.value(current)?;
                 let limits = signal.limits(thresholds);
-                let (usual, strength) = usual
+                let (usual_level, strength) = match usual
                     .above_with_strength(value, limits.share, limits.least, limits.from)
-                    .filter(|_| value >= limits.from)?;
+                    .filter(|_| value >= limits.from)
+                {
+                    Some(found) => found,
+                    None if cold_fallback
+                        && value >= limits.from
+                        && usual.values().count() < crate::anomaly::LEARN_SAMPLES =>
+                    {
+                        let nominal = signal.nominal_baseline()?;
+                        let excess = value - nominal;
+                        let required = limits.least.max(limits.share * nominal.abs());
+                        if excess < required {
+                            return None;
+                        }
+                        // If we already observed this stress level at least twice
+                        // while running at normal speed, do not blame it now.
+                        let seen_fast = usual
+                            .values()
+                            .filter(|seen| *seen >= value * 2.0 / 3.0)
+                            .count();
+                        if seen_fast >= 2 {
+                            return None;
+                        }
+                        let scale = limits.from.max(limits.least).max(1.0);
+                        (nominal, (excess / scale).max(1.0))
+                    }
+                    None => return None,
+                };
                 // A signal already held elevated across multiple fast samples
-                // immediately before a slowdown did not start with the drop.
-                let onset_aligned = held.len() < 2;
+                // immediately before a slowdown did not start with the drop —
+                // unless it stepped up materially right at the drop onset
+                // (e.g., Thermal::Moderate held while fast, then jumping to Heavy).
+                let recent_held: Vec<f64> = held.iter().rev().take(2).copied().collect();
+                let step_up = !recent_held.is_empty()
+                    && recent_held.iter().all(|prev| {
+                        let min_step = limits
+                            .least
+                            .max(limits.share * prev.abs())
+                            .max(f64::EPSILON);
+                        value - prev >= min_step
+                    });
+                let onset_aligned = recent_held.len() < 2 || step_up;
                 Some(Finding {
                     signal: *signal,
-                    text: signal.describe(current, usual),
+                    text: signal.describe(current, usual_level),
                     strength,
                     onset_aligned,
                 })
@@ -1139,7 +1230,7 @@ impl CorrelationEngine {
 
     /// The host readings that are unusual in this sample, slowdown or not.
     fn watched(&self, current: &CorrelationObservation, thresholds: Thresholds) -> Vec<Finding> {
-        let mut findings = self.findings(current, thresholds);
+        let mut findings = self.findings(current, thresholds, false);
         findings.retain(|found| found.signal.host());
         findings
     }
@@ -1154,7 +1245,7 @@ impl CorrelationEngine {
         thresholds: Thresholds,
         gpu_idle_held: bool,
     ) -> Vec<Finding> {
-        let mut findings = self.findings(current, thresholds);
+        let mut findings = self.findings(current, thresholds, true);
         if current.tokens_per_pass.is_some() {
             findings.retain(|found| found.signal != Signal::DraftRejection);
         }
@@ -1187,6 +1278,11 @@ impl CorrelationEngine {
     /// range after all; if it holds for `SETTLE_SECONDS` with speed still
     /// usual, it is how the signal now runs.
     fn learn(&mut self, observation: &CorrelationObservation, thresholds: Thresholds) {
+        self.learn_speed(observation);
+        self.learn_host(observation, thresholds);
+    }
+
+    fn learn_speed(&mut self, observation: &CorrelationObservation) {
         if let Some(speed) = observation.generation_tps {
             let work = Work::of(observation);
             self.speed.learn(speed, work, observation.requests());
@@ -1196,7 +1292,6 @@ impl CorrelationEngine {
                 baselines.learned(work.kind(), work.kept(speed), observation.at);
             }
         }
-        self.learn_host(observation, thresholds);
     }
 
     fn learn_host(&mut self, observation: &CorrelationObservation, thresholds: Thresholds) {
@@ -1228,11 +1323,12 @@ impl CorrelationEngine {
                 *began = observation.at;
             }
             if never_normalize {
-                // Only two samples are needed for onset_aligned; cap `held` so
-                // sustained stress never grows unboundedly or poisons `usual`.
-                if held.len() < 2 {
-                    held.push(value);
+                // Keep the latest two elevated fast readings for onset_aligned
+                // and step-up checks without growing unboundedly or poisoning `usual`.
+                if held.len() >= 2 {
+                    held.remove(0);
                 }
+                held.push(value);
             } else {
                 held.push(value);
                 if seconds_between(*began, observation.at) >= SETTLE_SECONDS {
