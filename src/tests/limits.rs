@@ -1129,4 +1129,133 @@ mod on_screen {
         let limit = find(&limits, "memory_pressure");
         assert!(limit.what.contains("15s"), "{}", limit.what);
     }
+
+    #[test]
+    fn discrete_gpu_thermal_throttle_and_held_clock_appear_in_heat_limits() {
+        let mut run = Run::default();
+        let make_gpu = |second: u64, util: u8, reasons: Option<u64>, mhz: u32| {
+            let mut s = quiet(second);
+            s.gpus = vec![crate::gpu::Device {
+                index: 0,
+                uuid: "gpu-0".into(),
+                vendor: crate::gpu::Vendor::Nvidia,
+                name: "RTX 4090".into(),
+                utilization: Some(util),
+                used: Some(18 * GIB),
+                total: Some(24 * GIB),
+                temperature: Some(85),
+                throttle_reasons: reasons,
+                unified: false,
+                limits: crate::gpu::Limits {
+                    clock_mhz: Some(mhz),
+                    clock_max_mhz: Some(2_520),
+                    ..Default::default()
+                },
+            }];
+            s
+        };
+        observe(&mut run, [make_gpu(0, 95, Some(0), 2_520)]);
+        // 15s busy with thermal throttle (0x40) and clock held at 1,200/2,520 MHz.
+        observe(
+            &mut run,
+            (1..=15).map(|s| make_gpu(s, 95, Some(0x40), 1_200)),
+        );
+        // Idle card with thermal bit must not count.
+        observe(&mut run, (16..=30).map(|s| make_gpu(s, 5, Some(0x40), 800)));
+        let limits = limits_of(&run, &quiet(31), &History::default());
+        let limit = find(&limits, "heat");
+        assert!(
+            limit
+                .what
+                .contains("A GPU slowed its clocks for heat for 15s.")
+                && limit.what.contains("1200 of 2520 MHz"),
+            "{}",
+            limit.what
+        );
+        assert_eq!(limit.headline, "a GPU slowed its clocks for heat for 15s");
+        assert_eq!(limit.step, "Improve GPU cooling and airflow.");
+    }
+
+    #[test]
+    fn memory_limits_track_heavy_compression_and_swap_under_green_pressure() {
+        let mut run = Run::default();
+        observe(&mut run, [quiet(0)]);
+        observe(
+            &mut run,
+            (1..=15).map(|s| {
+                let mut sample = quiet(s);
+                sample.rate_ready = true;
+                sample.pressure = "GREEN".into();
+                sample.swap_out = sample.chart_thresholds.swap_warn_rate * 2;
+                sample
+            }),
+        );
+        let limits = limits_of(&run, &quiet(16), &History::default());
+        let limit = find(&limits, "memory_pressure");
+        assert!(
+            limit
+                .what
+                .starts_with("Memory swapped or compressed heavily for 15s"),
+            "{}",
+            limit.what
+        );
+        assert_eq!(limit.headline, "memory compression/swapping for 15s");
+    }
+
+    #[test]
+    fn weights_from_disk_compares_within_matching_context_bands() {
+        let with_context = |second: u64, speed: f64, weights: u64, prompt: u64| {
+            let mut s = answering(second, speed, weights);
+            s.llm_requests = vec![RequestUsage {
+                provider: "oMLX".into(),
+                model: "m".into(),
+                id: "r1".into(),
+                prompt,
+                output: Some(100),
+                ..RequestUsage::default()
+            }];
+            s
+        };
+        // Case 1: 4k context fits in RAM at 150 tok/s; 128k context runs at
+        // 80 tok/s with disk reads vs 82 tok/s without (only 2.4% slower).
+        // Uncontrolled median comparison would falsely claim ~47% disk penalty.
+        let mut run = Run::default();
+        observe(&mut run, [quiet(0)]);
+        observe(&mut run, (1..=30).map(|s| with_context(s, 150.0, 0, 4_000)));
+        observe(
+            &mut run,
+            (31..=50).map(|s| with_context(s, 80.0, 36 * MIB, 128_000)),
+        );
+        observe(
+            &mut run,
+            (51..=65).map(|s| with_context(s, 82.0, 0, 128_000)),
+        );
+        assert!(
+            limits_of(&run, &quiet(66), &History::default()).is_empty(),
+            "matched 128k comparison is only 2.4% slower, not a disk limit"
+        );
+
+        // Case 2: Disjoint contexts (4k always in-memory, 128k always from-disk):
+        // reports uncosted disk-weight share without fabricating a cross-context penalty.
+        let mut disjoint = Run::default();
+        observe(&mut disjoint, [quiet(0)]);
+        observe(
+            &mut disjoint,
+            (1..=25).map(|s| with_context(s, 150.0, 0, 4_000)),
+        );
+        observe(
+            &mut disjoint,
+            (26..=55).map(|s| with_context(s, 80.0, 36 * MIB, 128_000)),
+        );
+        let limits = limits_of(&disjoint, &quiet(56), &History::default());
+        let limit = find(&limits, "weights_from_disk");
+        assert_eq!(limit.lost_s, None);
+        assert!(
+            limit
+                .what
+                .contains("too few comparable seconds went without it to compare speeds"),
+            "{}",
+            limit.what
+        );
+    }
 }

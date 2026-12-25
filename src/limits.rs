@@ -105,14 +105,20 @@ pub(crate) struct Limit {
     pub(crate) informational: bool,
 }
 
-/// Answering seconds of one kind, and their speeds.
+/// Workload bucket (`requests` clamped 1..=4, context band) so disk vs.
+/// in-memory decode speed comparisons compare like work with like work.
+type WorkBucket = (u64, crate::baseline_store::Band);
+
+/// Minimum samples per side inside an individual matched work bucket.
+const BUCKET_ENOUGH: usize = 5;
+
 #[derive(Clone, Debug, Default)]
-struct Speeds {
+struct BucketSpeeds {
     seconds: f64,
     speeds: VecDeque<f64>,
 }
 
-impl Speeds {
+impl BucketSpeeds {
     fn add(&mut self, speed: f64, seconds: f64) {
         self.seconds += seconds;
         push(&mut self.speeds, speed);
@@ -121,6 +127,87 @@ impl Speeds {
     fn median(&self) -> Option<f64> {
         median(&self.speeds)
     }
+}
+
+/// Answering seconds of one kind, and their speeds (total and by workload).
+#[derive(Clone, Debug, Default)]
+struct Speeds {
+    seconds: f64,
+    speeds: VecDeque<f64>,
+    by_work: BTreeMap<WorkBucket, BucketSpeeds>,
+}
+
+impl Speeds {
+    fn add(&mut self, speed: f64, seconds: f64, work: WorkBucket) {
+        self.seconds += seconds;
+        push(&mut self.speeds, speed);
+        self.by_work.entry(work).or_default().add(speed, seconds);
+    }
+
+    fn median(&self) -> Option<f64> {
+        median(&self.speeds)
+    }
+}
+
+fn answering_work(sample: &Sample) -> WorkBucket {
+    let generating: Vec<_> = sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed && !r.queued && r.prefilled.is_none())
+        .collect();
+    let requests = if !generating.is_empty() {
+        (generating.len() as u64).clamp(1, 4)
+    } else {
+        sample.llm_active_requests.unwrap_or(1).clamp(1, 4)
+    };
+    let context = (!generating.is_empty())
+        .then(|| {
+            generating
+                .iter()
+                .map(|r| r.prompt.saturating_add(r.output.unwrap_or(0)))
+                .sum::<u64>()
+        })
+        .filter(|tokens| *tokens > 0)
+        .or_else(|| crate::analysis::llm_context_tokens(sample).filter(|tokens| *tokens > 0));
+    (requests, crate::baseline_store::Band::of(context))
+}
+
+/// Compare decode speeds with vs. without disk reads across matching workload
+/// buckets (same concurrency and context band), avoiding false penalties when
+/// small contexts fit in RAM and large contexts both slow down and spill.
+fn matched_speeds(disk: &Speeds, memory: &Speeds) -> Option<(f64, f64)> {
+    if disk.speeds.len() < GROUP_ENOUGH || memory.speeds.len() < GROUP_ENOUGH {
+        return None;
+    }
+    if disk.by_work.len() == 1
+        && memory.by_work.len() == 1
+        && disk.by_work.keys().next() == memory.by_work.keys().next()
+    {
+        return disk.median().zip(memory.median());
+    }
+    let mut matched_disk = 0usize;
+    let mut matched_mem = 0usize;
+    let mut weight_sum = 0.0;
+    let mut weighted_disk = 0.0;
+    let mut weighted_mem = 0.0;
+    for (bucket, d) in &disk.by_work {
+        let Some(m) = memory.by_work.get(bucket) else {
+            continue;
+        };
+        if d.speeds.len() < BUCKET_ENOUGH || m.speeds.len() < BUCKET_ENOUGH {
+            continue;
+        }
+        let (Some(d_med), Some(m_med)) = (d.median(), m.median()) else {
+            continue;
+        };
+        matched_disk += d.speeds.len();
+        matched_mem += m.speeds.len();
+        weight_sum += d.seconds;
+        weighted_disk += d.seconds * d_med;
+        weighted_mem += d.seconds * m_med;
+    }
+    (matched_disk >= GROUP_ENOUGH && matched_mem >= GROUP_ENOUGH && weight_sum > 0.0)
+        .then_some((weighted_disk / weight_sum, weighted_mem / weight_sum))
 }
 
 fn push(kept: &mut VecDeque<f64>, value: f64) {
@@ -145,6 +232,9 @@ pub(crate) struct Episode {
     pub(crate) swapped: f64,
     /// The pressure reached critical.
     pub(crate) critical: bool,
+    /// OS memory pressure itself rose above normal (YELLOW/RED), vs. an episode
+    /// driven solely by heavy compression or swapping under GREEN pressure.
+    pub(crate) pressure_above: bool,
     /// The largest prompt in the server while it lasted.
     pub(crate) prompt: u64,
     /// GPU memory at its lowest in the five minutes before, and at its
@@ -178,9 +268,11 @@ pub(crate) struct Tally {
     pub(crate) episodes: VecDeque<Episode>,
     open: Option<Episode>,
     gpu_trail: crate::memory_episode::GpuTrail,
-    /// Seconds the OS held the machine back for heat, and seconds the GPU's
-    /// clock was held below its top while busy, with the lowest clock seen.
+    /// Seconds the OS held the machine back for heat, seconds a busy discrete
+    /// GPU throttled for heat, and seconds a GPU's clock was held below its top
+    /// while busy, with the lowest clock seen.
     hot: f64,
+    gpu_hot: f64,
     held: f64,
     held_clock: Option<(u32, u32)>,
 }
@@ -204,10 +296,11 @@ impl Tally {
         let Some(read) = sample.decode_read() else {
             return;
         };
+        let work = answering_work(sample);
         if read.from_disk {
-            self.from_disk.add(read.speed, seconds);
+            self.from_disk.add(read.speed, seconds, work);
         } else {
-            self.in_memory.add(read.speed, seconds);
+            self.in_memory.add(read.speed, seconds, work);
         }
     }
 
@@ -241,10 +334,19 @@ impl Tally {
         }
     }
 
-    /// Pressure above normal opens an episode (or continues one that ended
-    /// less than half a minute ago); half a minute of normal closes it.
+    /// Pressure above normal, heavy compression, or active swapping opens an
+    /// episode (aligned with `memory_episode.rs`); half a minute calm closes it.
     fn observe_memory(&mut self, sample: &Sample, seconds: f64) {
-        let above = matches!(sample.pressure.as_str(), "YELLOW" | "RED");
+        let pressure_above = matches!(sample.pressure.as_str(), "YELLOW" | "RED");
+        let measured = sample.rate_ready;
+        let swap = if measured {
+            sample.swap_in.saturating_add(sample.swap_out)
+        } else {
+            0
+        };
+        let swapping = swap >= sample.chart_thresholds.swap_warn_rate && swap > 0;
+        let heavy_compression = measured && sample.compression_heavy;
+        let above = pressure_above || heavy_compression || swapping;
         if !above {
             if let Some(open) = &mut self.open {
                 open.calm += seconds;
@@ -268,6 +370,7 @@ impl Tally {
         episode.compressed += sample.compress as f64 * seconds;
         episode.swapped += sample.swap_in.saturating_add(sample.swap_out) as f64 * seconds;
         episode.critical |= sample.pressure == "RED";
+        episode.pressure_above |= pressure_above;
         let prompt = sample
             .llm_requests
             .iter()
@@ -285,7 +388,20 @@ impl Tally {
         if sample.thermal_state.limited() {
             self.hot += seconds;
         }
-        if let Some((mhz, max)) = sample.soc.and_then(|soc| soc.held_clock()) {
+        if sample
+            .gpus
+            .iter()
+            .any(|gpu| gpu.busy() && gpu.throttle() == Some(crate::gpu::Throttle::Thermal))
+        {
+            self.gpu_hot += seconds;
+        }
+        let held_clock = sample.soc.and_then(|soc| soc.held_clock()).or_else(|| {
+            sample.gpus.iter().find_map(|gpu| {
+                gpu.clock_held()?;
+                gpu.limits.clock_mhz.zip(gpu.limits.clock_max_mhz)
+            })
+        });
+        if let Some((mhz, max)) = held_clock {
             self.held += seconds;
             let lowest = self.held_clock.map_or(mhz, |(low, _)| low.min(mhz));
             self.held_clock = Some((lowest, max));
@@ -513,10 +629,7 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
         "from {} answering seconds, by whether the runtime read weights from disk in each",
         disk.speeds.len() + memory.speeds.len()
     );
-    let speeds = disk
-        .median()
-        .zip(memory.median())
-        .filter(|_| memory.speeds.len() >= GROUP_ENOUGH);
+    let speeds = matched_speeds(disk, memory);
     let mut limit = Limit {
         id: "weights_from_disk",
         title: "Weights are read from disk while it answers".into(),
@@ -556,8 +669,13 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
                 "weights read from disk in {} of the answering time",
                 percent(share)
             );
+            let reason = if memory.speeds.len() < GROUP_ENOUGH {
+                "too few seconds went without it to compare speeds."
+            } else {
+                "too few comparable seconds went without it to compare speeds."
+            };
             limit.what = format!(
-                "While it answers, the runtime reads the model's weights from disk in {} of the seconds; too few seconds went without it to compare speeds.",
+                "While it answers, the runtime reads the model's weights from disk in {} of the seconds; {reason}",
                 percent(share)
             );
         }
@@ -784,8 +902,14 @@ fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
     let compressed: f64 = episodes.iter().map(|episode| episode.compressed).sum();
     let swapped: f64 = episodes.iter().map(|episode| episode.swapped).sum();
     let critical = episodes.iter().any(|episode| episode.critical);
+    let had_pressure = episodes.iter().any(|episode| episode.pressure_above);
+    let lead = if had_pressure {
+        "Memory pressure was above normal"
+    } else {
+        "Memory swapped or compressed heavily"
+    };
     let mut what = format!(
-        "Memory pressure was above normal for {}{}{}",
+        "{lead} for {}{}{}",
         duration_label(seconds),
         match episodes.len() {
             1 => String::new(),
@@ -843,7 +967,15 @@ fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
     Some(Limit {
         id: "memory_pressure",
         title: "Memory ran short".into(),
-        headline: format!("memory pressure for {}", duration_label(seconds)),
+        headline: format!(
+            "{} for {}",
+            if had_pressure {
+                "memory pressure"
+            } else {
+                "memory compression/swapping"
+            },
+            duration_label(seconds)
+        ),
         what,
         cost: if lost >= 1.0 {
             format!("≈{} of work lost", duration_label(lost))
@@ -923,8 +1055,12 @@ fn lost_cache(inputs: &Inputs) -> Option<Limit> {
 /// Heat, or a GPU clock held below its top.
 fn heat(inputs: &Inputs) -> Option<Limit> {
     let tally = &inputs.run.limits;
-    let (hot, held) = (tally.hot >= HEAT_ENOUGH, tally.held >= HEAT_ENOUGH);
-    if !hot && !held {
+    let (hot, gpu_hot, held) = (
+        tally.hot >= HEAT_ENOUGH,
+        tally.gpu_hot >= HEAT_ENOUGH,
+        tally.held >= HEAT_ENOUGH,
+    );
+    if !hot && !gpu_hot && !held {
         return None;
     }
     let mut parts = Vec::new();
@@ -932,6 +1068,12 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
         parts.push(format!(
             "The OS held the machine back for heat for {}.",
             duration_label(tally.hot)
+        ));
+    }
+    if gpu_hot {
+        parts.push(format!(
+            "A GPU slowed its clocks for heat for {}.",
+            duration_label(tally.gpu_hot)
         ));
     }
     if held {
@@ -955,6 +1097,11 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
                 "heat held the machine back for {}",
                 duration_label(tally.hot)
             )
+        } else if gpu_hot {
+            format!(
+                "a GPU slowed its clocks for heat for {}",
+                duration_label(tally.gpu_hot)
+            )
         } else {
             format!(
                 "the GPU's clock was held back for {}",
@@ -968,7 +1115,11 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
             String::new()
         },
         lost_s: (lost >= 1.0).then_some(lost),
-        step: "Improve the airflow around the machine.".into(),
+        step: if gpu_hot && !hot {
+            "Improve GPU cooling and airflow.".into()
+        } else {
+            "Improve the airflow around the machine.".into()
+        },
         measured: "from the OS's thermal level and the GPU's clock".into(),
         informational: false,
     })
