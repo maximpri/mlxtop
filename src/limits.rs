@@ -42,7 +42,7 @@ const KEPT: usize = 3_600;
 
 /// Answering seconds watched before weights from disk are judged.
 pub(crate) const ANSWERING_ENOUGH: f64 = 30.0;
-/// Seconds of each kind (weights read, not read) before their speeds are
+/// Samples of each kind (weights read, not read) before their speeds are
 /// compared.
 pub(crate) const GROUP_ENOUGH: usize = 10;
 /// The least share of answering seconds that read weights from disk.
@@ -93,10 +93,13 @@ pub(crate) struct Limit {
     pub(crate) headline: String,
     /// What was measured, with its numbers and how much of the run.
     pub(crate) what: String,
-    /// The cost in words (`16m 40s waited`); empty when none was measured.
+    /// The cost in words (`16m 40s across requests`); empty when none was measured.
     pub(crate) cost: String,
     /// The seconds it cost this run, where that was measured.
     pub(crate) lost_s: Option<f64>,
+    /// The share of total request time spent waiting. Overlapping requests
+    /// accumulate independently and must never scale a server-work bar.
+    pub(crate) wait_share: Option<f64>,
     /// The one step the measurement supports.
     pub(crate) step: String,
     /// How it was measured, in a few words.
@@ -105,14 +108,20 @@ pub(crate) struct Limit {
     pub(crate) informational: bool,
 }
 
-/// Answering seconds of one kind, and their speeds.
+/// Workload bucket (`requests` clamped 1..=4, context band) so disk vs.
+/// in-memory decode speed comparisons compare like work with like work.
+type WorkBucket = (u64, crate::baseline_store::Band);
+
+/// Minimum samples per side inside an individual matched work bucket.
+const BUCKET_ENOUGH: usize = 5;
+
 #[derive(Clone, Debug, Default)]
-struct Speeds {
+struct BucketSpeeds {
     seconds: f64,
     speeds: VecDeque<f64>,
 }
 
-impl Speeds {
+impl BucketSpeeds {
     fn add(&mut self, speed: f64, seconds: f64) {
         self.seconds += seconds;
         push(&mut self.speeds, speed);
@@ -121,6 +130,85 @@ impl Speeds {
     fn median(&self) -> Option<f64> {
         median(&self.speeds)
     }
+}
+
+/// Time and sample count are distinct when the interval is not one second.
+#[derive(Clone, Debug, Default)]
+struct Speeds {
+    seconds: f64,
+    samples: usize,
+    by_work: BTreeMap<WorkBucket, BucketSpeeds>,
+}
+
+impl Speeds {
+    fn add(&mut self, speed: f64, seconds: f64, work: WorkBucket) {
+        self.seconds += seconds;
+        self.samples += 1;
+        self.by_work.entry(work).or_default().add(speed, seconds);
+    }
+}
+
+fn answering_work(sample: &Sample) -> WorkBucket {
+    let generating: Vec<_> = sample
+        .llm_requests
+        .iter()
+        .filter(|r| !r.completed && !r.queued && r.prefilled.is_none())
+        .collect();
+    let requests = if !generating.is_empty() {
+        (generating.len() as u64).clamp(1, 4)
+    } else {
+        sample.llm_active_requests.unwrap_or(1).clamp(1, 4)
+    };
+    let context = (!generating.is_empty())
+        .then(|| {
+            generating
+                .iter()
+                .map(|r| r.prompt.saturating_add(r.output.unwrap_or(0)))
+                .sum::<u64>()
+        })
+        .filter(|tokens| *tokens > 0)
+        .or_else(|| crate::analysis::llm_context_tokens(sample).filter(|tokens| *tokens > 0));
+    (requests, crate::baseline_store::Band::of(context))
+}
+
+struct DiskComparison {
+    matched_s: f64,
+    lost_s: f64,
+    /// A single pair of medians is meaningful only for one workload.
+    medians: Option<(f64, f64)>,
+}
+
+/// Estimate the time the same tokens would take at each workload's own
+/// in-memory speed. Unmatched disk time contributes neither cost nor speed.
+fn matched_speeds(disk: &Speeds, memory: &Speeds) -> Option<DiskComparison> {
+    if disk.samples < GROUP_ENOUGH || memory.samples < GROUP_ENOUGH {
+        return None;
+    }
+    let mut matched_disk = 0;
+    let mut matched_mem = 0;
+    let mut result = DiskComparison {
+        matched_s: 0.0,
+        lost_s: 0.0,
+        medians: None,
+    };
+    for (bucket, d) in &disk.by_work {
+        let Some(m) = memory.by_work.get(bucket) else {
+            continue;
+        };
+        if d.speeds.len() < BUCKET_ENOUGH || m.speeds.len() < BUCKET_ENOUGH {
+            continue;
+        }
+        let (Some(with), Some(without)) = (d.median(), m.median()) else {
+            continue;
+        };
+        result.medians = (matched_disk == 0).then_some((with, without));
+        matched_disk += d.speeds.len();
+        matched_mem += m.speeds.len();
+        result.matched_s += d.seconds;
+        result.lost_s += d.seconds * ((without - with) / without);
+    }
+    (matched_disk >= GROUP_ENOUGH && matched_mem >= GROUP_ENOUGH && result.matched_s > 0.0)
+        .then_some(result)
 }
 
 fn push(kept: &mut VecDeque<f64>, value: f64) {
@@ -145,6 +233,9 @@ pub(crate) struct Episode {
     pub(crate) swapped: f64,
     /// The pressure reached critical.
     pub(crate) critical: bool,
+    /// OS memory pressure itself rose above normal (YELLOW/RED), vs. an episode
+    /// driven solely by heavy compression or swapping under GREEN pressure.
+    pub(crate) pressure_above: bool,
     /// The largest prompt in the server while it lasted.
     pub(crate) prompt: u64,
     /// GPU memory at its lowest in the five minutes before, and at its
@@ -178,9 +269,11 @@ pub(crate) struct Tally {
     pub(crate) episodes: VecDeque<Episode>,
     open: Option<Episode>,
     gpu_trail: crate::memory_episode::GpuTrail,
-    /// Seconds the OS held the machine back for heat, and seconds the GPU's
-    /// clock was held below its top while busy, with the lowest clock seen.
+    /// Seconds the OS held the machine back for heat, seconds a busy discrete
+    /// GPU throttled for heat, and seconds a GPU's clock was held below its top
+    /// while busy, with the lowest clock seen.
     hot: f64,
+    gpu_hot: f64,
     held: f64,
     held_clock: Option<(u32, u32)>,
 }
@@ -204,10 +297,11 @@ impl Tally {
         let Some(read) = sample.decode_read() else {
             return;
         };
+        let work = answering_work(sample);
         if read.from_disk {
-            self.from_disk.add(read.speed, seconds);
+            self.from_disk.add(read.speed, seconds, work);
         } else {
-            self.in_memory.add(read.speed, seconds);
+            self.in_memory.add(read.speed, seconds, work);
         }
     }
 
@@ -220,10 +314,12 @@ impl Tally {
             return;
         }
         self.waiting += seconds;
-        let writing = sample.llm_generation_tps_live
+        let writing = sample.generation_moving()
             || running().any(|r| !r.queued && r.prefilled.is_none() && r.output.is_some());
-        let reading = running()
-            .any(|r| !r.queued && r.prefilled.is_some() && entry(r).is_some_and(|e| !e.stalled()));
+        let reading = sample.prefill_moving()
+            || running().any(|r| {
+                !r.queued && r.prefilled.is_some() && entry(r).is_some_and(|e| !e.stalled())
+            });
         if writing || reading {
             return;
         }
@@ -241,10 +337,19 @@ impl Tally {
         }
     }
 
-    /// Pressure above normal opens an episode (or continues one that ended
-    /// less than half a minute ago); half a minute of normal closes it.
+    /// Pressure above normal, heavy compression, or active swapping opens an
+    /// episode (aligned with `memory_episode.rs`); half a minute calm closes it.
     fn observe_memory(&mut self, sample: &Sample, seconds: f64) {
-        let above = matches!(sample.pressure.as_str(), "YELLOW" | "RED");
+        let pressure_above = matches!(sample.pressure.as_str(), "YELLOW" | "RED");
+        let measured = sample.rate_ready;
+        let swap = if measured {
+            sample.swap_in.saturating_add(sample.swap_out)
+        } else {
+            0
+        };
+        let swapping = swap >= sample.chart_thresholds.swap_warn_rate && swap > 0;
+        let heavy_compression = measured && sample.compression_heavy;
+        let above = pressure_above || heavy_compression || swapping;
         if !above {
             if let Some(open) = &mut self.open {
                 open.calm += seconds;
@@ -268,6 +373,7 @@ impl Tally {
         episode.compressed += sample.compress as f64 * seconds;
         episode.swapped += sample.swap_in.saturating_add(sample.swap_out) as f64 * seconds;
         episode.critical |= sample.pressure == "RED";
+        episode.pressure_above |= pressure_above;
         let prompt = sample
             .llm_requests
             .iter()
@@ -285,7 +391,20 @@ impl Tally {
         if sample.thermal_state.limited() {
             self.hot += seconds;
         }
-        if let Some((mhz, max)) = sample.soc.and_then(|soc| soc.held_clock()) {
+        if sample
+            .gpus
+            .iter()
+            .any(|gpu| gpu.busy() && gpu.throttle() == Some(crate::gpu::Throttle::Thermal))
+        {
+            self.gpu_hot += seconds;
+        }
+        let held_clock = sample.soc.and_then(|soc| soc.held_clock()).or_else(|| {
+            sample.gpus.iter().find_map(|gpu| {
+                gpu.clock_held()?;
+                gpu.limits.clock_mhz.zip(gpu.limits.clock_max_mhz)
+            })
+        });
+        if let Some((mhz, max)) = held_clock {
             self.held += seconds;
             let lowest = self.held_clock.map_or(mhz, |(low, _)| low.min(mhz));
             self.held_clock = Some((lowest, max));
@@ -328,15 +447,14 @@ pub(crate) fn of(view: &crate::collector::CollectorView) -> Vec<Limit> {
     })
 }
 
-/// The findings, ranked: those with a measured cost first, the most
-/// seconds first; then the rest in the order they are made here.
+/// Show request latency separately, then rank work estimates by seconds.
+/// Findings without a cost retain their original order.
 pub(crate) fn list(inputs: &Inputs) -> Vec<Limit> {
     let mem = memory_pressure(inputs);
     let thermal = heat(inputs);
     let slowdowns = measured_slowdowns(inputs, mem.is_some(), thermal.is_some());
     let mut limits: Vec<Limit> = [
         weights_from_disk(inputs),
-        first_token_wait(inputs),
         mem,
         lost_cache(inputs),
         thermal,
@@ -356,6 +474,9 @@ pub(crate) fn list(inputs: &Inputs) -> Vec<Limit> {
             (None, None) => std::cmp::Ordering::Equal,
         }
     });
+    if let Some(wait) = first_token_wait(inputs) {
+        limits.insert(0, wait);
+    }
     limits
 }
 
@@ -366,6 +487,7 @@ pub(crate) fn biggest(limits: &[Limit]) -> Option<&Limit> {
 }
 
 const LINE_LEAD: &str = "Biggest limit this session: ";
+const WAIT_LEAD: &str = "This session: ";
 const LINE_KEY: &str = " · b for all";
 
 /// With no finding ranked yet, what the run's slowdowns have cost so far,
@@ -386,7 +508,13 @@ pub(crate) fn unranked_line(run: &crate::run::Run) -> Option<String> {
 
 /// The Overview's line under a calm verdict.
 pub(crate) fn overview_line(limits: &[Limit]) -> Option<String> {
-    biggest(limits).map(|limit| format!("{LINE_LEAD}{}{LINE_KEY}", limit.headline))
+    let limit = biggest(limits)?;
+    let lead = if limit.wait_share.is_some() {
+        WAIT_LEAD
+    } else {
+        LINE_LEAD
+    };
+    Some(format!("{lead}{}{LINE_KEY}", limit.headline))
 }
 
 /// `line`, an [`overview_line`], as it fits in `room` cells: whole; else
@@ -394,12 +522,17 @@ pub(crate) fn overview_line(limits: &[Limit]) -> Option<String> {
 /// shorter lead. The key stays: it is where the numbers are. `None` for
 /// any other text, or when nothing fits.
 pub(crate) fn fit_line(line: &str, room: usize) -> Option<String> {
-    let headline = line.strip_prefix(LINE_LEAD)?.strip_suffix(LINE_KEY)?;
+    let (lead, brief) = if line.starts_with(WAIT_LEAD) {
+        (WAIT_LEAD, "Session: ")
+    } else {
+        (LINE_LEAD, "Biggest limit: ")
+    };
+    let headline = line.strip_prefix(lead)?.strip_suffix(LINE_KEY)?;
     let short = headline.split(", ").next().unwrap_or(headline);
     [
-        format!("{LINE_LEAD}{headline}{LINE_KEY}"),
-        format!("{LINE_LEAD}{short}{LINE_KEY}"),
-        format!("Biggest limit: {short}{LINE_KEY}"),
+        format!("{lead}{headline}{LINE_KEY}"),
+        format!("{lead}{short}{LINE_KEY}"),
+        format!("{brief}{short}{LINE_KEY}"),
     ]
     .into_iter()
     .find(|candidate| candidate.chars().count() <= room)
@@ -470,21 +603,20 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
         .or(Some(sample.runtime_memory()).filter(|held| *held > 0));
     let step = match (held, inputs.room) {
         (Some(held), Some(room)) => format!(
-            "A model or quantisation that fits in memory answers at the faster speed: about {} or less here ({} held now + {} left for models).",
+            "Try a model or quantisation of about {} or less ({} held now + {} left for models).",
             bytes(held.saturating_add(room)),
             bytes(held),
             bytes(room)
         ),
-        _ => "A smaller model or quantisation keeps its weights in memory.".to_owned(),
+        _ => "Try a smaller model or quantisation and compare generation speed.".to_owned(),
     };
     let share = if answering > 0.0 {
         disk.seconds / answering
     } else {
         0.0
     };
-    let watched = answering >= ANSWERING_ENOUGH
-        && disk.speeds.len() >= GROUP_ENOUGH
-        && share >= WEIGHTS_SHARE;
+    let watched =
+        answering >= ANSWERING_ENOUGH && disk.samples >= GROUP_ENOUGH && share >= WEIGHTS_SHARE;
     if !watched {
         // Not measured yet: the fact alone, where the files say it.
         let (headline, measured) = match resident {
@@ -501,9 +633,10 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
             id: "weights_from_disk",
             title: "The model does not fit in memory".into(),
             headline: headline.into(),
-            what: format!("{files} The part that does not fit is read from disk as it answers."),
+            what: format!("{files} Watch for disk reads while it answers."),
             cost: String::new(),
             lost_s: None,
+            wait_share: None,
             step,
             measured: measured.into(),
             informational: false,
@@ -511,12 +644,9 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
     }
     let measured = format!(
         "from {} answering seconds, by whether the runtime read weights from disk in each",
-        disk.speeds.len() + memory.speeds.len()
+        answering.round() as u64
     );
-    let speeds = disk
-        .median()
-        .zip(memory.median())
-        .filter(|_| memory.speeds.len() >= GROUP_ENOUGH);
+    let speeds = matched_speeds(disk, memory);
     let mut limit = Limit {
         id: "weights_from_disk",
         title: "Weights are read from disk while it answers".into(),
@@ -524,24 +654,29 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
         what: String::new(),
         cost: String::new(),
         lost_s: None,
+        wait_share: None,
         step,
         measured,
         informational: false,
     };
     match speeds {
-        Some((with, without)) if without > 0.0 && with <= without * (1.0 - WEIGHTS_SLOWER) => {
-            let slower = 1.0 - with / without;
-            let lost = disk.seconds * slower;
-            limit.headline = format!(
-                "weights read from disk while answering, {} slower in {} of the time",
-                percent(slower),
-                percent(share)
-            );
-            limit.what = format!(
-                "While it answers, the runtime reads the model's weights from disk in {} of the seconds, at a median {with:.0} tok/s against {without:.0} without ({} slower).",
-                percent(share),
-                percent(slower)
-            );
+        Some(comparison) if comparison.lost_s >= comparison.matched_s * WEIGHTS_SLOWER => {
+            let lost = comparison.lost_s;
+            let slower = percent(lost / comparison.matched_s);
+            let partial = disk.seconds - comparison.matched_s > 0.001;
+            limit.headline = if partial {
+                format!("weights read from disk while answering, {slower} slower in matched work")
+            } else {
+                format!(
+                    "weights read from disk while answering, {slower} slower in {} of the time",
+                    percent(share)
+                )
+            };
+            let reading = format!("While it answers, the runtime reads the model's weights from disk in {} of the seconds", percent(share));
+            limit.what = match (partial, comparison.medians) {
+                (false, Some((with, without))) => format!("{reading}, at a median {with:.0} tok/s against {without:.0} without ({slower} slower)."),
+                _ => format!("{reading}. Matched {} of {} with disk reads to similar work in memory. Answers were {slower} slower in those samples.", duration_label(comparison.matched_s), duration_label(disk.seconds)),
+            };
             limit.cost = format!(
                 "≈{} of answering lost in {}",
                 duration_label(lost),
@@ -556,8 +691,13 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
                 "weights read from disk in {} of the answering time",
                 percent(share)
             );
+            let reason = if memory.samples < GROUP_ENOUGH {
+                "too few seconds went without it to compare speeds."
+            } else {
+                "too few comparable seconds went without it to compare speeds."
+            };
             limit.what = format!(
-                "While it answers, the runtime reads the model's weights from disk in {} of the seconds; too few seconds went without it to compare speeds.",
+                "While it answers, the runtime reads the model's weights from disk in {} of the seconds; {reason}",
                 percent(share)
             );
         }
@@ -737,14 +877,12 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
         ));
     }
     let mut step = if crowd.is_some() || shared >= 1.0 {
-        "Fewer requests at once shortens the wait.".to_owned()
+        "Try fewer simultaneous requests and compare first-token times.".to_owned()
     } else {
         "Check prompt length, cache reuse and model loads before the first token.".to_owned()
     };
     if reads_disk {
-        step.push_str(
-            " The runtime reads from disk while they wait: a faster disk for its cache shortens it too.",
-        );
+        step.push_str(" Check disk latency during the wait.");
     }
     Some(Limit {
         id: "first_token_wait",
@@ -755,14 +893,15 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
         ),
         what,
         cost: format!(
-            "{} {}",
-            duration_label(waited),
-            if shared >= 1.0 { "lost" } else { "waited" }
+            "{}{} across requests",
+            if shared > 0.0 { "≈" } else { "" },
+            duration_label(waited)
         ),
         lost_s: Some(waited),
+        wait_share: Some(waited / total),
         step,
         measured: format!(
-            "from {} finished requests: their time in the runtime's queue and in the prompt phase with no token read, or to a first token beyond reading the prompt alone",
+            "across {} finished requests. Overlapping waits count separately. Includes queue time, stalled prompts and estimated extra time reading prompts together.",
             waits.len()
         ),
         informational: false,
@@ -784,8 +923,14 @@ fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
     let compressed: f64 = episodes.iter().map(|episode| episode.compressed).sum();
     let swapped: f64 = episodes.iter().map(|episode| episode.swapped).sum();
     let critical = episodes.iter().any(|episode| episode.critical);
+    let had_pressure = episodes.iter().any(|episode| episode.pressure_above);
+    let lead = if had_pressure {
+        "Memory pressure was above normal"
+    } else {
+        "Memory swapped or compressed heavily"
+    };
     let mut what = format!(
-        "Memory pressure was above normal for {}{}{}",
+        "{lead} for {}{}{}",
         duration_label(seconds),
         match episodes.len() {
             1 => String::new(),
@@ -843,7 +988,15 @@ fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
     Some(Limit {
         id: "memory_pressure",
         title: "Memory ran short".into(),
-        headline: format!("memory pressure for {}", duration_label(seconds)),
+        headline: format!(
+            "{} for {}",
+            if had_pressure {
+                "memory pressure"
+            } else {
+                "memory compression/swapping"
+            },
+            duration_label(seconds)
+        ),
         what,
         cost: if lost >= 1.0 {
             format!("≈{} of work lost", duration_label(lost))
@@ -851,6 +1004,7 @@ fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
             String::new()
         },
         lost_s: (lost >= 1.0).then_some(lost),
+        wait_share: None,
         step,
         measured: "from the OS's memory pressure level and its compression and swap counters"
             .into(),
@@ -908,11 +1062,12 @@ fn lost_cache(inputs: &Inputs) -> Option<Limit> {
         },
         what,
         cost: if costed {
-            format!("{} of prompt reading", duration_label(seconds))
+            format!("≈{} of prompt reading", duration_label(seconds))
         } else {
             String::new()
         },
         lost_s: costed.then_some(seconds),
+        wait_share: None,
         step,
         measured: "from each request's cached share and this machine's usual prompt-reading speed"
             .into(),
@@ -923,8 +1078,12 @@ fn lost_cache(inputs: &Inputs) -> Option<Limit> {
 /// Heat, or a GPU clock held below its top.
 fn heat(inputs: &Inputs) -> Option<Limit> {
     let tally = &inputs.run.limits;
-    let (hot, held) = (tally.hot >= HEAT_ENOUGH, tally.held >= HEAT_ENOUGH);
-    if !hot && !held {
+    let (hot, gpu_hot, held) = (
+        tally.hot >= HEAT_ENOUGH,
+        tally.gpu_hot >= HEAT_ENOUGH,
+        tally.held >= HEAT_ENOUGH,
+    );
+    if !hot && !gpu_hot && !held {
         return None;
     }
     let mut parts = Vec::new();
@@ -932,6 +1091,12 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
         parts.push(format!(
             "The OS held the machine back for heat for {}.",
             duration_label(tally.hot)
+        ));
+    }
+    if gpu_hot {
+        parts.push(format!(
+            "A GPU slowed its clocks for heat for {}.",
+            duration_label(tally.gpu_hot)
         ));
     }
     if held {
@@ -955,6 +1120,11 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
                 "heat held the machine back for {}",
                 duration_label(tally.hot)
             )
+        } else if gpu_hot {
+            format!(
+                "a GPU slowed its clocks for heat for {}",
+                duration_label(tally.gpu_hot)
+            )
         } else {
             format!(
                 "the GPU's clock was held back for {}",
@@ -968,7 +1138,12 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
             String::new()
         },
         lost_s: (lost >= 1.0).then_some(lost),
-        step: "Improve the airflow around the machine.".into(),
+        wait_share: None,
+        step: if gpu_hot && !hot {
+            "Improve GPU cooling and airflow.".into()
+        } else {
+            "Improve the airflow around the machine.".into()
+        },
         measured: "from the OS's thermal level and the GPU's clock".into(),
         informational: false,
     })
@@ -1052,6 +1227,7 @@ fn measured_slowdowns(inputs: &Inputs, memory_claimed: bool, heat_claimed: bool)
         ),
         cost: format!("≈{} of work lost", duration_label(total)),
         lost_s: Some(total),
+        wait_share: None,
         step: step.to_owned(),
         measured: "from measured generation and prefill drops against the live baseline".into(),
         informational: false,
@@ -1080,6 +1256,7 @@ fn sharing(inputs: &Inputs) -> Option<Limit> {
         ),
         cost: String::new(),
         lost_s: None,
+        wait_share: None,
         step: if together > alone {
             "Nothing to fix: it is the trade of running sessions together.".into()
         } else {

@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.10.3 — 2026-12-25
+
+mlxtop now separates time spent waiting for a first token from estimates of lost work. It also catches gradual slowdowns and explains what it can measure before an engine connects.
+
+### Highlights
+
+- **Start with a clearer Overview.** When no engine connects, mlxtop says `Host monitoring only` and shows setup shortcuts. The default layout gives memory, paging and GPU charts more space until an engine appears.
+- **Check session limits with `b`.** The cyan meter shows the share of request time spent waiting. Overlapping waits count separately. Amber bars compare estimates of lost work. Narrow terminals keep the full cost visible below the title.
+- **Compare similar workloads.** Disk estimates now use only periods with comparable concurrency and context length. Previously, mlxtop could apply a slowdown to all disk reads, even when only some had a baseline.
+- **Catch slow starts and gradual drift.** With saved speeds, mlxtop can identify heat, memory pressure, paging or a full KV cache during startup. A gradual slowdown no longer pulls the baseline down before a warning appears.
+- **Check a recording again.** `mlxtop replay FILE` now includes session findings and their estimated costs when the recording has enough data.
+
+### Also improved
+
+- Busy servers keep learning normal speeds as requests come and go. The GPU power check now scales from low-power laptops to multi-GPU servers drawing over 1,000 W.
+- Session limits now include busy GPUs that throttle or hold down their clocks. They also flag heavy swapping or compression while reported memory pressure stays normal.
+
+### Fixed
+
+- Splash can report live rates of zero between requests. Replay now excludes those idle samples from prompt processing, and zero generation rates no longer hide idle waits.
+- mlxtop stops comparing draft speeds directly when draft counts disappear. Batch memory estimates now include each active request’s fixed state on hybrid and recurrent models.
+- Idle GPU throttle flags no longer trigger heat warnings. A sudden increase in an already high reading can now help explain a slowdown.
+
+Update with `mlxtop update` or, for Homebrew installations, `brew upgrade maximpri/tap/mlxtop`.
+
 ## 3.10.2 — 2026-12-25
 
 Settings now saves complete access tokens and lets you leave Host and Port blank. On Splash, Overview keeps prefill speeds tied to the active prompts.

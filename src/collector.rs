@@ -94,6 +94,8 @@ const PROCESS_READ_RETRIES: u32 = 3;
 #[derive(Clone, Default)]
 pub(crate) struct CollectorView {
     pub(crate) current: Sample,
+    /// Keep the charts available through a disconnect after a runtime was seen.
+    pub(crate) runtime_seen: bool,
     /// The Overview's healthy title, held steady across samples.
     pub(crate) title_hold: crate::diagnosis::TitleHold,
     pub(crate) generation_history: VecDeque<ChartPoint>,
@@ -1455,6 +1457,7 @@ impl Collector {
             "sample",
             sample_log_details(&sample, sample_started.elapsed().as_millis()),
         );
+        self.view.runtime_seen |= !sample.no_runtime();
         self.view.current = sample.clone();
         // The verdict's title over time: a healthy title holds a few
         // seconds before another healthy title takes its place.

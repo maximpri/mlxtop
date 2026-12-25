@@ -301,7 +301,7 @@ fn model_name(id: &str) -> String {
 
 /// Bands of context speeds are kept by: depth slows decode, and within a
 /// band the bytes model takes each speed to the band's depth.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Band {
     #[serde(rename = "<1k")]
     Under1k,

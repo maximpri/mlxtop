@@ -3200,3 +3200,222 @@ fn prefill_bars_touch_between_measurements_but_leave_real_gaps() {
         assert_eq!(buffer[(x, 8)].bg == BLUE, active, "column {x}");
     }
 }
+
+#[test]
+fn power_drop_scales_relatively_from_laptop_to_multi_gpu() {
+    let thresholds = Thresholds::default();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let make = |sec: u64, tps: f64, mw: u64| {
+        let mut s = Sample {
+            llm_generation_tps: Some(tps),
+            llm_generation_tps_live: true,
+            gpu_util: Some(95),
+            llm_observed_at: Some(base + Duration::from_secs(sec)),
+            ..Sample::default()
+        };
+        s.soc = Some(crate::ioreport::SocReading {
+            gpu_mw: Some(mw),
+            ..Default::default()
+        });
+        s
+    };
+    // 1. 15 W laptop GPU dropping to 11 W (-27%): fires despite being < 8 W.
+    // 2. 2,400 W 8-GPU node dropping to 1,800 W (-25%): fires above 1,000 W.
+    for (usual_mw, drop_mw, expect_thermal, label) in [
+        (15_000, 11_000, true, "15W laptop"),
+        (2_400_000, 1_800_000, true, "2400W multi-GPU"),
+        (800_000, 790_000, false, "800W 1.25% jitter"),
+    ] {
+        let mut engine = CorrelationEngine::default();
+        for sec in 0..12 {
+            engine.observe(&make(sec, 100.0, usual_mw), thresholds);
+        }
+        let mut last = CorrelationInsight::default();
+        for sec in 12..17 {
+            last = engine.observe(&make(sec, 65.0, drop_mw), thresholds);
+        }
+        assert!(last.is_material_drop(), "{label}: {:?}", last.summary);
+        assert_eq!(
+            last.cause == CorrelationCause::Thermal,
+            expect_thermal,
+            "{label}: {:?}",
+            last.summary
+        );
+    }
+}
+
+#[test]
+fn cusum_drift_caps_resets_and_avoids_baseline_pollution() {
+    let thresholds = Thresholds::default();
+    // 1. Cap prevents unbounded stat accumulation over prolonged drift.
+    let mut drift = crate::analysis::CusumDrift::default();
+    for _ in 0..200 {
+        drift.observe(85.0, 100.0, 2.0);
+    }
+    assert!(drift.stat <= 16.0 + f64::EPSILON, "stat={}", drift.stat);
+
+    // 2. Fresh 10-sample baseline still detects sustained 12% drift without
+    // letting drifting samples pull the baseline down first.
+    let mut engine = CorrelationEngine::default();
+    for sec in 0..11 {
+        let mut s = paging(sec, 100.0, 0);
+        s.llm_requests[0].id = if sec < 5 { "a" } else { "b" }.into();
+        engine.observe(&s, thresholds);
+    }
+    let mut fired = false;
+    for sec in 11..28 {
+        let mut s = paging(sec, 88.0, 0);
+        s.llm_requests[0].id = "b".into();
+        if engine.observe(&s, thresholds).is_material_drop() {
+            fired = true;
+            break;
+        }
+    }
+    assert!(fired, "sustained 12% drift must confirm on fresh baseline");
+
+    // 3. After settling at 88 tok/s (30s unexplained), CUSUM must reset so a
+    // single brief 8% dip afterward does not immediately fire.
+    let mut settled = false;
+    for sec in 28..70 {
+        let mut s = paging(sec, 88.0, 0);
+        s.llm_requests[0].id = "b".into();
+        if engine
+            .observe(&s, thresholds)
+            .ended
+            .is_some_and(|e| e.settled)
+        {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "unexplained drift should settle after 30s");
+    // Feed one 8% dip (80.5 vs 88.0): must NOT immediately mark slow if CUSUM reset.
+    let mut dip = paging(71, 80.5, 0);
+    dip.llm_requests[0].id = "b".into();
+    let after = engine.observe(&dip, thresholds);
+    assert!(
+        !after.slow && !after.is_material_drop(),
+        "stale CUSUM fired immediately after settle: {}",
+        after.summary
+    );
+
+    // 4. Switching to unlike work (4x deeper context) resets accumulated drift
+    // and never carries partial CUSUM stat into the new workload.
+    let mut engine = CorrelationEngine::default();
+    for sec in 0..12 {
+        let mut s = paging(sec, 100.0, 0);
+        s.llm_requests[0].id = if sec < 6 { "a" } else { "b" }.into();
+        s.llm_requests[0].prompt = 2_000;
+        engine.observe(&s, thresholds);
+    }
+    for sec in 12..15 {
+        let mut s = paging(sec, 88.0, 0);
+        s.llm_requests[0].id = "b".into();
+        s.llm_requests[0].prompt = 2_000;
+        engine.observe(&s, thresholds);
+    }
+    // Now train a separate deep-context workload (20k tokens) at 60 tok/s, then
+    // dip once to 55 tok/s (-8.3%): stale CUSUM from 2k work must not trip it.
+    for sec in 16..28 {
+        let mut s = paging(sec, 60.0, 0);
+        s.llm_requests[0].id = if sec < 22 { "c" } else { "d" }.into();
+        s.llm_requests[0].prompt = 20_000;
+        engine.observe(&s, thresholds);
+    }
+    let mut deep_dip = paging(28, 55.0, 0);
+    deep_dip.llm_requests[0].id = "d".into();
+    deep_dip.llm_requests[0].prompt = 20_000;
+    assert!(!engine.observe(&deep_dip, thresholds).slow);
+}
+
+#[test]
+fn onset_step_up_ranks_ahead_of_flat_elevated_signal() {
+    let mut samples: Vec<Sample> = (0..12)
+        .map(|second| {
+            let mut s = paging(second, 80.0, 0);
+            s.disk.read = Some(0);
+            s.compress = 0;
+            s
+        })
+        .collect();
+    // Both disk (400 MiB/s) and compression (100 MiB/s) are elevated for 2 fast
+    // samples before the drop.
+    for second in 12..14 {
+        let mut s = paging(second, 80.0, 0);
+        s.disk.read = Some(400 * MIB);
+        s.compress = 100 * MIB;
+        samples.push(s);
+    }
+    // At drop onset, disk stays flat at 400 MiB/s while compression steps up
+    // sharply from 100 -> 300 MiB/s (exceeding the +50% step-up bar): compression
+    // is onset-aligned and beats flat disk despite lower raw ratio vs floor.
+    for second in 14..18 {
+        let mut s = paging(second, 40.0, 0);
+        s.disk.read = Some(400 * MIB);
+        s.compress = 300 * MIB;
+        samples.push(s);
+    }
+    observe_all(&mut CorrelationEngine::default(), &mut samples);
+    let drop = &samples[16].correlation;
+    assert!(drop.is_material_drop());
+    assert_eq!(
+        drop.cause,
+        CorrelationCause::Compression,
+        "{}",
+        drop.summary
+    );
+}
+
+#[test]
+fn rolling_multi_user_request_churn_still_learns_detects_and_recovers() {
+    let thresholds = defaults();
+    let batch = |second: u64, ids: [&str; 3], tps: f64| {
+        let mut s = paging(second, tps, 0);
+        let template = s.llm_requests[0].clone();
+        s.llm_requests = ids
+            .into_iter()
+            .map(|id| crate::domain::RequestUsage {
+                id: id.into(),
+                ..template.clone()
+            })
+            .collect();
+        s.llm_active_requests = Some(3);
+        s
+    };
+    let mut engine = CorrelationEngine::default();
+    // Rolling 3-writer window where one request turns over every single poll
+    // (`[r0,r1,r2] -> [r1,r2,r3] -> ...`): exact-set gating previously starved
+    // baseline learning and slowdown confirmation completely.
+    let ids = |i: usize| {
+        [
+            format!("r{i}"),
+            format!("r{}", i + 1),
+            format!("r{}", i + 2),
+        ]
+    };
+    for sec in 0..12usize {
+        let r = ids(sec);
+        engine.observe(&batch(sec as u64, [&r[0], &r[1], &r[2]], 120.0), thresholds);
+    }
+    // Drop to 60 tok/s while requests keep rolling over every poll: must confirm
+    // by sample 3.
+    let mut confirmed = false;
+    for sec in 12..16usize {
+        let r = ids(sec);
+        let insight = engine.observe(&batch(sec as u64, [&r[0], &r[1], &r[2]], 60.0), thresholds);
+        if insight.is_material_drop() {
+            confirmed = true;
+        }
+    }
+    assert!(confirmed, "rolling multi-user batch must confirm slowdown");
+    // Recover to 120 tok/s while requests keep rolling over: must close episode.
+    let mut recovered = false;
+    for sec in 16..20usize {
+        let r = ids(sec);
+        let insight = engine.observe(&batch(sec as u64, [&r[0], &r[1], &r[2]], 120.0), thresholds);
+        if insight.ended.is_some_and(|e| !e.settled && !e.finished) {
+            recovered = true;
+        }
+    }
+    assert!(recovered, "rolling multi-user batch must confirm recovery");
+}

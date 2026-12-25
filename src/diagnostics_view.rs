@@ -53,7 +53,8 @@ pub(crate) fn summary(
     ));
     // A healthy verdict needs no supporting numbers; the panels show them.
     let evidence = format!(" · {}", finding.evidence);
-    if finding.tone != Tone::Green
+    if finding.verdict != diagnosis::Verdict::NoRuntime
+        && finding.tone != Tone::Green
         && !finding.evidence.is_empty()
         && headline.width() + Line::from(evidence.as_str()).width() <= usize::from(area.width)
     {
@@ -90,6 +91,22 @@ pub(crate) fn summary(
         );
     }
     if area.height > 1 {
+        if finding.verdict == diagnosis::Verdict::NoRuntime {
+            let key = Style::default().fg(CYAN).add_modifier(Modifier::BOLD);
+            let line = Line::from(vec![
+                Span::styled(" → Start a runtime", Style::default().fg(Color::White)),
+                Span::raw("  ·  "),
+                Span::styled("d", key),
+                Span::raw(" diagnostics  ·  "),
+                Span::styled("5", key),
+                Span::raw(" settings"),
+            ]);
+            frame.render_widget(
+                Paragraph::new(line),
+                Rect::new(area.x, area.y + 1, area.width, 1),
+            );
+            return;
+        }
         advice(
             frame,
             Rect::new(area.x, area.y + 1, area.width, 1),

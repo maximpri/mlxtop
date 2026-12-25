@@ -15,6 +15,11 @@ to monitoring local inference and memory pressure, rather than giving every
 metric an equal rectangle. The runtime strip is a dense full-width row, not a
 tall card.
 
+With the default layout and no detected engine, hide the empty cache,
+request and throughput panels and give their space to memory, paging and GPU
+charts. Restore all panels when an engine appears and keep them through
+subsequent disconnects. Apply this only to the displayed layout.
+
 | Row | Space allocation |
 | --- | --- |
 | Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), then the compact table of GPU cards when present |
@@ -24,6 +29,13 @@ tall card.
 | Throughput | Generation and prefill share the remaining width. On small screens the GPU stays in the third column with its available sensors below load. |
 | GPU column | At 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
 | Recent events | About 16% of the full chart height, at least four rows including borders by default; omitted on compact terminals |
+
+In the limits panel, a cyan meter shows wait time as a percentage of total
+request time. When there are at least two work estimates, amber bars compare each with
+the largest estimate.
+Label each scale in words. Wrap the cost below its title when space runs out.
+Show the scrollbar and scroll shortcuts only when the report extends below
+the panel.
 
 Drag a border or use Ctrl/Alt+arrows to adjust the layout. Only visible
 borders respond. The `layout` setting saves row heights, grid widths and
