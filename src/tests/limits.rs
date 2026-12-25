@@ -972,10 +972,7 @@ mod on_screen {
         fresh.collector.run = Default::default();
         fresh.limits_open = true;
         let screen = render_app(&fresh, 166, 42);
-        assert!(
-            screen.contains("Nothing has limited this server so far."),
-            "{screen}"
-        );
+        assert!(screen.contains("No limits measured yet."), "{screen}");
         // A slowdown the Journal holds is said before any finding is ranked
         // (2026-12-06: `b` said nothing limited the server beside a 65% drop).
         fresh
@@ -984,10 +981,7 @@ mod on_screen {
             .lost
             .insert("prefill beside generation", 9.4);
         let screen = render_app(&fresh, 166, 42);
-        assert!(
-            !screen.contains("Nothing has limited this server so far."),
-            "{screen}"
-        );
+        assert!(!screen.contains("No limits measured yet."), "{screen}");
         assert!(
             screen.contains("Slowdowns cost 9s of work so far, most of it to prefill beside"),
             "{screen}"

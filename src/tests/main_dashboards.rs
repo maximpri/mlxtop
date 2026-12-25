@@ -3605,6 +3605,61 @@ fn the_overview_headline_names_a_slowdown_while_paging_is_active() {
 }
 
 #[test]
+fn offline_startup_shows_host_charts_and_setup_until_connected() {
+    let (mut app, views) = test_app_with_sender(0);
+    let mut view = app.collector.clone();
+    view.current.rate_ready = true;
+    view.current.impact = "IDLE".into();
+    view.current.pressure = "GREEN".into();
+    views.send(view.clone()).unwrap();
+    app.tick();
+    for (w, h) in [(72, 24), (90, 26), (166, 42)] {
+        let screen = render_app(&app, w, h);
+        for label in [
+            "Host monitoring only",
+            "d diagnostics",
+            "5 settings",
+            "memory",
+            if h >= 30 { "swap activity" } else { "paging" },
+            "GPU load",
+            "b limits",
+        ] {
+            assert!(screen.contains(label), "{label}: {screen}");
+        }
+        for empty in [
+            "Healthy · no bottleneck",
+            "No cache samples",
+            "No requests yet",
+            "No rate samples",
+            "prompt load",
+        ] {
+            assert!(!screen.contains(empty), "{empty}: {screen}");
+        }
+    }
+    assert!(app.panels().is_default());
+    app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+    assert!(render_app(&app, 80, 24).contains("Start a runtime"));
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    view.current.llm_provider = "Ollama".into();
+    view.current.llm_status = "idle".into();
+    views.send(view).unwrap();
+    app.tick();
+    let screen = render_app(&app, 90, 26);
+    assert!(
+        screen.contains("generation") && screen.contains("b limits"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Host monitoring only"));
+    app.collector.runtime_seen = true;
+    app.collector.current.llm_provider = "none".into();
+    let screen = render_app(&app, 90, 26);
+    assert!(
+        screen.contains("generation") && screen.contains("Host monitoring only"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn with_no_runtime_the_header_says_so_once() {
     let mut app = test_app(0);
     app.collector.current.llm_provider = "none".into();

@@ -61,6 +61,8 @@ oMLX and MLX. Use bold for the primary reading or status, not every line.
   check (→), a missing reading worth knowing about, or, under a healthy
   verdict while decode runs near the best this machine has reached, what
   would make it faster (a muted note). Lead with the verdict:
+  with no runtime detected, show a neutral `● Host monitoring only` and
+  setup keys unless a host problem needs attention. With a runtime,
   when nothing is actionable and OS pressure is normal, say
   `✓ Healthy · no bottleneck` in green; high GPU use is evidence, never the
   headline. Findings use sentence case. Use `d` for full evidence and runtime

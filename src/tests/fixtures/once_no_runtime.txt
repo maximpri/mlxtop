@@ -1,6 +1,6 @@
 mlxtop · static report (1s sample)
 
-SIGNAL       IDLE · HEALTHY
+SIGNAL       IDLE · host only
 PRESSURE     normal
 MEMORY       27.0 / 36.0 GiB · 9.0 GiB before swapping
 PAGING       1.5 GiB / 2.0 GiB · 75% used · in 512.0 KiB/s · out 0 B/s · file in 512.0 KiB/s · out 0 B/s · memory not tight
@@ -10,6 +10,6 @@ LLM          none detected
 SERVING      gen — · prefill — · active — · cache —
 TOKENS       prompt — · out —
 MLX          version — · active — · cache — · peak —
-DIAGNOSIS    Healthy · no bottleneck
+DIAGNOSIS    Host monitoring only
 EVIDENCE     GPU 2% · paging 0 B/s · Pressure normal · thermal nominal
-NOTE          No runtime found · d for setup
+CHECK         Start a runtime or check its connection.

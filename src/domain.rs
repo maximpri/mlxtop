@@ -1332,6 +1332,12 @@ impl Sample {
             .or(self.llm_observed_at)
     }
 
+    /// No engine to assess. A connected, idle engine still has a provider.
+    pub(crate) fn no_runtime(&self) -> bool {
+        self.llm_source == TelemetrySource::None
+            && matches!(self.llm_provider.as_str(), "none" | "not detected")
+    }
+
     /// Whether the runtime's readings in this sample are current. Decided
     /// once, when the sample is taken (telemetry older than a few seconds is
     /// marked `stale` then), so a verdict holds until the next sample at any

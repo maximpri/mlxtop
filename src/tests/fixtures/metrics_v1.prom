@@ -7,6 +7,7 @@ mlxtop_sample_age_seconds 0.25
 # HELP mlxtop_bottleneck The verdict as a state set: 1 for its state (verdict.state in the JSON snapshot), 0 for every other
 # TYPE mlxtop_bottleneck gauge
 mlxtop_bottleneck{limiter="healthy"} 0
+mlxtop_bottleneck{limiter="no_runtime"} 0
 mlxtop_bottleneck{limiter="no_bottleneck"} 0
 mlxtop_bottleneck{limiter="collecting_baseline"} 0
 mlxtop_bottleneck{limiter="counters_incomplete"} 0

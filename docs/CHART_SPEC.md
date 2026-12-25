@@ -15,6 +15,11 @@ to monitoring local inference and memory pressure, rather than giving every
 metric an equal rectangle. The runtime strip is a dense full-width row, not a
 tall card.
 
+With the default layout and no detected engine, hide the empty cache,
+request and throughput panels and give their space to memory, paging and GPU
+charts. Restore all panels when an engine appears and keep them through
+subsequent disconnects. Apply this only to the displayed layout.
+
 | Row | Space allocation |
 | --- | --- |
 | Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), then the compact table of GPU cards when present |

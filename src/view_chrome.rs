@@ -178,6 +178,7 @@ impl App {
                 0 if on_border && arranged => vec![resize_hint, ("L", "resets all")],
                 0 if on_border => vec![resize_hint],
                 0 => vec![
+                    ("b", "limits"),
                     (
                         "Enter",
                         if self.charts.expanded {
@@ -311,8 +312,15 @@ impl App {
         if limits.is_empty() {
             // The Journal's slowdowns are said even before a finding is
             // ranked: the two must not disagree.
-            let lead = crate::limits::unranked_line(&self.collector.run)
-                .unwrap_or_else(|| "Nothing has limited this server so far.".into());
+            let offline = self.collector.current.no_runtime();
+            let lead = crate::limits::unranked_line(&self.collector.run).unwrap_or_else(|| {
+                if offline {
+                    "No runtime detected."
+                } else {
+                    "No limits measured yet."
+                }
+                .into()
+            });
             for line in hanging("", &lead, inner_width) {
                 text.push(Line::from(Span::styled(
                     line,
@@ -320,11 +328,12 @@ impl App {
                 )));
             }
             text.push(Line::from(""));
-            for line in hanging(
-                "",
-                "Findings appear once the session has measured them: answers slowed by weights read from disk, requests waiting for the model, memory pressure, prompts that lost their cache, heat, and what answers side by side cost each other.",
-                inner_width,
-            ) {
+            let hint = if offline {
+                "Start a runtime. Close this panel and press d to check the connection."
+            } else {
+                "Run a few requests. When mlxtop has enough samples, each finding shows its cost and what to try."
+            };
+            for line in hanging("", hint, inner_width) {
                 text.push(Line::from(Span::styled(line, Style::default().fg(MUTED))));
             }
         }

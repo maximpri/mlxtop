@@ -130,6 +130,8 @@ pub(crate) struct Finding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Verdict {
+    /// The host is visible but no runtime has been detected.
+    NoRuntime,
     /// Nothing limits the work and memory pressure is normal.
     Healthy,
     /// Nothing measured limits the work, but pressure is not reported normal.
@@ -1128,6 +1130,14 @@ fn assess_observation(sample: &Sample) -> Finding {
         return finding;
     }
 
+    if sample.no_runtime() {
+        finding.verdict = Verdict::NoRuntime;
+        finding.title = "Host monitoring only".into();
+        finding.next = "Start a runtime or check its connection.".into();
+        finding.actionable = true;
+        return finding;
+    }
+
     // Historical/reported rates must not become a current slowdown diagnosis.
     let fresh = sample.llm_fresh();
     let live = live_rate(sample);
@@ -1188,11 +1198,6 @@ fn assess_observation(sample: &Sample) -> Finding {
     ) {
         // No generation rate is expected before the first token.
         finding.next = "".into();
-    } else if !live
-        && sample.llm_source == crate::domain::TelemetrySource::None
-        && matches!(sample.llm_provider.as_str(), "none" | "not detected")
-    {
-        finding.next = "No runtime found · d for setup".into();
     } else if !live && omlx_key_missing(sample) {
         // Connected, but the admin statistics need a key nobody gave.
         finding.next = "No live rates: oMLX admin key not set · 5 for Settings".into();

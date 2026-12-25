@@ -72,6 +72,14 @@ under [Decode efficiency](#decode-efficiency) and
 [GPU findings](#gpu-findings). On Linux and Windows with GPU cards, a compact
 table of the cards sits under the verdict.
 
+With no engine detected, `● Host monitoring only` means mlxtop can assess the
+machine but cannot judge inference speed. Host alerts still take priority.
+Start a runtime, press `d` to inspect detection, or open `5` to check connection
+settings. On the default layout, host charts use the space of empty runtime
+panels until an engine appears. A disconnect keeps the charts and history.
+Custom layouts stay as you arranged them. Press `b` from Overview to see
+session limits, even during a warning.
+
 A healthy verdict holds steady. Its titles (`Healthy · no bottleneck`,
 `Host healthy · learning usual speed`, `Generation below usual · checking`)
 follow each sample's reading, so one replaces another only once the samples
@@ -2291,7 +2299,7 @@ Every field follows the same rules:
 | `mlxtop_version` | The mlxtop that wrote it |
 | `ts_ms` | When the sample was taken |
 | `interval_s` | Seconds between samples: what rates are measured over |
-| `verdict.state` | The verdict by name: `healthy`, `no_bottleneck` (nothing found, but memory pressure is not reported normal), `collecting_baseline`, `counters_incomplete`, `generation_slowed`, `prefill_slowed`, `generation_stalled`, `requests_waiting` (requests in the runtime's queue with none waiting ten seconds for a first token: severity `neutral`, nothing to do), `first_token_wait` (a request has waited ten seconds or more for its first token; only with a session watching the requests, so never from `--once --json`), `weights_from_disk` (the runtime reads the model's weights from disk in half or more of its answering seconds and answers at least 15% slower in them; a session's finding too), `memory_bottleneck`, `memory_stress`, `swap_thrashing`, `heavy_paging`, `page_in_recovery`, `paging_active`, `watch_paging`, `compression_active`, `thermal_limit`, `cpu_offload`, `vram_full` or `gpu_throttled` |
+| `verdict.state` | The verdict by name: `healthy`, `no_runtime` (host monitoring only, neutral), `no_bottleneck` (nothing found, but memory pressure is not reported normal), `collecting_baseline`, `counters_incomplete`, `generation_slowed`, `prefill_slowed`, `generation_stalled`, `requests_waiting` (requests in the runtime's queue with none waiting ten seconds for a first token: severity `neutral`, nothing to do), `first_token_wait` (a request has waited ten seconds or more for its first token; only with a session watching the requests, so never from `--once --json`), `weights_from_disk` (the runtime reads the model's weights from disk in half or more of its answering seconds and answers at least 15% slower in them; a session's finding too), `memory_bottleneck`, `memory_stress`, `swap_thrashing`, `heavy_paging`, `page_in_recovery`, `paging_active`, `watch_paging`, `compression_active`, `thermal_limit`, `cpu_offload`, `vram_full` or `gpu_throttled` |
 | `verdict.severity` | Its icon on screen: `ok` ✓, `warning` ▲, `critical` ✖ or `neutral` ● |
 | `verdict.title` | The headline, as the Overview shows it |
 | `verdict.evidence` | The reading behind it |

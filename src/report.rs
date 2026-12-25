@@ -21,7 +21,12 @@ pub(crate) fn write_static(
     platform: Platform,
 ) -> io::Result<()> {
     writeln!(out, "mlxtop · static report ({interval}s sample)\n")?;
-    writeln!(out, "SIGNAL       {} · {}", sample.impact, sample.grade)?;
+    let finding = diagnosis::assess(sample);
+    if finding.verdict == diagnosis::Verdict::NoRuntime {
+        writeln!(out, "SIGNAL       {} · host only", sample.impact)?;
+    } else {
+        writeln!(out, "SIGNAL       {} · {}", sample.impact, sample.grade)?;
+    }
     writeln!(out, "PRESSURE     {}", pressure_state_label(sample))?;
     // In use and what models can use before swapping, as the dashboard
     // says it; the resident figure only where the OS gives no breakdown by
@@ -248,7 +253,6 @@ pub(crate) fn write_static(
             writeln!(out, "DRAFT        {draft}")?;
         }
     }
-    let finding = diagnosis::assess(sample);
     writeln!(out, "DIAGNOSIS    {}", finding.title)?;
     writeln!(
         out,

@@ -379,6 +379,9 @@ impl App {
                                 .min(view.current.gpus.len().saturating_sub(1))
                         });
                     self.collector = view;
+                    if !self.collector.runtime_seen {
+                        self.focus_a_shown_chart();
+                    }
                     self.collector.current.temperature_unit = self.temperature_unit;
                     self.collector.current.chart_thresholds = self.thresholds;
                     self.sampler_disconnected = false;
@@ -726,6 +729,12 @@ impl App {
             match key.code {
                 KeyCode::Char(key @ ('[' | ']')) => self.select_gpu(key),
                 KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    if !self
+                        .visible_panels()
+                        .shown(crate::panels::Dashboard::PromptLoad)
+                    {
+                        return;
+                    }
                     self.charts.focused = Chart::Prompt;
                     self.request_scroll = if key.code == KeyCode::Up {
                         self.request_scroll.saturating_sub(1)
@@ -746,6 +755,7 @@ impl App {
                 KeyCode::Char('L') | KeyCode::Char('l') => {
                     self.set_arrangement(Default::default());
                     self.show_every_dashboard();
+                    self.focus_a_shown_chart();
                 }
                 direction @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right) => {
                     if self.charts.expanded {
@@ -1318,8 +1328,9 @@ impl App {
     /// footer names a panel that is drawn and not one that is not.
     pub(crate) fn focus_a_shown_chart(&mut self) {
         use crate::panels::Dashboard;
-        if !self.panels().shown(Dashboard::of(self.charts.focused)) {
-            if let Some(chart) = self.panels().shown_chart() {
+        let panels = self.visible_panels();
+        if !panels.shown(Dashboard::of(self.charts.focused)) {
+            if let Some(chart) = panels.shown_chart() {
                 self.charts.focused = chart;
             }
         }
