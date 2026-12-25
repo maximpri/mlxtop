@@ -181,7 +181,11 @@ impl Signal {
                 let busy = o.gpu_util.filter(|util| *util >= 75)?;
                 let _ = busy;
                 let watts = o.gpu_power_mw? as f64 / 1000.0;
-                (watts >= POWER_MIN_WATTS).then(|| (POWER_LOG_OFFSET - watts.ln()).max(0.0))
+                if watts >= POWER_MIN_WATTS {
+                    Some((POWER_LOG_OFFSET - watts.ln()).max(0.0))
+                } else {
+                    None
+                }
             }
             Self::Pressure => Some(f64::from(o.pressure)),
             Self::Paging => Some(o.paging_rate as f64),
