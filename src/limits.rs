@@ -93,10 +93,13 @@ pub(crate) struct Limit {
     pub(crate) headline: String,
     /// What was measured, with its numbers and how much of the run.
     pub(crate) what: String,
-    /// The cost in words (`16m 40s waited`); empty when none was measured.
+    /// The cost in words (`16m 40s across requests`); empty when none was measured.
     pub(crate) cost: String,
     /// The seconds it cost this run, where that was measured.
     pub(crate) lost_s: Option<f64>,
+    /// The share of total request time spent waiting. Overlapping requests
+    /// accumulate independently and must never scale a server-work bar.
+    pub(crate) wait_share: Option<f64>,
     /// The one step the measurement supports.
     pub(crate) step: String,
     /// How it was measured, in a few words.
@@ -442,15 +445,14 @@ pub(crate) fn of(view: &crate::collector::CollectorView) -> Vec<Limit> {
     })
 }
 
-/// The findings, ranked: those with a measured cost first, the most
-/// seconds first; then the rest in the order they are made here.
+/// Show request latency separately, then rank work estimates by seconds.
+/// Findings without a cost retain their original order.
 pub(crate) fn list(inputs: &Inputs) -> Vec<Limit> {
     let mem = memory_pressure(inputs);
     let thermal = heat(inputs);
     let slowdowns = measured_slowdowns(inputs, mem.is_some(), thermal.is_some());
     let mut limits: Vec<Limit> = [
         weights_from_disk(inputs),
-        first_token_wait(inputs),
         mem,
         lost_cache(inputs),
         thermal,
@@ -470,6 +472,9 @@ pub(crate) fn list(inputs: &Inputs) -> Vec<Limit> {
             (None, None) => std::cmp::Ordering::Equal,
         }
     });
+    if let Some(wait) = first_token_wait(inputs) {
+        limits.insert(0, wait);
+    }
     limits
 }
 
@@ -480,6 +485,7 @@ pub(crate) fn biggest(limits: &[Limit]) -> Option<&Limit> {
 }
 
 const LINE_LEAD: &str = "Biggest limit this session: ";
+const WAIT_LEAD: &str = "This session: ";
 const LINE_KEY: &str = " · b for all";
 
 /// With no finding ranked yet, what the run's slowdowns have cost so far,
@@ -500,7 +506,13 @@ pub(crate) fn unranked_line(run: &crate::run::Run) -> Option<String> {
 
 /// The Overview's line under a calm verdict.
 pub(crate) fn overview_line(limits: &[Limit]) -> Option<String> {
-    biggest(limits).map(|limit| format!("{LINE_LEAD}{}{LINE_KEY}", limit.headline))
+    let limit = biggest(limits)?;
+    let lead = if limit.wait_share.is_some() {
+        WAIT_LEAD
+    } else {
+        LINE_LEAD
+    };
+    Some(format!("{lead}{}{LINE_KEY}", limit.headline))
 }
 
 /// `line`, an [`overview_line`], as it fits in `room` cells: whole; else
@@ -508,12 +520,17 @@ pub(crate) fn overview_line(limits: &[Limit]) -> Option<String> {
 /// shorter lead. The key stays: it is where the numbers are. `None` for
 /// any other text, or when nothing fits.
 pub(crate) fn fit_line(line: &str, room: usize) -> Option<String> {
-    let headline = line.strip_prefix(LINE_LEAD)?.strip_suffix(LINE_KEY)?;
+    let (lead, brief) = if line.starts_with(WAIT_LEAD) {
+        (WAIT_LEAD, "Session: ")
+    } else {
+        (LINE_LEAD, "Biggest limit: ")
+    };
+    let headline = line.strip_prefix(lead)?.strip_suffix(LINE_KEY)?;
     let short = headline.split(", ").next().unwrap_or(headline);
     [
-        format!("{LINE_LEAD}{headline}{LINE_KEY}"),
-        format!("{LINE_LEAD}{short}{LINE_KEY}"),
-        format!("Biggest limit: {short}{LINE_KEY}"),
+        format!("{lead}{headline}{LINE_KEY}"),
+        format!("{lead}{short}{LINE_KEY}"),
+        format!("{brief}{short}{LINE_KEY}"),
     ]
     .into_iter()
     .find(|candidate| candidate.chars().count() <= room)
@@ -617,6 +634,7 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
             what: format!("{files} Watch for disk reads while it answers."),
             cost: String::new(),
             lost_s: None,
+            wait_share: None,
             step,
             measured: measured.into(),
             informational: false,
@@ -634,6 +652,7 @@ fn weights_from_disk(inputs: &Inputs) -> Option<Limit> {
         what: String::new(),
         cost: String::new(),
         lost_s: None,
+        wait_share: None,
         step,
         measured,
         informational: false,
@@ -856,14 +875,12 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
         ));
     }
     let mut step = if crowd.is_some() || shared >= 1.0 {
-        "Fewer requests at once shortens the wait.".to_owned()
+        "Try fewer simultaneous requests and compare first-token times.".to_owned()
     } else {
         "Check prompt length, cache reuse and model loads before the first token.".to_owned()
     };
     if reads_disk {
-        step.push_str(
-            " The runtime reads from disk while they wait: a faster disk for its cache shortens it too.",
-        );
+        step.push_str(" Check disk latency during the wait.");
     }
     Some(Limit {
         id: "first_token_wait",
@@ -874,14 +891,15 @@ fn first_token_wait(inputs: &Inputs) -> Option<Limit> {
         ),
         what,
         cost: format!(
-            "{} {}",
-            duration_label(waited),
-            if shared >= 1.0 { "lost" } else { "waited" }
+            "{}{} across requests",
+            if shared > 0.0 { "≈" } else { "" },
+            duration_label(waited)
         ),
         lost_s: Some(waited),
+        wait_share: Some(waited / total),
         step,
         measured: format!(
-            "from {} finished requests: their time in the runtime's queue and in the prompt phase with no token read, or to a first token beyond reading the prompt alone",
+            "across {} finished requests. Overlapping waits count separately. Includes queue time, stalled prompts and estimated extra time reading prompts together.",
             waits.len()
         ),
         informational: false,
@@ -984,6 +1002,7 @@ fn memory_pressure(inputs: &Inputs) -> Option<Limit> {
             String::new()
         },
         lost_s: (lost >= 1.0).then_some(lost),
+        wait_share: None,
         step,
         measured: "from the OS's memory pressure level and its compression and swap counters"
             .into(),
@@ -1041,11 +1060,12 @@ fn lost_cache(inputs: &Inputs) -> Option<Limit> {
         },
         what,
         cost: if costed {
-            format!("{} of prompt reading", duration_label(seconds))
+            format!("≈{} of prompt reading", duration_label(seconds))
         } else {
             String::new()
         },
         lost_s: costed.then_some(seconds),
+        wait_share: None,
         step,
         measured: "from each request's cached share and this machine's usual prompt-reading speed"
             .into(),
@@ -1116,6 +1136,7 @@ fn heat(inputs: &Inputs) -> Option<Limit> {
             String::new()
         },
         lost_s: (lost >= 1.0).then_some(lost),
+        wait_share: None,
         step: if gpu_hot && !hot {
             "Improve GPU cooling and airflow.".into()
         } else {
@@ -1204,6 +1225,7 @@ fn measured_slowdowns(inputs: &Inputs, memory_claimed: bool, heat_claimed: bool)
         ),
         cost: format!("≈{} of work lost", duration_label(total)),
         lost_s: Some(total),
+        wait_share: None,
         step: step.to_owned(),
         measured: "from measured generation and prefill drops against the live baseline".into(),
         informational: false,
@@ -1232,6 +1254,7 @@ fn sharing(inputs: &Inputs) -> Option<Limit> {
         ),
         cost: String::new(),
         lost_s: None,
+        wait_share: None,
         step: if together > alone {
             "Nothing to fix: it is the trade of running sessions together.".into()
         } else {

@@ -1112,6 +1112,7 @@ fn replay_take(text: &[u8]) -> Take {
 #[test]
 fn a_prompt_read_beside_two_answers_is_no_first_token_wait() {
     let take = replay_take(include_bytes!("fixtures/splash_launch_demo_2026-12-07.rec"));
+    assert!(!take.limits.iter().any(|l| l.id == "first_token_wait"));
     let waits: Vec<&String> = take
         .said
         .iter()
@@ -1189,7 +1190,9 @@ fn five_sessions_reading_prompts_at_once_wait_for_their_first_tokens() {
         .find(|limit| limit.id == "first_token_wait")
         .unwrap();
     assert_eq!(limit.title, "Requests waited for a first token");
-    assert_eq!(limit.cost, "2m 0s lost");
+    assert_eq!(limit.cost, "≈2m 0s across requests");
+    assert!((limit.lost_s.unwrap() - 120.0).abs() < 0.5);
+    assert!(limit.wait_share.unwrap() > 0.1);
     assert!(
         limit
             .what

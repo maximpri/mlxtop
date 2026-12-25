@@ -511,33 +511,41 @@ it. It lists the session's own measurements, each as one finding:
 - the one step the measurement supports;
 - how it was measured.
 
-Nothing is guessed. A finding appears only once it has enough samples, and
-it names no cause mlxtop did not see.
+The first-token finding comes first when available. Its cyan meter shows
+the share of request time spent waiting. Concurrent waits count separately.
+If three requests each wait ten seconds together, that adds up to thirty
+seconds across requests during ten seconds on the clock. `≈` marks an
+estimate, including extra prompt time compared with reading a prompt alone.
+
+With two or more work estimates, amber meters scale each to the largest.
+Findings can overlap, so adding the bars can overstate the time you could
+save. Use the suggested change as a test and compare similar requests.
 
 | Finding | Its rule | Its cost | The step |
 | --- | --- | --- | --- |
 | Weights are read from disk while it answers | The runtime read the model's weights from disk in at least a tenth of the seconds it answered (thirty or more watched, ten samples with reads), and answered at least 10% slower in them across comparable concurrency and context bands | Estimated time lost in comparable work. For each context and concurrency group, mlxtop multiplies the seconds with reads by the fractional speed drop in that group | A model or quantisation that fits in memory, with the size that fits here: what the model holds now plus what is [left for models](#memory) |
-| Requests waited for a first token | Five or more finished requests spent at least a tenth of their time, and 30 s in all, in the runtime's queue, in the prompt phase with [no token read](#operator-charts), or to a first token beyond what reading the prompt alone takes | The seconds they lost: waited, or beyond reading alone | Fewer sessions at once, said when a first token took at least twice as long with more requests in the server; a faster disk for the runtime's cache when the runtime read from disk while they waited and nothing was read or written |
+| Requests waited for a first token | Five or more finished requests spent at least a tenth of their time, and 30 s in all, in the runtime's queue, in the prompt phase with [no token read](#operator-charts), or to a first token beyond what reading the prompt alone takes | The seconds they lost: waited, or beyond reading alone | Fewer sessions at once, said when a first token took at least twice as long with more requests in the server; check disk latency when the runtime read from disk while requests waited |
 | Memory ran short | The OS reported memory pressure above normal, heavy compression, or active swapping for 10 s or more. It says how long, in how many episodes, what was compressed and swapped, the largest prompt in the server, and how much GPU memory grew in the five minutes before | The seconds a [slowdown](#slowdowns) was put on memory (paging, compression, pressure), where there was one | A smaller context or a smaller model, with what is left for models now |
 | Prompts lost their cache | Long prompts were read in full right after cached ones for 5 s or more, or the runtime recomputed requests because its KV cache was full (see [time lost before the first token](#time-lost-before-the-first-token)) | The reading time repeated | More memory for the KV cache, or fewer sessions sharing it |
 | Heat held the machine back | The OS held the machine back for heat, a busy discrete GPU throttled for heat, or a GPU's clock was held below its top speed while busy, for 10 s or more | The seconds a slowdown was put on heat | Airflow / GPU cooling |
 | Answers share the model | With 20 s of each: what the server writes with two or more answers at once, against one | None: it is a trade, not a fault, and is listed last | Nothing to fix |
 
-Findings with a measured cost come first, the most seconds first; those
-whose cost was not measured follow in the table's order. On a server where
+After request waits, estimates of lost work appear in descending order.
+Findings without an estimate follow. On a server where
 five agent sessions shared a model too large for its memory, the list read:
 
 ```text
-1. Requests waited for a first token · 16m 40s waited
+1. Requests waited for a first token · 16m 40s across requests
    Requests waited for the model for 82% of their time: a first token took a
    median 44s (worst 1m 52s) over 25 requests. With 5 requests in the server
    it took a median 44s; with 2, 1.6s. In 67% of the waiting nothing was read
    or written: the GPU was idle and the runtime read a median 36.1 MiB/s
    from disk.
-   → Fewer sessions at once shortens the wait. The runtime reads from disk
-     while they wait: a faster disk for its cache shortens it too.
-   measured from 25 finished requests: their time in the runtime's queue and
-            in the prompt phase with no token read
+   → Try fewer simultaneous requests and compare first-token times.
+     Check disk latency during the wait.
+   measured across 25 finished requests. Overlapping waits count separately.
+            Includes queue time, stalled prompts and estimated extra time
+            reading prompts together.
 
 2. Weights are read from disk while it answers · ≈50s of answering lost in 3m 33s
    While it answers, the runtime reads the model's weights from disk in 75%
@@ -573,7 +581,8 @@ join it once thirty answering seconds have been watched.
 Where it shows:
 
 - **Overview.** Under a calm verdict (`✓ Healthy`) the second line names
-  the first finding that is something to change, and the key: `Biggest
+  the first finding and the key. For waits the line begins with
+  `This session`. An example for disk reads is `Biggest
   limit this session: weights read from disk while answering, 31% slower in
   75% of the time · b for all`. A warning, a fault, a wait for a first
   token or a prompt being read keeps its own line. The
@@ -1433,7 +1442,7 @@ or `в`. Text you type, such as a process filter, keeps the letters as typed.
 | `a` | Acknowledge the current critical system alarm |
 | `d` | [Diagnostics](#diagnostics-and-runtime-setup): the full assessment, what else was unusual, and the runtime connection |
 | `u` | The [session summary](#session-summary) |
-| `b` | [What limits this server](#what-limits-this-server): the session's findings ranked by what they cost, each with the step that would change it. The arrows scroll; any other key closes |
+| `b` | [What limits this server](#what-limits-this-server): request waits, then estimated work lost and what to try. Use the arrows or Page Up/Down to scroll, Home/End to jump and Esc to close |
 | `?` / `h` | Help |
 | `q` / `Ctrl-C` | Quit |
 | `Esc` | Close help, diagnostics, a filter or an enlarged chart; with nothing open, ask before quitting (`y`, `q` or `Enter` quits, any other key stays) |
@@ -2544,10 +2553,10 @@ Every field follows the same rules:
 | `sessions[].waited_s` | Seconds its requests spent waiting: in the runtime's queue, and in the prompt phase while no token was read |
 | `sessions[].kind` | `agent`, `subagent` or `session`, by its client's tool set, as the sessions panel says; absent where no tool set is known (only Splash's log gives them) |
 | `sessions[].tools` | The tool set its latest request named, `34·9569e382`; absent where unknown |
-| `limits` | What limited this server this session, ranked by what it cost, as [`b` lists it](#what-limits-this-server); `[]` while nothing has. Only from `stream` and `serve`; `null` from `--once --json` |
+| `limits` | Request waits and estimated work lost this session, as [`b` lists it](#what-limits-this-server); `[]` while nothing has. Only from `stream` and `serve`; `null` from `--once --json` |
 | `limits[].source` | `estimate` |
-| `limits[].id` | `weights_from_disk`, `first_token_wait`, `memory_pressure`, `lost_cache`, `heat` or `sharing` |
-| `limits[].lost_s` | The seconds it cost this session: answering time lost, time requests waited, prompt reading repeated, work lost to a slowdown; `null` where no cost was measured |
+| `limits[].id` | `weights_from_disk`, `first_token_wait`, `memory_pressure`, `lost_cache`, `heat`, `slowdowns` or `sharing` |
+| `limits[].lost_s` | For `first_token_wait`, cumulative seconds across requests including overlapping waits. Otherwise, estimated seconds of work lost. Findings may overlap. `null` when unknown |
 | `limits[].informational` | `true` for a trade or a fact rather than something to change (`sharing`) |
 | `limits[].what` | What was measured, in a sentence or two with its numbers. It names the runtime's own work only: no process names |
 | `limits[].step` | The step the measurement supports |

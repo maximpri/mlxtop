@@ -42,8 +42,8 @@ on your machine.
 
 **Why the model is slow.** The top line says `✓ Healthy` or names the
 problem, for example heavy paging or requests waiting for their first token.
-Press `b` to see what slowed the server down, ranked by the time it cost,
-with one fix for each.
+With no engine connected, it says `Host monitoring only`. Press `b` to see
+how long requests waited, which slowdowns cost the most work, and what to try.
 
 **Whether a model fits — and how far you can push it.** The memory panel shows
 how many GiB are left before the OS starts to swap, and flags when a model is

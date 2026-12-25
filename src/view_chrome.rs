@@ -337,37 +337,55 @@ impl App {
                 text.push(Line::from(Span::styled(line, Style::default().fg(MUTED))));
             }
         }
-        let max_lost = limits
+        let mut work = limits
             .iter()
-            .filter_map(|limit| limit.lost_s)
-            .fold(0.0_f64, f64::max);
+            .filter(|limit| limit.wait_share.is_none())
+            .filter_map(|limit| limit.lost_s);
+        // A lone estimate has no peer to scale against.
+        let max_work = work.next().filter(|_| work.next().is_some());
         for (index, limit) in limits.iter().enumerate() {
-            let mut head = vec![Span::styled(
+            let heading = Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD);
+            let color = if limit.wait_share.is_some() {
+                CYAN
+            } else {
+                crate::theme::YELLOW
+            };
+            let mut head = Line::from(Span::styled(
                 format!("{}. {}", index + 1, limit.title),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            )];
+                heading,
+            ));
             if !limit.cost.is_empty() {
-                head.push(Span::styled(" · ", Style::default().fg(DIM)));
-                head.push(Span::styled(
-                    limit.cost.clone(),
-                    Style::default().fg(crate::theme::YELLOW),
-                ));
-            }
-            text.push(Line::from(head));
-            if let Some(lost) = limit.lost_s.filter(|lost| max_lost > 0.0 && *lost > 0.0) {
-                if inner_width >= 24 {
-                    let bar_w = inner_width.saturating_sub(4).min(28);
-                    let pct = (lost / max_lost * 100.0).clamp(4.0, 100.0);
-                    let mut bar = vec![Span::raw("   ")];
-                    bar.extend(crate::theme::stipple_meter(
-                        pct,
-                        bar_w,
-                        crate::theme::YELLOW,
-                    ));
-                    text.push(Line::from(bar));
+                let cost = Span::styled(limit.cost.clone(), Style::default().fg(color));
+                if head.width() + 3 + cost.width() > inner_width {
+                    text.push(head);
+                    head = Line::from(Span::raw("   "));
+                } else {
+                    head.spans
+                        .push(Span::styled(" · ", Style::default().fg(DIM)));
                 }
+                head.spans.push(cost);
+            }
+            text.push(head);
+            // Waits accumulate per request. Work is compared only to work.
+            let meter = if let Some(share) = limit.wait_share {
+                Some((share, format!("{:.0}% of request time", 100.0 * share)))
+            } else {
+                limit
+                    .lost_s
+                    .zip(max_work)
+                    .map(|(lost, largest)| (lost / largest, "relative work lost".into()))
+            };
+            if let Some((share, label)) = meter {
+                let width = inner_width.saturating_sub(5 + label.len()).min(28);
+                let mut bar = vec![Span::raw("   ")];
+                bar.extend(crate::theme::stipple_meter(share * 100.0, width, color));
+                bar.push(Span::styled(
+                    format!("  {label}"),
+                    Style::default().fg(MUTED),
+                ));
+                text.push(Line::from(bar));
             }
             // Each part wrapped under its own start, so a long sentence
             // keeps its place under the finding.
@@ -403,7 +421,7 @@ impl App {
             DIM,
         )
         .title_bottom(Line::from(Span::styled(
-            " ↑↓ scroll · any other key closes ",
+            " ↑↓ scroll · Home/End jump · Esc close ",
             Style::default().fg(MUTED),
         )));
         let inner = block.inner(popup);
@@ -416,9 +434,16 @@ impl App {
         );
         // Never scrolled past its last line.
         let last = text.len().saturating_sub(usize::from(content.height)) as u16;
-        frame.render_widget(
-            Paragraph::new(text).scroll((self.limits_scroll.min(last), 0)),
-            content,
+        self.limits_max_scroll.set(last);
+        let scroll = self.limits_scroll.min(last);
+        let total = text.len();
+        frame.render_widget(Paragraph::new(text).scroll((scroll, 0)), content);
+        crate::theme::render_scrollbar(
+            frame,
+            Rect::new(popup.x, inner.y, popup.width, inner.height),
+            total,
+            usize::from(content.height),
+            usize::from(scroll),
         );
     }
     pub(crate) fn draw_summary(&self, frame: &mut Frame, area: Rect) {

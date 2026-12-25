@@ -378,6 +378,7 @@ fn live_bottlenecks_pin_live_action_recommendations_at_top() {
         what: "test".into(),
         cost: "10s".into(),
         lost_s: Some(10.0),
+        wait_share: None,
         step: "smaller quant".into(),
         measured: "test".into(),
         informational: false,
