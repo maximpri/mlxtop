@@ -255,6 +255,22 @@ fn replay_reports_findings_after_hundreds_of_requests() {
 }
 
 #[test]
+fn replay_includes_session_costs_from_recorded_work() {
+    let mut report = Vec::new();
+    run(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/tests/fixtures/splash_five_sessions_2026-12-07.rec"),
+        Thresholds::from_config(&Config::default()),
+        None,
+        &mut report,
+    )
+    .unwrap();
+    let text = String::from_utf8(report).unwrap();
+    assert!(text.contains("WHAT LIMITS THIS SERVER"), "{text}");
+    assert!(text.contains("≈2m 0s across requests"), "{text}");
+}
+
+#[test]
 fn replay_reports_lines_it_could_not_read() {
     let good = serde_json::to_string(&decoding(1, 50.0, 0)).unwrap();
     let text = format!("{good}\nnot json\n{{\"other\": 1}}\n\n{good}\n");
@@ -793,6 +809,7 @@ fn replay_counts_what_first_tokens_lost_as_the_live_journal_tells_it() {
         .cloned()
         .collect();
     assert_eq!(told, rows);
+    assert_eq!(result.limits, crate::limits::of(&live));
     // Each counted, with what it cost first tokens as the session summary
     // counts it: 45,000 tokens at 255 tok/s, the load, and 4 s beyond the
     // usual 2 s wait for each of the ten that started beside another.

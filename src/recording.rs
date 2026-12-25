@@ -136,6 +136,8 @@ pub(crate) struct Replay {
     /// Journal rows about the model's speed and about what requests lost
     /// before their first tokens, with their time.
     pub(crate) findings: Vec<(String, String, String)>,
+    /// Session costs, computed from the same observations as the live panel.
+    pub(crate) limits: Vec<crate::limits::Limit>,
     /// Lines of the file this version could not read as a sample.
     pub(crate) skipped: usize,
 }
@@ -254,7 +256,13 @@ pub(crate) fn replay_with(
             }
         }
         journal.run.observe(sample);
+        let view = &mut journal.view;
+        view.run.limits.observe(sample, &view.request_history);
         previous = Some(sample.clone());
+    }
+    if let Some(last) = previous {
+        journal.current = last;
+        replay.limits = crate::limits::of(&journal);
     }
     replay.generating_seconds = journal.run.generating;
     for told in &mut replay.before_first_token {
@@ -379,7 +387,7 @@ pub(crate) fn write_report(out: &mut dyn Write, replay: &Replay) -> io::Result<(
     for (time, state, summary) in &replay.findings {
         writeln!(out, "{time}  {state:<width$} {summary}")?;
     }
-    Ok(())
+    crate::report::write_limits(out, &replay.limits)
 }
 
 /// `mlxtop replay FILE [--baselines KEPT]`: with a baseline file, work the

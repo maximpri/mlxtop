@@ -2187,6 +2187,10 @@ mlxtop replay FILE [--baselines KEPT]
 [JSON output](#json-output), and `mlxtop serve` under
 [Prometheus endpoint](#prometheus-endpoint).
 
+When there are session findings, `mlxtop replay FILE` ends with
+`WHAT LIMITS THIS SERVER`. Compare the same recording across builds to
+check changes in the wait totals and estimates from `b`.
+
 A recording keeps every sample as mlxtop saw it: the machine's readings and
 the runtime's, request by request, each with the moment it was taken (`ts`,
 milliseconds since the epoch), so a recording that runs past midnight stays
