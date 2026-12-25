@@ -227,7 +227,7 @@ pub(crate) fn kv_bytes_per_token(
 
 /// Bits per parameter, when `bytes` hold `parameters`.
 pub(crate) fn bits_per_weight(bytes: u64, parameters: u64) -> Option<f64> {
-    (parameters > 0).then(|| bytes as f64 * 8.0 / parameters as f64)
+    (parameters > 0).then_some(bytes as f64 * 8.0 / parameters as f64)
 }
 
 /// One sequence's Gated DeltaNet state: per layer, the short convolution's

@@ -3068,6 +3068,20 @@ fn parallel_prompts_have_independent_rates_and_remaining_times() {
             .len(),
         2
     );
+    app.collector = partial.view;
+    let chart = crate::tests::render_view(43, 10, |f| {
+        app.render_indicator_chart(
+            f,
+            f.area(),
+            "prefill",
+            &app.collector.prefill_history,
+            ChartMetric::Prefill,
+        )
+    });
+    for word in ["measuring", "300.0", "100.0"] {
+        assert!(chart.contains(word), "{chart}");
+    }
+    app.collector = c.view.clone();
     // The engine reports a timed rate every poll, while each request
     // advances only at its own chunk boundary.
     let mut chunks = collector(FakeHost::default(), Platform::MacOs, None);

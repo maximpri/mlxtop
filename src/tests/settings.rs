@@ -585,3 +585,130 @@ fn page_keys_reach_threshold_groups_with_the_whole_group_in_view() {
     assert_eq!(app.settings.field().key, "cache_low_percent");
     assert!(!dir.0.join("mlxtop/config.json").exists());
 }
+
+#[test]
+fn a_long_access_token_alone_is_saved_intact() {
+    let dir = TempDir::new("settings-token");
+    let (mut app, _commands) = settings_app(&dir);
+    select(&mut app, "api_key");
+    let token = format!("test.{}.end", "abcd".repeat(300));
+    press(&mut app, &[KeyCode::Enter]);
+    type_text(&mut app, &token);
+    press(&mut app, &[KeyCode::Enter]);
+    assert_eq!(file(&dir)["api_key"].as_str().unwrap().len(), token.len());
+    assert_eq!(file(&dir)["api_key"], token);
+}
+
+#[test]
+fn pasting_on_api_key_waits_for_enter_and_never_executes_shortcuts() {
+    use crossterm::event::Event;
+    let dir = TempDir::new("token-paste");
+    let (mut app, _commands) = settings_app(&dir);
+    select(&mut app, "api_key");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    let mut events = [
+        Event::Paste("q5x.secret-token\r\n".into()),
+        key(KeyCode::Enter),
+        key(KeyCode::Char('q')),
+    ]
+    .into_iter();
+    crate::terminal::run_app(&mut terminal, &mut app, &mut |_| {
+        let event = events.next().expect("missing quit");
+        if matches!(event, Event::Key(k) if k.code == KeyCode::Enter) {
+            assert!(!dir.0.join("mlxtop/config.json").exists());
+        }
+        Ok(Some(event))
+    })
+    .unwrap();
+    assert_eq!(file(&dir)["api_key"], "q5x.secret-token");
+    assert!(!render_app(&app, 100, 30).contains("secret-token"));
+}
+
+#[test]
+fn blank_endpoint_fields_restore_auto_for_token_only_setup() {
+    let dir = TempDir::new("token-auto");
+    let (mut app, _commands) = settings_app(&dir);
+    for (key, value) in [
+        ("provider.host", "localhost"),
+        ("provider.port", "8000"),
+        ("provider.url", "http://localhost"),
+    ] {
+        select(&mut app, key);
+        press(&mut app, &[KeyCode::Enter]);
+        type_text(&mut app, value);
+        press(&mut app, &[KeyCode::Enter, KeyCode::Enter]);
+        for _ in value.chars() {
+            press(&mut app, &[KeyCode::Backspace]);
+        }
+        press(&mut app, &[KeyCode::Enter]);
+        assert!(app.settings.editing.is_none(), "{key}");
+        assert!(file(&dir).get("provider").is_none());
+    }
+    select(&mut app, "api_key");
+    app.handle_paste("standalone");
+    press(&mut app, &[KeyCode::Enter]);
+    assert_eq!(file(&dir), serde_json::json!({"api_key":"standalone"}));
+}
+
+#[test]
+fn token_save_checks_supplied_endpoint_fields_before_writing() {
+    let field = |key: &str| FIELDS.iter().find(|f| f.key == key).unwrap();
+    for (provider, label) in [
+        (serde_json::json!({"host":"http://example.org"}), "Host"),
+        (serde_json::json!({"port":0}), "Port"),
+        (
+            serde_json::json!({"url":"http://localhost:99999"}),
+            "Endpoint URL",
+        ),
+    ] {
+        let dir = TempDir::new("token-validation");
+        let (mut app, _commands) = settings_app(&dir);
+        app.settings.doc.insert("provider".into(), provider);
+        select(&mut app, "api_key");
+        app.handle_paste("fake-test-token");
+        press(&mut app, &[KeyCode::Enter]);
+        assert!(!app.settings.path.exists());
+        assert!(
+            matches!(&app.settings.status,Some(Status::Error(reason)) if reason.contains(label))
+        );
+        let screen = render_app(&app, 80, 24);
+        assert!(
+            screen.contains(label) && !screen.contains("fake-test-token"),
+            "{screen}"
+        );
+    }
+    for valid in ["127.0.0.1", "::1", "[::1]", "server.local", "my_host"] {
+        assert!(field("provider.host").parse(valid).is_ok());
+    }
+    for invalid in [
+        "999.0.0.1",
+        "localhost:8000",
+        "name/path",
+        "name@host",
+        "http://host",
+    ] {
+        assert!(field("provider.host").parse(invalid).is_err());
+    }
+}
+
+#[test]
+fn each_endpoint_override_is_optional_when_saving_a_key() {
+    for provider in [
+        serde_json::json!({"host":"localhost"}),
+        serde_json::json!({"port":8000}),
+        serde_json::json!({"host":"", "url":""}),
+        serde_json::json!({"url":"http://[::1]:8000", "host":"ignored:8000"}),
+    ] {
+        let dir = TempDir::new("key-overrides");
+        let (mut app, _commands) = settings_app(&dir);
+        app.settings.doc.insert("provider".into(), provider.clone());
+        select(&mut app, "api_key");
+        app.handle_paste("example");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(
+            file(&dir),
+            serde_json::json!({"api_key":"example","provider":provider})
+        );
+    }
+}

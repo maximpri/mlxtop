@@ -123,6 +123,7 @@ pub(crate) fn watch_for_a_lost_terminal() {
 fn restore_terminal() {
     let _ = disable_raw_mode();
     let mut out = stdout();
+    let _ = execute!(out, event::DisableBracketedPaste);
     // A run that ends abruptly still gives the pointer back.
     if crate::overview_layout::POINTER_CHANGED.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = out.write_all(crate::overview_layout::pointer_shape_request("default").as_bytes());
@@ -270,6 +271,7 @@ where
         }
         match next_event(Duration::from_millis(100))? {
             Some(Event::Key(key)) => app.handle_key(key),
+            Some(Event::Paste(text)) => app.handle_paste(&text),
             Some(Event::Mouse(mouse)) => app.handle_mouse(mouse),
             // A new size redraws every cell, so nothing of the old layout
             // stays behind.

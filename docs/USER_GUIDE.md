@@ -351,7 +351,9 @@ server’s measured prefill speed. Each request’s estimate uses its own token
 progress and includes the time between chunk updates. An estimate can
 remain visible for up to five seconds without progress. Requests marks it
 with `≈`. The estimates cover different periods, so their sum can differ from
-the engine reading. Where two rows fit, the chart prints each rate under
+the engine reading. If the readers change, Splash waits for a fresh timed
+chunk before showing an engine speed. While the title says `measuring`,
+individual estimates can still appear. Where two rows fit, the chart prints each rate under
 the request number. A finished request keeps its history and loses its live
 reading.
 
@@ -2077,15 +2079,24 @@ before it writes the file.
 | `Esc` while editing | Cancel the edit |
 | `x` / `Delete` | Reset to the default by removing the key |
 
-**API key** is the key the monitored inference engine asks for: oMLX's admin
-key, or the key a server was started with. It is typed and shown as dots,
-never as its text; editing it again starts empty. Saving it makes
+**API key** accepts an access token or the inference server’s admin key.
+Select the row, press Enter, paste just the token without a `Bearer` prefix,
+then press Enter to save. Terminals with bracketed paste also accept a paste
+directly on the selected row. Long tokens are saved in full. The field shows
+dots and starts empty when you edit it again. Saving it makes
 `config.json` readable by you only. `MLXTOP_PROVIDER_API_KEY` overrides it,
 and the rules on where a key is sent are unchanged. The first time in a
 session that the engine asks for a key mlxtop does not have, or refuses the
 one in the file, mlxtop opens Settings on this field with the cursor in it:
 type or paste the key and press Enter. Esc carries on without it; host
 readings do not need a key.
+
+**Host** and **Port** are optional. Leave both on auto to use server discovery.
+To restore auto, edit the field, clear its contents and press Enter. Enter a
+host name or IP address without a scheme, and a port from 1 to 65535.
+**Endpoint URL** is also optional. When set, it takes precedence over both
+fields. Settings checks the address format before saving a key. The server
+checks the token on the next connection.
 
 **Theme** sets the colours: `auto` (the default), `dark` (true-black
 flat canvas with thin rounded panel borders, monochrome chrome and pastel-vivid

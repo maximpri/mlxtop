@@ -208,7 +208,7 @@ what each engine adds.
 | [oMLX](https://github.com/jundot/omlx) | 🟢 live | ✅ | ✅ | ✅ | Requests with prefill progress; follows oMLX serving through Splash |
 | [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Model catalogue |
 | [KoboldCpp](https://github.com/LostRuins/koboldcpp) | 🟡 last request | ✅ | — | — | Model name, the last request's token counts |
-| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request speed, prefill, draft acceptance, latency, KV occupancy, SSD cache and decode batches |
+| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request speed, timed engine prefill, prompt estimates, draft acceptance, latency, KV occupancy, SSD cache and decode batches |
 | [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | 🟢 live | ✅ | ✅ | ✅ | Each running request's own speed (mlx-serve needs `--metrics`) |
 | [TensorFold](https://github.com/ashhart/TensorFold) | 🟢 live | ✅ | ✅ | ✅ | Draft tokens per pass, preemptions, refused requests |
 | [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, p50/p95 latency, each finished request's prompt and cache share |
@@ -345,16 +345,17 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.10.1
+## What's new in 3.10.2
 
-- **Compare GPUs.** Press `Enter` on a GPU chart to see each card’s load,
-  power, temperature and memory. Use `[` and `]` to bring more cards into view.
-- **Understand slow generation.** When draft statistics are available for a
-  single answer, compare estimated milliseconds per verify pass with the usual
-  time. The warning uses the last three slow readings, so live speed can
-  recover before the warning clears.
-- **Review yellow bars.** The chart keeps the latest slowdown explanation
-  visible until the highlighted bars scroll away.
+- **Paste full access tokens.** Settings no longer cuts off keys at 512
+  characters and ignores trailing newlines. You can leave Host and Port blank
+  to restore automatic detection.
+- **Validate saved addresses.** If a saved Host, Port or URL is invalid,
+  Settings names the field to fix before saving a token.
+- **Keep Splash prefill speeds accurate.** When back-to-back prompts change,
+  Overview waits for a fresh timed reading instead of reusing the previous
+  rate. With no timed engine rate, it shows `measuring` while Requests keeps
+  individual `≈` estimates.
 
 Every release is in the [changelog](CHANGELOG.md).
 

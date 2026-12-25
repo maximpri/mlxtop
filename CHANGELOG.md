@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.10.2 — 2026-12-25
+
+Settings now saves complete access tokens and lets you leave Host and Port blank. On Splash, Overview keeps prefill speeds tied to the active prompts.
+
+- **Paste an access token.** Settings used to save only the first 512 characters. Select API key, paste the token alone and press Enter. A copied newline stays out of the key.
+- **Leave Host and Port blank.** Empty entries used to trigger errors. Clear either field and press Enter to restore automatic detection. If a saved address is invalid, Settings names the field to fix before saving the token.
+- **Follow back-to-back prompts.** A new prompt on Splash could inherit the previous speed. When the active readers change, Overview waits for a fresh timed chunk.
+- **Read concurrent speeds.** Overview could add Splash estimates covering different times. The title now says `measuring` when the engine has no timed rate. Requests keeps the individual estimates marked with `≈`.
+
 ## 3.10.1 — 2026-12-22
 
 Overview now shows how each GPU behaves during a request. When generation slows, you can compare the time per verify pass with the usual time for similar work.

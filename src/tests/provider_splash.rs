@@ -152,6 +152,33 @@ fn prefill_speed_holds_between_chunks_and_waits_for_the_first() {
 }
 
 #[test]
+fn splash_prefill_rate_belongs_to_the_current_readers() {
+    let mut history = SplashHistory::default();
+    let now = Instant::now();
+    let mut poll = |second, tokens, ids: &[u64]| {
+        let requests = ids
+            .iter()
+            .map(|id| request(*id, "prefill", 32000, 0, 0))
+            .collect();
+        history
+            .observe(
+                &status(0, tokens, tokens as f64, Value::Array(requests)),
+                now + Duration::from_secs(second),
+            )
+            .unwrap()
+            .prefill_tps
+    };
+    assert_eq!(poll(0, 0, &[1]), None);
+    assert_eq!(poll(1, 500, &[1]), Some(1000.0));
+    // Back-to-back prompts, with no idle snapshot in between.
+    assert_eq!(poll(2, 500, &[2]), None);
+    assert_eq!(poll(3, 900, &[2, 3]), Some(1000.0));
+    assert_eq!(poll(4, 900, &[3, 2]), Some(1000.0));
+    assert_eq!(poll(5, 900, &[3]), None);
+    assert_eq!(poll(6, 1200, &[3]), Some(1000.0));
+}
+
+#[test]
 fn stale_snapshots_are_dated_by_their_age_and_restarts_reset_rates() {
     let mut history = SplashHistory::default();
     let now = Instant::now();

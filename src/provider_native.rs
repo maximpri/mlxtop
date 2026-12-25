@@ -1684,7 +1684,7 @@ fn tensorfold_attribution(
         };
         let decoded = interval.and_then(|interval| {
             let grown = generated(metrics)? - generated(interval.previous)?;
-            (grown.is_finite() && grown >= 0.0).then(|| grown / interval.elapsed)
+            (grown.is_finite() && grown >= 0.0).then_some(grown / interval.elapsed)
         });
         result.generation_tps = decoded;
         result.generation_tps_live = decoded.is_some();

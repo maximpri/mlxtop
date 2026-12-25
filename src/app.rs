@@ -576,7 +576,7 @@ impl App {
                 }
                 KeyCode::Home => self.diagnostics_scroll = 0,
                 KeyCode::End => self.diagnostics_scroll = self.diagnostics_max_scroll.get(),
-                KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('1' | '2' | '3' | '4' | '5') => {
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('1'..='5') => {
                     self.diagnostics_open = false;
                     self.charts.expanded = false;
                     self.handle_global_key(key);

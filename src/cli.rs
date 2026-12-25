@@ -623,6 +623,8 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         execute!(out, EnterAlternateScreen, crossterm::cursor::Hide)?;
     }
+    // Older Windows consoles may only deliver individual keystrokes.
+    let _ = execute!(out, crossterm::event::EnableBracketedPaste);
     crate::logging::set_tui_active(true);
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
@@ -642,6 +644,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(request) = app.pointer_reset() {
         let _ = terminal.backend_mut().write_all(request.as_bytes());
     }
+    let _ = execute!(
+        terminal.backend_mut(),
+        crossterm::event::DisableBracketedPaste
+    );
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),

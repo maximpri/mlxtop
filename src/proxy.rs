@@ -499,7 +499,7 @@ fn record(provider: &str, flight: &Flight, counts: &Counts, at: SystemTime) -> O
     let streamed = flight.first.zip(flight.last).and_then(|(first, last)| {
         let span = last.saturating_duration_since(first).as_secs_f64();
         let after = output?.checked_sub(1).filter(|after| *after > 0)?;
-        (span >= 0.2).then(|| after as f64 / span)
+        (span >= 0.2).then_some(after as f64 / span)
     });
     let mut timings = json!({});
     if let Some(speed) = counts.output_tps.or(streamed) {
