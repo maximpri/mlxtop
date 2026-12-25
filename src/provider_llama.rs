@@ -430,7 +430,7 @@ impl LlamaRate {
             prompt_seconds: metrics.sum("llamacpp:prompt_seconds_total")?,
         };
         let rate =
-            |tokens: f64, seconds: f64| (tokens > 0.0 && seconds > 0.0).then(|| tokens / seconds);
+            |tokens: f64, seconds: f64| (tokens > 0.0 && seconds > 0.0).then_some(tokens / seconds);
         if let Some(old) = self.totals {
             if totals.predicted < old.predicted || totals.prompt < old.prompt {
                 // A restarted server counts from zero again.

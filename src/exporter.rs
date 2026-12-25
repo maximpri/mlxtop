@@ -738,7 +738,7 @@ pub(crate) const READINGS: &[Metric<Snapshot>] = &[
         |s| {
             let logical = s.host.memory.compression.logical_bytes?;
             let physical = s.host.memory.ram.compressed_bytes?;
-            (physical > 0).then(|| logical as f64 / physical as f64)
+            (physical > 0).then_some(logical as f64 / physical as f64)
         },
     ),
     gauge(

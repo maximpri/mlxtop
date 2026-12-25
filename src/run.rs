@@ -115,7 +115,7 @@ impl Run {
 
     /// Joules per token written, when power was read.
     pub(crate) fn joules_per_token(&self) -> Option<f64> {
-        (self.joules > 0.0 && self.energy_tokens >= 1.0).then(|| self.joules / self.energy_tokens)
+        (self.joules > 0.0 && self.energy_tokens >= 1.0).then_some(self.joules / self.energy_tokens)
     }
 
     pub(crate) fn energy_scope(&self) -> &'static str {

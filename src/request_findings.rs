@@ -147,7 +147,7 @@ impl Seen {
     /// Its speed while it wrote alone, once known.
     fn solo(&self) -> Option<f64> {
         (self.solo_seconds >= SOLO_SECONDS && self.solo_tokens > 0.0)
-            .then(|| self.solo_tokens / self.solo_seconds)
+            .then_some(self.solo_tokens / self.solo_seconds)
     }
 }
 

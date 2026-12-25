@@ -108,7 +108,8 @@ impl Counters {
         let passes = self.passes?.checked_sub(old.passes?)?;
         let drafted = self.drafted?.checked_sub(old.drafted?)?;
         let accepted = self.accepted?.checked_sub(old.accepted?)?;
-        (passes >= MIN_PASSES && accepted <= drafted).then(|| 1.0 + accepted as f64 / passes as f64)
+        (passes >= MIN_PASSES && accepted <= drafted)
+            .then_some(1.0 + accepted as f64 / passes as f64)
     }
 
     /// The share of draft tokens accepted between two captures: what speculative decoding is
@@ -116,7 +117,7 @@ impl Counters {
     fn acceptance(&self, old: &Self) -> Option<f64> {
         let drafted = self.drafted?.checked_sub(old.drafted?)?;
         let accepted = self.accepted?.checked_sub(old.accepted?)?;
-        (drafted > 0 && accepted <= drafted).then(|| accepted as f64 / drafted as f64)
+        (drafted > 0 && accepted <= drafted).then_some(accepted as f64 / drafted as f64)
     }
 }
 

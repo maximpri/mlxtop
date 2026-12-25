@@ -532,7 +532,7 @@ fn progress_or_output(
             append_detail(&mut line, format!("{prefix}{tps:.1} tok/s"), BLUE, width);
         }
         let eta = match rate {
-            Some(tps) => (tps > 0.0).then(|| remaining as f64 / tps),
+            Some(tps) => (tps > 0.0).then_some(remaining as f64 / tps),
             None => prefill_left(usage, sample),
         };
         if let Some(seconds) = eta {
