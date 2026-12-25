@@ -345,17 +345,19 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.10.2
+## What's new in 3.10.3
 
-- **Paste full access tokens.** Settings no longer cuts off keys at 512
-  characters and ignores trailing newlines. You can leave Host and Port blank
-  to restore automatic detection.
-- **Validate saved addresses.** If a saved Host, Port or URL is invalid,
-  Settings names the field to fix before saving a token.
-- **Keep Splash prefill speeds accurate.** When back-to-back prompts change,
-  Overview waits for a fresh timed reading instead of reusing the previous
-  rate. With no timed engine rate, it shows `measuring` while Requests keeps
-  individual `≈` estimates.
+- **Explain cold-start and gradual slowdowns.** When saved speeds catch a slow
+  start, mlxtop immediately names active heat, memory pressure, paging or a
+  full KV cache. Gradual drift no longer pulls the baseline down before raising
+  a warning, and drift tracking resets across workload changes and idle gaps.
+- **Scale power-drop detection and busy batches.** GPU power drops now use a
+  relative scale from 15 W laptops to multi-GPU servers above 1,000 W, and busy
+  multi-user servers keep judging through rolling request turnover.
+- **Keep session limits accurate across hardware.** The `b` limits view now
+  tracks discrete GPU thermal throttling and held clocks, includes heavy
+  swapping or compression under green pressure, and compares disk-weight decode
+  speeds within matching context bands.
 
 Every release is in the [changelog](CHANGELOG.md).
 

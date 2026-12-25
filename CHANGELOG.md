@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.10.3-rc.1 — 2026-12-25
+## 3.10.3 — 2026-12-25
 
 Slowdown detection and session limits now handle cold starts, busy multi-user servers and discrete GPUs more accurately.
 
