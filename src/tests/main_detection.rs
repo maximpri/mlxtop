@@ -3119,7 +3119,7 @@ fn new_signals_power_drop_kv_pressure_host_overhead_and_cusum_drift_fire_cleanly
     }
     assert_eq!(
         drop_found.cause,
-        CorrelationCause::Thermal,
+        CorrelationCause::GpuPowerDrop,
         "{:?}",
         drop_found.summary
     );
@@ -3221,7 +3221,7 @@ fn power_drop_scales_relatively_from_laptop_to_multi_gpu() {
     };
     // 1. 15 W laptop GPU dropping to 11 W (-27%): fires despite being < 8 W.
     // 2. 2,400 W 8-GPU node dropping to 1,800 W (-25%): fires above 1,000 W.
-    for (usual_mw, drop_mw, expect_thermal, label) in [
+    for (usual_mw, drop_mw, expect_drop, label) in [
         (15_000, 11_000, true, "15W laptop"),
         (2_400_000, 1_800_000, true, "2400W multi-GPU"),
         (800_000, 790_000, false, "800W 1.25% jitter"),
@@ -3236,8 +3236,8 @@ fn power_drop_scales_relatively_from_laptop_to_multi_gpu() {
         }
         assert!(last.is_material_drop(), "{label}: {:?}", last.summary);
         assert_eq!(
-            last.cause == CorrelationCause::Thermal,
-            expect_thermal,
+            last.cause == CorrelationCause::GpuPowerDrop,
+            expect_drop,
             "{label}: {:?}",
             last.summary
         );
@@ -3418,4 +3418,198 @@ fn rolling_multi_user_request_churn_still_learns_detects_and_recovers() {
         }
     }
     assert!(recovered, "rolling multi-user batch must confirm recovery");
+}
+
+/// A stale poll is a break in the observation series. Neither short run
+/// alone can confirm drift. An uninterrupted 12% loss still must.
+#[test]
+fn drift_evidence_stops_at_a_stale_poll() {
+    let mut engine = CorrelationEngine::default();
+    for sec in 0..20 {
+        engine.observe(&paging(sec, 100.0, 0), defaults());
+    }
+    for sec in 20..23 {
+        let insight = engine.observe(&paging(sec, 88.0, 0), defaults());
+        assert!(!insight.is_material_drop());
+    }
+    let mut stale = paging(23, 88.0, 0);
+    stale.llm_status = "stale".into();
+    engine.observe(&stale, defaults());
+    // The first interval after a gap may be partial and is excluded.
+    let first = (24..36).find(|&sec| {
+        engine
+            .observe(&paging(sec, 88.0, 0), defaults())
+            .is_material_drop()
+    });
+    assert_eq!(first, Some(30));
+}
+
+/// Both modes already have a usual speed, but they measure different
+/// work. Slow readings from one cannot confirm a drop in the other.
+#[test]
+fn drift_and_confirmation_do_not_cross_draft_reporting_boundaries() {
+    for (speed, count) in [(60.0, 2), (88.0, 3)] {
+        let mut engine = CorrelationEngine::default();
+        for sec in 0..40 {
+            let mut s = paging(sec, 100.0, 0);
+            if sec >= 20 {
+                s.llm_tokens_per_pass = Some(4.0);
+            }
+            engine.observe(&s, defaults());
+        }
+        for sec in 40..40 + count {
+            let mut s = paging(sec, speed, 0);
+            s.llm_tokens_per_pass = Some(4.0);
+            assert!(!engine.observe(&s, defaults()).is_material_drop());
+        }
+        let first = (0..10).find(|&offset| {
+            engine
+                .observe(&paging(40 + count + offset, speed, 0), defaults())
+                .is_material_drop()
+        });
+        assert_eq!(
+            first,
+            Some(if speed < 80.0 { 2 } else { 5 }),
+            "speed {speed}"
+        );
+    }
+}
+
+/// Persistent paging was already present while speed was normal. A new
+/// engine-reported recomputation is a stronger lead. A simultaneous new
+/// burst of paging still has priority.
+#[test]
+fn a_new_preemption_beats_unchanged_paging_but_not_a_step_up() {
+    for (rate, expected) in [
+        (96, CorrelationCause::KvPreemption),
+        (192, CorrelationCause::Paging),
+    ] {
+        let mut samples: Vec<_> = (0..20)
+            .map(|sec| {
+                let mut s = paging(
+                    sec,
+                    if sec >= 15 { 50.0 } else { 100.0 },
+                    match sec {
+                        0..=11 => 0,
+                        12..=14 => 96 * MIB,
+                        _ => rate * MIB,
+                    },
+                );
+                s.llm_preemptions_total = Some(sec.saturating_sub(14));
+                s
+            })
+            .collect();
+        observe_all(&mut CorrelationEngine::default(), &mut samples);
+        let drop = &samples[17].correlation;
+        assert_eq!(drop.cause, expected, "{}", drop.summary);
+        assert!(drop.unusual.contains(&CorrelationCause::Paging));
+        assert!(drop.unusual.contains(&CorrelationCause::KvPreemption));
+    }
+}
+
+/// Compare speed rules on the same fixed reference. This isolates the
+/// detector from the live engine's moving baseline and episode handling.
+/// Each rule needs three consecutive low readings. EWMA uses lambda=1/4
+/// and a nominal three-sigma steady-state control limit.
+fn fixed_delays(reference: &[f64], event: &[f64]) -> [Option<usize>; 3] {
+    let mut usual = crate::anomaly::Usual::default();
+    usual.relearn(reference.iter().copied());
+    let (level, spread) = crate::stats::median_and_scaled_mad(usual.values()).unwrap();
+    let mut cusum = crate::analysis::CusumDrift::default();
+    let mut ewma = 0.0;
+    let mut consecutive = [0; 3];
+    let mut first = [None; 3];
+    for (i, &speed) in event.iter().enumerate() {
+        let sudden = usual
+            .below(
+                speed,
+                crate::analysis::SLOW_SHARE,
+                crate::analysis::SLOW_MIN_TPS,
+            )
+            .is_some();
+        let drift = cusum.observe(speed, level, spread);
+        let residual = (level / speed).ln() / (spread / level).clamp(0.05, 0.50);
+        ewma = 0.75 * ewma + 0.25 * residual;
+        let smoothed = ewma >= 3.0 / 7f64.sqrt() && speed <= level * 0.92;
+        for (j, low) in [sudden, sudden || drift, sudden || smoothed]
+            .into_iter()
+            .enumerate()
+        {
+            consecutive[j] = if low { consecutive[j] + 1 } else { 0 };
+            if consecutive[j] == 3 {
+                first[j] = Some(i);
+            }
+        }
+    }
+    first
+}
+
+/// Small, deterministic sensitivity check. Rotate the same captured
+/// fluctuation pattern through each onset. The rotations are dependent:
+/// useful for comparing changes, not a population accuracy estimate.
+/// cargo test detection_sensitivity -- --nocapture
+#[test]
+fn detection_sensitivity_across_noise_and_drop_duration() {
+    for noisy in [false, true] {
+        for (loss, duration) in [(0, 0), (30, 2), (12, 12), (30, 12), (50, 12)] {
+            let mut delays: [Vec<usize>; 4] = Default::default();
+            let mut paging_first = 0;
+            let mut outside = 0;
+            for shift in 0..CAPTURED_SPEEDS.len() {
+                let mut engine = CorrelationEngine::default();
+                let mut first = None;
+                let mut active = false;
+                let mut trace = [0.0; 60];
+                for (t, point) in trace.iter_mut().enumerate() {
+                    let raw = CAPTURED_SPEEDS[(shift + t) % CAPTURED_SPEEDS.len()];
+                    let base = if noisy {
+                        raw
+                    } else {
+                        100.0 + (raw - 45.0) / 10.0
+                    };
+                    let in_event = (34..34 + duration).contains(&t);
+                    *point = if in_event {
+                        base * (1.0 - f64::from(loss) / 100.0)
+                    } else {
+                        base
+                    };
+                    let sample = paging(t as u64, *point, if in_event { 96 * MIB } else { 0 });
+                    let insight = engine.observe(&sample, defaults());
+                    if insight.is_material_drop() && !active {
+                        if in_event && first.is_none() {
+                            first = Some(t - 34);
+                            paging_first += usize::from(insight.cause == CorrelationCause::Paging);
+                        } else if !in_event {
+                            outside += 1;
+                        }
+                    }
+                    active = insight.is_material_drop();
+                }
+                delays[0].extend(first);
+                // With no event, test the whole remaining control interval.
+                let end = if duration == 0 {
+                    trace.len()
+                } else {
+                    34 + duration
+                };
+                let fixed = fixed_delays(&trace[..34], &trace[34..end]);
+                for (results, delay) in delays[1..].iter_mut().zip(fixed) {
+                    results.extend(delay);
+                }
+            }
+            let hits = delays[0].len();
+            let scores = delays.map(|mut d| {
+                d.sort_unstable();
+                (d.len(), d.get(d.len() / 2).copied())
+            });
+            eprintln!("noisy={noisy} loss={loss}% duration={duration} live/MAD/+CUSUM/+EWMA (hits,delay)={scores:?} paging={paging_first} outside={outside}");
+            if duration < 3 {
+                assert!(scores.iter().all(|&(hits, _)| hits == 0));
+            } else if !noisy || loss == 50 {
+                assert_eq!(hits, CAPTURED_SPEEDS.len());
+            }
+            assert_eq!(paging_first, hits);
+            assert_eq!(outside, 0);
+        }
+    }
 }

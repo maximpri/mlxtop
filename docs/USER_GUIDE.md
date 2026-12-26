@@ -645,31 +645,30 @@ like:
   scaled: a pass that verifies several tokens reads the experts each of them
   routes to.
 
-Generation is **slow** when its speed is unusually low for its work (and at
-least a fifth below usual) for three samples in a row. While no answer is
-being written, **prefill** is judged the same way against earlier prefills of
-similar prompts, and a slow one reads `prefill ↓61% (180.0→70.0 tok/s)`.
-Smaller, sustained prefill dips trigger a warning only with another unusual
-signal. A clear drop of at least 20% can still trigger a warning on its own.
-Samples that include the start or end of a request cover only part of its
-work interval, so mlxtop skips them. The reason given is
-whatever else is unusual at the same time: thermal limiting, memory pressure,
-paging, requests the runtime recomputed because its KV cache was full, the
-runtime's disk work, a prompt prefilling beside the answer, compression,
-requests waiting in the runtime's queue, model or Metal memory, the runtime's
-CPU, or a GPU left idle. Request
-count and prompt size are never the reason: the usual speed already allows
-for them. A signal at its usual level is never the reason, however high that
-level is.
+A **sudden drop** has to clear three tests at once. It must exceed the
+ordinary variation for that work, fall at least 20% below usual and lose at
+least 2 tok/s. Smaller losses can add up over time. A cumulative sum (CUSUM)
+tracks that drift and can flag a sustained loss as small as 8% on a steady
+run. Noisy runs can hide much larger changes. Three qualifying readings
+confirm a slowdown. A stale reading clears the pending evidence. Changing
+between per-token and per-pass measurements starts a fresh comparison.
 
-A full KV cache is read from the runtime's own count of the requests it
-preempted to make room (vLLM and TensorFold preempt, SGLang retracts, Splash
-suspends) and recomputes later: a rise in that count during a slowdown is its
-reason, `KV cache full · 2 requests recomputed (usual 0)`, with the next step
-"The KV cache was full, so requests were recomputed: give the runtime more KV
-memory, or run fewer requests at once." It comes after the host's memory
-limits and before the disk work and prompt reading that a recomputed request
-causes. A count that goes back (the runtime restarted) is no rise.
+When no answer is being written, mlxtop checks **prefill** against earlier
+work on similar prompts. A gradual prefill warning needs another unusual
+signal. A sudden drop can qualify on its own. Partial intervals at request
+boundaries are skipped.
+
+mlxtop ranks what changed around the drop. A rise in the runtime's count of
+preempted requests can show `KV cache full · 2 requests recomputed (usual 0)`.
+New paging, heat or memory pressure still takes priority. Paging already
+high while the model was fast ranks below a new preemption. A counter that
+falls after a restart counts as no rise.
+
+`KV cache pressure` means occupancy rose unusually high or compaction was
+slow. Only a counter increase supports a recomputation claim. `GPU power drop`
+means a busy GPU drew less power. Check clocks, temperature and power limits
+to find out why. See the [detector comparison](DETECTION_RESEARCH.md) for the
+rules, measured delays and cases they miss.
 
 The generation chart's bottom edge says what speed it judges against, for
 the work being done, for example `usual 30.0 for 2 requests · 131.2k
@@ -2532,7 +2531,7 @@ Every field follows the same rules:
 | `slowdown.source` | `estimate` |
 | `slowdown.phase` | `generation` or `prefill` |
 | `slowdown.stalled` | An answer has stopped producing tokens |
-| `slowdown.cause` | The reason it is given: `none` (nothing else unusual), `stall`, `paging`, `compression`, `memory_pressure`, `thermal`, `metal_memory`, `queueing`, `concurrent_prefill`, `model_memory`, `disk_io`, `cpu`, `gpu_idle`, `draft_acceptance`, `kv_preemption` (the KV cache was full, so requests were recomputed) or `earlier_sessions` (below earlier sessions' usual, with nothing else unusual) |
+| `slowdown.cause` | The reason it is given: `none` (nothing else unusual), `stall`, `paging`, `compression`, `memory_pressure`, `thermal`, `metal_memory`, `queueing`, `concurrent_prefill`, `model_memory`, `disk_io`, `cpu`, `gpu_idle`, `draft_acceptance`, `kv_preemption` (the count of preempted requests rose), `kv_pressure` (high occupancy or slow compaction), `gpu_power_drop` (power fell on a busy GPU) or `earlier_sessions` (below earlier sessions' usual, with nothing else unusual) |
 | `slowdown.reason` | The reason in words, with its usual value |
 | `slowdown.usual_tok_per_s` | The speed it fell from |
 | `slowdown.lowest_tok_per_s` | The slowest it has been |

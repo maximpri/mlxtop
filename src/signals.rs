@@ -147,10 +147,12 @@ impl Signal {
 
     pub(crate) fn cause(self) -> CorrelationCause {
         match self {
-            Self::Thermal | Self::PowerDrop => CorrelationCause::Thermal,
+            Self::Thermal => CorrelationCause::Thermal,
+            Self::PowerDrop => CorrelationCause::GpuPowerDrop,
             Self::Pressure => CorrelationCause::MemoryPressure,
             Self::Paging => CorrelationCause::Paging,
-            Self::KvPreemption | Self::KvPressure => CorrelationCause::KvPreemption,
+            Self::KvPreemption => CorrelationCause::KvPreemption,
+            Self::KvPressure => CorrelationCause::KvPressure,
             Self::Disk => CorrelationCause::DiskIo,
             Self::Prefill => CorrelationCause::ConcurrentPrefill,
             Self::Compression => CorrelationCause::Compression,
@@ -178,8 +180,7 @@ impl Signal {
                     .map(f64::from)
             }
             Self::PowerDrop => {
-                let busy = o.gpu_util.filter(|util| *util >= 75)?;
-                let _ = busy;
+                o.gpu_util.filter(|util| *util >= 75)?;
                 let watts = o.gpu_power_mw? as f64 / 1000.0;
                 if watts >= POWER_MIN_WATTS {
                     Some((POWER_LOG_OFFSET - watts.ln()).max(0.0))
@@ -375,10 +376,10 @@ pub(super) struct Finding {
     pub(super) onset_aligned: bool,
 }
 
-/// Rank unusual signals: physical causal tier first (`Thermal`/`PowerDrop`/
-/// `Pressure`/`Paging`, then `KvPreemption`/`KvPressure`, then `Prefill`,
-/// then contention, and finally symptom-only `GpuIdle`), then onset alignment,
-/// then normalized excess strength descending, with `SIGNALS` order as tie-breaker.
+/// Rank evidence by tier, onset alignment, strength, then signal order.
+/// A new, counted recomputation outranks a host reading already elevated
+/// at normal speed. A simultaneous host jump still leads. Occupancy alone
+/// is weaker evidence and stays in its usual tier.
 pub(super) fn rank_findings(findings: &mut [Finding]) {
     let fallback = |signal: Signal| {
         SIGNALS
@@ -386,10 +387,14 @@ pub(super) fn rank_findings(findings: &mut [Finding]) {
             .position(|known| *known == signal)
             .unwrap_or(SIGNALS.len())
     };
+    let priority = |f: &Finding| match (f.signal.tier(), f.onset_aligned) {
+        (0, true) if f.signal != Signal::PowerDrop => 0,
+        (_, true) if f.signal == Signal::KvPreemption => 1,
+        (tier, _) => tier + 2,
+    };
     findings.sort_by(|a, b| {
-        a.signal
-            .tier()
-            .cmp(&b.signal.tier())
+        priority(a)
+            .cmp(&priority(b))
             .then_with(|| b.onset_aligned.cmp(&a.onset_aligned))
             .then_with(|| b.strength.total_cmp(&a.strength))
             .then_with(|| fallback(a.signal).cmp(&fallback(b.signal)))

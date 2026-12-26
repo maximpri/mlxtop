@@ -86,12 +86,16 @@ impl Work {
             * self.deeper_than(Band::of(self.context).depth())
     }
 
-    /// The same number of requests, with a context within a factor of two
-    /// (or no context known for either).
+    /// The same speed unit and request bucket, with context within a
+    /// factor of two (or no context known for either). Different yields
+    /// are comparable when both polls count tokens per verify pass.
     pub(super) fn like(self, other: Self) -> bool {
         self.requests == other.requests
+            && self.tokens_per_pass.is_some() == other.tokens_per_pass.is_some()
             && match (self.context, other.context) {
-                (Some(a), Some(b)) => a.max(1) <= b.max(1) * 2 && b.max(1) <= a.max(1) * 2,
+                (Some(a), Some(b)) => {
+                    a.max(1) <= b.max(1).saturating_mul(2) && b.max(1) <= a.max(1).saturating_mul(2)
+                }
                 (None, None) => true,
                 _ => false,
             }
@@ -131,9 +135,9 @@ impl Work {
 }
 
 /// Whether speeds kept across runs are of `work`'s kind: as many
-/// requests writing, and a context in the same band.
+/// requests writing, the same speed unit and a context in the same band.
 pub(super) fn kept_for(seed: &Seed, work: Work) -> bool {
-    seed.kind.requests == work.requests && seed.kind.band == Band::of(work.context)
+    seed.kind == work.kind()
 }
 
 /// What takes a kept speed to `work`: its tokens per pass where speeds were

@@ -1724,6 +1724,8 @@ pub(crate) fn cause_name(cause: CorrelationCause) -> &'static str {
         CorrelationCause::GpuIdle => "gpu_idle",
         CorrelationCause::DraftAcceptance => "draft_acceptance",
         CorrelationCause::KvPreemption => "kv_preemption",
+        CorrelationCause::KvPressure => "kv_pressure",
+        CorrelationCause::GpuPowerDrop => "gpu_power_drop",
         CorrelationCause::EarlierRuns => "earlier_sessions",
     }
 }

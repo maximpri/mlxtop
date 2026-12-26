@@ -1197,6 +1197,10 @@ fn measured_slowdowns(inputs: &Inputs, memory_claimed: bool, heat_claimed: bool)
         .join(", ");
     let step = if top_cause == Cause::Stall.label() {
         "Check the runtime log around the stalls for pauses, KV eviction, or backend errors."
+    } else if top_cause == Cause::GpuPowerDrop.label() {
+        crate::diagnosis::CHECK_GPU_POWER
+    } else if top_cause == Cause::KvPressure.label() {
+        crate::diagnosis::CHECK_KV_PRESSURE
     } else if top_cause == Cause::KvPreemption.label() {
         "Give the runtime more KV cache memory or reduce concurrent requests to avoid recomputation."
     } else if top_cause == Cause::Paging.label()

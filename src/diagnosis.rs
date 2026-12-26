@@ -8,6 +8,9 @@ use crate::formatting::{
 /// Shared remediation advice referenced across `diagnosis`, `limits`, and
 /// `gpu_findings` so every view gives consistent actionable guidance.
 pub(crate) const REMEDIATION_KV_FULL: &str = "The KV cache was full, so requests were recomputed: give the runtime more KV memory, or run fewer requests at once.";
+pub(crate) const CHECK_KV_PRESSURE: &str = "Check KV cache occupancy and compaction time. Try a shorter context or fewer concurrent requests.";
+pub(crate) const CHECK_GPU_POWER: &str =
+    "GPU power fell under load. Check clock speeds, power limits and temperature at the same time.";
 pub(crate) const REMEDIATION_FREE_MEMORY: &str = "Free memory; stop unused models or apps.";
 pub(crate) const REMEDIATION_REDUCE_MODELS: &str = "Reduce active models; recheck swap-out.";
 pub(crate) const REMEDIATION_REDUCE_CONCURRENCY: &str = "If paging persists, reduce concurrency.";
@@ -215,6 +218,8 @@ pub(crate) fn slowdown_next_step(sample: &Sample) -> String {
             "Token output paused while the GPU was idle. Check the runtime log at this time.".into()
         }
         CorrelationCause::KvPreemption => REMEDIATION_KV_FULL.into(),
+        CorrelationCause::KvPressure => CHECK_KV_PRESSURE.into(),
+        CorrelationCause::GpuPowerDrop => CHECK_GPU_POWER.into(),
         CorrelationCause::Stall if blamed(CorrelationCause::KvPreemption) => {
             REMEDIATION_KV_FULL.into()
         }
