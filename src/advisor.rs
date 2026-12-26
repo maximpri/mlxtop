@@ -12,7 +12,10 @@ use crate::limits::Limit;
 use crate::memory_headroom;
 
 /// Context window presets (`c` / `C`) and rows of the Context × Slots matrix.
-pub(crate) const CONTEXT_PRESETS: [u64; 6] = [8_192, 16_384, 32_768, 65_536, 131_072, 262_144];
+pub(crate) const CONTEXT_PRESETS: [u64; 7] =
+    [8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288];
+/// Largest context the Advisor plans for when the model names no ceiling.
+const CONTEXT_CAP: u64 = 524_288;
 /// Concurrent request / slot presets (`n`) and columns of the Context × Slots matrix.
 pub(crate) const CONCURRENCY_PRESETS: [u8; 4] = [1, 2, 4, 8];
 
@@ -214,28 +217,60 @@ impl QuantChoice {
 pub(crate) enum KvPrecision {
     Fp16,
     Int8,
+    K8v4,
+    K8v5,
     Int4,
 }
 
 impl KvPrecision {
     pub(crate) const ALL: [Self; 3] = [Self::Fp16, Self::Int8, Self::Int4];
 
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Fp16 => Self::Int8,
-            Self::Int8 => Self::Int4,
-            Self::Int4 => Self::Fp16,
+    pub(crate) fn for_engine(engine: EngineKind, selected: Self) -> Vec<Self> {
+        match engine {
+            EngineKind::Basalt => {
+                let mut list = vec![Self::Fp16, Self::Int8, Self::K8v4];
+                if selected == Self::K8v5 {
+                    list.push(Self::K8v5);
+                }
+                list.push(Self::Int4);
+                list
+            }
+            _ => Self::ALL.to_vec(),
         }
     }
 
-    pub(crate) fn step(self, down: bool) -> Self {
-        let idx = Self::ALL.iter().position(|c| *c == self).unwrap_or(0);
+    pub(crate) fn next_for(self, engine: EngineKind) -> Self {
+        let choices = Self::for_engine(engine, self);
+        let idx = choices.iter().position(|c| *c == self).unwrap_or(0);
+        choices[(idx + 1) % choices.len()]
+    }
+
+    pub(crate) fn step_for(self, engine: EngineKind, down: bool) -> Self {
+        let choices = Self::for_engine(engine, self);
+        let idx = choices.iter().position(|c| *c == self).unwrap_or(0);
         let next = if down {
-            (idx + 1).min(Self::ALL.len() - 1)
+            (idx + 1).min(choices.len() - 1)
         } else {
             idx.saturating_sub(1)
         };
-        Self::ALL[next]
+        choices[next]
+    }
+
+    /// The precision a runtime names for its KV cache (`int8`, `q8_0`,
+    /// `nvfp4`, `k8v4`, `k8v5`, `bf16`).
+    pub(crate) fn from_dtype(name: &str) -> Option<Self> {
+        let name = name.trim().to_ascii_lowercase();
+        match name.as_str() {
+            "f16" | "fp16" | "bf16" | "float16" | "bfloat16" | "half" => Some(Self::Fp16),
+            "int8" | "q8_0" | "q8" | "8bit" | "8-bit" => Some(Self::Int8),
+            "k8v4" => Some(Self::K8v4),
+            "k8v5" => Some(Self::K8v5),
+            "int4" | "q4_0" | "q4" | "4bit" | "4-bit" | "nvfp4" | "mxfp4" | "fp4" => {
+                Some(Self::Int4)
+            }
+            other if other.starts_with("fp8") => Some(Self::Int8),
+            _ => None,
+        }
     }
 
     /// Relative KV memory size vs FP16/BF16 (includes scale overhead).
@@ -243,6 +278,8 @@ impl KvPrecision {
         match self {
             Self::Fp16 => 1.00,
             Self::Int8 => 0.52,
+            Self::K8v5 => 0.44,
+            Self::K8v4 => 0.40,
             Self::Int4 => 0.28,
         }
     }
@@ -252,9 +289,13 @@ impl KvPrecision {
             (EngineKind::Vllm | EngineKind::Sglang, Self::Int8) => "FP8",
             (EngineKind::Omlx, Self::Int8) => "TQ 8-bit",
             (EngineKind::Omlx, Self::Int4) => "TQ 4-bit",
-            (EngineKind::Splash, Self::Int8) => "int8",
+            (EngineKind::Splash | EngineKind::Basalt, Self::Int8) => "int8",
+            // NVFP4: 4-bit values with an 8-bit scale per 16, ~0.28× FP16.
+            (EngineKind::Basalt, Self::Int4) => "NVFP4",
             (_, Self::Fp16) => "FP16",
             (_, Self::Int8) => "Q8_0",
+            (_, Self::K8v4) => "K8V4",
+            (_, Self::K8v5) => "K8V5",
             (_, Self::Int4) => "Q4_0",
         }
     }
@@ -303,6 +344,9 @@ struct AdvisorCacheKey {
     context_index: usize,
     kv_precision: KvPrecision,
     concurrency_index: usize,
+    context_tokens: u64,
+    context_is_live: bool,
+    kv_is_live: bool,
 }
 
 /// Interactive state for the `4 Advisor` tab.
@@ -314,6 +358,10 @@ pub(crate) struct AdvisorState {
     pub(crate) context_index: usize,
     pub(crate) kv_precision: KvPrecision,
     pub(crate) concurrency_index: usize,
+    /// Whether context and KV cache follow what the live server is set to
+    /// until the operator picks a value.
+    pub(crate) context_follows_live: bool,
+    pub(crate) kv_follows_live: bool,
     pub(crate) focus: AdvisorFocus,
     pub(crate) scroll: usize,
     pub(crate) max_scroll: std::cell::Cell<usize>,
@@ -328,6 +376,8 @@ impl Default for AdvisorState {
             context_index: 2, // 32,768 tokens
             kv_precision: KvPrecision::Int8,
             concurrency_index: 0, // 1 user
+            context_follows_live: true,
+            kv_follows_live: true,
             focus: AdvisorFocus::Context,
             scroll: 0,
             max_scroll: std::cell::Cell::new(0),
@@ -353,8 +403,11 @@ impl AdvisorState {
             engine_override: self.engine_override,
             quant_choice: self.quant_choice,
             context_index: self.context_index,
-            kv_precision: self.kv_precision,
+            kv_precision: self.effective_kv(sample),
             concurrency_index: self.concurrency_index,
+            context_tokens: self.effective_context(sample),
+            context_is_live: self.context_follows_live && self.live_context(sample).is_some(),
+            kv_is_live: self.kv_follows_live && self.live_kv(sample).is_some(),
         };
         if let Some((cached_key, cached)) = self.cached_report.borrow().as_ref() {
             if *cached_key == key {
@@ -372,6 +425,79 @@ impl AdvisorState {
 
     pub(crate) fn concurrency(&self) -> u8 {
         CONCURRENCY_PRESETS[self.concurrency_index.min(CONCURRENCY_PRESETS.len() - 1)]
+    }
+
+    /// The context the live server is set to allow, when the Advisor shows
+    /// the live engine.
+    pub(crate) fn live_context(&self, sample: &Sample) -> Option<u64> {
+        let (engine, live) = self.resolved_engine(sample);
+        if !live {
+            return None;
+        }
+        sample
+            .model
+            .context_configured
+            .or_else(|| {
+                (engine == EngineKind::Basalt)
+                    .then(|| launch_flag(sample, "--max-context")?.parse().ok())
+                    .flatten()
+            })
+            .filter(|tokens| *tokens > 0)
+    }
+
+    /// The KV cache precision the live server runs, when the Advisor shows
+    /// the live engine and models that precision.
+    pub(crate) fn live_kv(&self, sample: &Sample) -> Option<KvPrecision> {
+        let (engine, live) = self.resolved_engine(sample);
+        if !live {
+            return None;
+        }
+        sample
+            .model
+            .kv_dtype
+            .as_deref()
+            .and_then(KvPrecision::from_dtype)
+            .or_else(|| {
+                (engine == EngineKind::Basalt)
+                    .then(|| KvPrecision::from_dtype(&launch_flag(sample, "--kv")?))
+                    .flatten()
+            })
+    }
+
+    /// The context the report plans for: the live server's until the
+    /// operator picks a preset.
+    pub(crate) fn effective_context(&self, sample: &Sample) -> u64 {
+        self.context_follows_live
+            .then(|| self.live_context(sample))
+            .flatten()
+            .unwrap_or_else(|| self.context_tokens())
+    }
+
+    /// The KV precision the report plans for: the live server's until the
+    /// operator picks one.
+    pub(crate) fn effective_kv(&self, sample: &Sample) -> KvPrecision {
+        self.kv_follows_live
+            .then(|| self.live_kv(sample))
+            .flatten()
+            .unwrap_or(self.kv_precision)
+    }
+
+    /// Leave the live context for the presets: the preset nearest to it
+    /// becomes the operator's starting point.
+    fn take_context(&mut self, sample: &Sample) {
+        if std::mem::take(&mut self.context_follows_live) {
+            if let Some(live) = self.live_context(sample) {
+                self.context_index = nearest_preset(live);
+            }
+        }
+    }
+
+    fn take_kv(&mut self, sample: &Sample) {
+        if std::mem::take(&mut self.kv_follows_live) {
+            if let Some(live) = self.live_kv(sample) {
+                self.kv_precision = live;
+            }
+        }
     }
 
     pub(crate) fn resolved_engine(&self, sample: &Sample) -> (EngineKind, bool) {
@@ -412,6 +538,8 @@ impl AdvisorState {
         self.context_index = 2;
         self.kv_precision = KvPrecision::Int8;
         self.concurrency_index = 0;
+        self.context_follows_live = true;
+        self.kv_follows_live = true;
         self.scroll = 0;
     }
 
@@ -433,7 +561,20 @@ impl AdvisorState {
         self.quant_choice = order[next];
     }
 
-    pub(crate) fn step_context(&mut self, right: bool) {
+    pub(crate) fn step_context(&mut self, sample: &Sample, right: bool) {
+        let live = self
+            .context_follows_live
+            .then(|| self.live_context(sample))
+            .flatten();
+        self.take_context(sample);
+        if let Some(live) = live {
+            // From a live value between presets, the first step lands on
+            // the preset on that side of it.
+            let preset = CONTEXT_PRESETS[self.context_index];
+            if (right && preset > live) || (!right && preset < live) {
+                return;
+            }
+        }
         let last = CONTEXT_PRESETS.len() - 1;
         self.context_index = if right {
             (self.context_index + 1).min(last)
@@ -442,7 +583,8 @@ impl AdvisorState {
         };
     }
 
-    pub(crate) fn cycle_context(&mut self, forward: bool) {
+    pub(crate) fn cycle_context(&mut self, sample: &Sample, forward: bool) {
+        self.take_context(sample);
         let len = CONTEXT_PRESETS.len();
         self.context_index = if forward {
             (self.context_index + 1) % len
@@ -451,12 +593,18 @@ impl AdvisorState {
         };
     }
 
-    pub(crate) fn cycle_kv(&mut self) {
-        self.kv_precision = self.kv_precision.next();
+    pub(crate) fn cycle_kv(&mut self, sample: &Sample) {
+        let engine = self.resolved_engine(sample).0;
+        let current = self.effective_kv(sample);
+        self.take_kv(sample);
+        self.kv_precision = current.next_for(engine);
     }
 
-    pub(crate) fn step_kv(&mut self, right: bool) {
-        self.kv_precision = self.kv_precision.step(right);
+    pub(crate) fn step_kv(&mut self, sample: &Sample, right: bool) {
+        let engine = self.resolved_engine(sample).0;
+        let current = self.effective_kv(sample);
+        self.take_kv(sample);
+        self.kv_precision = current.step_for(engine, right);
     }
 
     pub(crate) fn step_concurrency(&mut self, right: bool) {
@@ -475,8 +623,8 @@ impl AdvisorState {
     pub(crate) fn step_focused(&mut self, sample: &Sample, right: bool) {
         match self.focus {
             AdvisorFocus::Quant => self.step_quant(sample, right),
-            AdvisorFocus::Context => self.step_context(right),
-            AdvisorFocus::Kv => self.step_kv(right),
+            AdvisorFocus::Context => self.step_context(sample, right),
+            AdvisorFocus::Kv => self.step_kv(sample, right),
             AdvisorFocus::Users => self.step_concurrency(right),
             AdvisorFocus::Engine => self.step_engine(sample, right),
         }
@@ -485,12 +633,56 @@ impl AdvisorState {
     pub(crate) fn activate_focused(&mut self, sample: &Sample) {
         match self.focus {
             AdvisorFocus::Quant => self.cycle_quant(),
-            AdvisorFocus::Context => self.cycle_context(true),
-            AdvisorFocus::Kv => self.cycle_kv(),
+            AdvisorFocus::Context => self.cycle_context(sample, true),
+            AdvisorFocus::Kv => self.cycle_kv(sample),
             AdvisorFocus::Users => self.cycle_concurrency(),
             AdvisorFocus::Engine => self.step_engine(sample, true),
         }
     }
+}
+
+/// The preset closest to `tokens` on a log scale, the larger on a tie.
+pub(crate) fn nearest_preset(tokens: u64) -> usize {
+    let target = (tokens.max(1) as f64).log2();
+    CONTEXT_PRESETS
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            let da = ((**a as f64).log2() - target).abs();
+            let db = ((**b as f64).log2() - target).abs();
+            da.total_cmp(&db).then(b.cmp(a))
+        })
+        .map_or(0, |(idx, _)| idx)
+}
+
+/// The value of `flag` on the command line of the runtime's first process
+/// that carries it: `--flag value` or `--flag=value`.
+fn launch_flag(sample: &Sample, flag: &str) -> Option<String> {
+    sample.llm_processes.iter().find_map(|process| {
+        let mut tokens = process.command.split_whitespace();
+        while let Some(token) = tokens.next() {
+            if token == flag {
+                return tokens.next().map(ToOwned::to_owned);
+            }
+            if let Some(value) = token
+                .strip_prefix(flag)
+                .and_then(|rest| rest.strip_prefix('='))
+            {
+                return Some(value.to_owned());
+            }
+        }
+        None
+    })
+}
+
+/// Whether `flag` appears on the command line of any runtime process.
+fn launch_flag_present(sample: &Sample, flag: &str) -> bool {
+    sample.llm_processes.iter().any(|process| {
+        process
+            .command
+            .split_whitespace()
+            .any(|token| token == flag || token.starts_with(&format!("{flag}=")))
+    })
 }
 
 /// Hardware capacity derived directly from the live host `Sample`.
@@ -666,6 +858,8 @@ fn infer_bpw_from_quant_name(label: &str) -> Option<f64> {
     let upper = label.to_ascii_uppercase();
     if upper.contains("BF16") || upper.contains("FP16") || upper.contains("F16") {
         Some(16.0)
+    } else if upper.contains("NVFP4") {
+        Some(4.50)
     } else if upper.contains("Q8") || upper.contains("FP8") || upper.contains("8-BIT") {
         Some(8.5)
     } else if upper.contains("Q6") || upper.contains("6-BIT") {
@@ -716,35 +910,40 @@ impl ActiveModelProfile {
             .to_owned();
 
         // Measure resident weights from the most authoritative source available.
-        let (weight_bytes, weights_include_overhead) = if let Some(bytes) = facts
-            .resident_weights_bytes
-            .or(facts.loaded_bytes)
-            .or(facts.estimated_bytes)
-            .or(sample.llm_model_size)
-            .or(sample.llm_model_memory)
-            .filter(|b| *b > 0)
-        {
-            (bytes, false)
-        } else if let Some(footprint) = sample
-            .process_memory
-            .as_ref()
-            .map(|reading| reading.footprint)
-            .filter(|b| *b > 0)
-        {
-            (footprint, true)
-        } else {
-            let params = facts.parameters.filter(|p| *p > 0)?;
-            let bpw = facts
-                .bits_per_weight
-                .or_else(|| {
-                    facts
-                        .quantization
-                        .as_deref()
-                        .and_then(infer_bpw_from_quant_name)
-                })
-                .unwrap_or(4.8);
-            (((params as f64) * bpw / 8.0).round() as u64, false)
-        };
+        let (weight_bytes, weights_include_overhead) =
+            if let Some(bytes) = facts.resident_weights_bytes.filter(|b| *b > 0) {
+                (bytes, false)
+            } else if let Some(bytes) = facts.loaded_bytes.filter(|b| *b > 0) {
+                (bytes, facts.loaded_includes_overhead)
+            } else if let Some(bytes) = facts
+                .estimated_bytes
+                .or(sample.llm_model_size)
+                .filter(|b| *b > 0)
+            {
+                (bytes, false)
+            } else if let Some(bytes) = sample.llm_model_memory.filter(|b| *b > 0) {
+                // Basalt's `gpu_memory_used_bytes` already includes CUDA runtime buffers.
+                (bytes, sample.llm_provider == "Basalt")
+            } else if let Some(footprint) = sample
+                .process_memory
+                .as_ref()
+                .map(|reading| reading.footprint)
+                .filter(|b| *b > 0)
+            {
+                (footprint, true)
+            } else {
+                let params = facts.parameters.filter(|p| *p > 0)?;
+                let bpw = facts
+                    .bits_per_weight
+                    .or_else(|| {
+                        facts
+                            .quantization
+                            .as_deref()
+                            .and_then(infer_bpw_from_quant_name)
+                    })
+                    .unwrap_or(4.8);
+                (((params as f64) * bpw / 8.0).round() as u64, false)
+            };
 
         // Separate whole-model storage bpw from active-pass bpw:
         // `facts.bits_per_weight` is measured on active forward-pass tensors
@@ -756,7 +955,12 @@ impl ActiveModelProfile {
             .quantization
             .as_deref()
             .and_then(infer_bpw_from_quant_name)
-            .or_else(|| infer_bpw_from_quant_name(&sample.llm_model));
+            .or_else(|| infer_bpw_from_quant_name(&sample.llm_model))
+            .or_else(|| {
+                launch_flag(sample, "--model")
+                    .as_deref()
+                    .and_then(infer_bpw_from_quant_name)
+            });
         let unsplit = facts.engram.is_none() && sample.llm_model_offloaded.unwrap_or(0) == 0;
         let measured_whole_bpw = unsplit
             .then(|| {
@@ -842,6 +1046,15 @@ impl ActiveModelProfile {
 
     pub(crate) fn kv_bytes_per_tok(&self, kv: KvPrecision) -> f64 {
         self.kv_fp16_bytes_per_tok * kv.factor()
+    }
+
+    /// The most context worth planning for: what the model was trained
+    /// for, else the largest preset.
+    pub(crate) fn context_cap(&self) -> u64 {
+        self.context_trained
+            .filter(|c| *c > 0)
+            .unwrap_or(CONTEXT_CAP)
+            .min(CONTEXT_CAP)
     }
 }
 
@@ -940,6 +1153,9 @@ pub(crate) struct AdvisorReport {
     pub(crate) quant_choice: QuantChoice,
     pub(crate) context_tokens: u64,
     pub(crate) kv_precision: KvPrecision,
+    /// Whether context and KV precision are what the live server runs.
+    pub(crate) context_is_live: bool,
+    pub(crate) kv_is_live: bool,
     pub(crate) concurrency: u8,
     pub(crate) focus: AdvisorFocus,
     pub(crate) selected_eval: Option<ComboEval>,
@@ -1056,12 +1272,7 @@ fn max_context_for(
         return 0;
     }
     let raw = (room as f64 / kv_per_tok).floor() as u64;
-    let cap = model
-        .context_trained
-        .filter(|c| *c > 0)
-        .unwrap_or(262_144)
-        .min(262_144);
-    raw.min(cap)
+    raw.min(model.context_cap())
 }
 
 fn max_slots_for(
@@ -1089,8 +1300,9 @@ impl AdvisorReport {
         let budget = HardwareBudget::from_sample(sample);
         let active_model = ActiveModelProfile::from_sample(sample);
         let quant_choice = state.quant_choice;
-        let context_tokens = state.context_tokens();
-        let kv_precision = state.kv_precision;
+        let context_tokens = state.effective_context(sample);
+        let kv_precision = state.effective_kv(sample);
+        let selected_row = nearest_preset(context_tokens);
         let concurrency = state.concurrency();
 
         let (
@@ -1126,9 +1338,10 @@ impl AdvisorReport {
 
             let matrix = CONTEXT_PRESETS
                 .iter()
-                .map(|&ctx| ContextMatrixRow {
+                .enumerate()
+                .map(|(idx, &ctx)| ContextMatrixRow {
                     context_tokens: ctx,
-                    selected: ctx == context_tokens,
+                    selected: idx == selected_row,
                     cells: CONCURRENCY_PRESETS.map(|slots| {
                         evaluate_combo(model, &budget, quant_choice, ctx, kv_precision, slots)
                     }),
@@ -1136,11 +1349,7 @@ impl AdvisorReport {
                 .collect();
 
             let family = engine.quant_family();
-            let cap = model
-                .context_trained
-                .filter(|c| *c > 0)
-                .unwrap_or(262_144)
-                .min(262_144);
+            let cap = model.context_cap();
             let kv8_label = KvPrecision::Int8.label(engine);
             let kv4_label = KvPrecision::Int4.label(engine);
             let mut q_rows: Vec<QuantImpactRow> = QuantChoice::ALL
@@ -1201,9 +1410,9 @@ impl AdvisorReport {
                 .collect();
             q_rows.sort_by_key(|row| row.eval.weights_bytes);
 
-            let kv_rows = KvPrecision::ALL
-                .iter()
-                .map(|&prec| {
+            let kv_rows = KvPrecision::for_engine(engine, kv_precision)
+                .into_iter()
+                .map(|prec| {
                     let ev = evaluate_combo(
                         model,
                         &budget,
@@ -1305,6 +1514,8 @@ impl AdvisorReport {
             quant_choice,
             context_tokens,
             kv_precision,
+            context_is_live: state.context_follows_live && state.live_context(sample).is_some(),
+            kv_is_live: state.kv_follows_live && state.live_kv(sample).is_some(),
             concurrency,
             focus: state.focus,
             selected_eval,
@@ -2139,19 +2350,85 @@ fn build_advice(
             });
         }
         EngineKind::Basalt => {
+            let kv_flag = match kv_precision {
+                KvPrecision::Fp16 => "fp16",
+                KvPrecision::Int8 => "int8",
+                KvPrecision::K8v4 => "k8v4",
+                KvPrecision::K8v5 => "k8v5",
+                KvPrecision::Int4 => "nvfp4",
+            };
+            let live_kv = engine_is_live
+                && sample
+                    .model
+                    .kv_dtype
+                    .as_deref()
+                    .and_then(KvPrecision::from_dtype)
+                    .or_else(|| {
+                        engine_is_live
+                            .then(|| KvPrecision::from_dtype(&launch_flag(sample, "--kv")?))
+                            .flatten()
+                    })
+                    == Some(kv_precision);
             items.push(AdviceItem {
-                impact: AdviceImpact::High,
+                impact: if live_kv && kv_precision != KvPrecision::Fp16 {
+                    AdviceImpact::Active
+                } else {
+                    AdviceImpact::High
+                },
+                parameter: "--kv (KV cache format)".into(),
+                value: if live_kv {
+                    format!("--kv {kv_flag} · active ✓")
+                } else {
+                    format!("--kv {kv_flag}")
+                },
+                effect: kv_save_note,
+                reason: "NVFP4 (~0.28× FP16) or int8 KV cache fits multi-hundred-k contexts on 16 GB GPUs.".into(),
+            });
+            let live_ctx = engine_is_live
+                && sample
+                    .model
+                    .context_configured
+                    .or_else(|| launch_flag(sample, "--max-context")?.parse().ok())
+                    == Some(context_tokens);
+            let ctx_fits = selected_eval
+                .as_ref()
+                .is_some_and(|e| e.grade != FitGrade::Overflow);
+            items.push(AdviceItem {
+                impact: if live_ctx && ctx_fits {
+                    AdviceImpact::Active
+                } else {
+                    AdviceImpact::High
+                },
+                parameter: "--max-context & --max-running".into(),
+                value: format!("--max-context {context_tokens} --max-running {rec_slots}"),
+                effect: format!("Elastic KV up to {ctx_label} · {rec_slots} slot(s)"),
+                reason: "Caps elastic KV growth to what fits alongside resident weights and active slots.".into(),
+            });
+            let mle_in_ram = engine_is_live
+                && (launch_flag_present(sample, "--mle-in-ram")
+                    || sample.llm_extras.experts_spilled.is_some_and(|n| n > 0));
+            let res_experts = launch_flag(sample, "--resident-experts");
+            items.push(AdviceItem {
+                impact: if mle_in_ram {
+                    AdviceImpact::Active
+                } else {
+                    AdviceImpact::High
+                },
+                parameter: "--mle-in-ram & --resident-experts".into(),
+                value: match (mle_in_ram, res_experts) {
+                    (true, Some(n)) => format!("active · {n} resident/layer ✓"),
+                    (true, None) => "active ✓".into(),
+                    (false, _) => "--mle-in-ram --resident-experts 6".into(),
+                },
+                effect: "Streams cold MoE experts from RAM".into(),
+                reason: "Keeps hot experts in VRAM and spills cold experts to system RAM so elastic KV has room.".into(),
+            });
+            items.push(AdviceItem {
+                impact: AdviceImpact::Medium,
                 parameter: "Model sleep & eviction".into(),
                 value: "Sleep idle models quickly".into(),
                 effect: "Frees full GPU budget on demand".into(),
                 reason: "Basalt tracks loading and sleeping states; putting unused models to sleep stops swap.".into(),
-            });
-            items.push(AdviceItem {
-                impact: AdviceImpact::High,
-                parameter: "Quant & context sizing".into(),
-                value: format!("ctx {ctx_label} · {rec_slots} parallel user(s)"),
-                effect: "Fits resident + KV comfortably".into(),
-                reason: "Keep active model + KV below 88% of budget to maintain fast TTFT.".into(),
             });
         }
         EngineKind::Magnitude => {

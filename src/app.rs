@@ -874,17 +874,17 @@ impl App {
                 }
                 KeyCode::Char('c') => {
                     self.advisor.focus = crate::advisor::AdvisorFocus::Context;
-                    self.advisor.cycle_context(true);
+                    self.advisor.cycle_context(&self.collector.current, true);
                     return;
                 }
                 KeyCode::Char('C') => {
                     self.advisor.focus = crate::advisor::AdvisorFocus::Context;
-                    self.advisor.cycle_context(false);
+                    self.advisor.cycle_context(&self.collector.current, false);
                     return;
                 }
                 KeyCode::Char('k') => {
                     self.advisor.focus = crate::advisor::AdvisorFocus::Kv;
-                    self.advisor.cycle_kv();
+                    self.advisor.cycle_kv(&self.collector.current);
                     return;
                 }
                 KeyCode::Char('n') => {

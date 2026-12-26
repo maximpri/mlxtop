@@ -345,16 +345,18 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.10.3
+## What's new in 3.10.4
 
-- **See what mlxtop can measure.** With no engine connected, Overview shows
-  `Host monitoring only`, setup shortcuts and more space for host charts.
-- **Press `b` for session limits.** See how long requests waited, including
-  overlapping waits, separately from estimates of lost work. Disk estimates
-  compare similar workloads. Use `mlxtop replay FILE` to check a recording.
-- **Catch gradual slowdowns.** mlxtop keeps slower samples from pulling down
-  the baseline, handles requests turning over on busy servers and scales GPU
-  power checks from laptops to multi-GPU hosts.
+- **Read Basalt's live KV cache and context.** Advisor now follows Basalt's
+  active KV precision (`NVFP4`, `K8V4`, `K8V5`, `int8`, `FP16`) and context
+  ceiling from `/v1/status`, `/metrics` and launch flags instead of falling back
+  to `Q8_0` and `32.8k`.
+- **Measure Basalt GPU memory accurately.** When Basalt runs `--mle-in-ram`
+  with elastic KV, mlxtop subtracts live KV VRAM and computes per-token KV
+  memory from Basalt's GPU memory parts and KV cache capacity.
+- **Plan up to 512k context.** Advisor adds a `524.3k` (`512k`) preset and
+  compacts preset chips on narrower terminals so high-context configurations
+  stay visible.
 
 Every release is in the [changelog](CHANGELOG.md).
 
