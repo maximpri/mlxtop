@@ -238,3 +238,66 @@ fn advisor_arrows_pick_parameter_rows_and_adjust_values_live() {
     press(&mut app, KeyCode::Char('5'));
     assert_eq!(app.tab, 4);
 }
+
+#[test]
+fn advisor_renders_basalt_nvfp4_and_512k_context_without_clipping() {
+    let mut app = advisor_app();
+    app.collector.current.total_memory = 56 * GIB;
+    app.collector.current.metal = Default::default();
+    app.collector.current.gpus = vec![crate::gpu::Device {
+        index: 0,
+        uuid: "GPU-0".into(),
+        vendor: crate::gpu::Vendor::Nvidia,
+        name: "NVIDIA GeForce RTX 5060 Ti".into(),
+        utilization: Some(35),
+        used: Some(14_913 * MIB),
+        total: Some(16_311 * MIB),
+        temperature: Some(58),
+        throttle_reasons: None,
+        unified: false,
+        limits: Default::default(),
+    }];
+    app.collector.current.llm_provider = "Basalt".into();
+    app.collector.current.llm_model = "Qwen4-35B-A3B".into();
+    app.collector.current.llm_model_memory = Some(14_913 * MIB);
+    app.collector.current.model = crate::model_facts::ModelFacts {
+        kv_dtype: Some("nvfp4".into()),
+        kv_bytes_per_element: Some(0.5625),
+        kv_bytes_per_token_reported: Some(5_722),
+        loaded_bytes: Some(11_800 * MIB),
+        loaded_includes_overhead: true,
+        context_configured: Some(524_288),
+        context_trained: Some(524_288),
+        ..Default::default()
+    };
+
+    for (w, h) in [(80, 24), (120, 36), (170, 42)] {
+        let rendered = render_app(&app, w, h);
+        assert!(rendered.contains("524.3k ctx"), "{w}x{h}:\n{rendered}");
+        assert!(rendered.contains("NVFP4 KV"), "{w}x{h}:\n{rendered}");
+        assert!(
+            rendered.contains("Basalt parameters"),
+            "{w}x{h}:\n{rendered}"
+        );
+        if w >= 120 && h >= 30 {
+            assert!(
+                rendered.contains("512k") || rendered.contains("524.3k"),
+                "{w}x{h}:\n{rendered}"
+            );
+            assert!(rendered.contains("K8V4"), "{w}x{h}:\n{rendered}");
+        }
+        let buf = render_buffer(&app, w, h);
+        let unusual = buf
+            .content
+            .iter()
+            .filter(|cell| cell.fg == crate::theme::UNUSUAL || cell.bg == crate::theme::UNUSUAL)
+            .count();
+        assert_eq!(unusual, 0, "unexpected UNUSUAL yellow at {w}x{h}");
+    }
+
+    // Asymmetric K8V5 from live Basalt renders cleanly too.
+    app.collector.current.model.kv_dtype = Some("k8v5".into());
+    app.advisor.reset_defaults();
+    let k8v5 = render_app(&app, 120, 36);
+    assert!(k8v5.contains("K8V5 KV"), "{k8v5}");
+}

@@ -664,6 +664,7 @@ impl Adapter {
             // The runtime may have moved to another of its ports.
             self.answered.set(None);
             self.found.set(None);
+            self.metrics.clear_status_missing();
         }
         if let Some(mut result) = result {
             // A successful poll does not make KoboldCpp's last completion new.
@@ -880,10 +881,32 @@ impl Adapter {
         }
         if let Some(result) = &mut result {
             if let Some(value) = self.get_json(port, "/metrics") {
+                if provider == "Basalt" {
+                    native::apply_basalt_metrics_json(&value, result);
+                }
                 let model = result.model.clone();
                 for finished in strata_requests(&value, provider, model.as_deref()) {
                     result.requests.extend(finished.requests);
                     result.request_timings.extend(finished.request_timings);
+                }
+            }
+            if provider == "Basalt" && !self.metrics.status_known_missing() {
+                let reply = self
+                    .endpoint
+                    .get(self.port_for(port, "/v1/status"), "/v1/status");
+                if matches!(reply, Err(ProbeIssue::Http(404))) {
+                    self.metrics.note_status_missing();
+                } else {
+                    let mut diagnostics = self.diagnostics.borrow_mut();
+                    let status = diagnostics.record("/v1/status", reply).and_then(|body| {
+                        diagnostics.record(
+                            "/v1/status",
+                            serde_json::from_str(&body).map_err(|_| ProbeIssue::InvalidResponse),
+                        )
+                    });
+                    if let Some(status) = status {
+                        native::apply_basalt_status(&status, result);
+                    }
                 }
             }
         }

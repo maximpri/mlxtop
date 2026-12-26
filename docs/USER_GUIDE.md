@@ -2057,12 +2057,13 @@ machine's memory budget and peak bandwidth across all 17 supported engines.
 - **Server & model banner:** shows the active model and quant, interactive
   parameter knobs (`w` quant, `c` context, `k` KV precision, `n` slots), a live
   stacked memory bar (`weights`, `state`, `KV`, and headroom left), and max
-  context / slot ceilings.
-- **Parameter combinations:** renders a `CTX × SLOTS` fit matrix (`8k`–`256k` ×
+  context / slot ceilings. When connected to a live server, Context Window and
+  KV Cache follow the server's configured setting until adjusted.
+- **Parameter combinations:** renders a `CTX × SLOTS` fit matrix (`8k`–`512k` ×
   `1`/`2`/`4`/`8` slots) for the active model, a `weight quant impact` table
   comparing the loaded quant against 4-bit, 6-bit, 8-bit and 16-bit, and a
-  `kv cache precision impact` breakdown (`FP16`, `Q8`/`int8`/`FP8`, `Q4`)
-  showing exact memory saved and max context unlocked.
+  `kv cache precision impact` breakdown (`FP16`, `Q8`/`int8`/`FP8`, `K8V4`,
+  `Q4`/`NVFP4`) showing exact memory saved and max context unlocked.
 - **Engine parameters:** lists concrete flags, environment variables and values
   computed for this server across all 17 supported engines, promoting live
   bottlenecks (disk weight reads, CPU offload, memory pressure, lost prefix
@@ -2072,8 +2073,8 @@ machine's memory budget and peak bandwidth across all 17 supported engines.
 | --- | --- |
 | `←` / `→` or `[` / `]` | Switch inference engine (17 supported) |
 | `w` | Cycle simulated weight quantization for the active model |
-| `c` / `C` | Cycle target context window (`8k`–`256k`) |
-| `k` | Cycle KV cache precision (`FP16`, `Q8`/`int8`/`FP8`, `Q4`) |
+| `c` / `C` | Cycle target context window (`8k`–`512k`) |
+| `k` | Cycle KV cache precision (`FP16`, `Q8`/`int8`/`FP8`, `K8V4`, `Q4`/`NVFP4`) |
 | `n` | Cycle concurrent request slots (`1`, `2`, `4`, `8`) |
 | `0` / `a` | Reset to the auto-detected live engine and loaded quant |
 | `↑` / `↓` / `PgUp` / `PgDn` / wheel | Scroll engine parameter recommendations |
@@ -3398,7 +3399,7 @@ sessions to monitor independent endpoints concurrently.
 | `splash` | the port Splash's launcher recorded, else 8000 | `/status` |
 | `tensorfold` | 8080 | `/metrics`, `/v1/models` |
 | `strata` | 8080, then 8095 | `/metrics?format=prometheus`, `/v1/models`; 8095 is a bare `strata serve` |
-| `basalt` | 8080 | `/metrics?format=prometheus`, `/v1/models` |
+| `basalt` | 8080 | `/metrics?format=prometheus`, `/metrics`, `/v1/models`, `/v1/status` |
 | `mlx-lm`, `localai` | 8080 | `/v1/models` |
 | `jan` | 1337, then 6767 | `/v1/models` without the cloud models; the desktop app serves on 1337, older `jan serve` builds on 6767 |
 | `gpt4all` | 4891 | `/v1/models`; enable the local API server in GPT4All |
@@ -3686,9 +3687,14 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   the `basalt --serve` engine it starts), or selected with `MLXTOP_PROVIDER=basalt`.
   Basalt forks Strata and serves the same routes under its own `basalt_` names:
   `/metrics?format=prometheus` gives active and waiting requests, prefix-cache
-  reuse, mean first-token time, GPU memory in use, and the engine's live decode
-  and prefill rates, read as live while `basalt_model_state` says it generates or
-  reads a prompt. `/v1/models` names the model. Basalt has no KV occupancy gauge;
+  reuse, mean first-token time, GPU memory in use (and its KV/weight split via
+  `basalt_gpu_memory_part_bytes` and `basalt_kv_cache_capacity_tokens`), and the
+  engine's live decode and prefill rates, read as live while `basalt_model_state`
+  says it generates or reads a prompt. `/v1/models` names the model, and
+  `/metrics` (JSON) and `/v1/status` report its KV cache format (`nvfp4`,
+  `k8v4`, `k8v5`, `int8`, `fp16`) and configured/elastic context ceiling (with
+  `--kv` and `--max-context` flags read from local process arguments as fallback).
+  Basalt has no KV occupancy gauge;
   an unloaded, loading or asleep model shows as such. Request history needs the
   client usage recorder with provider `basalt`. Set `MLXTOP_PROVIDER_PORT` to the
   `server.port` in `basalt_config.json`, and a configured API key in

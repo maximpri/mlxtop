@@ -1236,6 +1236,160 @@ fn basalt_metrics_report_live_gauges_queues_cache_and_memory() {
         .is_none());
 }
 
+#[test]
+fn basalt_reports_its_context_ceiling_and_weights_without_kv() {
+    let now = Instant::now();
+    // The exporter at 148bc44 names the context it was started with.
+    let fixture = MetricsHistory::default()
+        .observe("Basalt", BASALT_GENERATING, now)
+        .unwrap();
+    assert_eq!(fixture.model_facts.context_configured, Some(262_144));
+    assert_eq!(fixture.model_facts.loaded_bytes, None);
+    // A newer one gives the KV cache's room and its share of GPU memory.
+    let body = "basalt_requests_running{model_name=\"m\"} 0\n\
+         basalt_kv_cache_capacity_tokens{model_name=\"m\"} 524288\n\
+         basalt_gpu_memory_used_bytes{gpu=\"0\"} 15000000000\n\
+         basalt_gpu_memory_part_bytes{gpu=\"0\",part=\"weights\"} 9000000000\n\
+         basalt_gpu_memory_part_bytes{gpu=\"0\",part=\"kv\"} 5000000000\n";
+    let newer = MetricsHistory::default()
+        .observe("Basalt", body, now)
+        .unwrap();
+    assert_eq!(newer.model_facts.context_configured, Some(524_288));
+    assert_eq!(newer.model_facts.loaded_bytes, Some(9_000_000_000));
+    assert!(!newer.model_facts.loaded_includes_overhead);
+    assert_eq!(newer.model_facts.kv_bytes_per_token_reported, Some(9_537));
+    // Without an explicit weights part, subtract KV from GPU memory used.
+    let no_weights = "basalt_requests_running{model_name=\"m\"} 0\n\
+         basalt_kv_cache_capacity_tokens{model_name=\"m\"} 524288\n\
+         basalt_gpu_memory_used_bytes{gpu=\"0\"} 15000000000\n\
+         basalt_gpu_memory_part_bytes{gpu=\"0\",part=\"kv\"} 5000000000\n";
+    let derived = MetricsHistory::default()
+        .observe("Basalt", no_weights, now)
+        .unwrap();
+    assert_eq!(derived.model_facts.loaded_bytes, Some(10_000_000_000));
+    assert!(derived.model_facts.loaded_includes_overhead);
+    // A KV share no smaller than the whole is not believed.
+    let odd = no_weights.replace("part=\"kv\"} 5000000000", "part=\"kv\"} 16000000000");
+    let odd = MetricsHistory::default()
+        .observe("Basalt", &odd, now)
+        .unwrap();
+    assert_eq!(odd.model_facts.loaded_bytes, None);
+    // Partial elastic KV bytes divided by a large ceiling never masquerades as per-token size.
+    let tiny_kv = "basalt_requests_running{model_name=\"m\"} 0\n\
+         basalt_kv_cache_capacity_tokens{model_name=\"m\"} 524288\n\
+         basalt_gpu_memory_used_bytes{gpu=\"0\"} 15000000000\n\
+         basalt_gpu_memory_part_bytes{gpu=\"0\",part=\"kv\"} 16000000\n";
+    let tiny = MetricsHistory::default()
+        .observe("Basalt", tiny_kv, now)
+        .unwrap();
+    assert_eq!(tiny.model_facts.kv_bytes_per_token_reported, None);
+}
+
+#[test]
+fn basalt_reads_kv_and_context_from_metrics_json_and_v1_status() {
+    let (port, server) = recording(move |_, path| match path {
+        "/metrics?format=prometheus" => (
+            200,
+            "basalt_requests_running{model_name=\"Qwen4-35B-A3B\"} 0\n\
+             basalt_kv_cache_capacity_tokens{model_name=\"Qwen4-35B-A3B\"} 524288\n\
+             basalt_gpu_memory_used_bytes{gpu=\"0\"} 15637413888\n\
+             basalt_gpu_memory_part_bytes{gpu=\"0\",part=\"kv\"} 3000000000\n"
+                .into(),
+        ),
+        "/v1/models" => (200, r#"{"data":[{"id":"Qwen4-35B-A3B"}]}"#.into()),
+        "/metrics" => (
+            200,
+            r#"{"max_context":524288,"elastic_kv_ceiling":524288,"kv":"nvfp4","requests":[]}"#
+                .into(),
+        ),
+        "/v1/status" => (
+            200,
+            r#"{
+                "service":"basalt",
+                "model":"Qwen4-35B-A3B",
+                "cache_max_tokens":524288,
+                "context":{"native":524288,"max_positions":524288,"elastic_kv_ceiling":524288},
+                "engine":"0.11.0",
+                "models":[{
+                    "id":"Qwen4-35B-A3B",
+                    "meta":{"n_ctx":524288},
+                    "basalt":{"kv":"nvfp4","slots":1},
+                    "context_length":524288
+                }]
+            }"#
+            .into(),
+        ),
+        _ => (404, "{}".into()),
+    });
+    let mut basalt = adapter("basalt", port);
+    let result = basalt.poll().unwrap();
+    let requests = stop(port, server);
+    assert_eq!(
+        requests,
+        [
+            "GET /metrics?format=prometheus",
+            "GET /v1/models",
+            "GET /metrics",
+            "GET /v1/status"
+        ]
+    );
+    assert_eq!(result.model.as_deref(), Some("Qwen4-35B-A3B"));
+    assert_eq!(result.max_concurrent, Some(1));
+    assert_eq!(result.model_facts.kv_dtype.as_deref(), Some("nvfp4"));
+    assert_eq!(result.model_facts.kv_bytes_per_element, Some(0.5625));
+    assert_eq!(result.model_facts.context_configured, Some(524_288));
+    assert_eq!(result.model_facts.context_trained, Some(524_288));
+    assert_eq!(
+        result.model_facts.runtime_version.as_deref(),
+        Some("Basalt 0.11.0")
+    );
+    assert_eq!(result.model_facts.kv_bytes_per_token_reported, Some(5_722));
+    assert_eq!(basalt.report().status(), "Connected");
+
+    // A 404 on /v1/status is remembered and does not degrade status.
+    let (port2, server2) = recording(move |_, path| match path {
+        "/metrics?format=prometheus" => (200, "basalt_requests_running 0\n".into()),
+        "/v1/models" => (200, r#"{"data":[{"id":"m"}]}"#.into()),
+        "/metrics" => (
+            200,
+            r#"{"kv":"int8","max_context":131072,"requests":[]}"#.into(),
+        ),
+        _ => (404, "{}".into()),
+    });
+    let mut older = adapter("basalt", port2);
+    let first = older.poll().unwrap();
+    older.next_poll = Instant::now();
+    let second = older.poll().unwrap();
+    let reqs2 = stop(port2, server2);
+    assert_eq!(reqs2.iter().filter(|r| r.contains("/v1/status")).count(), 1);
+    assert_eq!(first.model_facts.kv_dtype.as_deref(), Some("int8"));
+    assert_eq!(second.model_facts.context_configured, Some(131_072));
+    assert_eq!(older.report().status(), "Connected");
+
+    // /v1/status fills model, GPU memory, KV dtype and context when absent elsewhere.
+    let mut from_status = LlmTelemetry::default();
+    apply_basalt_metrics_json(&json!({"slots": 2}), &mut from_status);
+    assert_eq!(from_status.max_concurrent, Some(2));
+    apply_basalt_status(
+        &json!({
+            "engine": "Basalt 0.11.0",
+            "cache_max_tokens": 524_288,
+            "machine": {"gpu": {"used_mib": 14913.0}},
+            "models": [{"id": "Qwen4-35B-A3B", "context_length": 524_288, "basalt": {"kv": "k8v4"}}]
+        }),
+        &mut from_status,
+    );
+    assert_eq!(from_status.model.as_deref(), Some("Qwen4-35B-A3B"));
+    assert!(from_status.model_memory.is_some());
+    assert_eq!(from_status.model_facts.kv_dtype.as_deref(), Some("k8v4"));
+    assert_eq!(from_status.model_facts.context_configured, Some(524_288));
+    assert_eq!(from_status.model_facts.context_trained, Some(524_288));
+    assert_eq!(
+        from_status.model_facts.runtime_version.as_deref(),
+        Some("Basalt 0.11.0")
+    );
+}
+
 /// Scrapes rendered by each engine's own exporter (serve/prometheus.py at the
 /// named commit): a request reading its prompt, the same request generating
 /// two seconds later, and the engine with its model unloaded.

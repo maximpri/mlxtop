@@ -400,7 +400,7 @@ fn advisor_state_knobs_cycle_quant_ctx_kv_slots_and_reset() {
     let r_int8 = AdvisorReport::build(&sample, &[], &state);
     let kv_int8 = r_int8.selected_eval.as_ref().unwrap().kv_bytes;
 
-    state.cycle_kv(); // Int4
+    state.cycle_kv(&sample); // Int4
     assert_eq!(state.kv_precision, KvPrecision::Int4);
     let kv_int4 = AdvisorReport::build(&sample, &[], &state)
         .selected_eval
@@ -408,7 +408,7 @@ fn advisor_state_knobs_cycle_quant_ctx_kv_slots_and_reset() {
         .kv_bytes;
     assert!(kv_int4 < kv_int8);
 
-    state.cycle_kv(); // Fp16
+    state.cycle_kv(&sample); // Fp16
     assert_eq!(state.kv_precision, KvPrecision::Fp16);
     let r_fp16 = AdvisorReport::build(&sample, &[], &state);
     assert_eq!(r_fp16.kv_savings_vs_fp16, 0);
@@ -416,9 +416,9 @@ fn advisor_state_knobs_cycle_quant_ctx_kv_slots_and_reset() {
 
     state.cycle_quant();
     assert_eq!(state.quant_choice, QuantChoice::Q4);
-    state.cycle_context(true);
+    state.cycle_context(&sample, true);
     assert_eq!(state.context_tokens(), 65_536);
-    state.cycle_context(false);
+    state.cycle_context(&sample, false);
     assert_eq!(state.context_tokens(), 32_768);
     state.cycle_concurrency();
     assert_eq!(state.concurrency(), 2);
@@ -507,4 +507,188 @@ fn what_fits_table_answers_quant_context_and_kv_cache_across_budgets() {
         .find(|a| a.parameter == "Concurrency cap")
         .unwrap();
     assert_eq!(cap_tip.value, "max_num_seqs = 1");
+}
+
+/// Basalt on a 16 GB RTX 5060 Ti, started as issue #105 describes.
+fn basalt_5060_ti_sample(command: &str) -> Sample {
+    let mut sample = Sample {
+        total_memory: 56 * GIB,
+        pressure: "GREEN".into(),
+        llm_provider: "Basalt".into(),
+        llm_model: "Qwen4-35B-A3B".into(),
+        llm_model_memory: Some(14_600 * MIB),
+        gpus: vec![Device {
+            index: 0,
+            uuid: "GPU-0".into(),
+            vendor: Vendor::Nvidia,
+            name: "NVIDIA GeForce RTX 5060 Ti".into(),
+            utilization: Some(40),
+            used: Some(14_913 * MIB),
+            total: Some(16_311 * MIB),
+            temperature: Some(60),
+            throttle_reasons: None,
+            unified: false,
+            limits: GpuLimits::default(),
+        }],
+        ..Sample::default()
+    };
+    sample.llm_processes = vec![crate::domain::LlmProcess {
+        pid: 7,
+        name: "basalt.exe".into(),
+        command: command.into(),
+        rss: 46 * GIB,
+        cpu: 50.0,
+        memory_percent: None,
+        state: "R".into(),
+        pageins: None,
+        pagein_rate: None,
+        footprint: None,
+        gpu_time_ns: None,
+        gpu_percent: None,
+    }];
+    sample
+}
+
+const BASALT_COMMAND: &str = "C:\\_basalt\\bin\\basalt.exe serve --model C:\\m.basalt \
+    --resident-experts 6 --kv nvfp4 --max-context 524288 --mle-in-ram --gpu 0";
+
+#[test]
+fn basalt_advisor_follows_the_servers_kv_and_context_until_changed() {
+    let sample = basalt_5060_ti_sample(BASALT_COMMAND);
+    let mut state = AdvisorState::default();
+    let report = AdvisorReport::build(&sample, &[], &state);
+    assert_eq!(report.engine, EngineKind::Basalt);
+    assert_eq!(report.context_tokens, 524_288);
+    assert_eq!(report.kv_precision, KvPrecision::Int4);
+    assert!(report.context_is_live && report.kv_is_live);
+    assert_eq!(report.kv_precision.label(report.engine), "NVFP4");
+    assert_eq!(KvPrecision::Int8.label(EngineKind::Basalt), "int8");
+    let selected: Vec<_> = report
+        .context_matrix
+        .iter()
+        .filter(|r| r.selected)
+        .collect();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].context_tokens, 524_288);
+
+    // The first step leaves the server's value for the preset beside it.
+    state.step_context(&sample, false);
+    assert!(!state.context_follows_live);
+    assert_eq!(state.effective_context(&sample), 262_144);
+    state.step_kv(&sample, false);
+    assert_eq!(state.effective_kv(&sample), KvPrecision::K8v4);
+    state.step_kv(&sample, false);
+    assert_eq!(state.effective_kv(&sample), KvPrecision::Int8);
+    let changed = AdvisorReport::build(&sample, &[], &state);
+    assert!(!changed.context_is_live && !changed.kv_is_live);
+
+    state.reset_defaults();
+    assert_eq!(state.effective_context(&sample), 524_288);
+    state.cycle_kv(&sample);
+    assert_eq!(
+        state.kv_precision,
+        KvPrecision::Fp16,
+        "NVFP4 cycles to FP16"
+    );
+    state.cycle_context(&sample, true);
+    assert_eq!(
+        state.context_tokens(),
+        8_192,
+        "524k cycles to the first preset"
+    );
+}
+
+#[test]
+fn advisor_reads_live_context_from_facts_and_steps_between_presets() {
+    // The server's own figure wins over the command line.
+    let mut sample = basalt_5060_ti_sample("basalt serve --kv=int8 --max-context=1000");
+    sample.model.context_configured = Some(40_960);
+    let mut state = AdvisorState::default();
+    assert_eq!(state.effective_context(&sample), 40_960);
+    assert_eq!(state.effective_kv(&sample), KvPrecision::Int8);
+    let report = AdvisorReport::build(&sample, &[], &state);
+    let row = report.context_matrix.iter().find(|r| r.selected).unwrap();
+    assert_eq!(row.context_tokens, 32_768);
+    // 40k sits between 32k and 64k: right lands on 64k, not past it.
+    state.step_context(&sample, true);
+    assert_eq!(state.context_tokens(), 65_536);
+    state.reset_defaults();
+    state.step_context(&sample, false);
+    assert_eq!(state.context_tokens(), 32_768);
+
+    // Previewing another engine plans with the presets.
+    let preview = AdvisorState {
+        engine_override: Some(EngineKind::Vllm),
+        ..AdvisorState::default()
+    };
+    assert_eq!(preview.live_context(&sample), None);
+    assert_eq!(preview.effective_kv(&sample), KvPrecision::Int8);
+    assert_eq!(preview.effective_context(&sample), 32_768);
+
+    // A server with nothing to say keeps the defaults.
+    let quiet = basalt_5060_ti_sample("basalt serve --kv unknown --max-context");
+    let state = AdvisorState::default();
+    assert_eq!(state.live_context(&quiet), None);
+    assert_eq!(state.live_kv(&quiet), None);
+    assert_eq!(state.effective_context(&quiet), 32_768);
+}
+
+#[test]
+fn basalt_mle_in_ram_with_live_kv_breakdown_fits_524k_nvfp4_on_16gb_gpu() {
+    let mut sample = basalt_5060_ti_sample(BASALT_COMMAND);
+    // Live breakdown from Basalt 0.11.0 on 16 GiB RTX 5060 Ti:
+    // ~11.8 GiB resident weights+workspace + ~2.8 GiB NVFP4 KV @ 524,288 = 14.6 GiB used.
+    sample.model.kv_dtype = Some("nvfp4".into());
+    sample.model.kv_bytes_per_element = Some(0.5625);
+    sample.model.kv_bytes_per_token_reported = Some(5_722);
+    sample.model.loaded_bytes = Some(11_800 * MIB);
+    sample.model.loaded_includes_overhead = true;
+    sample.model.context_configured = Some(524_288);
+    sample.model.context_trained = Some(524_288);
+
+    let state = AdvisorState::default();
+    let report = AdvisorReport::build(&sample, &[], &state);
+    assert_eq!(report.context_tokens, 524_288);
+    assert_eq!(report.kv_precision, KvPrecision::Int4);
+    assert!(report.active_model.as_ref().unwrap().kv_measured);
+    let eval = report.selected_eval.as_ref().unwrap();
+    assert_ne!(
+        eval.grade,
+        FitGrade::Overflow,
+        "524k NVFP4 should fit 16 GiB VRAM with measured breakdown: total={} budget={}",
+        eval.total_bytes,
+        report.budget.budget_bytes
+    );
+    assert_eq!(report.max_context_at_users, Some(524_288));
+    assert!(report.max_users_at_context >= Some(1));
+    assert!(report.kv_impact.iter().any(|row| row.label == "K8V4"));
+    assert!(report
+        .advice
+        .iter()
+        .any(|a| a.parameter.contains("--kv") && a.impact == AdviceImpact::Active));
+    assert!(report
+        .advice
+        .iter()
+        .any(|a| a.parameter.contains("--mle-in-ram") && a.impact == AdviceImpact::Active));
+}
+
+#[test]
+fn kv_dtype_names_map_to_the_modelled_precisions() {
+    for (name, expected) in [
+        ("bf16", Some(KvPrecision::Fp16)),
+        ("F16", Some(KvPrecision::Fp16)),
+        ("int8", Some(KvPrecision::Int8)),
+        ("q8_0", Some(KvPrecision::Int8)),
+        ("fp8_e4m3", Some(KvPrecision::Int8)),
+        ("k8v4", Some(KvPrecision::K8v4)),
+        ("k8v5", Some(KvPrecision::K8v5)),
+        ("NVFP4", Some(KvPrecision::Int4)),
+        ("q4_0", Some(KvPrecision::Int4)),
+        ("auto", None),
+    ] {
+        assert_eq!(KvPrecision::from_dtype(name), expected, "{name}");
+    }
+    assert_eq!(nearest_preset(1), 0);
+    assert_eq!(nearest_preset(40_960), 2);
+    assert_eq!(nearest_preset(1 << 30), CONTEXT_PRESETS.len() - 1);
 }

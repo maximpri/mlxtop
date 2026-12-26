@@ -614,6 +614,8 @@ pub(super) struct MetricsHistory {
     generation: GenerationWindow,
     /// Start time of the mlx-serve process that answered `/metrics.json` with a 404.
     no_sessions: Option<f64>,
+    /// Whether `/v1/status` answered 404 on the connected Basalt server.
+    no_status: bool,
     /// Where SGLang's schedulers spent the last half-minute.
     scheduler: SchedulerTime,
 }
@@ -794,6 +796,19 @@ impl MetricsHistory {
 
     pub fn note_sessions_missing(&mut self) {
         self.no_sessions = self.start_time();
+    }
+
+    /// A Basalt build without `/v1/status` is not asked again until reconnect.
+    pub fn status_known_missing(&self) -> bool {
+        self.no_status
+    }
+
+    pub fn note_status_missing(&mut self) {
+        self.no_status = true;
+    }
+
+    pub fn clear_status_missing(&mut self) {
+        self.no_status = false;
     }
 
     /// Fill in mlx-serve's running requests and each request's own decode speed.
@@ -1088,6 +1103,7 @@ impl MetricsHistory {
                     }
                 }
                 if provider == "Basalt" {
+                    basalt_capacity(&metrics, &mut result);
                     result.extras.experts_spilled = metrics.count("basalt_experts_spilled");
                     collect_finished_reasons(
                         &metrics,
@@ -1134,6 +1150,136 @@ impl MetricsHistory {
         result.details = Some(details.join(" · "));
         self.previous = Some((provider.to_owned(), now, metrics));
         Some(result)
+    }
+}
+
+/// What Basalt is set to hold: the context it allows (`--max-context`, or
+/// the tokens its KV cache has room for), KV bytes per token from its live
+/// KV pool, and the GPU memory the model takes without its KV cache where
+/// Basalt reports the cache's share apart.
+fn basalt_capacity(metrics: &Metrics, result: &mut LlmTelemetry) {
+    let tokens = |name: &str| {
+        metrics
+            .constant(name)
+            .filter(|tokens| *tokens >= 1.0 && tokens.fract() == 0.0)
+            .map(|tokens| tokens as u64)
+    };
+    let kv_capacity = tokens("basalt_kv_cache_capacity_tokens");
+    let facts = &mut result.model_facts;
+    facts.context_configured = tokens("basalt_max_context_tokens")
+        .or(kv_capacity)
+        .or(facts.context_configured);
+    let part = |name: &str| {
+        metrics
+            .sum_by("basalt_gpu_memory_part_bytes", |labels| {
+                labels.get("part").map(String::as_str) == Some(name)
+            })
+            .filter(|bytes| *bytes >= 0.0)
+            .map(|bytes| bytes as u64)
+    };
+    let kv = part("kv");
+    if let Some((kv_bytes, cap)) = kv.zip(kv_capacity).filter(|(b, c)| *b > 0 && *c > 0) {
+        let per_tok = kv_bytes as f64 / cap as f64;
+        // Guard against comparing partial elastic KV bytes against a full ceiling.
+        if (512.0..=2.0 * 1024.0 * 1024.0).contains(&per_tok) {
+            facts.kv_bytes_per_token_reported = Some(per_tok.round() as u64);
+        }
+    }
+    let weight_parts = part("weights").filter(|w| *w > 0).map(|w| {
+        w.saturating_add(part("experts").unwrap_or(0))
+            .saturating_add(part("resident_experts").unwrap_or(0))
+    });
+    if let Some(weights) =
+        weight_parts.filter(|w| result.model_memory.is_none_or(|used| *w <= used))
+    {
+        facts.loaded_bytes = Some(weights);
+        facts.loaded_includes_overhead = false;
+    } else if let Some((used, kv)) = result.model_memory.zip(kv).filter(|(used, kv)| used > kv) {
+        facts.loaded_bytes = Some(used - kv);
+        facts.loaded_includes_overhead = true;
+    }
+}
+
+fn set_basalt_kv_dtype(facts: &mut ModelFacts, dtype: Option<String>) {
+    let Some(dtype) = dtype.filter(|d| !d.is_empty()) else {
+        return;
+    };
+    if facts.kv_dtype.is_none() {
+        facts.kv_dtype = Some(dtype.clone());
+    }
+    if facts.kv_bytes_per_element.is_none() {
+        facts.kv_bytes_per_element = crate::model_facts::kv_bytes_per_element(&dtype);
+    }
+}
+
+/// Enrich Basalt telemetry from its JSON `/metrics` payload (`kv`,
+/// `max_context`, `elastic_kv_ceiling`, `slots`).
+pub(super) fn apply_basalt_metrics_json(value: &Value, result: &mut LlmTelemetry) {
+    if result.model.is_none() {
+        result.model = identifier(value, "model");
+    }
+    if result.max_concurrent.is_none() {
+        result.max_concurrent = counter(value, &["slots"])
+            .or_else(|| counter(value, &["max_running"]))
+            .filter(|n| *n > 0);
+    }
+    set_basalt_kv_dtype(&mut result.model_facts, text(value, &["kv"]));
+    let configured = counter(value, &["max_context"])
+        .or_else(|| counter(value, &["elastic_kv_ceiling"]))
+        .or_else(|| counter(value, &["cache_max_tokens"]))
+        .filter(|n| *n > 0);
+    if let Some(ctx) = configured {
+        result.model_facts.context_configured = Some(ctx);
+    }
+}
+
+/// Enrich Basalt telemetry from `GET /v1/status` (`models[0].basalt.kv`,
+/// `context.elastic_kv_ceiling`, `context.native`, `engine`).
+pub(super) fn apply_basalt_status(value: &Value, result: &mut LlmTelemetry) {
+    let first_model = value
+        .get("models")
+        .and_then(Value::as_array)
+        .and_then(|models| models.first());
+    if result.model.is_none() {
+        result.model = identifier(value, "model")
+            .or_else(|| first_model.and_then(|model| identifier(model, "id")));
+    }
+    if result.model_memory.is_none() {
+        if let Some(used_mib) = json_value(value, &["machine", "gpu", "used_mib"])
+            .and_then(Value::as_f64)
+            .filter(|mib| mib.is_finite() && *mib > 0.0)
+        {
+            result.model_memory = Some((used_mib * 1024.0 * 1024.0).round() as u64);
+        }
+    }
+    if result.model_facts.runtime_version.is_none() {
+        result.model_facts.runtime_version = text(value, &["engine"]).map(|ver| {
+            if ver.to_ascii_lowercase().contains("basalt") {
+                ver
+            } else {
+                format!("Basalt {ver}")
+            }
+        });
+    }
+    let kv = first_model.and_then(|model| text(model, &["basalt", "kv"]));
+    set_basalt_kv_dtype(&mut result.model_facts, kv);
+    if result.max_concurrent.is_none() {
+        result.max_concurrent = first_model
+            .and_then(|model| counter(model, &["basalt", "slots"]))
+            .filter(|n| *n > 0);
+    }
+    let facts = &mut result.model_facts;
+    if facts.context_configured.is_none() {
+        facts.context_configured = counter(value, &["context", "elastic_kv_ceiling"])
+            .or_else(|| counter(value, &["cache_max_tokens"]))
+            .or_else(|| first_model.and_then(|model| counter(model, &["meta", "n_ctx"])))
+            .filter(|n| *n > 0);
+    }
+    if facts.context_trained.is_none() {
+        facts.context_trained = counter(value, &["context", "native"])
+            .or_else(|| counter(value, &["context", "max_positions"]))
+            .or_else(|| first_model.and_then(|model| counter(model, &["context_length"])))
+            .filter(|n| *n > 0);
     }
 }
 

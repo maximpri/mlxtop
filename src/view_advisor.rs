@@ -415,9 +415,10 @@ fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
 
     let selected_row = report.quant_impact.iter().position(|r| r.selected);
     let active_kv_col = match report.kv_precision {
-        KvPrecision::Fp16 => 2,
-        KvPrecision::Int8 => 3,
-        KvPrecision::Int4 => 4,
+        KvPrecision::Fp16 => Some(2),
+        KvPrecision::Int8 => Some(3),
+        KvPrecision::Int4 => Some(4),
+        KvPrecision::K8v4 | KvPrecision::K8v5 => None,
     };
 
     let rows: Vec<Row> = report
@@ -438,8 +439,9 @@ fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
                 .add_modifier(Modifier::BOLD),
         );
     let mut state = TableState::default().with_selected(selected_row);
-    if selected_row.is_some() {
-        state.select_column(Some(active_kv_col));
+    if let Some((row, col)) = selected_row.zip(active_kv_col) {
+        let _ = row;
+        state.select_column(Some(col));
     }
     frame.render_stateful_widget(table, inner, &mut state);
 }
@@ -556,13 +558,30 @@ fn draw_tune_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         false,
     );
 
-    // 2. Context window selector.
+    // 2. Context window selector: shorten labels if 7 presets don't fit.
+    let ctx_chips = render_context_chips(report, false);
+    let ctx_width = ctx_chips.iter().map(Span::width).sum::<usize>();
+    let ctx_label = width
+        .saturating_sub(ctx_width + 2)
+        .clamp("Context Window".len(), label_w);
+    let ctx_chips = if ctx_width + ctx_label + 2 <= width {
+        ctx_chips
+    } else {
+        render_context_chips(report, true)
+    };
+    let ctx_label = width
+        .saturating_sub(ctx_chips.iter().map(Span::width).sum::<usize>() + 2)
+        .clamp("Context".len(), label_w);
     push_knob(
         &mut lines,
         report.focus == AdvisorFocus::Context,
-        "Context Window",
-        label_w,
-        render_context_chips(report),
+        if ctx_label >= "Context Window".len() {
+            "Context Window"
+        } else {
+            "Context"
+        },
+        ctx_label,
+        ctx_chips,
         context_detail_line(report),
         width,
         spaced,
@@ -570,21 +589,28 @@ fn draw_tune_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     );
 
     // 3. Reclaim the label padding before shortening cache options.
-    let kv_chips = render_kv_chips(report, false);
+    let kv_chips = render_kv_chips(report, KvChipMode::Full);
     let kv_width = kv_chips.iter().map(Span::width).sum::<usize>();
     let kv_label = width
         .saturating_sub(kv_width + 2)
         .clamp("KV Cache".len(), label_w);
+    let kv_chips = if kv_width + kv_label + 2 <= width {
+        kv_chips
+    } else {
+        let compact = render_kv_chips(report, KvChipMode::Compact);
+        let cw = compact.iter().map(Span::width).sum::<usize>();
+        if cw + kv_label + 2 <= width {
+            compact
+        } else {
+            render_kv_chips(report, KvChipMode::SelectedSizeOnly)
+        }
+    };
     push_knob(
         &mut lines,
         report.focus == AdvisorFocus::Kv,
         "KV Cache",
         kv_label,
-        if kv_width + kv_label + 2 <= width {
-            kv_chips
-        } else {
-            render_kv_chips(report, true)
-        },
+        kv_chips,
         kv_detail_line(report),
         width,
         spaced,
@@ -710,7 +736,7 @@ fn render_quant_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
     spans
 }
 
-fn render_context_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
+fn render_context_chips(report: &AdvisorReport, compact: bool) -> Vec<Span<'static>> {
     let focused = report.focus == AdvisorFocus::Context;
     let slot_idx = CONCURRENCY_PRESETS
         .iter()
@@ -718,25 +744,37 @@ fn render_context_chips(report: &AdvisorReport) -> Vec<Span<'static>> {
         .unwrap_or(0);
     let mut spans = Vec::new();
     for (idx, row) in report.context_matrix.iter().enumerate() {
-        if idx > 0 {
+        if !compact && idx > 0 {
             spans.push(Span::raw(" "));
         }
         let grade = row.cells[slot_idx].grade;
-        let label = if grade == FitGrade::Overflow {
-            format!("{}✕", compact_tokens(row.context_tokens))
+        let token_text = if compact {
+            format!("{}k", row.context_tokens / 1024)
         } else {
             compact_tokens(row.context_tokens)
+        };
+        let label = if grade == FitGrade::Overflow {
+            format!("{token_text}✕")
+        } else {
+            token_text
         };
         spans.push(chip_span(label, row.selected, focused, grade));
     }
     spans
 }
 
-fn render_kv_chips(report: &AdvisorReport, compact: bool) -> Vec<Span<'static>> {
+#[derive(Clone, Copy)]
+enum KvChipMode {
+    Full,
+    Compact,
+    SelectedSizeOnly,
+}
+
+fn render_kv_chips(report: &AdvisorReport, mode: KvChipMode) -> Vec<Span<'static>> {
     let focused = report.focus == AdvisorFocus::Kv;
     let mut spans = Vec::new();
     for (idx, row) in report.kv_impact.iter().enumerate() {
-        if !compact && idx > 0 {
+        if matches!(mode, KvChipMode::Full) && idx > 0 {
             spans.push(Span::raw(" "));
         }
         let grade = if row.max_context == 0 {
@@ -747,10 +785,11 @@ fn render_kv_chips(report: &AdvisorReport, compact: bool) -> Vec<Span<'static>> 
             FitGrade::Comfortable
         };
         let size = bytes(row.kv_bytes);
-        let label = if compact {
-            format!("{} {size}", row.label)
-        } else {
-            format!("{} ({size})", row.label)
+        let label = match mode {
+            KvChipMode::Full => format!("{} ({size})", row.label),
+            KvChipMode::Compact => format!("{} {size}", row.label),
+            KvChipMode::SelectedSizeOnly if row.selected => format!("{} ({size})", row.label),
+            KvChipMode::SelectedSizeOnly => row.label.clone(),
         };
         spans.push(chip_span(label, row.selected, focused, grade));
     }
@@ -832,7 +871,12 @@ fn context_detail_line(report: &AdvisorReport) -> String {
         format!("{} users", report.concurrency)
     };
     format!(
-        "KV cache {kv_size} at {} · max context for {users}: {max_ctx}",
+        "{}KV cache {kv_size} at {} · max context for {users}: {max_ctx}",
+        if report.context_is_live {
+            "server setting · "
+        } else {
+            ""
+        },
         compact_tokens(report.context_tokens)
     )
 }
@@ -847,14 +891,19 @@ fn kv_detail_line(report: &AdvisorReport) -> String {
         }
         _ => "estimated KV per token".into(),
     };
+    let live = if report.kv_is_live {
+        "server setting · "
+    } else {
+        ""
+    };
     if report.kv_savings_vs_fp16 > 0 {
         format!(
-            "saves {} vs FP16 at {} · {measured}",
+            "{live}saves {} vs FP16 at {} · {measured}",
             bytes(report.kv_savings_vs_fp16),
             compact_tokens(report.context_tokens)
         )
     } else {
-        format!("FP16 baseline (uncompressed) · {measured}")
+        format!("{live}FP16 baseline (uncompressed) · {measured}")
     }
 }
 

@@ -103,6 +103,10 @@ pub(crate) struct ModelFacts {
     /// estimated before loading it (oMLX's `actual_size`, `estimated_size`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) loaded_bytes: Option<u64>,
+    /// Whether `loaded_bytes` already includes GPU runtime buffers (derived
+    /// from total VRAM used minus KV, rather than weights alone). Not recorded.
+    #[serde(skip)]
+    pub(crate) loaded_includes_overhead: bool,
     /// All the weights the runtime holds in memory, where it says so and
     /// streams none of them from disk (Splash's `target_weights_bytes` with
     /// no streamed experts): what has to fit. Not a measure of memory after
@@ -209,6 +213,21 @@ fn count(parameters: u64) -> String {
         format!("{:.0}M", parameters / 1e6)
     } else {
         format!("{parameters}")
+    }
+}
+
+/// Effective bytes per KV cache element (including micro-scales) for a named
+/// runtime KV dtype.
+pub(crate) fn kv_bytes_per_element(dtype: &str) -> Option<f64> {
+    let dtype = dtype.trim().to_ascii_lowercase();
+    match dtype.as_str() {
+        "f16" | "fp16" | "bf16" | "float16" | "bfloat16" | "half" => Some(2.0),
+        "int8" | "q8_0" | "q8" | "8bit" | "8-bit" => Some(1.04),
+        "k8v5" => Some(0.88),
+        "k8v4" => Some(0.80),
+        "nvfp4" | "mxfp4" | "int4" | "q4_0" | "q4" | "4bit" | "4-bit" | "fp4" => Some(0.5625),
+        other if other.starts_with("fp8") => Some(1.04),
+        _ => None,
     }
 }
 
