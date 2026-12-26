@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.10.4-rc.1 — 2026-12-26
+## 3.10.4 — 2026-12-26
 
 Advisor now reads Basalt's live KV cache precision, context ceiling and GPU memory breakdown instead of falling back to defaults. It also adds 512k context presets and NVFP4 KV cache modelling.
 
@@ -8,12 +8,14 @@ Advisor now reads Basalt's live KV cache precision, context ceiling and GPU memo
 
 - **Follow Basalt's live KV cache and context.** Advisor used to ignore `--kv` and `--max-context` on Basalt and fall back to `Q8_0` and `32.8k ctx`. mlxtop now reads Basalt's active KV format and context limit from `/v1/status`, `/metrics` and process flags until you choose another value.
 - **Model `NVFP4`, `K8V4` and `K8V5` KV caches.** The KV selector on Basalt now offers `NVFP4` and `K8V4` alongside `FP16` and `int8`, and recognizes `K8V5` when active. `NVFP4` uses its ~4.5 bits/element size (~0.28× FP16) rather than falling back to `Q8_0`.
-- **Measure Basalt GPU memory without double-counting KV.** Basalt's `--mle-in-ram` keeps MoE experts in system RAM while sharing VRAM with elastic KV. mlxtop now subtracts live KV VRAM and computes per-token KV size from `basalt_gpu_memory_part_bytes` and `basalt_kv_cache_capacity_tokens`.
+- **Measure Basalt GPU memory without double-counting KV.** Basalt's `--mle-in-ram` keeps MoE experts in system RAM while sharing VRAM with elastic KV. mlxtop now subtracts live KV VRAM and computes per-token KV size from Basalt's reported GPU memory parts and KV capacity.
 - **Plan up to `524.3k` (`512k`) context.** Context presets in Advisor now reach `524.3k` so high-context models fit and highlight accurately. Narrower terminals compact the preset chips instead of clipping `512k`.
 
 ### Also improved
 
-- Basalt recommendations in Advisor now reflect live `--kv`, `--max-context` and `--mle-in-ram` with `--resident-experts` settings.
+- Basalt recommendations in Advisor now show live status for `--kv`, `--max-context` and `--mle-in-ram` with `--resident-experts`.
+
+Update with `mlxtop update` or, for Homebrew installations, `brew upgrade maximpri/tap/mlxtop`.
 
 ## 3.10.3 — 2026-12-25
 
