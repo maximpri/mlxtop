@@ -187,6 +187,7 @@ impl App {
                             "expand"
                         },
                     ),
+                    ("i", "inspect"),
                     ("L", "reset layout"),
                     ("↑↓←→", "chart"),
                     ("+/−", "zoom"),
@@ -206,6 +207,7 @@ impl App {
                 2 => vec![
                     ("↑↓", "scroll"),
                     ("f", "filter"),
+                    ("i", "inspect"),
                     ("Tab", "view"),
                     ("r", "reset"),
                     ("Space", if self.paused { "resume" } else { "pause" }),
@@ -515,7 +517,7 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from("1–5             Overview / Processes / Journal / Advisor / Settings"),
-            Line::from("d               diagnostics and runtime setup"),
+            Line::from("d               diagnostics and runtime setup · i  inspect history"),
             Line::from("u               session summary · b  what limits this server"),
             Line::from("Tab / Shift-Tab next / previous view"),
             Line::from("Space / p       pause or resume · m  mouse / select text"),

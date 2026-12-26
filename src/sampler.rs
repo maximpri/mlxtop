@@ -46,6 +46,17 @@ enum Output {
 }
 
 impl Sampler {
+    /// An offline inspection never spawns a thread or polls a provider.
+    pub(crate) fn offline() -> Self {
+        Self {
+            commands: mpsc::channel().0,
+            views: mpsc::channel().1,
+            latest_view: Default::default(),
+            handle: None,
+            progress: Default::default(),
+        }
+    }
+
     pub(crate) fn spawn(interval: Duration, history_limit: usize, config: Config) -> Self {
         diagnostics_log(
             "INFO",

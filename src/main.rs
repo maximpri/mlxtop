@@ -43,6 +43,7 @@ mod gpu_temperature;
 mod history;
 mod host;
 mod http_client;
+mod inspect;
 mod ioreport;
 mod journal_turns;
 mod json;

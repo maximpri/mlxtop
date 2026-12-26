@@ -45,6 +45,11 @@ problem, for example heavy paging or requests waiting for their first token.
 With no engine connected, it says `Host monitoring only`. Press `b` to see
 how long requests waited, which slowdowns cost the most work, and what to try.
 
+**What changed just before a slowdown.** Press `i` to
+[inspect history](docs/USER_GUIDE.md#inspect-history) while sampling continues.
+Jump between warnings with `↑↓`, pin a reference with Space and compare token
+rates, queue depth, memory and GPU readings at the same two moments.
+
 **Whether a model fits — and how far you can push it.** The memory panel shows
 how many GiB are left before the OS starts to swap, and flags when a model is
 read from disk while it answers. Press `4` for **Advisor** to see in one table
@@ -181,6 +186,7 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 | `Space` / `p` | Pause or resume sampling |
 | `{` `}` | Change the refresh interval |
 | `[` `]` | Select a GPU across the table and charts |
+| `i` | Inspect recent readings, jump to issues and compare two moments |
 | `d` | Diagnostics and setup help for the current engine |
 | `b` | What limits this server: findings by cost, and what to change |
 | `u` | Summary since mlxtop started |
@@ -316,6 +322,7 @@ agents. It all stays on this machine unless you forward it yourself.
 | `mlxtop stream [-i N]` | One JSON snapshot per sample, a line each | `jq`, log shippers, agents |
 | `mlxtop serve` | `/metrics`, `/snapshot` and `/health` on `127.0.0.1:10063`, loopback only | Prometheus, Grafana, the OpenTelemetry Collector |
 | `--record FILE` / `mlxtop replay FILE` | Every sample kept, and played back through the detection rules | Keeping a run, attaching it to an issue |
+| `mlxtop replay FILE --inspect` | Interactive timeline of a saved run | Investigating a slowdown offline |
 
 ```sh
 mlxtop --once --json | jq .verdict

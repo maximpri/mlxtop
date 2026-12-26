@@ -199,6 +199,7 @@ fn command_line_options_override_config_and_validate_ranges() {
     assert_eq!(
         parse_args(&args(&["replay", "s.jsonl"]), &config).unwrap(),
         CliAction::Replay {
+            inspect: false,
             path: "s.jsonl".into(),
             baselines: None,
         }
@@ -211,6 +212,7 @@ fn command_line_options_override_config_and_validate_ranges() {
         )
         .unwrap(),
         CliAction::Replay {
+            inspect: false,
             path: "s.jsonl".into(),
             baselines: Some("kept.json".into()),
         }

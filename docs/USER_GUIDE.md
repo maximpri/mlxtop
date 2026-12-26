@@ -1433,18 +1433,57 @@ or `в`. Text you type, such as a process filter, keeps the letters as typed.
 | `1` / `o` | Overview |
 | `2` / `t` | Processes |
 | `3` / `j` | Journal |
-| `4` | Settings |
+| `4` | [Advisor](#advisor) |
+| `5` | Settings |
 | `Tab` / `Shift-Tab` | Next / previous view, including while filtering processes |
 | `Space` / `p` | Pause or resume sampling |
 | `r` | Reset rates, charts, the Journal and session totals, after asking: `y` or `Enter` resets, `f` also forgets the [usual speeds kept across sessions](#usual-speeds-across-sessions) for this machine, any other key keeps everything |
 | `{` / `}` | Change refresh interval (1–60 seconds) |
 | `a` | Acknowledge the current critical system alarm |
 | `d` | [Diagnostics](#diagnostics-and-runtime-setup): the full assessment, what else was unusual, and the runtime connection |
+| `i` | [Inspect history](#inspect-history) |
 | `u` | The [session summary](#session-summary) |
 | `b` | [What limits this server](#what-limits-this-server): request waits, then estimated work lost and what to try. Use the arrows or Page Up/Down to scroll, Home/End to jump and Esc to close |
 | `?` / `h` | Help |
 | `q` / `Ctrl-C` | Quit |
 | `Esc` | Close help, diagnostics, a filter or an enlarged chart; with nothing open, ask before quitting (`y`, `q` or `Enter` quits, any other key stays) |
+
+### Inspect history
+
+Press **`i`** to go back to a slowdown after it passes. The timeline stays
+still while live sampling and alarms continue. Close and reopen to see new
+samples. Live history holds up to the configured `history` limit (300 polls
+by default). A paused session stays paused.
+
+Inspect opens on the latest slowdown, stall or first-token wait. If there
+is none, it prefers a critical warning, then another issue, then the newest
+sample. Each issue begins when the actionable verdict changes or a different
+engine or model reports an issue. The Journal groups repeated events
+separately. The first confirmation can follow the start of a drop.
+
+| Key | In Inspect |
+| --- | --- |
+| `←` / `→` or wheel | Move one sample |
+| `↑` / `↓` | Jump to the previous or next issue |
+| `PgUp` / `PgDn` | Move ten samples |
+| `Home` / `End` | First or last sample |
+| `Space` | Pin the selection as a reference, or unpin it |
+| `m` | Toggle mouse capture. Click a trace or a row in Changes to jump there |
+| `Esc` / `i` | Return to the live dashboard or exit interactive replay |
+| `q` / `Ctrl-C` | Quit mlxtop |
+
+**Before** shows the last calm reading for the same engine and model ahead
+of a warning. Otherwise **Previous** compares neighbouring readings.
+**Usual** is the detector's estimate for comparable work. The two actual
+readings can differ in request count and context. Check these before
+interpreting the difference. A pin across engines, models or local and
+remote sessions shows both values and hides the difference. `pp` means
+percentage points. A dash is missing data.
+
+Each column in the traces represents one poll. The triangles mark the
+selection (`▼`) and warnings (`▲`). A diamond marks the reference when in
+view. A dot is a measured zero and a blank is missing. Widen the terminal
+to see more samples. Extra rows reveal changes in status and verdict.
 
 ### Diagnostics and runtime setup
 
@@ -1714,7 +1753,7 @@ rows:
 A line too long for the width gives up whole fields, the least telling
 first, never half a word. Under 30×6 only the verdict is drawn. In the digest
 `q` (and Esc, which asks first) quits, `Space` or `p` pauses and resumes, and
-`?` lists those keys; every other key, the mouse and the other views wait
+`i` opens Inspect. `?` lists the keys. The other views wait
 for a terminal the charts fit in, since what they change could not be seen.
 
 ### Critical system alarms
@@ -2179,13 +2218,20 @@ mlxtop stream [--interval N]   write the JSON snapshot of every sample, one line
 mlxtop serve [--listen ADDR]   answer /metrics, /snapshot and /health on loopback
 mlxtop doctor [--interval N]   diagnose the connection and readings, then exit
 mlxtop update [--rc]           install the latest release (--rc: or release candidate)
-mlxtop replay FILE [--baselines KEPT]
+mlxtop replay FILE [--inspect] [--baselines KEPT]
                                read a recording back through the detection rules
 ```
 
 `--once --json` and `mlxtop stream` are described under
 [JSON output](#json-output), and `mlxtop serve` under
 [Prometheus endpoint](#prometheus-endpoint).
+
+In a terminal, `mlxtop replay FILE --inspect` opens [Inspect](#inspect-history)
+on the recording. It skips malformed lines and shows the count. It reads
+each sample once and keeps a compact row for each valid sample. The file
+can be longer than live history. No engine or network connection is needed.
+Use `--baselines KEPT` to include saved speeds read-only. Both modes use
+the current rules. Use plain `mlxtop replay FILE` for scripts.
 
 Replay counts positive live rates as work. A live zero between requests,
 as reported by Splash, contributes no generation or prefill sample. The

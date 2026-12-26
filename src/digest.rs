@@ -1009,6 +1009,7 @@ impl App {
         let (columns, rows) = self.dashboard_minimum();
         let text = vec![
             Line::from("Space / p   pause or resume"),
+            Line::from("i           inspect history"),
             Line::from("q / Ctrl-C  quit; Esc asks first"),
             Line::from("? / h       close help"),
             Line::from(""),

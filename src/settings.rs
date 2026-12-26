@@ -922,14 +922,7 @@ impl App {
     /// Clipboard text is data. Never replay it as shortcuts or submit on a
     /// copied newline. The API key row accepts a paste directly into the mask.
     pub(crate) fn handle_paste(&mut self, input: &str) {
-        if self.compact.get()
-            || self.quit_prompt
-            || self.reset_prompt
-            || self.help
-            || self.summary_open
-            || self.limits_open
-            || self.diagnostics_open
-        {
+        if self.compact.get() || self.overlay_open() {
             return;
         }
         if self.tab == 4 {
