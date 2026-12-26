@@ -6,7 +6,7 @@
 //! 8080, …), but a server started with `--port` listens elsewhere, and a
 //! default port may hold something else (a container's forwarded port). The
 //! OS knows which ports the runtime's own processes listen on: `lsof` on
-//! macOS, `ss` on Linux. Only ports reachable on loopback count, since that
+//! macOS, `ss` on Linux and `netstat` on Windows. Only ports reachable on loopback count, since that
 //! is where mlxtop asks.
 //!
 //! Reading them costs a command, so it is done when the runtime's processes
@@ -56,7 +56,7 @@ impl Listening {
 }
 
 /// The loopback-reachable TCP ports processes `pids` listen on, sorted;
-/// empty where the OS does not say (Windows, or the command failed).
+/// empty when the OS did not report a matching listener.
 pub(crate) fn read(host: &dyn Host, platform: Platform, pids: &[u32]) -> Vec<u16> {
     let _step = crate::progress::step(|| "finding the runtime's port".to_owned());
     let mut ports = match platform {
@@ -76,12 +76,41 @@ pub(crate) fn read(host: &dyn Host, platform: Platform, pids: &[u32]) -> Vec<u16
         Platform::Linux => host
             .command("ss", &["-H", "-ltnp"])
             .map(|text| parse_ss(&text, pids))
+            .or_else(|| {
+                host.command("netstat", &["-ltnp"])
+                    .map(|text| netstat(&text, pids, false))
+            })
             .unwrap_or_default(),
-        Platform::Windows => Vec::new(),
+        Platform::Windows => host
+            .command("netstat.exe", &["-ano"])
+            .map(|text| netstat(&text, pids, true))
+            .unwrap_or_default(),
     };
     ports.sort_unstable();
     ports.dedup();
     ports
+}
+
+/// Windows localizes the state name. A TCP listener has a wildcard
+/// foreign endpoint with port zero. Linux -l already selects listeners.
+fn netstat(text: &str, pids: &[u32], windows: bool) -> Vec<u16> {
+    text.lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let (address, pid) = match fields.as_slice() {
+                ["TCP", local, "0.0.0.0:0" | "[::]:0", _, pid] if windows => (*local, *pid),
+                ["tcp" | "tcp6", _, _, local, _, _, owner, ..] if !windows => {
+                    (*local, owner.split_once('/')?.0)
+                }
+                _ => return None,
+            };
+            let pid = pid.parse::<u32>().ok()?;
+            if pid == 0 || !pids.contains(&pid) {
+                return None;
+            }
+            loopback_port(address)
+        })
+        .collect()
 }
 
 /// `lsof -Fn` output: a `n` line per socket, `n127.0.0.1:8080`, `n*:8080`

@@ -30,6 +30,7 @@ enum Metric {
     Room,
     Paging,
     Compression,
+    Compressed,
     Cache,
     KvFill,
     GpuMemory,
@@ -41,7 +42,7 @@ enum Metric {
 
 use Metric::*;
 
-const METRICS: [Metric; 15] = [
+const METRICS: [Metric; 16] = [
     Generation,
     Prefill,
     Active,
@@ -50,6 +51,7 @@ const METRICS: [Metric; 15] = [
     Room,
     Paging,
     Compression,
+    Compressed,
     Cache,
     KvFill,
     GpuMemory,
@@ -70,6 +72,7 @@ impl Metric {
             Room => "Headroom",
             Paging => "Paging",
             Compression => "Compression",
+            Compressed => "Compressed",
             Cache => "Reuse",
             KvFill => "KV occupancy",
             GpuMemory => "GPU memory",
@@ -94,7 +97,7 @@ impl Metric {
             Active | Queued => value.to_string(),
             Gpu | Cache | KvFill if change => format!("{value} pp"),
             Gpu | Cache | KvFill => format!("{value}%"),
-            Room | Resident | GpuMemory => bytes(value),
+            Room | Resident | GpuMemory | Compressed => bytes(value),
             Paging | Compression | Disk => rate(value),
             Temperature if change && unit == Unit::Fahrenheit => {
                 format!("{:.1}°F", value as f64 * 1.8)
@@ -198,9 +201,8 @@ impl Moment {
                 Room => room,
                 Resident if room.is_none() => s.resident_memory,
                 Paging => s.paging_measured().then(|| s.paging_churn()),
-                Compression
-                    if s.apple_gpu() || s.compressor > 0 || s.compress > 0 || s.decompress > 0 =>
-                {
+                Compressed if !s.apple_gpu() && s.compressor > 0 => Some(s.compressor),
+                Compression if s.apple_gpu() || s.compress > 0 || s.decompress > 0 => {
                     view.compression_history.back()?.value
                 }
                 Temperature => s.hottest_gpu_celsius(),

@@ -263,6 +263,7 @@ pub(crate) struct WindowsReading {
     pub swap_total: u64,
     pub swap_used: u64,
     pub processes: Vec<crate::processes::ProcessRow>,
+    pub starts: std::collections::HashMap<u32, u64>,
 }
 
 /// The production host for this build target.
@@ -385,10 +386,15 @@ mod windows {
                     .with_cmd(UpdateKind::OnlyIfNotSet),
             );
             let total = system.total_memory();
+            let mut starts = std::collections::HashMap::new();
             let processes = system
                 .processes()
                 .iter()
                 .map(|(pid, process)| {
+                    let started = process.start_time();
+                    if started > 0 {
+                        starts.insert(pid.as_u32(), started);
+                    }
                     let name = process.name().to_string_lossy().into_owned();
                     let command = process
                         .cmd()
@@ -421,6 +427,7 @@ mod windows {
                 available: system.available_memory(),
                 swap_total: system.total_swap(),
                 swap_used: system.used_swap(),
+                starts,
                 processes,
             })
         }

@@ -603,7 +603,7 @@ impl Ram {
             left_bytes: sizes.map(crate::memory_headroom::left),
             wired_bytes: kind(0),
             app_bytes: kind(1),
-            compressed_bytes: kind(2).filter(|_| platform == Platform::MacOs),
+            compressed_bytes: kind(2).filter(|&v| platform == Platform::MacOs || v > 0),
             file_cache_bytes: kind(3),
             free_bytes: kind(4),
         }
@@ -736,7 +736,7 @@ impl Compression {
         Self {
             compress_bytes_per_s: measured.then_some(sample.compress),
             decompress_bytes_per_s: measured.then_some(sample.decompress),
-            logical_bytes: (platform == Platform::MacOs
+            logical_bytes: (platform != Platform::Windows
                 && sample.vm_available
                 && sample.compressor > 0)
                 .then_some(sample.compressed_logical),

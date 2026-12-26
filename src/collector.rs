@@ -351,6 +351,8 @@ pub(crate) struct CacheCounters {
 
 pub(crate) struct Collector {
     keep_timeline: bool,
+    /// PID, process creation time, working set and poll time.
+    windows_working_set: Option<(u32, u64, u64, Instant)>,
     pub(crate) host: Box<dyn Host>,
     pub(crate) platform: Platform,
     pub(crate) home: Option<PathBuf>,
@@ -529,6 +531,7 @@ impl Collector {
         };
         Self {
             keep_timeline: true,
+            windows_working_set: None,
             llm_client: LlmTelemetryClient::from_config(&config, home.clone()),
             host,
             platform,
@@ -621,7 +624,7 @@ impl Collector {
         };
 
         let host = self.host.as_ref();
-        let windows = (self.platform == Platform::Windows)
+        let mut windows = (self.platform == Platform::Windows)
             .then(|| host.windows())
             .flatten();
         match self.platform {
@@ -795,7 +798,12 @@ impl Collector {
         // share the same PID -> executable name map.
         let (process_snapshot, pid_names) = match (self.platform, listing) {
             (Platform::Windows, _) => (
-                snapshot(windows.map(|reading| reading.processes).unwrap_or_default()),
+                snapshot(
+                    windows
+                        .as_mut()
+                        .map(|reading| std::mem::take(&mut reading.processes))
+                        .unwrap_or_default(),
+                ),
                 None,
             ),
             (_, Some(text)) => {
@@ -835,10 +843,27 @@ impl Collector {
             .as_ref()
             .map(|process| process.pid)
             .unwrap_or_default();
-        sample.process_memory = process_memory::read_for(self.platform, host, sample.llm_pid);
-        sample.process_memory_growth = sample.process_memory.as_ref().and_then(|reading| {
-            process_memory::growth(reading, self.current.process_memory.as_ref())
-        });
+        if self.platform == Platform::Windows {
+            // A working set has no measured lifetime peak here. Track the
+            // slope without inventing a peak or treating all I/O as disk.
+            let current = process_snapshot.top_llm.as_ref().and_then(|p| {
+                let start = *windows.as_ref()?.starts.get(&p.pid)?;
+                (p.rss > 0).then_some((p.pid, start, p.rss, now))
+            });
+            sample.process_memory_growth = self.windows_working_set.zip(current).and_then(
+                |((pid, start, rss, then), (next, created, bytes, at))| {
+                    let duration = at.checked_duration_since(then)?;
+                    (pid == next && start == created && !duration.is_zero())
+                        .then(|| crate::history::signed_rate_bytes(bytes, rss, duration))
+                },
+            );
+            self.windows_working_set = current;
+        } else {
+            sample.process_memory = process_memory::read_for(self.platform, host, sample.llm_pid);
+            sample.process_memory_growth = sample.process_memory.as_ref().and_then(|reading| {
+                process_memory::growth(reading, self.current.process_memory.as_ref())
+            });
+        }
         sample.llm_top = process_snapshot
             .top_llm
             .as_ref()
@@ -2443,6 +2468,7 @@ impl Collector {
     /// Start the run over: everything drawn and learned goes; the
     /// machine, the runtime client and the settings stay.
     pub(crate) fn reset(&mut self) {
+        self.windows_working_set = None;
         self.view = CollectorView {
             gpu_temperature_seen: self.view.gpu_temperature_seen,
             platform: self.platform,

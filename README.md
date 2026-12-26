@@ -305,9 +305,12 @@ exactly what the proxy does with each request.
 | | macOS (Apple Silicon) | Linux (x86_64, ARM64) | Windows (x86_64) |
 | --- | --- | --- | --- |
 | Memory pressure | Native | `MemAvailable` and PSI | Commit charge |
-| Compression | ✅ | — | — |
-| Paging | ✅ | ✅ | — (Windows doesn't report it) |
+| Compression | Size and rates | zswap and zram swap pool sizes | — |
+| Paging | ✅ | ✅ | Commit and working-set growth only |
+| Runtime port discovery | `lsof` | `ss` or `netstat` | `netstat.exe` |
 | GPU | Apple GPU | NVIDIA via `nvidia-smi`, AMD via amdgpu sysfs | NVIDIA via `nvidia-smi` |
+
+See [platform workarounds](docs/USER_GUIDE.md#platform-workarounds) for missing sensors and quiet engines.
 
 macOS 11 or later is required. Intel Macs aren't supported.
 

@@ -263,3 +263,40 @@ fn ane_power_state_reads_unprivileged_ioreg_output() {
     sample_macos_gpu_thermal(&host, &mut sample, true);
     assert_eq!(sample.ane_active, Some(true));
 }
+
+#[test]
+fn linux_reports_real_compressed_pools_without_counting_ram_twice() {
+    let host = FakeHost::default()
+        .file("/proc/meminfo", "MemTotal: 10000 kB\nMemAvailable: 2000 kB\nAnonPages: 4000 kB\nZswap: 100 kB\nZswapped: 400 kB\n")
+        .file("/proc/swaps", "Filename Type Size Used Priority\n/dev/zram0 partition 500 400 5\n/dev/sda1 partition 1000 400 1\n")
+        .file("/sys/block/zram0/mm_stat", "409600 95000 102400 0 102400 0 0 0 0\n");
+    let mut sample = Sample::default();
+    sample_linux_memory(&host, &mut sample, 4096, 0, Thresholds::default());
+    assert_eq!(sample.compressor, 200 * 1024);
+    assert_eq!(sample.compressed_logical, 800 * 1024);
+    assert_eq!(
+        sample.wired + sample.anonymous + sample.compressor,
+        8000 * 1024
+    );
+    assert_eq!(sample.compress, 0);
+}
+
+#[test]
+fn linux_uses_hwmon_when_zones_are_missing_and_skips_faults() {
+    let host = FakeHost::default()
+        .dir("/sys/class/hwmon", &["/sys/class/hwmon/hwmon0"])
+        .dir(
+            "/sys/class/hwmon/hwmon0",
+            &[
+                "/sys/class/hwmon/hwmon0/temp1_input",
+                "/sys/class/hwmon/hwmon0/temp1_max",
+                "/sys/class/hwmon/hwmon0/temp2_input",
+            ],
+        )
+        .file("/sys/class/hwmon/hwmon0/name", "coretemp\n")
+        .file("/sys/class/hwmon/hwmon0/temp1_input", "68500\n")
+        .file("/sys/class/hwmon/hwmon0/temp1_max", "100000\n")
+        .file("/sys/class/hwmon/hwmon0/temp2_input", "99000\n")
+        .file("/sys/class/hwmon/hwmon0/temp2_fault", "1\n");
+    assert_eq!(linux_thermal_celsius(&host, Some(45)), Some(68));
+}

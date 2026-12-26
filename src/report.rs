@@ -196,6 +196,15 @@ pub(crate) fn write_static(
                 .map(signed_rate)
                 .unwrap_or_else(|| "—".into())
         )?;
+    } else if platform == Platform::Windows {
+        if let Some(rate) = sample.process_memory_growth {
+            writeln!(
+                out,
+                "PROCESS OS   pid {} · working set growth {}",
+                sample.llm_pid,
+                signed_rate(rate)
+            )?;
+        }
     }
     if let Some(engine) = &sample.llm_engine {
         // The model runs in the engine's process; oMLX's MLX runtime does not hold it.

@@ -228,3 +228,26 @@ fn a_port_that_never_answers_does_not_hide_the_one_that_does() {
         "{seen:?}"
     );
 }
+
+#[test]
+fn windows_and_minimal_linux_find_ports_owned_by_the_runtime() {
+    let host = FakeHost::default()
+        .command(
+            "netstat.exe -ano",
+            "TCP 0.0.0.0:9001 0.0.0.0:0 LISTENING 42\r\n\
+            TCP [::1]:8080 [::]:0 ABHÖREN 42\r\n\
+            TCP 127.0.0.1:8001 127.0.0.1:50000 ESTABLISHED 42\r\n\
+            TCP 10.0.0.1:9999 0.0.0.0:0 LISTENING 42\r\n\
+            TCP [::]:9090 [::]:0 LISTENING 142\r\n\
+            UDP 127.0.0.1:53000 *:* 42\r\n",
+        )
+        .command(
+            "netstat -ltnp",
+            "tcp 0 0 0.0.0.0:9001 0.0.0.0:* LISTEN 42/server\n\
+            tcp6 0 0 :::8080 :::* LISTEN 42/server\n\
+            tcp 0 0 127.0.0.1:7700 0.0.0.0:* LISTEN -\n",
+        );
+    for platform in [Platform::Windows, Platform::Linux] {
+        assert_eq!(read(&host, platform, &[42]), [8080, 9001]);
+    }
+}

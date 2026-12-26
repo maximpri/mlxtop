@@ -290,6 +290,9 @@ fn windows_collector_reads_memory_processes_and_nvidia_without_inventing_paging(
     let second = collector.sample();
     assert!(second.rate_ready);
     assert!(second.paging_unavailable);
+    assert_eq!(first.process_memory_growth, None);
+    assert_eq!(second.process_memory_growth, Some(0));
+    assert!(second.process_memory.is_none() && second.disk.read.is_none());
     assert!(!second.paging_measured());
     assert_eq!(second.swap_in, 0);
     let mut report = Vec::new();
@@ -303,6 +306,7 @@ fn windows_collector_reads_memory_processes_and_nvidia_without_inventing_paging(
     .unwrap();
     let report = String::from_utf8(report).unwrap();
     assert!(report.contains("in — · out —"), "{report}");
+    assert!(report.contains("working set growth"), "{report}");
     if cfg!(any(target_os = "linux", target_os = "windows")) {
         assert_eq!(second.gpus[0].name, "NVIDIA GeForce RTX 4080");
         assert_eq!(second.thermal, "83°C measured");

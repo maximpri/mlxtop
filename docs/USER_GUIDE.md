@@ -1240,7 +1240,7 @@ levels separately in your chosen unit. Keep the two levels at least 1°C
 them in place. The colours are a visual guide. Only independent evidence of thermal limits affects the diagnosis.
 Apple silicon uses available CPU and GPU sensors from AppleSMC every five
 seconds. Sensor coverage varies by chip and power state. Linux includes thermal
-zones and supported GPUs, and Windows uses supported GPU readings. With multiple
+zones, CPU sensors under `/sys/class/hwmon` and supported GPUs. Windows uses supported GPU readings. With multiple
 cards the chart shows the hottest GPU. Where sensors are unavailable the strip
 falls back to the OS thermal state if known.
 
@@ -2392,7 +2392,7 @@ Every field follows the same rules:
 | `host.memory.ram.left_bytes` | Free memory and file cache: what RAM can still take before macOS pages or swaps |
 | `host.memory.ram.wired_bytes` | Memory that cannot be paged out (on Linux, the kernel's and other memory that cannot be reclaimed) |
 | `host.memory.ram.app_bytes` | Apps' memory |
-| `host.memory.ram.compressed_bytes` | What the compressor holds (macOS) |
+| `host.memory.ram.compressed_bytes` | RAM held by compression (macOS or readable Linux compressed swap) |
 | `host.memory.ram.file_cache_bytes` | File cache |
 | `host.memory.ram.free_bytes` | Free memory |
 | `host.memory.gpu` | The GPU's part of RAM on unified memory, else `null` |
@@ -2449,7 +2449,7 @@ Every field follows the same rules:
 | `host.runtime_process.count` | The runtime's processes |
 | `host.runtime_process.memory_bytes` | What the runtime holds: its largest process's footprint (GPU memory included) or the resident size of all its processes, whichever is more |
 | `host.runtime_process.peak_bytes` | Its largest process's lifetime peak footprint (macOS) |
-| `host.runtime_process.growth_bytes_per_s` | How fast that footprint grows |
+| `host.runtime_process.growth_bytes_per_s` | Growth of the largest runtime process (working set on Windows) |
 | `host.runtime_process.cpu_cores` | CPU its processes use, in cores |
 | `host.runtime_process.gpu_busy_ratio` | Share of the interval the largest runtime process spent on the Metal GPU. The process name and PID stay private. |
 | `host.runtime_process.disk_read_bytes_per_s` | Its storage reads: a prompt cache on disk, or weights streamed from it (macOS) |
@@ -2711,7 +2711,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_ram_left_bytes` | gauge | Free memory and file cache: what RAM can still take before swapping |
 | `mlxtop_ram_wired_bytes` | gauge | Memory that cannot be paged out |
 | `mlxtop_ram_app_bytes` | gauge | Apps' memory |
-| `mlxtop_ram_compressed_bytes` | gauge | What the memory compressor holds (macOS) |
+| `mlxtop_ram_compressed_bytes` | gauge | RAM held by compression (macOS or readable Linux compressed swap) |
 | `mlxtop_ram_file_cache_bytes` | gauge | File cache |
 | `mlxtop_ram_free_bytes` | gauge | Free memory |
 | `mlxtop_gpu_memory_used_bytes` | gauge | What the GPU holds of RAM, where it has no memory of its own |
@@ -2730,7 +2730,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_memory_reactivated_bytes_per_second` | gauge | Inactive memory macOS brought back into use each second |
 | `mlxtop_memory_compressed_bytes_per_second` | gauge | Memory compressed, over the last interval (macOS) |
 | `mlxtop_memory_decompressed_bytes_per_second` | gauge | Memory decompressed, over the last interval (macOS) |
-| `mlxtop_memory_compression_ratio` | gauge | Uncompressed bytes stored per byte occupied in the memory compressor (macOS) |
+| `mlxtop_memory_compression_ratio` | gauge | Uncompressed bytes stored per byte occupied in the memory compressor (macOS or readable Linux compressed swap) |
 | `mlxtop_published_bandwidth_bytes_per_second` | gauge | Estimate: the peak memory bandwidth the maker publishes for this chip (the Mac's, or the one card) |
 | `mlxtop_thermal_pressure_level` | gauge | macOS's thermal pressure: 0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping |
 | `mlxtop_thermal_limited` | gauge | 1 while macOS holds the machine back for heat |
@@ -2744,7 +2744,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_runtime_processes` | gauge | The runtime's processes |
 | `mlxtop_runtime_process_memory_bytes` | gauge | What the runtime holds: its largest process's footprint or all its processes' resident size, whichever is more |
 | `mlxtop_runtime_process_peak_bytes` | gauge | Its largest process's lifetime peak footprint (macOS) |
-| `mlxtop_runtime_process_growth_bytes_per_second` | gauge | How fast that footprint grows |
+| `mlxtop_runtime_process_growth_bytes_per_second` | gauge | Growth of the largest runtime process (working set on Windows) |
 | `mlxtop_runtime_process_cpu_cores` | gauge | CPU the runtime's processes use, in cores |
 | `mlxtop_runtime_process_gpu_busy_ratio` | gauge | Metal GPU time as a share of elapsed time for the largest runtime process |
 | `mlxtop_runtime_process_disk_read_bytes_per_second` | gauge | The runtime's storage reads (macOS) |
@@ -3458,13 +3458,13 @@ MLXTOP_PROVIDER=vllm MLXTOP_PROVIDER_URL=https://inference.example.net mlxtop
 
 **The port is found from the runtime's process.** The ports above are
 defaults. mlxtop asks the OS which TCP ports the runtime's processes listen on
-(`lsof` on macOS, `ss` on Linux; again when the processes change, otherwise
+(`lsof` on macOS, `ss` with a `netstat` fallback on Linux and `netstat.exe -ano` on Windows, again when the processes change, otherwise
 every 10 s) and asks the runtime there: at its default port when it listens
 there, else at the one port it listens on, else at the first of its ports that
 answers. A default port the runtime does not listen on is never asked, so a
 server started with `--port 9000`, or a container that holds port 8000, does
 not mislead it. Only ports reachable on 127.0.0.1 count. Where the OS gives no
-answer (Windows, or no `lsof`), the defaults are used as before.
+answer (for instance, no permission to see socket owners), the defaults are used as before.
 
 `MLXTOP_PROVIDER_PORT` overrides the default loopback port, and the port found
 from the process.
@@ -3963,6 +3963,32 @@ while a spike is being followed); a reading that takes half a second or
 more, or fails, is not tried again for a minute, then two, up to ten, so on
 such a machine spikes are mostly told without names. Turn the setting off
 to run no `top` at all.
+
+## Platform workarounds
+
+- On Linux, the memory bar and Inspect show the physical size of readable
+  compressed swap pools. mlxtop uses [Zswap and Zswapped](https://docs.kernel.org/filesystems/proc.html)
+  and the [zram memory statistics](https://docs.kernel.org/admin-guide/blockdev/zram.html)
+  for active swap devices in `/proc/swaps`. This memory already counts toward
+  used RAM. Compression rates and per-process compressor activity stay
+  unavailable. Missing pools can make the reported total a lower bound.
+- Without CPU thermal zones, Linux can still read processor temperatures
+  from [hwmon](https://docs.kernel.org/hwmon/sysfs-interface.html), including
+  coretemp and k10temp. Check the kernel driver and sensor permissions if
+  the temperature is missing.
+- On Windows, `--once` and the JSON stream show changes in the largest
+  runtime process's working set across readings of the same process.
+  Compare this with available RAM and commit growth. These measurements
+  cannot identify page-file traffic. To investigate hard faults, use
+  Windows Resource Monitor's Memory tab alongside mlxtop. Hard faults
+  can include file-backed reads.
+- For custom ports, mlxtop checks [Windows netstat](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netstat)
+  or Linux `ss` and then `netstat` when `ss` is absent. If the process owner
+  is hidden or the runtime is behind a container port mapping, set
+  `MLXTOP_PROVIDER_PORT` to the port reachable on loopback.
+- For engines without live token counters, use [the local proxy](#live-readings-through-mlxtop-proxy).
+  For missing GPU drivers or unavailable sensors, Inspect preserves the
+  gaps. A recording from the affected host can be reviewed on any platform.
 
 ## Data sources and privacy
 
