@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.11.0-rc.1 — 2026-12-26
+
+You can now inspect a slowdown after it passes. Advisor checks proposed settings against the requests you actually served.
+
+### Highlights
+
+- **Go back to a slowdown with `i`.** Jump between issues with the up and down arrows. Pin a reading with Space to compare token rates, queue depth, memory and GPU readings. Live sampling continues.
+- **Test a plan with `4` then `f`.** Advisor compares context, slots and KV formats against recent demand. See which combinations cover the workload and how much memory they leave. Press Enter to inspect the first missed sample or `t` to try an alternative in the simulation.
+- **Investigate saved runs offline.** Open `mlxtop replay FILE --inspect` for the same timeline and workload comparison. Plain replay still prints a report for scripts.
+- **See what changed with the slowdown.** A newly counted KV preemption can now outrank paging already present at normal speed. High KV occupancy and lower GPU power get separate explanations. JSON adds `kv_pressure` and `gpu_power_drop` as possible slowdown causes.
+- **See more readings on Linux and Windows.** Linux reads compressed swap sizes and additional CPU temperature sensors. Windows tracks working-set growth. Both can find custom engine ports with `netstat`.
+
+### Fixed
+
+- A stale reading could carry gradual slowdown evidence forward. Switching between per-token and per-pass speeds could also confirm a slowdown too early.
+- Advisor now respects the trained context limit and accounts for the reported KV precision when estimating memory. Its highlight follows the keys immediately between readings.
+
 ## 3.10.4 — 2026-12-26
 
 Advisor now reads Basalt's live KV cache precision, context ceiling and GPU memory breakdown instead of falling back to defaults. It also adds 512k context presets and NVFP4 KV cache modelling.
