@@ -24,6 +24,36 @@ impl App {
         if area.width < 20 || area.height < 6 {
             return;
         }
+        if self.collector.current.llm_remote {
+            // The server's weights and this machine's RAM are unrelated.
+            self.advisor.max_scroll.set(0);
+            let inner = draw_canvas_panel(
+                frame,
+                area,
+                Line::from(heading_span("advisor  remote engine")),
+                None,
+                None,
+            );
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::styled(
+                        "Capacity depends on the machine serving the model.",
+                        Style::default().fg(Color::White),
+                    ),
+                    Line::from(
+                        "Run mlxtop on that machine and press 4, then f, to check workload fit.",
+                    ),
+                    Line::from(
+                        "You can also open its recording here with mlxtop replay FILE --inspect.",
+                    ),
+                    Line::from("Press i to review this connection's inference readings."),
+                ])
+                .style(Style::default().fg(MUTED))
+                .wrap(ratatui::widgets::Wrap { trim: true }),
+                inner,
+            );
+            return;
+        }
         let report = self.advisor.report_for(&self.collector);
 
         let top_height = if area.height >= 26 { 5 } else { 4 };
@@ -114,7 +144,8 @@ fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
 
     // Row 0: clear fit verdict + live telemetry summary.
     let (icon, icon_color) = match report.selected_eval.as_ref().map(|e| e.grade) {
-        Some(FitGrade::Comfortable) | None => ("✓ ", GREEN),
+        Some(FitGrade::Comfortable) => ("✓ ", GREEN),
+        None => ("· ", MUTED),
         Some(FitGrade::Tight) => ("◐ ", YELLOW),
         Some(FitGrade::Overflow) => ("✕ ", RED),
     };
@@ -837,6 +868,12 @@ fn quant_detail_line(report: &AdvisorReport) -> String {
         .est_tps
         .map_or_else(|| "spill".into(), |t| format!("~{t:.0} t/s"));
     let live_tag = if row.is_live { " (loaded)" } else { "" };
+    if eval.grade == FitGrade::Overflow && eval.headroom_bytes >= 0 {
+        return format!(
+            "{} weights{live_tag} · above trained context",
+            bytes(eval.weights_bytes)
+        );
+    }
     if eval.grade == FitGrade::Overflow {
         format!(
             "{} weights{live_tag} · total {} (+{} over {})",
@@ -911,7 +948,9 @@ fn users_detail_line(report: &AdvisorReport) -> String {
     let Some(active) = report.concurrency_tradeoff.iter().find(|r| r.selected) else {
         return String::new();
     };
-    let speed = if active.eval.grade == FitGrade::Overflow {
+    let speed = if active.eval.grade == FitGrade::Overflow && active.eval.headroom_bytes >= 0 {
+        "above trained context".to_owned()
+    } else if active.eval.grade == FitGrade::Overflow {
         format!(
             "+{} over budget",
             bytes(active.eval.headroom_bytes.unsigned_abs())
@@ -940,10 +979,7 @@ fn draw_no_model_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         area,
         Line::from(vec![
             heading_span("what fits"),
-            Span::styled(
-                "  start a model to measure exact fit",
-                Style::default().fg(MUTED),
-            ),
+            Span::styled("  estimated capacity", Style::default().fg(MUTED)),
         ]),
         None,
         None,
@@ -962,28 +998,18 @@ fn draw_no_model_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from(""),
         Line::from(Span::styled(
-            "Start a model in any supported engine to see exactly which quant, context",
+            "Load a local model to compare context, slots and KV.",
             Style::default().fg(MUTED),
         )),
-        Line::from(Span::styled(
-            "window, and KV cache compression fit on this machine.",
-            Style::default().fg(MUTED),
-        )),
-        Line::from(""),
         Line::from(vec![
             Span::styled("▪ ", Style::default().fg(CYAN)),
             Span::styled(
-                format!("Server budget: {} ", bytes(report.budget.budget_bytes)),
+                format!("{} budget ", bytes(report.budget.budget_bytes)),
                 Style::default().fg(Color::White),
             ),
             Span::styled(
-                format!(
-                    "({} · {} usable after buffer)",
-                    report.budget.budget_source,
-                    bytes(usable)
-                ),
+                format!("· {} after buffer", bytes(usable)),
                 Style::default().fg(MUTED),
             ),
         ]),
@@ -996,7 +1022,7 @@ fn draw_no_model_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
                 Style::default().fg(Color::White),
             ),
             Span::styled(
-                format!("≤{max_b_4:.0}B @ 4-bit · ≤{max_b_6:.0}B @ 6-bit · ≤{max_b_8:.0}B @ 8-bit"),
+                format!("4b {max_b_4:.0}B · 6b {max_b_6:.0}B · 8b {max_b_8:.0}B"),
                 Style::default().fg(MUTED),
             ),
         ]));
@@ -1015,7 +1041,9 @@ fn draw_no_model_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
         ]));
     }
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(PANEL)),
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL))
+            .wrap(ratatui::widgets::Wrap { trim: true }),
         inner,
     );
 }
@@ -1121,16 +1149,20 @@ fn render_advice_item(out: &mut Vec<Line<'static>>, item: &AdviceItem, width: us
         out.push(Line::from(head));
     } else {
         out.push(Line::from(head));
-        out.push(Line::from(vec![
-            Span::raw("       "),
-            Span::styled(value.to_owned(), Style::default().fg(CYAN)),
-        ]));
+        // Keep commands and flags whole. Reclaim the indent before wrapping.
+        let indent = if value.chars().count() + 7 <= width {
+            "       "
+        } else {
+            ""
+        };
+        for line in crate::view_chrome::hanging(indent, value, width) {
+            out.push(Line::styled(line, Style::default().fg(CYAN)));
+        }
     }
 
-    out.push(Line::from(vec![
-        Span::styled("       → ", Style::default().fg(badge_color)),
-        Span::styled(item.effect.clone(), Style::default().fg(Color::White)),
-    ]));
+    for line in crate::view_chrome::hanging("       → ", &item.effect, width) {
+        out.push(Line::styled(line, Style::default().fg(Color::White)));
+    }
 
     for wrapped in crate::view_chrome::hanging("         ", &item.reason, width) {
         out.push(Line::from(Span::styled(

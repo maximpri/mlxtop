@@ -692,3 +692,70 @@ fn kv_dtype_names_map_to_the_modelled_precisions() {
     assert_eq!(nearest_preset(40_960), 2);
     assert_eq!(nearest_preset(1 << 30), CONTEXT_PRESETS.len() - 1);
 }
+
+#[test]
+fn reported_rate_retains_its_live_precision_and_the_model_limit_applies_to_every_slot() {
+    let mut sample = nvidia_4090_sample(1);
+    sample.model.kv_bytes_per_token_reported = Some(5_740);
+    sample.model.kv_bytes_per_element = None;
+    sample.model.kv_dtype = Some("fp8".into());
+    sample.model.resident_weights_bytes = Some(2 * GIB);
+    sample.model.context_trained = Some(32_768);
+    let mut state = AdvisorState {
+        context_follows_live: false,
+        ..Default::default()
+    };
+    let report = AdvisorReport::build(&sample, &[], &state);
+    assert_eq!(report.selected_eval.unwrap().kv_bytes, 5_740 * 32_768);
+    assert_eq!(report.context_matrix[3].cells[0].grade, FitGrade::Overflow);
+    state.context_index = 3;
+    let report = AdvisorReport::build(&sample, &[], &state);
+    assert!(report.headline.contains("trained"), "{}", report.headline);
+    assert_eq!(report.max_users_at_context, Some(0));
+}
+
+#[test]
+fn changing_the_focused_parameter_at_the_same_poll_refreshes_the_advisor() {
+    let mut view = crate::collector::CollectorView {
+        current: splash_m4_max_sample(),
+        ..Default::default()
+    };
+    view.current.sequence = 2;
+    let mut state = AdvisorState::default();
+    let first = state.report_for(&view);
+    state.step_focus(true);
+    let second = state.report_for(&view);
+    assert_ne!(first.focus, second.focus);
+    assert_eq!(second.focus, state.focus);
+}
+
+#[test]
+fn advisor_respects_missing_vram_and_pressure_even_when_telemetry_is_stale() {
+    let mut s = Sample {
+        total_memory: 32 * GIB,
+        ..Sample::default()
+    };
+    let report = AdvisorReport::build(&s, &[], &AdvisorState::default());
+    assert!(report
+        .advice
+        .iter()
+        .any(|item| item.parameter == "Host RAM only"));
+    assert!(!report
+        .advice
+        .iter()
+        .any(|item| item.parameter.contains("-ngl")));
+    s = splash_m4_max_sample();
+    s.metal.resource_limit = None;
+    s.llm_status = "stale".into();
+    s.pressure = "RED".into();
+    s.llm_prefix_hit_rate = Some(0.0);
+    let report = AdvisorReport::build(&s, &[], &AdvisorState::default());
+    assert!(report
+        .advice
+        .iter()
+        .any(|item| item.value == "Keep the current limit"));
+    assert!(!report
+        .advice
+        .iter()
+        .any(|item| item.value.contains("sysctl") || item.impact == AdviceImpact::LiveAction));
+}

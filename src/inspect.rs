@@ -26,6 +26,7 @@ enum Metric {
     Prefill,
     Active,
     Queued,
+    Longest,
     Gpu,
     Room,
     Paging,
@@ -42,11 +43,12 @@ enum Metric {
 
 use Metric::*;
 
-const METRICS: [Metric; 16] = [
+const METRICS: [Metric; 17] = [
     Generation,
     Prefill,
     Active,
     Queued,
+    Longest,
     Gpu,
     Room,
     Paging,
@@ -67,6 +69,7 @@ impl Metric {
             Generation => "Gen tok/s",
             Prefill => "Prefill tok/s",
             Active => "Active",
+            Longest => "Max context",
             Queued => "Queued",
             Gpu => "GPU load",
             Room => "Headroom",
@@ -94,7 +97,7 @@ impl Metric {
     fn format(self, value: u64, unit: Unit, change: bool) -> String {
         match self {
             Generation | Prefill => format!("{:.1}", value as f64 / 10.0),
-            Active | Queued => value.to_string(),
+            Active | Queued | Longest => value.to_string(),
             Gpu | Cache | KvFill if change => format!("{value} pp"),
             Gpu | Cache | KvFill => format!("{value}%"),
             Room | Resident | GpuMemory | Compressed => bytes(value),
@@ -116,6 +119,8 @@ pub(crate) struct Moment {
     status: String,
     pressure: &'static str,
     finding: Finding,
+    demand: Option<crate::workload::Demand>,
+    capacity: Option<Box<crate::workload::Capacity>>,
     can_compare: bool,
     baseline: String,
     unusual: String,
@@ -157,6 +162,7 @@ impl Moment {
                 unusual = clean(&insight.notes.join(" · "));
             }
         }
+        let demand = crate::workload::Demand::of(s);
         Arc::new(Self {
             time: compact_label(&clean(&s.updated), 8),
             runtime: if s.no_runtime() {
@@ -169,6 +175,8 @@ impl Moment {
             status: clean(&s.llm_status),
             pressure: pressure_state_label(s),
             finding,
+            demand,
+            capacity: crate::workload::Capacity::of(s),
             can_compare: (s.no_runtime() || fresh) && !insight.slow && !insight.is_material_drop(),
             baseline,
             unusual,
@@ -187,6 +195,7 @@ impl Moment {
             values: METRICS.map(|metric| match metric {
                 Generation if fresh => view.generation_history.back()?.value,
                 Prefill if fresh => view.prefill_history.back()?.value,
+                Longest => demand.map(|d| d.context),
                 Active if fresh => s.llm_active_requests,
                 Queued if fresh => s.llm_waiting_requests,
                 Cache if fresh => view.cache_history.back()?.value,
@@ -246,6 +255,7 @@ struct Hits {
 
 pub(crate) struct Inspector {
     points: Timeline,
+    pub(crate) review: Option<crate::workload::Review>,
     /// The first sample of each distinct warning, and its preceding reference.
     issues: Vec<(usize, Option<usize>)>,
     /// Also include changes of model, engine state and recoveries for context.
@@ -288,6 +298,7 @@ impl Inspector {
             .map_or(points.len().saturating_sub(1), |&(i, _)| i);
         Self {
             points,
+            review: None,
             issues,
             changes,
             cursor,
@@ -301,6 +312,54 @@ impl Inspector {
         if self.points.is_empty() && !timeline.is_empty() {
             *self = Self::new(timeline.clone(), None);
         }
+    }
+
+    pub(crate) fn fit(&mut self, plan: Option<&crate::advisor::AdvisorReport>) {
+        if plan.is_some() {
+            self.cursor = self.points.len().saturating_sub(1);
+        }
+        let Some(point) = self.points.get(self.cursor) else {
+            return;
+        };
+        // Restrict sizing to the uninterrupted run around the selection.
+        let start = (0..self.cursor)
+            .rev()
+            .find(|&i| !point.same_runtime(&self.points[i]))
+            .map_or(0, |i| i + 1);
+        let mut last = None;
+        let mut demand = Vec::new();
+        for (i, p) in self
+            .points
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(|(_, p)| point.same_runtime(p))
+        {
+            if let Some(d) = p.demand {
+                if d.observed.is_some() && d.observed == last {
+                    continue;
+                }
+                last = d.observed;
+                demand.push((i, d));
+            }
+        }
+        self.review = Some(crate::workload::Review::new(
+            point.capacity.as_deref(),
+            &demand,
+            plan,
+        ));
+    }
+
+    pub(crate) fn preview(
+        &self,
+        live: &Timeline,
+    ) -> Option<(usize, usize, crate::advisor::KvPrecision)> {
+        let review = self.review.as_ref()?;
+        let latest = live.back()?;
+        if latest.capacity.is_none() || !self.points.get(self.cursor)?.same_runtime(latest) {
+            return None;
+        }
+        review.preview()
     }
 
     pub(crate) fn is_replay(&self) -> bool {
@@ -325,6 +384,17 @@ impl Inspector {
     }
 
     pub(crate) fn navigate(&mut self, code: KeyCode) {
+        if let Some(review) = &mut self.review {
+            if let Some(i) = review.navigate(code) {
+                self.cursor = i;
+                self.review = None;
+            }
+            return;
+        }
+        if code == KeyCode::Char('f') {
+            self.fit(None);
+            return;
+        }
         let Some(last) = self.points.len().checked_sub(1) else {
             return;
         };
@@ -353,6 +423,9 @@ impl Inspector {
     }
 
     pub(crate) fn mouse(&mut self, mouse: MouseEvent) {
+        if self.review.is_some() {
+            return;
+        }
         let hits = self.hits.get();
         let inside = |r: Rect| {
             (r.x..r.right()).contains(&mouse.column) && (r.y..r.bottom()).contains(&mouse.row)
@@ -398,6 +471,27 @@ impl Inspector {
         if area.is_empty() {
             return;
         }
+        if let Some(review) = &self.review {
+            let status = if self.is_replay() {
+                "REPLAY"
+            } else if app.alert.is_some() {
+                "▲ LIVE ALARM"
+            } else if app.sampler_disconnected {
+                "STOPPED"
+            } else if app.paused {
+                "PAUSED"
+            } else {
+                "LIVE · fixed window"
+            };
+            review.draw(
+                frame,
+                &self.points[self.cursor].model,
+                |i| self.points[i].time.clone(),
+                status,
+                self.preview(&app.collector.timeline).is_some(),
+            );
+            return;
+        }
         frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
         let width = usize::from(area.width);
         let height = usize::from(area.height);
@@ -416,6 +510,7 @@ impl Inspector {
         for hint in [
             pin,
             "↑↓ issue",
+            "f fit",
             "Home/End first/last",
             "PgUp/Dn ±10",
             "m mouse",

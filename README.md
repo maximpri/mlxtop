@@ -54,7 +54,9 @@ rates, queue depth, memory and GPU readings at the same two moments.
 how many GiB are left before the OS starts to swap, and flags when a model is
 read from disk while it answers. Press `4` for **Advisor** to see in one table
 which quantization, context window and KV cache (`FP16`, `int8`, `Q4`) fit on
-your server for the loaded model, and tune them live with arrow keys.
+your server for the loaded model. Use the arrows to tune the simulation.
+Press `f` to [test it against recent requests](docs/USER_GUIDE.md#workload-fit).
+Enter jumps to the first sample that exceeded the plan.
 
 **Why the first token is late.** The requests card separates work still in
 the queue from active prompts waiting for a first token. When the engine
@@ -340,6 +342,9 @@ estimate. Every field and metric is listed in the user guide:
 [recording and replay](docs/USER_GUIDE.md#command-line-options).
 
 ## Why mlxtop
+
+See the [comparison with inference monitors, profilers and planners](docs/COMPARISON.md)
+and [the slowdown detection experiments](docs/DETECTION_RESEARCH.md).
 
 Hardware monitors show the machine. mlxtop also reads the inference engine,
 so it can tell a slow model from a busy machine.

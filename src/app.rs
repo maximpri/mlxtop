@@ -514,6 +514,22 @@ impl App {
         if let Some(inspector) = &mut self.inspector {
             match key.code {
                 _ if ctrl_c || key.code == KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('t') if inspector.review.is_some() => {
+                    if let Some((ctx, slots, kv)) = inspector.preview(&self.collector.timeline) {
+                        self.advisor.context_index = ctx;
+                        self.advisor.context_follows_live = false;
+                        self.advisor.concurrency_index = slots;
+                        self.advisor.kv_precision = kv;
+                        self.advisor.kv_follows_live = false;
+                        self.advisor.scroll = 0;
+                        self.inspector = None;
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('i' | 'f') if inspector.review.is_some() => {
+                    if inspector.review.take().is_some_and(|r| r.from_advisor) {
+                        self.inspector = None;
+                    }
+                }
                 KeyCode::Esc | KeyCode::Char('i') if inspector.is_replay() => self.quit = true,
                 KeyCode::Esc | KeyCode::Char('i') => self.inspector = None,
                 KeyCode::Char('m') => self.set_mouse_capture(!self.mouse_capture),
@@ -523,7 +539,7 @@ impl App {
         }
         // Below the dashboard's size the digest is drawn, whatever the view,
         // and only what it shows acts: quitting, pausing (its verdict says
-        // PAUSED), GPU selection, acknowledging alarms and opening help. A
+        // PAUSED), Inspect, GPU selection, acknowledging alarms and opening help. A
         // key whose effect cannot be seen must not act: r clears the
         // run's history, a digit changes a view nobody sees, and Space
         // would toggle a setting if the Settings view were the one hidden.
@@ -849,6 +865,13 @@ impl App {
         }
         if self.tab == 3 {
             match key.code {
+                KeyCode::Char('f') => {
+                    let mut inspector =
+                        crate::inspect::Inspector::new(self.collector.timeline.clone(), None);
+                    inspector.fit(Some(&self.advisor.report_for(&self.collector)));
+                    self.inspector = Some(inspector);
+                    return;
+                }
                 KeyCode::Up => {
                     self.advisor.step_focus(false);
                     return;

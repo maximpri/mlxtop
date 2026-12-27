@@ -1468,12 +1468,16 @@ separately. The first confirmation can follow the start of a drop.
 | `PgUp` / `PgDn` | Move ten samples |
 | `Home` / `End` | First or last sample |
 | `Space` | Pin the selection as a reference, or unpin it |
+| `f` | Test the selected model against this window in [Workload fit](#workload-fit) |
 | `m` | Toggle mouse capture. Click a trace or a row in Changes to jump there |
 | `Esc` / `i` | Return to the live dashboard or exit interactive replay |
 | `q` / `Ctrl-C` | Quit mlxtop |
 
 **Before** shows the last calm reading for the same engine and model ahead
 of a warning. Otherwise **Previous** compares neighbouring readings.
+**Max context** is the longest individual active prompt plus output at
+that poll when the request sizes are known. The detector can use the
+combined context of several writers.
 **Usual** is the detector's estimate for comparable work. The two actual
 readings can differ in request count and context. Check these before
 interpreting the difference. A pin across engines, models or local and
@@ -2092,6 +2096,14 @@ back to all.
 its measured weight bytes, per-slot state, KV bytes per token, and this
 machine's memory budget and peak bandwidth across all 17 supported engines.
 
+For a remote engine, open Advisor on the serving machine or inspect its
+recording locally. Advisor does not combine a remote model with local
+memory. If no GPU budget is visible, the llama.cpp preview starts with
+host RAM and suggests checking device visibility before GPU offload.
+On macOS, elevated memory pressure takes priority over raising the Metal
+limit. For low prefix reuse, compare time to first token on a repeated
+prompt before changing cache settings.
+
 - **Server & model banner:** shows the active model and quant, interactive
   parameter knobs (`w` quant, `c` context, `k` KV precision, `n` slots), a live
   stacked memory bar (`weights`, `state`, `KV`, and headroom left), and max
@@ -2101,7 +2113,7 @@ machine's memory budget and peak bandwidth across all 17 supported engines.
   `1`/`2`/`4`/`8` slots) for the active model, a `weight quant impact` table
   comparing the loaded quant against 4-bit, 6-bit, 8-bit and 16-bit, and a
   `kv cache precision impact` breakdown (`FP16`, `Q8`/`int8`/`FP8`, `K8V4`,
-  `Q4`/`NVFP4`) showing exact memory saved and max context unlocked.
+  `Q4`/`NVFP4`) showing estimated memory saved and maximum context.
 - **Engine parameters:** lists concrete flags, environment variables and values
   computed for this server across all 17 supported engines, promoting live
   bottlenecks (disk weight reads, CPU offload, memory pressure, lost prefix
@@ -2109,13 +2121,63 @@ machine's memory budget and peak bandwidth across all 17 supported engines.
 
 | Key | Action |
 | --- | --- |
-| `←` / `→` or `[` / `]` | Switch inference engine (17 supported) |
+| `↑` / `↓` | Select the parameter to adjust |
+| `←` / `→` | Adjust that parameter |
+| `Enter` | Cycle the selected parameter |
+| `[` / `]` | Switch inference engine |
+| `f` | Check the current simulation against [recent demand](#workload-fit) |
 | `w` | Cycle simulated weight quantization for the active model |
 | `c` / `C` | Cycle target context window (`8k`–`512k`) |
 | `k` | Cycle KV cache precision (`FP16`, `Q8`/`int8`/`FP8`, `K8V4`, `Q4`/`NVFP4`) |
 | `n` | Cycle concurrent request slots (`1`, `2`, `4`, `8`) |
 | `0` / `a` | Reset to the auto-detected live engine and loaded quant |
-| `↑` / `↓` / `PgUp` / `PgDn` / wheel | Scroll engine parameter recommendations |
+| `PgUp` / `PgDn` / wheel | Scroll engine parameter recommendations |
+
+### Workload fit
+
+In Advisor press **`f`** to answer a practical question. Would this
+configuration have covered the requests you just served? The comparison
+holds the current history still while live collection continues.
+From [Inspect](#inspect-history), including interactive replay, press `f`
+to start with the model at the cursor, its detected context and KV format
+when available, and one slot. A preview never changes the server.
+
+| Key | In Workload fit |
+| --- | --- |
+| `↑` / `↓` | Compare plans |
+| `Enter` | Inspect the first sample exceeding the selected context or slots, or the longest request if all fit |
+| `t` | Try a fitting alternative in Advisor when opened from that tab and the controls support the preset |
+| `Esc` / `f` | Go back |
+
+**Covered** counts distinct busy observations with enough detail in the
+same uninterrupted run of the model and engine. Each must fit both the
+longest prompt plus output so far and the simultaneous requests already
+running. Queued work, completed requests and incomplete rosters do not add
+slots. The full prompt counts during prefill. For an engine that gives
+only totals, a single active request with known context can count.
+Identical consecutive observation timestamps count once. The result is a
+share of samples, not a count of requests or a prediction of wait time.
+
+**Margin** estimates the memory left after reserving the full context in
+every slot, including weights, state and runtime buffers. Context beyond a
+known trained ceiling fails the check even if memory fits. The maximum
+context cells use the margin at the displayed maximum. A tight fit leaves
+less than 12% of the budget. A plan can cover the recorded request sizes
+and still be too large if every slot fills up.
+
+With the weight choice fixed, mlxtop searches the context presets, selected
+context and model cap at 1, 2, 4 and 8 slots across the modelled KV formats.
+**Best fit** covers the most samples within budget and the model limit.
+Ties prefer a comfortable margin, unchanged KV format, higher KV precision,
+then a smaller allocation. **Keep KV** holds the format fixed and
+**12% spare** requires the comfortable margin. Duplicate rows appear once.
+Some engines allocate KV on demand. Estimated weights can include buffers.
+Verify model support for KV formats and how the runtime shards a multi-GPU
+model before using a plan.
+
+For a reproducible example see [the comparison walkthrough](COMPARISON.md).
+The saved run exceeds a 16,384-token slot by just 72 tokens on one sample.
+Use Enter on that row to see the reading in context.
 
 ### Settings
 

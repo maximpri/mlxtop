@@ -424,6 +424,15 @@ and other traces to the maximum in the visible window. Display changes in
 percentage points for percentages and degrees of difference for temperature.
 Hide differences across engine or model boundaries.
 
+## Workload fit
+
+Advisor and Inspect both open a fixed-window comparison with `f`. Preserve
+the selected plan as the first row and suppress duplicate alternatives.
+Show demand coverage as a count and full-reservation margin as a separate
+signed quantity. Mark a context beyond training even when memory remains.
+Enter jumps to the first observed capacity miss or, on full coverage, the
+longest individual request. The cursor uses the same poll indices as Inspect.
+
 ## History, labels and review
 
 A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then

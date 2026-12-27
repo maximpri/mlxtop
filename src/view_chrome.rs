@@ -213,6 +213,7 @@ impl App {
                     ("Space", if self.paused { "resume" } else { "pause" }),
                 ],
                 3 => vec![
+                    ("f", "workload fit"),
                     ("↑↓", "parameter"),
                     ("←→", "adjust"),
                     ("0", "reset"),
