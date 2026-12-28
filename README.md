@@ -360,18 +360,25 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.10.4
+## What's new in 3.11.0
 
-- **Read Basalt's live KV cache and context.** Advisor now follows Basalt's
-  active KV precision (`NVFP4`, `K8V4`, `K8V5`, `int8`, `FP16`) and context
-  ceiling from `/v1/status`, `/metrics` and launch flags instead of falling back
-  to `Q8_0` and `32.8k`.
-- **Measure Basalt GPU memory accurately.** When Basalt runs `--mle-in-ram`
-  with elastic KV, mlxtop subtracts live KV VRAM and computes per-token KV
-  memory from Basalt's GPU memory parts and KV cache capacity.
-- **Plan up to 512k context.** Advisor adds a `524.3k` (`512k`) preset and
-  compacts preset chips on narrower terminals so high-context configurations
-  stay visible.
+**Find the moment a plan stopped fitting.** In a recorded five-session run,
+four slots with 16,384 tokens each covered 33 of 34 busy samples. One
+request went 72 tokens over. Doubling the context covered all 34, leaving
+an estimated 3.2 GiB free. Here's how to check your own workload.
+
+1. Press `4` then `f` for [Workload fit](docs/USER_GUIDE.md#workload-fit).
+   Compare context, parallel slots and KV precision against recent requests.
+   Press `t` on a supported alternative to try it in the simulation.
+2. Press Enter to see the first sample a plan missed, or the longest request
+   if all fit. Press Space to pin it and use `←` and `→` to compare readings.
+3. Press `i` from the dashboard to [inspect a slowdown](docs/USER_GUIDE.md#inspect-history)
+   while sampling continues. Use `mlxtop replay FILE --inspect` for a saved run.
+
+**Better clues across platforms.** Slowdown reports distinguish KV cache
+pressure from a counted preemption. Linux gains compressed swap readings
+and more CPU sensors. Windows tracks working-set growth. Both can find
+custom engine ports through `netstat`.
 
 Every release is in the [changelog](CHANGELOG.md).
 

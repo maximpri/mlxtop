@@ -1,8 +1,8 @@
 # Changelog
 
-## 3.11.0-rc.1 — 2026-12-26
+## 3.11.0 — 2026-12-27
 
-You can now inspect a slowdown after it passes. Advisor checks proposed settings against the requests you actually served.
+You can now trace a slowdown back to a specific moment, even after the run ends. Advisor shows which settings would have covered your recent requests and how much memory they would leave.
 
 ### Highlights
 
@@ -12,10 +12,17 @@ You can now inspect a slowdown after it passes. Advisor checks proposed settings
 - **See what changed with the slowdown.** A newly counted KV preemption can now outrank paging already present at normal speed. High KV occupancy and lower GPU power get separate explanations. JSON adds `kv_pressure` and `gpu_power_drop` as possible slowdown causes.
 - **See more readings on Linux and Windows.** Linux reads compressed swap sizes and additional CPU temperature sensors. Windows tracks working-set growth. Both can find custom engine ports with `netstat`.
 
+### Also improved
+
+- Advisor directs you to the serving machine for remote models. It previously combined the remote model with local memory.
+- When GPU memory is unavailable, the llama.cpp preview explains how to plan with host RAM.
+
 ### Fixed
 
 - A stale reading could carry gradual slowdown evidence forward. Switching between per-token and per-pass speeds could also confirm a slowdown too early.
 - Advisor now respects the trained context limit and accounts for the reported KV precision when estimating memory. Its highlight follows the keys immediately between readings.
+
+Update with `mlxtop update` or, for Homebrew installations, `brew upgrade maximpri/tap/mlxtop`.
 
 ## 3.10.4 — 2026-12-26
 
