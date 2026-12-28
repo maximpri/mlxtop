@@ -247,6 +247,46 @@ pub(crate) fn linux_thermal_celsius(host: &dyn Host, gpu_temp: Option<u64>) -> O
             }
         }
     }
+    // Many desktop CPUs export temperatures only via hwmon. Restrict
+    // this to processor sensors, excluding disks, fans and alarm limits.
+    for dir in host.read_dir(Path::new("/sys/class/hwmon")) {
+        let Some(driver) = host.read_file(&dir.join("name")) else {
+            continue;
+        };
+        if !matches!(
+            driver.trim(),
+            "coretemp" | "k10temp" | "zenpower" | "cpu_thermal" | "x86_pkg_temp"
+        ) {
+            continue;
+        }
+        for file in host.read_dir(&dir) {
+            let Some(sensor) = file
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix("_input"))
+                .filter(|s| {
+                    s.strip_prefix("temp")
+                        .is_some_and(|n| n.parse::<u16>().is_ok())
+                })
+            else {
+                continue;
+            };
+            let Some(milli) = host
+                .read_file(&file)
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|m| (1000..=150_000).contains(m))
+            else {
+                continue;
+            };
+            if host
+                .read_file(&dir.join(format!("{sensor}_fault")))
+                .is_some_and(|f| f.trim() != "0")
+            {
+                continue;
+            }
+            hottest = hottest.max(milli / 1000);
+        }
+    }
     (hottest > 0).then_some(hottest)
 }
 
@@ -268,6 +308,40 @@ pub(crate) fn linux_counters_for_rates(host: &dyn Host) -> Option<VmCounters> {
             .zip(parse_linux_vmstat_value(&text, "pgpgout")),
         ..VmCounters::default()
     })
+}
+
+/// RAM in readable compressed swap pools, and its uncompressed size.
+/// Only count zram devices used as swap, never a zram filesystem.
+fn compressed_swap(host: &dyn Host, meminfo: &str) -> (u64, u64) {
+    let (mut physical, mut logical) = parse_meminfo_optional_kb(meminfo, "Zswap:")
+        .zip(parse_meminfo_optional_kb(meminfo, "Zswapped:"))
+        .map(|(p, l)| (p.saturating_mul(1024), l.saturating_mul(1024)))
+        .unwrap_or_default();
+    let swaps = host.read_file(Path::new("/proc/swaps")).unwrap_or_default();
+    for device in swaps
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+    {
+        let Some(id) = device
+            .strip_prefix("/dev/zram")
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Some(stats) = host.read_file(Path::new(&format!("/sys/block/zram{id}/mm_stat"))) else {
+            continue;
+        };
+        let mut fields = stats.split_whitespace();
+        // orig_data_size, compr_data_size, mem_used_total (includes fragmentation).
+        if let (Some(original), Some(used)) = (
+            fields.next().and_then(|v| v.parse::<u64>().ok()),
+            fields.nth(1).and_then(|v| v.parse::<u64>().ok()),
+        ) {
+            physical = physical.saturating_add(used);
+            logical = logical.saturating_add(original);
+        }
+    }
+    (physical, logical)
 }
 
 pub(crate) fn sample_linux_memory(
@@ -297,8 +371,13 @@ pub(crate) fn sample_linux_memory(
     sample.anonymous = info.anon_kb.saturating_mul(1024);
     sample.file_backed = info.file_kb.saturating_mul(1024).min(available);
     sample.wired = total.saturating_sub(sample.anonymous.saturating_add(available));
-    sample.compressor = 0;
-    sample.compressed_logical = 0;
+    // Both pools were already counted in unavailable RAM.
+    let (physical, logical) = compressed_swap(host, &text);
+    if physical <= sample.wired {
+        sample.compressor = physical;
+        sample.compressed_logical = logical;
+        sample.wired -= physical;
+    }
 
     if total > 0 {
         let available = info.available_kb.saturating_mul(1024).min(total);

@@ -553,6 +553,9 @@ impl CorrelationEngine {
             self.model = Some(model);
         }
         if sample.llm_status == "stale" {
+            // No evidence about the missing intervals. Keep the learned
+            // baseline but start accumulating drift again from zero.
+            self.reset_drift();
             self.interrupt_run();
             if let Some(track) = self.prefill.as_deref_mut() {
                 track.interrupt_run();
@@ -631,14 +634,18 @@ impl CorrelationEngine {
         insight
     }
 
+    fn reset_drift(&mut self) {
+        self.cusum.reset();
+        self.cusum_work = None;
+        self.drift_held.clear();
+    }
+
     /// Confirmation and recovery require consecutive comparable intervals.
     fn interrupt_run(&mut self) {
         self.writers.clear();
         self.pending.clear();
         if self.prompts {
-            self.cusum.reset();
-            self.cusum_work = None;
-            self.drift_held.clear();
+            self.reset_drift();
         }
         self.gpu_idle_before = false;
         if let Some(open) = &mut self.episode {
@@ -684,9 +691,7 @@ impl CorrelationEngine {
                 .and_then(|open| open.primary_reason())
                 .is_some_and(|(cause, _)| *cause == CorrelationCause::ConcurrentPrefill);
             if current.idle() && shared {
-                self.cusum.reset();
-                self.cusum_work = None;
-                self.drift_held.clear();
+                self.reset_drift();
                 if let Some(open) = self.episode.take() {
                     if open.earlier {
                         self.speed.forget_earlier();
@@ -715,9 +720,7 @@ impl CorrelationEngine {
         let gap = seconds_between(self.seen, current.at);
         if gap >= SETTLE_SECONDS.max(3.0 * self.cadence) {
             self.keep_pending(thresholds);
-            self.cusum.reset();
-            self.cusum_work = None;
-            self.drift_held.clear();
+            self.reset_drift();
             if let Some(open) = self.episode.take() {
                 // Ended below earlier runs' usual: this run differs from
                 // them, and is judged against itself from now on.
@@ -752,9 +755,14 @@ impl CorrelationEngine {
         // or another request writing beside it is expected to be slower.
         let work = Work::of(&current);
         self.work = work;
+        // A writer can keep the same ID through a change of measurement
+        // (tokens vs passes) or depth. Check every pending interval: like
+        // work at neighbouring depths is not a transitive relation.
+        if self.pending.iter().any(|o| !Work::of(o).like(work)) {
+            self.pending.clear();
+        }
         if self.cusum_work.is_some_and(|previous| !previous.like(work)) {
-            self.cusum.reset();
-            self.drift_held.clear();
+            self.reset_drift();
         }
         let (expected, earlier_runs) = self.speed.judged(work);
         // Work this run has no usual speed for yet is judged against
@@ -797,8 +805,7 @@ impl CorrelationEngine {
                 }
             }
         } else if low.is_some() {
-            self.cusum.reset();
-            self.drift_held.clear();
+            self.reset_drift();
         }
         // A sample clearly below earlier runs' usual says so from the
         // first: a slowdown it becomes only as any other does.
@@ -933,9 +940,7 @@ impl CorrelationEngine {
 
         // Back at its usual speed for three samples: it recovered.
         if open.back.len() >= SLOW_SAMPLES {
-            self.cusum.reset();
-            self.cusum_work = None;
-            self.drift_held.clear();
+            self.reset_drift();
             // Told below earlier runs once: the run judges itself.
             if open.earlier {
                 self.speed.forget_earlier();
@@ -994,9 +999,7 @@ impl CorrelationEngine {
                 })
                 .collect();
             self.speed.settle(&quiet);
-            self.cusum.reset();
-            self.cusum_work = None;
-            self.drift_held.clear();
+            self.reset_drift();
             // Settled below earlier runs' usual: this run differs from
             // them, and is judged against itself from now on.
             // Keep host baselines intact: an unexplained speed change must not

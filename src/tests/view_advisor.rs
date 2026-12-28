@@ -301,3 +301,29 @@ fn advisor_renders_basalt_nvfp4_and_512k_context_without_clipping() {
     let k8v5 = render_app(&app, 120, 36);
     assert!(k8v5.contains("K8V5 KV"), "{k8v5}");
 }
+
+#[test]
+fn advisor_keeps_commands_whole_and_separates_remote_capacity() {
+    let mut app = advisor_app();
+    app.collector.current.metal.resource_limit = None;
+    app.collector.current.llm_provider = "none".into();
+    app.collector.current.llm_model.clear();
+    for width in [80, 104, 108, 136] {
+        let page = render_app(&app, width, 32);
+        assert!(
+            page.contains("sudo sysctl iogpu.wired_limit_mb=30228"),
+            "{page}"
+        );
+        assert!(page.contains("context, slots and KV."), "{page}");
+    }
+    app.collector.current.llm_remote = true;
+    let page = render_app(&app, 80, 24);
+    assert!(
+        page.contains("remote engine") && page.contains("replay FILE --inspect"),
+        "{page}"
+    );
+    assert!(
+        !page.contains("sysctl") && !page.contains("usable budget"),
+        "{page}"
+    );
+}

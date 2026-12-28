@@ -426,6 +426,10 @@ pub(crate) enum CorrelationCause {
     DraftAcceptance,
     /// The runtime recomputed requests because its KV cache was full.
     KvPreemption,
+    /// High occupancy or slow compaction. Neither implies a recomputation.
+    KvPressure,
+    /// Power fell at high load. The temperature may be normal.
+    GpuPowerDrop,
     /// Below the usual speed earlier runs kept for this work, with
     /// nothing else unusual: judged against them alone.
     EarlierRuns,
@@ -449,6 +453,8 @@ impl CorrelationCause {
             Self::GpuIdle => "GPU underused",
             Self::DraftAcceptance => "draft acceptance",
             Self::KvPreemption => "KV cache full",
+            Self::KvPressure => "KV cache pressure",
+            Self::GpuPowerDrop => "GPU power drop",
             Self::EarlierRuns => "below earlier sessions",
         }
     }
@@ -466,6 +472,8 @@ impl CorrelationCause {
             | Self::GpuIdle
             | Self::DraftAcceptance
             | Self::KvPreemption
+            | Self::KvPressure
+            | Self::GpuPowerDrop
             | Self::EarlierRuns => Tone::Yellow,
             Self::None => Tone::Muted,
         }

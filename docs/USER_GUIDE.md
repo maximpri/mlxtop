@@ -645,31 +645,30 @@ like:
   scaled: a pass that verifies several tokens reads the experts each of them
   routes to.
 
-Generation is **slow** when its speed is unusually low for its work (and at
-least a fifth below usual) for three samples in a row. While no answer is
-being written, **prefill** is judged the same way against earlier prefills of
-similar prompts, and a slow one reads `prefill ↓61% (180.0→70.0 tok/s)`.
-Smaller, sustained prefill dips trigger a warning only with another unusual
-signal. A clear drop of at least 20% can still trigger a warning on its own.
-Samples that include the start or end of a request cover only part of its
-work interval, so mlxtop skips them. The reason given is
-whatever else is unusual at the same time: thermal limiting, memory pressure,
-paging, requests the runtime recomputed because its KV cache was full, the
-runtime's disk work, a prompt prefilling beside the answer, compression,
-requests waiting in the runtime's queue, model or Metal memory, the runtime's
-CPU, or a GPU left idle. Request
-count and prompt size are never the reason: the usual speed already allows
-for them. A signal at its usual level is never the reason, however high that
-level is.
+A **sudden drop** has to clear three tests at once. It must exceed the
+ordinary variation for that work, fall at least 20% below usual and lose at
+least 2 tok/s. Smaller losses can add up over time. A cumulative sum (CUSUM)
+tracks that drift and can flag a sustained loss as small as 8% on a steady
+run. Noisy runs can hide much larger changes. Three qualifying readings
+confirm a slowdown. A stale reading clears the pending evidence. Changing
+between per-token and per-pass measurements starts a fresh comparison.
 
-A full KV cache is read from the runtime's own count of the requests it
-preempted to make room (vLLM and TensorFold preempt, SGLang retracts, Splash
-suspends) and recomputes later: a rise in that count during a slowdown is its
-reason, `KV cache full · 2 requests recomputed (usual 0)`, with the next step
-"The KV cache was full, so requests were recomputed: give the runtime more KV
-memory, or run fewer requests at once." It comes after the host's memory
-limits and before the disk work and prompt reading that a recomputed request
-causes. A count that goes back (the runtime restarted) is no rise.
+When no answer is being written, mlxtop checks **prefill** against earlier
+work on similar prompts. A gradual prefill warning needs another unusual
+signal. A sudden drop can qualify on its own. Partial intervals at request
+boundaries are skipped.
+
+mlxtop ranks what changed around the drop. A rise in the runtime's count of
+preempted requests can show `KV cache full · 2 requests recomputed (usual 0)`.
+New paging, heat or memory pressure still takes priority. Paging already
+high while the model was fast ranks below a new preemption. A counter that
+falls after a restart counts as no rise.
+
+`KV cache pressure` means occupancy rose unusually high or compaction was
+slow. Only a counter increase supports a recomputation claim. `GPU power drop`
+means a busy GPU drew less power. Check clocks, temperature and power limits
+to find out why. See the [detector comparison](DETECTION_RESEARCH.md) for the
+rules, measured delays and cases they miss.
 
 The generation chart's bottom edge says what speed it judges against, for
 the work being done, for example `usual 30.0 for 2 requests · 131.2k
@@ -1241,7 +1240,7 @@ levels separately in your chosen unit. Keep the two levels at least 1°C
 them in place. The colours are a visual guide. Only independent evidence of thermal limits affects the diagnosis.
 Apple silicon uses available CPU and GPU sensors from AppleSMC every five
 seconds. Sensor coverage varies by chip and power state. Linux includes thermal
-zones and supported GPUs, and Windows uses supported GPU readings. With multiple
+zones, CPU sensors under `/sys/class/hwmon` and supported GPUs. Windows uses supported GPU readings. With multiple
 cards the chart shows the hottest GPU. Where sensors are unavailable the strip
 falls back to the OS thermal state if known.
 
@@ -1434,18 +1433,61 @@ or `в`. Text you type, such as a process filter, keeps the letters as typed.
 | `1` / `o` | Overview |
 | `2` / `t` | Processes |
 | `3` / `j` | Journal |
-| `4` | Settings |
+| `4` | [Advisor](#advisor) |
+| `5` | Settings |
 | `Tab` / `Shift-Tab` | Next / previous view, including while filtering processes |
 | `Space` / `p` | Pause or resume sampling |
 | `r` | Reset rates, charts, the Journal and session totals, after asking: `y` or `Enter` resets, `f` also forgets the [usual speeds kept across sessions](#usual-speeds-across-sessions) for this machine, any other key keeps everything |
 | `{` / `}` | Change refresh interval (1–60 seconds) |
 | `a` | Acknowledge the current critical system alarm |
 | `d` | [Diagnostics](#diagnostics-and-runtime-setup): the full assessment, what else was unusual, and the runtime connection |
+| `i` | [Inspect history](#inspect-history) |
 | `u` | The [session summary](#session-summary) |
 | `b` | [What limits this server](#what-limits-this-server): request waits, then estimated work lost and what to try. Use the arrows or Page Up/Down to scroll, Home/End to jump and Esc to close |
 | `?` / `h` | Help |
 | `q` / `Ctrl-C` | Quit |
 | `Esc` | Close help, diagnostics, a filter or an enlarged chart; with nothing open, ask before quitting (`y`, `q` or `Enter` quits, any other key stays) |
+
+### Inspect history
+
+Press **`i`** to go back to a slowdown after it passes. The timeline stays
+still while live sampling and alarms continue. Close and reopen to see new
+samples. Live history holds up to the configured `history` limit (300 polls
+by default). A paused session stays paused.
+
+Inspect opens on the latest slowdown, stall or first-token wait. If there
+is none, it prefers a critical warning, then another issue, then the newest
+sample. Each issue begins when the actionable verdict changes or a different
+engine or model reports an issue. The Journal groups repeated events
+separately. The first confirmation can follow the start of a drop.
+
+| Key | In Inspect |
+| --- | --- |
+| `←` / `→` or wheel | Move one sample |
+| `↑` / `↓` | Jump to the previous or next issue |
+| `PgUp` / `PgDn` | Move ten samples |
+| `Home` / `End` | First or last sample |
+| `Space` | Pin the selection as a reference, or unpin it |
+| `f` | Test the selected model against this window in [Workload fit](#workload-fit) |
+| `m` | Toggle mouse capture. Click a trace or a row in Changes to jump there |
+| `Esc` / `i` | Return to the live dashboard or exit interactive replay |
+| `q` / `Ctrl-C` | Quit mlxtop |
+
+**Before** shows the last calm reading for the same engine and model ahead
+of a warning. Otherwise **Previous** compares neighbouring readings.
+**Max context** is the longest individual active prompt plus output at
+that poll when the request sizes are known. The detector can use the
+combined context of several writers.
+**Usual** is the detector's estimate for comparable work. The two actual
+readings can differ in request count and context. Check these before
+interpreting the difference. A pin across engines, models or local and
+remote sessions shows both values and hides the difference. `pp` means
+percentage points. A dash is missing data.
+
+Each column in the traces represents one poll. The triangles mark the
+selection (`▼`) and warnings (`▲`). A diamond marks the reference when in
+view. A dot is a measured zero and a blank is missing. Widen the terminal
+to see more samples. Extra rows reveal changes in status and verdict.
 
 ### Diagnostics and runtime setup
 
@@ -1715,7 +1757,7 @@ rows:
 A line too long for the width gives up whole fields, the least telling
 first, never half a word. Under 30×6 only the verdict is drawn. In the digest
 `q` (and Esc, which asks first) quits, `Space` or `p` pauses and resumes, and
-`?` lists those keys; every other key, the mouse and the other views wait
+`i` opens Inspect. `?` lists the keys. The other views wait
 for a terminal the charts fit in, since what they change could not be seen.
 
 ### Critical system alarms
@@ -2054,6 +2096,14 @@ back to all.
 its measured weight bytes, per-slot state, KV bytes per token, and this
 machine's memory budget and peak bandwidth across all 17 supported engines.
 
+For a remote engine, open Advisor on the serving machine or inspect its
+recording locally. Advisor does not combine a remote model with local
+memory. If no GPU budget is visible, the llama.cpp preview starts with
+host RAM and suggests checking device visibility before GPU offload.
+On macOS, elevated memory pressure takes priority over raising the Metal
+limit. For low prefix reuse, compare time to first token on a repeated
+prompt before changing cache settings.
+
 - **Server & model banner:** shows the active model and quant, interactive
   parameter knobs (`w` quant, `c` context, `k` KV precision, `n` slots), a live
   stacked memory bar (`weights`, `state`, `KV`, and headroom left), and max
@@ -2063,7 +2113,7 @@ machine's memory budget and peak bandwidth across all 17 supported engines.
   `1`/`2`/`4`/`8` slots) for the active model, a `weight quant impact` table
   comparing the loaded quant against 4-bit, 6-bit, 8-bit and 16-bit, and a
   `kv cache precision impact` breakdown (`FP16`, `Q8`/`int8`/`FP8`, `K8V4`,
-  `Q4`/`NVFP4`) showing exact memory saved and max context unlocked.
+  `Q4`/`NVFP4`) showing estimated memory saved and maximum context.
 - **Engine parameters:** lists concrete flags, environment variables and values
   computed for this server across all 17 supported engines, promoting live
   bottlenecks (disk weight reads, CPU offload, memory pressure, lost prefix
@@ -2071,13 +2121,63 @@ machine's memory budget and peak bandwidth across all 17 supported engines.
 
 | Key | Action |
 | --- | --- |
-| `←` / `→` or `[` / `]` | Switch inference engine (17 supported) |
+| `↑` / `↓` | Select the parameter to adjust |
+| `←` / `→` | Adjust that parameter |
+| `Enter` | Cycle the selected parameter |
+| `[` / `]` | Switch inference engine |
+| `f` | Check the current simulation against [recent demand](#workload-fit) |
 | `w` | Cycle simulated weight quantization for the active model |
 | `c` / `C` | Cycle target context window (`8k`–`512k`) |
 | `k` | Cycle KV cache precision (`FP16`, `Q8`/`int8`/`FP8`, `K8V4`, `Q4`/`NVFP4`) |
 | `n` | Cycle concurrent request slots (`1`, `2`, `4`, `8`) |
 | `0` / `a` | Reset to the auto-detected live engine and loaded quant |
-| `↑` / `↓` / `PgUp` / `PgDn` / wheel | Scroll engine parameter recommendations |
+| `PgUp` / `PgDn` / wheel | Scroll engine parameter recommendations |
+
+### Workload fit
+
+In Advisor press **`f`** to answer a practical question. Would this
+configuration have covered the requests you just served? The comparison
+holds the current history still while live collection continues.
+From [Inspect](#inspect-history), including interactive replay, press `f`
+to start with the model at the cursor, its detected context and KV format
+when available, and one slot. A preview never changes the server.
+
+| Key | In Workload fit |
+| --- | --- |
+| `↑` / `↓` | Compare plans |
+| `Enter` | Inspect the first sample exceeding the selected context or slots, or the longest request if all fit |
+| `t` | Try a fitting alternative in Advisor when opened from that tab and the controls support the preset |
+| `Esc` / `f` | Go back |
+
+**Covered** counts distinct busy observations with enough detail in the
+same uninterrupted run of the model and engine. Each must fit both the
+longest prompt plus output so far and the simultaneous requests already
+running. Queued work, completed requests and incomplete rosters do not add
+slots. The full prompt counts during prefill. For an engine that gives
+only totals, a single active request with known context can count.
+Identical consecutive observation timestamps count once. The result is a
+share of samples, not a count of requests or a prediction of wait time.
+
+**Margin** estimates the memory left after reserving the full context in
+every slot, including weights, state and runtime buffers. Context beyond a
+known trained ceiling fails the check even if memory fits. The maximum
+context cells use the margin at the displayed maximum. A tight fit leaves
+less than 12% of the budget. A plan can cover the recorded request sizes
+and still be too large if every slot fills up.
+
+With the weight choice fixed, mlxtop searches the context presets, selected
+context and model cap at 1, 2, 4 and 8 slots across the modelled KV formats.
+**Best fit** covers the most samples within budget and the model limit.
+Ties prefer a comfortable margin, unchanged KV format, higher KV precision,
+then a smaller allocation. **Keep KV** holds the format fixed and
+**12% spare** requires the comfortable margin. Duplicate rows appear once.
+Some engines allocate KV on demand. Estimated weights can include buffers.
+Verify model support for KV formats and how the runtime shards a multi-GPU
+model before using a plan.
+
+For a reproducible example see [the comparison walkthrough](COMPARISON.md).
+The saved run exceeds a 16,384-token slot by just 72 tokens on one sample.
+Use Enter on that row to see the reading in context.
 
 ### Settings
 
@@ -2180,13 +2280,20 @@ mlxtop stream [--interval N]   write the JSON snapshot of every sample, one line
 mlxtop serve [--listen ADDR]   answer /metrics, /snapshot and /health on loopback
 mlxtop doctor [--interval N]   diagnose the connection and readings, then exit
 mlxtop update [--rc]           install the latest release (--rc: or release candidate)
-mlxtop replay FILE [--baselines KEPT]
+mlxtop replay FILE [--inspect] [--baselines KEPT]
                                read a recording back through the detection rules
 ```
 
 `--once --json` and `mlxtop stream` are described under
 [JSON output](#json-output), and `mlxtop serve` under
 [Prometheus endpoint](#prometheus-endpoint).
+
+In a terminal, `mlxtop replay FILE --inspect` opens [Inspect](#inspect-history)
+on the recording. It skips malformed lines and shows the count. It reads
+each sample once and keeps a compact row for each valid sample. The file
+can be longer than live history. No engine or network connection is needed.
+Use `--baselines KEPT` to include saved speeds read-only. Both modes use
+the current rules. Use plain `mlxtop replay FILE` for scripts.
 
 Replay counts positive live rates as work. A live zero between requests,
 as reported by Splash, contributes no generation or prefill sample. The
@@ -2347,7 +2454,7 @@ Every field follows the same rules:
 | `host.memory.ram.left_bytes` | Free memory and file cache: what RAM can still take before macOS pages or swaps |
 | `host.memory.ram.wired_bytes` | Memory that cannot be paged out (on Linux, the kernel's and other memory that cannot be reclaimed) |
 | `host.memory.ram.app_bytes` | Apps' memory |
-| `host.memory.ram.compressed_bytes` | What the compressor holds (macOS) |
+| `host.memory.ram.compressed_bytes` | RAM held by compression (macOS or readable Linux compressed swap) |
 | `host.memory.ram.file_cache_bytes` | File cache |
 | `host.memory.ram.free_bytes` | Free memory |
 | `host.memory.gpu` | The GPU's part of RAM on unified memory, else `null` |
@@ -2404,7 +2511,7 @@ Every field follows the same rules:
 | `host.runtime_process.count` | The runtime's processes |
 | `host.runtime_process.memory_bytes` | What the runtime holds: its largest process's footprint (GPU memory included) or the resident size of all its processes, whichever is more |
 | `host.runtime_process.peak_bytes` | Its largest process's lifetime peak footprint (macOS) |
-| `host.runtime_process.growth_bytes_per_s` | How fast that footprint grows |
+| `host.runtime_process.growth_bytes_per_s` | Growth of the largest runtime process (working set on Windows) |
 | `host.runtime_process.cpu_cores` | CPU its processes use, in cores |
 | `host.runtime_process.gpu_busy_ratio` | Share of the interval the largest runtime process spent on the Metal GPU. The process name and PID stay private. |
 | `host.runtime_process.disk_read_bytes_per_s` | Its storage reads: a prompt cache on disk, or weights streamed from it (macOS) |
@@ -2532,7 +2639,7 @@ Every field follows the same rules:
 | `slowdown.source` | `estimate` |
 | `slowdown.phase` | `generation` or `prefill` |
 | `slowdown.stalled` | An answer has stopped producing tokens |
-| `slowdown.cause` | The reason it is given: `none` (nothing else unusual), `stall`, `paging`, `compression`, `memory_pressure`, `thermal`, `metal_memory`, `queueing`, `concurrent_prefill`, `model_memory`, `disk_io`, `cpu`, `gpu_idle`, `draft_acceptance`, `kv_preemption` (the KV cache was full, so requests were recomputed) or `earlier_sessions` (below earlier sessions' usual, with nothing else unusual) |
+| `slowdown.cause` | The reason it is given: `none` (nothing else unusual), `stall`, `paging`, `compression`, `memory_pressure`, `thermal`, `metal_memory`, `queueing`, `concurrent_prefill`, `model_memory`, `disk_io`, `cpu`, `gpu_idle`, `draft_acceptance`, `kv_preemption` (the count of preempted requests rose), `kv_pressure` (high occupancy or slow compaction), `gpu_power_drop` (power fell on a busy GPU) or `earlier_sessions` (below earlier sessions' usual, with nothing else unusual) |
 | `slowdown.reason` | The reason in words, with its usual value |
 | `slowdown.usual_tok_per_s` | The speed it fell from |
 | `slowdown.lowest_tok_per_s` | The slowest it has been |
@@ -2666,7 +2773,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_ram_left_bytes` | gauge | Free memory and file cache: what RAM can still take before swapping |
 | `mlxtop_ram_wired_bytes` | gauge | Memory that cannot be paged out |
 | `mlxtop_ram_app_bytes` | gauge | Apps' memory |
-| `mlxtop_ram_compressed_bytes` | gauge | What the memory compressor holds (macOS) |
+| `mlxtop_ram_compressed_bytes` | gauge | RAM held by compression (macOS or readable Linux compressed swap) |
 | `mlxtop_ram_file_cache_bytes` | gauge | File cache |
 | `mlxtop_ram_free_bytes` | gauge | Free memory |
 | `mlxtop_gpu_memory_used_bytes` | gauge | What the GPU holds of RAM, where it has no memory of its own |
@@ -2685,7 +2792,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_memory_reactivated_bytes_per_second` | gauge | Inactive memory macOS brought back into use each second |
 | `mlxtop_memory_compressed_bytes_per_second` | gauge | Memory compressed, over the last interval (macOS) |
 | `mlxtop_memory_decompressed_bytes_per_second` | gauge | Memory decompressed, over the last interval (macOS) |
-| `mlxtop_memory_compression_ratio` | gauge | Uncompressed bytes stored per byte occupied in the memory compressor (macOS) |
+| `mlxtop_memory_compression_ratio` | gauge | Uncompressed bytes stored per byte occupied in the memory compressor (macOS or readable Linux compressed swap) |
 | `mlxtop_published_bandwidth_bytes_per_second` | gauge | Estimate: the peak memory bandwidth the maker publishes for this chip (the Mac's, or the one card) |
 | `mlxtop_thermal_pressure_level` | gauge | macOS's thermal pressure: 0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping |
 | `mlxtop_thermal_limited` | gauge | 1 while macOS holds the machine back for heat |
@@ -2699,7 +2806,7 @@ the model it was measured for, join the info metric:
 | `mlxtop_runtime_processes` | gauge | The runtime's processes |
 | `mlxtop_runtime_process_memory_bytes` | gauge | What the runtime holds: its largest process's footprint or all its processes' resident size, whichever is more |
 | `mlxtop_runtime_process_peak_bytes` | gauge | Its largest process's lifetime peak footprint (macOS) |
-| `mlxtop_runtime_process_growth_bytes_per_second` | gauge | How fast that footprint grows |
+| `mlxtop_runtime_process_growth_bytes_per_second` | gauge | Growth of the largest runtime process (working set on Windows) |
 | `mlxtop_runtime_process_cpu_cores` | gauge | CPU the runtime's processes use, in cores |
 | `mlxtop_runtime_process_gpu_busy_ratio` | gauge | Metal GPU time as a share of elapsed time for the largest runtime process |
 | `mlxtop_runtime_process_disk_read_bytes_per_second` | gauge | The runtime's storage reads (macOS) |
@@ -3413,13 +3520,13 @@ MLXTOP_PROVIDER=vllm MLXTOP_PROVIDER_URL=https://inference.example.net mlxtop
 
 **The port is found from the runtime's process.** The ports above are
 defaults. mlxtop asks the OS which TCP ports the runtime's processes listen on
-(`lsof` on macOS, `ss` on Linux; again when the processes change, otherwise
+(`lsof` on macOS, `ss` with a `netstat` fallback on Linux and `netstat.exe -ano` on Windows, again when the processes change, otherwise
 every 10 s) and asks the runtime there: at its default port when it listens
 there, else at the one port it listens on, else at the first of its ports that
 answers. A default port the runtime does not listen on is never asked, so a
 server started with `--port 9000`, or a container that holds port 8000, does
 not mislead it. Only ports reachable on 127.0.0.1 count. Where the OS gives no
-answer (Windows, or no `lsof`), the defaults are used as before.
+answer (for instance, no permission to see socket owners), the defaults are used as before.
 
 `MLXTOP_PROVIDER_PORT` overrides the default loopback port, and the port found
 from the process.
@@ -3918,6 +4025,32 @@ while a spike is being followed); a reading that takes half a second or
 more, or fails, is not tried again for a minute, then two, up to ten, so on
 such a machine spikes are mostly told without names. Turn the setting off
 to run no `top` at all.
+
+## Platform workarounds
+
+- On Linux, the memory bar and Inspect show the physical size of readable
+  compressed swap pools. mlxtop uses [Zswap and Zswapped](https://docs.kernel.org/filesystems/proc.html)
+  and the [zram memory statistics](https://docs.kernel.org/admin-guide/blockdev/zram.html)
+  for active swap devices in `/proc/swaps`. This memory already counts toward
+  used RAM. Compression rates and per-process compressor activity stay
+  unavailable. Missing pools can make the reported total a lower bound.
+- Without CPU thermal zones, Linux can still read processor temperatures
+  from [hwmon](https://docs.kernel.org/hwmon/sysfs-interface.html), including
+  coretemp and k10temp. Check the kernel driver and sensor permissions if
+  the temperature is missing.
+- On Windows, `--once` and the JSON stream show changes in the largest
+  runtime process's working set across readings of the same process.
+  Compare this with available RAM and commit growth. These measurements
+  cannot identify page-file traffic. To investigate hard faults, use
+  Windows Resource Monitor's Memory tab alongside mlxtop. Hard faults
+  can include file-backed reads.
+- For custom ports, mlxtop checks [Windows netstat](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netstat)
+  or Linux `ss` and then `netstat` when `ss` is absent. If the process owner
+  is hidden or the runtime is behind a container port mapping, set
+  `MLXTOP_PROVIDER_PORT` to the port reachable on loopback.
+- For engines without live token counters, use [the local proxy](#live-readings-through-mlxtop-proxy).
+  For missing GPU drivers or unavailable sensors, Inspect preserves the
+  gaps. A recording from the affected host can be reviewed on any platform.
 
 ## Data sources and privacy
 

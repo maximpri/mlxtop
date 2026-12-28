@@ -93,6 +93,8 @@ const PROCESS_READ_RETRIES: u32 = 3;
 /// and cleared without being listed anywhere else.
 #[derive(Clone, Default)]
 pub(crate) struct CollectorView {
+    /// Aligned readings for Inspect, shared with the UI and any open snapshot.
+    pub(crate) timeline: crate::inspect::Timeline,
     pub(crate) current: Sample,
     /// Keep the charts available through a disconnect after a runtime was seen.
     pub(crate) runtime_seen: bool,
@@ -348,6 +350,9 @@ pub(crate) struct CacheCounters {
 }
 
 pub(crate) struct Collector {
+    keep_timeline: bool,
+    /// PID, process creation time, working set and poll time.
+    windows_working_set: Option<(u32, u64, u64, Instant)>,
     pub(crate) host: Box<dyn Host>,
     pub(crate) platform: Platform,
     pub(crate) home: Option<PathBuf>,
@@ -472,6 +477,7 @@ impl Collector {
     pub(crate) fn headless(history_limit: usize, config: Config) -> Self {
         let mut collector = Self::new(history_limit, config);
         collector.compressed.shown = false;
+        collector.keep_timeline = false;
         collector
     }
 
@@ -524,6 +530,8 @@ impl Collector {
             ),
         };
         Self {
+            keep_timeline: true,
+            windows_working_set: None,
             llm_client: LlmTelemetryClient::from_config(&config, home.clone()),
             host,
             platform,
@@ -616,7 +624,7 @@ impl Collector {
         };
 
         let host = self.host.as_ref();
-        let windows = (self.platform == Platform::Windows)
+        let mut windows = (self.platform == Platform::Windows)
             .then(|| host.windows())
             .flatten();
         match self.platform {
@@ -790,7 +798,12 @@ impl Collector {
         // share the same PID -> executable name map.
         let (process_snapshot, pid_names) = match (self.platform, listing) {
             (Platform::Windows, _) => (
-                snapshot(windows.map(|reading| reading.processes).unwrap_or_default()),
+                snapshot(
+                    windows
+                        .as_mut()
+                        .map(|reading| std::mem::take(&mut reading.processes))
+                        .unwrap_or_default(),
+                ),
                 None,
             ),
             (_, Some(text)) => {
@@ -830,10 +843,27 @@ impl Collector {
             .as_ref()
             .map(|process| process.pid)
             .unwrap_or_default();
-        sample.process_memory = process_memory::read_for(self.platform, host, sample.llm_pid);
-        sample.process_memory_growth = sample.process_memory.as_ref().and_then(|reading| {
-            process_memory::growth(reading, self.current.process_memory.as_ref())
-        });
+        if self.platform == Platform::Windows {
+            // A working set has no measured lifetime peak here. Track the
+            // slope without inventing a peak or treating all I/O as disk.
+            let current = process_snapshot.top_llm.as_ref().and_then(|p| {
+                let start = *windows.as_ref()?.starts.get(&p.pid)?;
+                (p.rss > 0).then_some((p.pid, start, p.rss, now))
+            });
+            sample.process_memory_growth = self.windows_working_set.zip(current).and_then(
+                |((pid, start, rss, then), (next, created, bytes, at))| {
+                    let duration = at.checked_duration_since(then)?;
+                    (pid == next && start == created && !duration.is_zero())
+                        .then(|| crate::history::signed_rate_bytes(bytes, rss, duration))
+                },
+            );
+            self.windows_working_set = current;
+        } else {
+            sample.process_memory = process_memory::read_for(self.platform, host, sample.llm_pid);
+            sample.process_memory_growth = sample.process_memory.as_ref().and_then(|reading| {
+                process_memory::growth(reading, self.current.process_memory.as_ref())
+            });
+        }
         sample.llm_top = process_snapshot
             .top_llm
             .as_ref()
@@ -1106,7 +1136,28 @@ impl Collector {
     /// earlier ones, drawn, told in the Journal, counted in the run,
     /// recorded and logged, and becomes the current sample. Nothing here
     /// reads the machine, so a sample taken elsewhere goes the same way.
-    pub(crate) fn conclude(&mut self, mut sample: Sample, sample_started: Instant) -> Sample {
+    pub(crate) fn conclude(&mut self, sample: Sample, sample_started: Instant) -> Sample {
+        let finding = self.observe(sample);
+        let sample = &self.view.current;
+        crate::recording::write(sample);
+        diagnostics_log(
+            "INFO",
+            "sample",
+            sample_log_details(sample, sample_started.elapsed().as_millis()),
+        );
+        if self.keep_timeline {
+            let point = crate::inspect::Moment::capture(&self.view, finding);
+            self.view.timeline.push_back(point);
+            while self.view.timeline.len() > self.history_limit {
+                self.view.timeline.pop_front();
+            }
+        }
+        sample.clone()
+    }
+
+    /// Shared by live collection and interactive replay. No recording or
+    /// sample logging here, and no access to the host being monitored.
+    pub(crate) fn observe(&mut self, mut sample: Sample) -> crate::diagnosis::Finding {
         sample.chart_thresholds = self.thresholds;
         let previous = if self.current.updated == "waiting" {
             None
@@ -1451,20 +1502,15 @@ impl Collector {
             .run
             .limits
             .observe(&sample, &self.view.request_history);
-        crate::recording::write(&sample);
-        diagnostics_log(
-            "INFO",
-            "sample",
-            sample_log_details(&sample, sample_started.elapsed().as_millis()),
-        );
         self.view.runtime_seen |= !sample.no_runtime();
-        self.view.current = sample.clone();
+        self.view.current = sample;
+        let sample = &self.view.current;
         // The verdict's title over time: a healthy title holds a few
         // seconds before another healthy title takes its place.
         let unheld = crate::diagnosis::assess_overview_unheld(&self.view);
-        let at = sample_time(&sample).unwrap_or_else(SystemTime::now);
-        self.view.title_hold.observe(&unheld, &sample, at);
-        sample
+        let at = sample_time(sample).unwrap_or_else(SystemTime::now);
+        self.view.title_hold.observe(&unheld, sample, at);
+        unheld
     }
 
     /// Draws a slowdown or stall where it happened: its samples take the
@@ -2422,6 +2468,7 @@ impl Collector {
     /// Start the run over: everything drawn and learned goes; the
     /// machine, the runtime client and the settings stay.
     pub(crate) fn reset(&mut self) {
+        self.windows_working_set = None;
         self.view = CollectorView {
             gpu_temperature_seen: self.view.gpu_temperature_seen,
             platform: self.platform,

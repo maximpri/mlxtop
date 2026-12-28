@@ -192,6 +192,7 @@ pub(crate) struct App {
     pub(crate) help: bool,
     /// The session summary overlay.
     pub(crate) summary_open: bool,
+    pub(crate) inspector: Option<crate::inspect::Inspector>,
     /// What limits this server (`b`): the run's findings, ranked.
     pub(crate) limits_open: bool,
     pub(crate) limits_scroll: u16,
@@ -276,6 +277,7 @@ impl App {
             gpu_selected: 0,
             help: false,
             summary_open: false,
+            inspector: None,
             limits_open: false,
             limits_scroll: 0,
             limits_max_scroll: Default::default(),
@@ -319,14 +321,7 @@ impl App {
         let Some(need) = runtime.key_need() else {
             return;
         };
-        let busy = self.help
-            || self.summary_open
-            || self.limits_open
-            || self.quit_prompt
-            || self.reset_prompt
-            || self.diagnostics_open
-            || self.top_filtering
-            || self.settings.editing.is_some();
+        let busy = self.overlay_open() || self.top_filtering || self.settings.editing.is_some();
         if busy {
             return;
         }
@@ -361,6 +356,9 @@ impl App {
     }
 
     pub(crate) fn tick(&mut self) {
+        if self.inspector.as_ref().is_some_and(|i| i.is_replay()) {
+            return;
+        }
         loop {
             match self.sampler.try_recv_latest() {
                 Ok(view) => {
@@ -381,6 +379,9 @@ impl App {
                                 .min(view.current.gpus.len().saturating_sub(1))
                         });
                     self.collector = view;
+                    if let Some(inspector) = &mut self.inspector {
+                        inspector.fill_if_empty(&self.collector.timeline);
+                    }
                     if !self.collector.runtime_seen {
                         self.focus_a_shown_chart();
                     }
@@ -487,7 +488,8 @@ impl App {
         // Caps Lock or Shift: Q quits as q does, except where a key is
         // typed as text (the process filter, a Settings value). A Cyrillic
         // or Greek layout's letter acts as the Latin key it sits on.
-        let typing = self.top_filtering || self.settings.editing.is_some();
+        let typing =
+            self.inspector.is_none() && (self.top_filtering || self.settings.editing.is_some());
         let key = match key.code {
             KeyCode::Char(typed) if !typing => match crate::key_layout::latin(typed) {
                 Some(latin) => KeyEvent {
@@ -509,9 +511,35 @@ impl App {
         };
         let ctrl_c =
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(inspector) = &mut self.inspector {
+            match key.code {
+                _ if ctrl_c || key.code == KeyCode::Char('q') => self.quit = true,
+                KeyCode::Char('t') if inspector.review.is_some() => {
+                    if let Some((ctx, slots, kv)) = inspector.preview(&self.collector.timeline) {
+                        self.advisor.context_index = ctx;
+                        self.advisor.context_follows_live = false;
+                        self.advisor.concurrency_index = slots;
+                        self.advisor.kv_precision = kv;
+                        self.advisor.kv_follows_live = false;
+                        self.advisor.scroll = 0;
+                        self.inspector = None;
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('i' | 'f') if inspector.review.is_some() => {
+                    if inspector.review.take().is_some_and(|r| r.from_advisor) {
+                        self.inspector = None;
+                    }
+                }
+                KeyCode::Esc | KeyCode::Char('i') if inspector.is_replay() => self.quit = true,
+                KeyCode::Esc | KeyCode::Char('i') => self.inspector = None,
+                KeyCode::Char('m') => self.set_mouse_capture(!self.mouse_capture),
+                code => inspector.navigate(code),
+            }
+            return;
+        }
         // Below the dashboard's size the digest is drawn, whatever the view,
         // and only what it shows acts: quitting, pausing (its verdict says
-        // PAUSED), GPU selection, acknowledging alarms and opening help. A
+        // PAUSED), Inspect, GPU selection, acknowledging alarms and opening help. A
         // key whose effect cannot be seen must not act: r clears the
         // run's history, a digit changes a view nobody sees, and Space
         // would toggle a setting if the Settings view were the one hidden.
@@ -533,7 +561,7 @@ impl App {
             match key.code {
                 _ if quit_key => self.quit = true,
                 KeyCode::Char(key @ ('[' | ']')) if self.multi_gpu() => self.select_gpu(key),
-                KeyCode::Esc | KeyCode::Char('p' | ' ' | 'a' | '?' | 'h') => {
+                KeyCode::Esc | KeyCode::Char('p' | ' ' | 'i' | 'a' | '?' | 'h') => {
                     self.handle_global_action(key)
                 }
                 _ => {}
@@ -837,6 +865,13 @@ impl App {
         }
         if self.tab == 3 {
             match key.code {
+                KeyCode::Char('f') => {
+                    let mut inspector =
+                        crate::inspect::Inspector::new(self.collector.timeline.clone(), None);
+                    inspector.fit(Some(&self.advisor.report_for(&self.collector)));
+                    self.inspector = Some(inspector);
+                    return;
+                }
                 KeyCode::Up => {
                     self.advisor.step_focus(false);
                     return;
@@ -939,6 +974,10 @@ impl App {
 
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) {
         if !self.mouse_capture {
+            return;
+        }
+        if let Some(inspector) = &mut self.inspector {
+            inspector.mouse(mouse);
             return;
         }
         // The digest has no charts to select, zoom or resize.
@@ -1144,8 +1183,9 @@ impl App {
     }
 
     /// Whether something covers the Overview's charts.
-    fn overlay_open(&self) -> bool {
-        self.help
+    pub(crate) fn overlay_open(&self) -> bool {
+        self.inspector.is_some()
+            || self.help
             || self.summary_open
             || self.limits_open
             || self.quit_prompt
@@ -1407,6 +1447,12 @@ impl App {
             KeyCode::Char('d') => {
                 self.diagnostics_open = true;
                 self.diagnostics_scroll = 0;
+            }
+            KeyCode::Char('i') => {
+                self.inspector = Some(crate::inspect::Inspector::new(
+                    self.collector.timeline.clone(),
+                    None,
+                ));
             }
             KeyCode::Char('u') => self.summary_open = true,
             KeyCode::Char('b') => {

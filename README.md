@@ -45,11 +45,18 @@ problem, for example heavy paging or requests waiting for their first token.
 With no engine connected, it says `Host monitoring only`. Press `b` to see
 how long requests waited, which slowdowns cost the most work, and what to try.
 
+**What changed just before a slowdown.** Press `i` to
+[inspect history](docs/USER_GUIDE.md#inspect-history) while sampling continues.
+Jump between warnings with `↑↓`, pin a reference with Space and compare token
+rates, queue depth, memory and GPU readings at the same two moments.
+
 **Whether a model fits — and how far you can push it.** The memory panel shows
 how many GiB are left before the OS starts to swap, and flags when a model is
 read from disk while it answers. Press `4` for **Advisor** to see in one table
 which quantization, context window and KV cache (`FP16`, `int8`, `Q4`) fit on
-your server for the loaded model, and tune them live with arrow keys.
+your server for the loaded model. Use the arrows to tune the simulation.
+Press `f` to [test it against recent requests](docs/USER_GUIDE.md#workload-fit).
+Enter jumps to the first sample that exceeded the plan.
 
 **Why the first token is late.** The requests card separates work still in
 the queue from active prompts waiting for a first token. When the engine
@@ -181,6 +188,7 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 | `Space` / `p` | Pause or resume sampling |
 | `{` `}` | Change the refresh interval |
 | `[` `]` | Select a GPU across the table and charts |
+| `i` | Inspect recent readings, jump to issues and compare two moments |
 | `d` | Diagnostics and setup help for the current engine |
 | `b` | What limits this server: findings by cost, and what to change |
 | `u` | Summary since mlxtop started |
@@ -299,9 +307,12 @@ exactly what the proxy does with each request.
 | | macOS (Apple Silicon) | Linux (x86_64, ARM64) | Windows (x86_64) |
 | --- | --- | --- | --- |
 | Memory pressure | Native | `MemAvailable` and PSI | Commit charge |
-| Compression | ✅ | — | — |
-| Paging | ✅ | ✅ | — (Windows doesn't report it) |
+| Compression | Size and rates | zswap and zram swap pool sizes | — |
+| Paging | ✅ | ✅ | Commit and working-set growth only |
+| Runtime port discovery | `lsof` | `ss` or `netstat` | `netstat.exe` |
 | GPU | Apple GPU | NVIDIA via `nvidia-smi`, AMD via amdgpu sysfs | NVIDIA via `nvidia-smi` |
+
+See [platform workarounds](docs/USER_GUIDE.md#platform-workarounds) for missing sensors and quiet engines.
 
 macOS 11 or later is required. Intel Macs aren't supported.
 
@@ -316,6 +327,7 @@ agents. It all stays on this machine unless you forward it yourself.
 | `mlxtop stream [-i N]` | One JSON snapshot per sample, a line each | `jq`, log shippers, agents |
 | `mlxtop serve` | `/metrics`, `/snapshot` and `/health` on `127.0.0.1:10063`, loopback only | Prometheus, Grafana, the OpenTelemetry Collector |
 | `--record FILE` / `mlxtop replay FILE` | Every sample kept, and played back through the detection rules | Keeping a run, attaching it to an issue |
+| `mlxtop replay FILE --inspect` | Interactive timeline of a saved run | Investigating a slowdown offline |
 
 ```sh
 mlxtop --once --json | jq .verdict
@@ -331,6 +343,9 @@ estimate. Every field and metric is listed in the user guide:
 
 ## Why mlxtop
 
+See the [comparison with inference monitors, profilers and planners](docs/COMPARISON.md)
+and [the slowdown detection experiments](docs/DETECTION_RESEARCH.md).
+
 Hardware monitors show the machine. mlxtop also reads the inference engine,
 so it can tell a slow model from a busy machine.
 
@@ -345,18 +360,25 @@ so it can tell a slow model from a busy machine.
 Those are good monitors, and mlxtop doesn't replace them for general system
 work. For local inference, it is the only one of these that reads the engine.
 
-## What's new in 3.10.4
+## What's new in 3.11.0
 
-- **Read Basalt's live KV cache and context.** Advisor now follows Basalt's
-  active KV precision (`NVFP4`, `K8V4`, `K8V5`, `int8`, `FP16`) and context
-  ceiling from `/v1/status`, `/metrics` and launch flags instead of falling back
-  to `Q8_0` and `32.8k`.
-- **Measure Basalt GPU memory accurately.** When Basalt runs `--mle-in-ram`
-  with elastic KV, mlxtop subtracts live KV VRAM and computes per-token KV
-  memory from Basalt's GPU memory parts and KV cache capacity.
-- **Plan up to 512k context.** Advisor adds a `524.3k` (`512k`) preset and
-  compacts preset chips on narrower terminals so high-context configurations
-  stay visible.
+**Find the moment a plan stopped fitting.** In a recorded five-session run,
+four slots with 16,384 tokens each covered 33 of 34 busy samples. One
+request went 72 tokens over. Doubling the context covered all 34, leaving
+an estimated 3.2 GiB free. Here's how to check your own workload.
+
+1. Press `4` then `f` for [Workload fit](docs/USER_GUIDE.md#workload-fit).
+   Compare context, parallel slots and KV precision against recent requests.
+   Press `t` on a supported alternative to try it in the simulation.
+2. Press Enter to see the first sample a plan missed, or the longest request
+   if all fit. Press Space to pin it and use `←` and `→` to compare readings.
+3. Press `i` from the dashboard to [inspect a slowdown](docs/USER_GUIDE.md#inspect-history)
+   while sampling continues. Use `mlxtop replay FILE --inspect` for a saved run.
+
+**Better clues across platforms.** Slowdown reports distinguish KV cache
+pressure from a counted preemption. Linux gains compressed swap readings
+and more CPU sensors. Windows tracks working-set growth. Both can find
+custom engine ports through `netstat`.
 
 Every release is in the [changelog](CHANGELOG.md).
 

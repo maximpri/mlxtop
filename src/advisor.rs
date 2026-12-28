@@ -336,6 +336,7 @@ impl AdvisorFocus {
 /// Cache key for memoizing `AdvisorReport::build` across redraw frames.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AdvisorCacheKey {
+    focus: AdvisorFocus,
     sequence: u64,
     provider: String,
     model: String,
@@ -397,6 +398,7 @@ impl AdvisorState {
             return std::rc::Rc::new(AdvisorReport::build(sample, &limits, self));
         }
         let key = AdvisorCacheKey {
+            focus: self.focus,
             sequence: sample.sequence,
             provider: sample.llm_provider.clone(),
             model: sample.llm_model.clone(),
@@ -843,6 +845,7 @@ pub(crate) struct ActiveModelProfile {
     pub(crate) kv_fp16_bytes_per_tok: f64,
     /// Whether KV bytes/tok came from real model facts (true) vs fallback estimate.
     pub(crate) kv_measured: bool,
+    live_kv_rate: Option<(KvPrecision, u64)>,
     /// Fixed per-slot state (e.g. Splash's lane state cells, recurrent state).
     pub(crate) per_slot_state_bytes: u64,
     /// One-time fixed state + draft model weights.
@@ -980,26 +983,40 @@ impl ActiveModelProfile {
             .unwrap_or(4.85);
 
         // Normalize KV bytes per token back to FP16 so the KV selector scales accurately.
-        let (kv_fp16_bytes_per_tok, kv_measured) = match facts.kv_bytes_per_token() {
-            Some(kv) => {
-                let current_scale = match facts.kv_bytes_per_element {
-                    Some(bpe) if bpe > 0.0 => (bpe / 2.0).clamp(0.25, 1.0),
-                    None if sample.llm_provider == "Splash"
-                        || sample.llm_engine.as_deref() == Some("Splash") =>
-                    {
-                        0.52
-                    }
-                    _ => 1.0,
-                };
-                (kv as f64 / current_scale, true)
-            }
-            None => {
-                // Conservative GQA fallback proportional to model weight size.
-                let gib = weight_bytes as f64 / (1u64 << 30) as f64;
-                let kib = (gib * 6.0).clamp(64.0, 320.0);
-                (kib * 1024.0, false)
-            }
-        };
+        let (kv_fp16_bytes_per_tok, kv_measured) =
+            match facts.kv_bytes_per_token().filter(|&bytes| bytes > 0) {
+                Some(kv) => {
+                    // A reported byte count already includes the active KV format.
+                    // Invert the same factor the selector uses for that format.
+                    let current_scale = facts
+                        .kv_bytes_per_element
+                        .filter(|n| n.is_finite() && *n > 0.0)
+                        .map(|bpe| (bpe / 2.0).clamp(0.25, 1.0))
+                        .or_else(|| {
+                            facts
+                                .kv_dtype
+                                .as_deref()
+                                .and_then(KvPrecision::from_dtype)
+                                .map(KvPrecision::factor)
+                        })
+                        .unwrap_or_else(|| {
+                            if sample.llm_provider == "Splash"
+                                || sample.llm_engine.as_deref() == Some("Splash")
+                            {
+                                KvPrecision::Int8.factor()
+                            } else {
+                                1.0
+                            }
+                        });
+                    (kv as f64 / current_scale, true)
+                }
+                None => {
+                    // Conservative GQA fallback proportional to model weight size.
+                    let gib = weight_bytes as f64 / (1u64 << 30) as f64;
+                    let kib = (gib * 6.0).clamp(64.0, 320.0);
+                    (kib * 1024.0, false)
+                }
+            };
 
         let per_slot_state_bytes = facts.sequence_state_bytes.unwrap_or(0);
         let fixed_overhead_bytes = facts
@@ -1025,6 +1042,11 @@ impl ActiveModelProfile {
             bytes_per_pass,
             kv_fp16_bytes_per_tok,
             kv_measured,
+            live_kv_rate: facts
+                .kv_dtype
+                .as_deref()
+                .and_then(KvPrecision::from_dtype)
+                .zip(facts.kv_bytes_per_token_reported.filter(|&n| n > 0)),
             per_slot_state_bytes,
             fixed_overhead_bytes,
             context_trained: facts.context_trained,
@@ -1045,6 +1067,9 @@ impl ActiveModelProfile {
     }
 
     pub(crate) fn kv_bytes_per_tok(&self, kv: KvPrecision) -> f64 {
+        if let Some((_, actual)) = self.live_kv_rate.filter(|(live, _)| *live == kv) {
+            return actual as f64;
+        }
         self.kv_fp16_bytes_per_tok * kv.factor()
     }
 
@@ -1170,7 +1195,7 @@ pub(crate) struct AdvisorReport {
     pub(crate) headline: String,
 }
 
-fn evaluate_combo(
+pub(crate) fn evaluate_combo(
     model: &ActiveModelProfile,
     budget: &HardwareBudget,
     quant: QuantChoice,
@@ -1200,38 +1225,46 @@ fn evaluate_combo(
     } else {
         0.0
     };
-    let headroom_bytes = budget.budget_bytes as i64 - total_bytes as i64;
-    let grade = if budget.budget_bytes == 0 || total_bytes > budget.budget_bytes {
+    let headroom_bytes = (i128::from(budget.budget_bytes) - i128::from(total_bytes))
+        .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+    let exceeds_training = model
+        .context_trained
+        .is_some_and(|n| n > 0 && context_tokens > n);
+    let grade = if exceeds_training || budget.budget_bytes == 0 || total_bytes > budget.budget_bytes
+    {
         FitGrade::Overflow
     } else if (total_bytes as f64) <= budget.budget_bytes as f64 * COMFORTABLE_SHARE {
         FitGrade::Comfortable
     } else {
         FitGrade::Tight
     };
-    let est_tps = budget.peak_gb_s.and_then(|peak| {
-        let scale = model.quant_scale(quant);
-        let active_weights = model
-            .bytes_per_pass
-            .map(|b| b as f64 * scale)
-            .unwrap_or(weights_bytes as f64);
-        let active_kv = kv_per_tok * (context_tokens as f64 * 0.5);
-        let bytes_per_pass = active_weights + active_kv + model.fixed_overhead_bytes as f64;
-        if bytes_per_pass <= 0.0 {
-            return None;
-        }
-        let bw_share = model
-            .observed_bw_share
-            .filter(|share| *share >= 0.25 && *share <= 0.95)
-            .unwrap_or(DEFAULT_BANDWIDTH_SHARE);
-        let tokens_per_pass = model.tokens_per_pass.unwrap_or(1.0);
-        // Speculative / draft verification multiplies tokens per verify pass,
-        // offset by draft + multi-token verification work (~45% net gain per extra token).
-        let draft_gain = 1.0 + (tokens_per_pass - 1.0).max(0.0) * 0.45;
-        let conc_divisor = 1.0 + f64::from(concurrency.saturating_sub(1)) * 0.65;
-        let passes_per_s = (peak * 1e9 * bw_share) / bytes_per_pass;
-        let tps = (passes_per_s * draft_gain) / conc_divisor;
-        (tps.is_finite() && tps > 0.0).then_some(tps)
-    });
+    let est_tps = budget
+        .peak_gb_s
+        .filter(|_| grade != FitGrade::Overflow)
+        .and_then(|peak| {
+            let scale = model.quant_scale(quant);
+            let active_weights = model
+                .bytes_per_pass
+                .map(|b| b as f64 * scale)
+                .unwrap_or(weights_bytes as f64);
+            let active_kv = kv_per_tok * (context_tokens as f64 * 0.5);
+            let bytes_per_pass = active_weights + active_kv + model.fixed_overhead_bytes as f64;
+            if bytes_per_pass <= 0.0 {
+                return None;
+            }
+            let bw_share = model
+                .observed_bw_share
+                .filter(|share| *share >= 0.25 && *share <= 0.95)
+                .unwrap_or(DEFAULT_BANDWIDTH_SHARE);
+            let tokens_per_pass = model.tokens_per_pass.unwrap_or(1.0);
+            // Speculative / draft verification multiplies tokens per verify pass,
+            // offset by draft + multi-token verification work (~45% net gain per extra token).
+            let draft_gain = 1.0 + (tokens_per_pass - 1.0).max(0.0) * 0.45;
+            let conc_divisor = 1.0 + f64::from(concurrency.saturating_sub(1)) * 0.65;
+            let passes_per_s = (peak * 1e9 * bw_share) / bytes_per_pass;
+            let tps = (passes_per_s * draft_gain) / conc_divisor;
+            (tps.is_finite() && tps > 0.0).then_some(tps)
+        });
     ComboEval {
         weights_bytes,
         state_bytes,
@@ -1374,7 +1407,7 @@ impl AdvisorReport {
                                 model,
                                 &budget,
                                 choice,
-                                c.min(context_tokens).max(8_192).min(c),
+                                c,
                                 KvPrecision::ALL[i],
                                 concurrency,
                             )
@@ -1609,6 +1642,19 @@ fn build_headline(
 ) -> String {
     match (active_model, selected) {
         (Some(model), Some(eval)) => {
+            if let Some(cap) = model
+                .context_trained
+                .filter(|&n| n > 0 && context_tokens > n)
+            {
+                return format!(
+                    "Above trained context {} · selected {} · reduce context",
+                    compact_tokens(cap),
+                    compact_tokens(context_tokens)
+                );
+            }
+            if budget.budget_bytes == 0 {
+                return "Memory budget unavailable · fit unknown".into();
+            }
             let status = match eval.grade {
                 FitGrade::Comfortable => format!(
                     "Fits ({:.0}% of {})",
@@ -1637,7 +1683,6 @@ fn build_headline(
                 .est_tps
                 .map(|tps| format!(" · ~{tps:.0} tok/s"))
                 .unwrap_or_default();
-            let _ = model;
             format!("{status}{ctx_cap}{slot_cap}{speed}")
         }
         _ => format!(
@@ -1688,7 +1733,7 @@ fn build_advice(
     let kv_bytes = selected_eval.map_or(0, |e| e.kv_bytes);
 
     // 1. Live-measured bottleneck callouts (pinned at the top when active).
-    if engine_is_live {
+    if engine_is_live && sample.llm_status != "stale" {
         if limits.iter().any(|limit| limit.id == "weights_from_disk") || sample.disk.weights > 0 {
             items.push(AdviceItem {
                 impact: AdviceImpact::LiveAction,
@@ -1739,11 +1784,9 @@ fn build_advice(
             items.push(AdviceItem {
                 impact: AdviceImpact::LiveAction,
                 parameter: "Prefix / KV cache".into(),
-                value: "Enable & keep warm".into(),
-                effect: "Cuts prompt TTFT 3–10×".into(),
-                reason:
-                    "Low prefix hit rate or cache evictions are forcing full prompt recomputes."
-                        .into(),
+                value: "Compare two repeated prompts".into(),
+                effect: "Check reuse and time to first token".into(),
+                reason: "A low hit rate can be normal for unrelated requests. Check for evictions if a repeated prefix is slow on the second run.".into(),
             });
         }
         if sample.thermal_state.limited() {
@@ -1767,6 +1810,15 @@ fn build_advice(
             .metal_wired_limit
             .map(|limit| limit as f64 / budget.total_ram_bytes as f64 * 100.0);
         match current_pct {
+            _ if matches!(sample.pressure.as_str(), "YELLOW" | "RED") => {
+                items.push(AdviceItem {
+                    impact: AdviceImpact::High,
+                    parameter: "Metal memory limit".into(),
+                    value: "Keep the current limit".into(),
+                    effect: "Leave room for macOS".into(),
+                    reason: "Memory pressure is already elevated. Reduce the working set before considering a higher limit.".into(),
+                });
+            }
             Some(pct) if pct >= 80.0 => {
                 items.push(AdviceItem {
                     impact: AdviceImpact::Active,
@@ -1914,13 +1966,26 @@ fn build_advice(
             });
         }
         EngineKind::LlamaCpp => {
-            items.push(AdviceItem {
-                impact: AdviceImpact::High,
-                parameter: "-ngl 99".into(),
-                value: "Offload 100% layers to GPU".into(),
-                effect: "Eliminates CPU RAM bottleneck".into(),
-                reason: "Even 2–3 CPU layers collapse decode tok/s on discrete GPUs; drop quant before offloading.".into(),
-            });
+            if budget.is_apple_silicon
+                || budget.discrete_vram_bytes.is_some()
+                || sample.gpus.iter().any(|device| device.unified)
+            {
+                items.push(AdviceItem {
+                    impact: AdviceImpact::High,
+                    parameter: "GPU layers".into(),
+                    value: "Check VRAM before increasing -ngl".into(),
+                    effect: "Reduce transfers between CPU and GPU".into(),
+                    reason: "Allow room for the KV cache and other applications. Compare decode speed with the same prompt.".into(),
+                });
+            } else {
+                items.push(AdviceItem {
+                    impact: AdviceImpact::High,
+                    parameter: "Host RAM only".into(),
+                    value: "Start with one slot".into(),
+                    effect: "No GPU memory budget detected".into(),
+                    reason: "On CPU, watch available RAM while increasing context. If using a GPU, check the driver and device visibility before planning offload.".into(),
+                });
+            }
             items.push(AdviceItem {
                 impact: AdviceImpact::High,
                 parameter: "-fa on -ctk -ctv".into(),
@@ -1937,16 +2002,14 @@ fn build_advice(
                 parameter: "-c / -np (slots)".into(),
                 value: format!("-c {total_ctx} -np {concurrency}"),
                 effect: format!("{ctx_label} per slot reserved at load"),
-                reason: "llama-server divides -c across -np slots upfront; oversized -c wastes GPU memory.".into(),
+                reason: "Allow enough context for all slots. Check the per-slot limit in the server log.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,
                 parameter: "-b / -ub (prefill batch)".into(),
                 value: "-b 2048 -ub 512".into(),
-                effect: "+20–40% faster prompt prefill".into(),
-                reason:
-                    "Larger micro-batches saturate GPU matrix units during long prompt ingestion."
-                        .into(),
+                effect: "Test prompt processing speed".into(),
+                reason: "Compare time to first token on the same input. Reduce the batch size if memory pressure rises.".into(),
             });
             items.push(AdviceItem {
                 impact: AdviceImpact::Medium,

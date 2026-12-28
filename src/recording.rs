@@ -52,6 +52,12 @@ pub(crate) fn write(sample: &Sample) {
 /// object would otherwise read as an all-default sample.
 pub(crate) fn read_counted(reader: impl BufRead) -> io::Result<(Vec<Sample>, usize)> {
     let mut samples = Vec::new();
+    let skipped = for_each_sample(reader, |sample| samples.push(sample))?;
+    Ok((samples, skipped))
+}
+
+/// Interactive replay needs only one full sample at a time.
+fn for_each_sample(reader: impl BufRead, mut visit: impl FnMut(Sample)) -> io::Result<usize> {
     let mut skipped = 0;
     for line in reader.split(b'\n') {
         let line = line?;
@@ -63,11 +69,11 @@ pub(crate) fn read_counted(reader: impl BufRead) -> io::Result<(Vec<Sample>, usi
             .filter(|value| value.get("updated").is_some())
             .and_then(|value| serde_json::from_value::<Sample>(value).ok());
         match sample {
-            Some(sample) => samples.push(sample),
+            Some(sample) => visit(sample),
             None => skipped += 1,
         }
     }
-    Ok((samples, skipped))
+    Ok(skipped)
 }
 
 /// A host with nothing on it: replay reads samples, not the machine.
@@ -389,6 +395,57 @@ pub(crate) fn write_report(out: &mut dyn Write, replay: &Replay) -> io::Result<(
     crate::report::write_limits(out, &replay.limits)
 }
 
+fn baseline_engine(baselines: Option<&Path>) -> io::Result<Option<CorrelationEngine>> {
+    baselines
+        .map(|kept| {
+            crate::baseline_store::Baselines::read_only(kept).map(CorrelationEngine::with_baselines)
+        })
+        .transpose()
+}
+
+fn no_samples(path: &Path) -> io::Error {
+    io::Error::other(format!(
+        "no samples in {}; record some with --record",
+        path.display()
+    ))
+}
+
+/// Use the dashboard's observations, without a polling thread, baseline
+/// writes or a second recording. Keep the analysis histories bounded even
+/// when the recording is much longer than the live window.
+pub(crate) fn inspect(
+    path: &Path,
+    config: &Config,
+    baselines: Option<&Path>,
+) -> io::Result<crate::inspect::Inspector> {
+    let mut collector = Collector::with_host(
+        crate::config::config_history(config).0,
+        Config::default(),
+        Box::new(Nothing),
+        Platform::current(),
+        None,
+    );
+    collector.thresholds = Thresholds::from_config(config);
+    collector.correlation = baseline_engine(baselines)?.unwrap_or_default();
+    let unit = crate::temperature::Unit::from_config(config);
+    let mut points = crate::inspect::Timeline::new();
+    let named =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display()));
+    let skipped = for_each_sample(
+        BufReader::new(File::open(path).map_err(named)?),
+        |mut sample| {
+            sample.temperature_unit = unit;
+            let finding = collector.observe(sample);
+            points.push_back(crate::inspect::Moment::capture(&collector.view, finding));
+        },
+    )
+    .map_err(named)?;
+    if points.is_empty() {
+        return Err(no_samples(path));
+    }
+    Ok(crate::inspect::Inspector::new(points, Some(skipped)))
+}
+
 /// `mlxtop replay FILE [--baselines KEPT]`: with a baseline file, work the
 /// recording has not yet done is judged against the usual speeds kept in
 /// it, as a live run would be; the file is read, never written.
@@ -400,18 +457,11 @@ pub(crate) fn run(
 ) -> io::Result<()> {
     let named =
         |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display()));
-    let engine = baselines
-        .map(|kept| {
-            crate::baseline_store::Baselines::read_only(kept).map(CorrelationEngine::with_baselines)
-        })
-        .transpose()?;
+    let engine = baseline_engine(baselines)?;
     let (mut samples, skipped) =
         read_counted(BufReader::new(File::open(path).map_err(named)?)).map_err(named)?;
     if samples.is_empty() {
-        return Err(io::Error::other(format!(
-            "no samples in {}; record some with --record",
-            path.display()
-        )));
+        return Err(no_samples(path));
     }
     let mut result = match engine {
         Some(mut engine) => replay_with(&mut samples, thresholds, &mut engine),

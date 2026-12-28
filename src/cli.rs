@@ -78,6 +78,7 @@ pub(crate) enum CliAction {
     /// Read a recording back through today's rules and report what fires.
     Replay {
         path: std::path::PathBuf,
+        inspect: bool,
         /// Judge it against the usual speeds kept in this file.
         baselines: Option<std::path::PathBuf>,
     },
@@ -95,7 +96,7 @@ pub(crate) enum CliAction {
 
 pub(crate) fn help_text(platform: Platform) -> String {
     format!(
-        "Usage: mlxtop [refresh-seconds] [options]\n       mlxtop stream [--interval N] [--schema 1]\n       mlxtop serve [--listen ADDR] [--interval N]\n       mlxtop doctor [--interval N]\n       mlxtop proxy ENGINE [--to URL] [--listen ADDR]\n       mlxtop update [--rc]\n       mlxtop replay FILE [--baselines KEPT]\n\n\
+        "Usage: mlxtop [refresh-seconds] [options]\n       mlxtop stream [--interval N] [--schema 1]\n       mlxtop serve [--listen ADDR] [--interval N]\n       mlxtop doctor [--interval N]\n       mlxtop proxy ENGINE [--to URL] [--listen ADDR]\n       mlxtop update [--rc]\n       mlxtop replay FILE [--inspect] [--baselines KEPT]\n\n\
          stream writes the --json snapshot of every sample, a line each, until stopped\n\
          serve answers /metrics (Prometheus), /snapshot and /health on loopback only;\n\
          \x20 another machine reaches it with ssh -L {port}:127.0.0.1:{port} HOST\n\
@@ -104,6 +105,7 @@ pub(crate) fn help_text(platform: Platform) -> String {
          \x20 requests as they run; point the client at that port. Nothing is stored.\n\
          update installs the latest release in place; --rc includes release candidates\n\
          replay reads a recording back through the detection rules and counts what fires;\n\
+         \x20 --inspect opens the interactive timeline to compare samples and jump to issues\n\
          \x20 --baselines judges it against the usual speeds kept in KEPT, read only\n\
          Options:\n\
          \x20 -i, --interval N  refresh interval in seconds, 1–60 (default 1)\n\
@@ -120,7 +122,7 @@ pub(crate) fn help_text(platform: Platform) -> String {
          Config file: {}\n\
          Diagnostics: {} (override with MLXTOP_LOG_PATH)\n\
          Usual speeds: {} (numbers only; \"baselines\": false keeps none)\n\n\
-         Interactive keys: q quit · 1 overview · 2 processes · 3 journal · 4 advisor · 5 settings · tab views · arrows charts · +/- zoom · enter expand · drag borders to resize · x/X hide or show dashboards · L reset layout · {{/}} interval · space/p pause or resume · r reset · a acknowledge alarm · d diagnostics · u session summary · b what limits this server · ? help",
+         Interactive keys: q quit · 1 overview · 2 processes · 3 journal · 4 advisor · 5 settings · tab views · arrows charts · +/- zoom · enter expand · drag borders to resize · x/X hide or show dashboards · L reset layout · {{/}} interval · space/p pause or resume · r reset · a acknowledge alarm · d diagnostics · i inspect history · u session summary · b what limits this server · ? help",
         crate::export::SCHEMA_VERSION,
         if platform == Platform::Windows {
             r"%USERPROFILE%\.config\mlxtop\config.json"
@@ -173,24 +175,38 @@ pub(crate) fn parse_args(
         .split_first()
         .map(|(first, rest)| (first.as_str(), rest))
     {
-        return match options {
-            [flag] if flag == "-h" || flag == "--help" => {
-                Ok(CliAction::Print(help_text(Platform::current())))
-            }
-            [path] => Ok(CliAction::Replay {
-                path: path.into(),
-                baselines: None,
-            }),
-            [path, flag, kept] if flag == "--baselines" => Ok(CliAction::Replay {
-                path: path.into(),
-                baselines: Some(kept.into()),
-            }),
-            [_, flag] if flag == "--baselines" => {
-                Err("--baselines needs the file usual speeds are kept in".into())
-            }
-            [] => Err("replay needs a recording: mlxtop replay FILE".into()),
-            [_, option, ..] => Err(format!("unknown option for replay: {option}").into()),
+        let Some((path, mut rest)) = options.split_first() else {
+            return Err("replay needs a recording: mlxtop replay FILE".into());
         };
+        if matches!(path.as_str(), "-h" | "--help") {
+            return Ok(CliAction::Print(help_text(Platform::current())));
+        }
+        if matches!(path.as_str(), "--inspect" | "--baselines") {
+            return Err("replay needs a recording: mlxtop replay FILE".into());
+        }
+        let mut inspect = false;
+        let mut baselines = None;
+        while let Some((flag, tail)) = rest.split_first() {
+            rest = tail;
+            match flag.as_str() {
+                "--inspect" if !inspect => inspect = true,
+                "--baselines" if baselines.is_none() => {
+                    let Some((kept, tail)) =
+                        rest.split_first().filter(|(v, _)| !v.starts_with("--"))
+                    else {
+                        return Err("--baselines needs the file usual speeds are kept in".into());
+                    };
+                    baselines = Some(kept.into());
+                    rest = tail;
+                }
+                _ => return Err(format!("unknown or duplicate option for replay: {flag}").into()),
+            }
+        }
+        return Ok(CliAction::Replay {
+            path: path.into(),
+            inspect,
+            baselines,
+        });
     }
     let (mut interval, interval_rejected) = config_interval(config);
     let (mut history, history_rejected) = config_history(config);
@@ -455,7 +471,27 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         CliAction::Update { rc } => return update(rc),
-        CliAction::Replay { path, baselines } => {
+        CliAction::Replay {
+            path,
+            baselines,
+            inspect,
+        } => {
+            if inspect {
+                if !interactive_terminal() {
+                    return Err("replay --inspect needs a terminal; use mlxtop replay FILE for a text report".into());
+                }
+                let inspector = crate::recording::inspect(&path, &config, baselines.as_deref())?;
+                return interactive(config, |config| {
+                    let mut app = App::with_sampler(
+                        1,
+                        config_history(&config).0,
+                        config,
+                        crate::sampler::Sampler::offline(),
+                    );
+                    app.inspector = Some(inspector);
+                    app
+                });
+            }
             let thresholds = crate::config::Thresholds::from_config(&config);
             crate::recording::run(
                 &path,
@@ -599,7 +635,22 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         return Ok(());
     }
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    interactive(config, |config| {
+        let mut app = App::new(interval, history, config);
+        app.load_layout();
+        app
+    })
+}
+
+fn interactive_terminal() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+fn interactive(
+    config: Config,
+    build: impl FnOnce(Config) -> App,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !interactive_terminal() {
         return Err("run interactively, or use --once for a static report".into());
     }
 
@@ -628,9 +679,7 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     crate::logging::set_tui_active(true);
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
-    let mut app = App::new(interval, history, config);
-    // The panels as the user last arranged them.
-    app.load_layout();
+    let mut app = build(config);
     // A terminal that goes away without SIGHUP (no controlling terminal)
     // leaves crossterm's reader spinning; end the run instead.
     let mut events = |timeout: Duration| {

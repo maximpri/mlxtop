@@ -605,6 +605,7 @@ pub(crate) fn windows_host() -> FakeHost {
             available: 8 * 1024 * MIB,
             swap_total: 16 * 1024 * MIB,
             swap_used: 2 * 1024 * MIB,
+            starts: [(4012, 123)].into(),
             processes: vec![
                 windows_row(
                     4012,

@@ -43,6 +43,7 @@ mod gpu_temperature;
 mod history;
 mod host;
 mod http_client;
+mod inspect;
 mod ioreport;
 mod journal_turns;
 mod json;
@@ -96,6 +97,7 @@ mod view_advisor;
 mod view_chrome;
 mod view_journal;
 mod view_processes;
+mod workload;
 
 fn main() {
     cli::entry();

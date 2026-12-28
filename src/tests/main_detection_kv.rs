@@ -172,3 +172,52 @@ fn the_tally_counts_a_full_kv_cache_under_its_own_reason() {
     assert_eq!(cause, CorrelationCause::KvPreemption);
     assert_eq!((tally.samples, tally.episodes), (6, 1));
 }
+
+#[test]
+fn indirect_signals_do_not_claim_recomputation_or_heat() {
+    for (signal, name) in [
+        ("occupancy", "kv_pressure"),
+        ("compaction", "kv_pressure"),
+        ("watts", "gpu_power_drop"),
+    ] {
+        let mut samples: Vec<_> = (0..17)
+            .map(|t| {
+                let slow = t >= 12;
+                let mut s = counted(t, if slow { 25.0 } else { 50.0 }, Some(5));
+                s.llm_extras.kv_occupancy_ratio = Some(if slow && signal == "occupancy" {
+                    0.96
+                } else {
+                    0.5
+                });
+                if slow && signal == "compaction" {
+                    s.llm_extras.kv_compact_max_ms = Some(62.0);
+                }
+                s.soc = Some(crate::ioreport::SocReading {
+                    gpu_mw: Some(if slow && signal == "watts" {
+                        24_000
+                    } else {
+                        40_000
+                    }),
+                    ..Default::default()
+                });
+                s
+            })
+            .collect();
+        observe_all(&mut CorrelationEngine::default(), &mut samples);
+        let s = &samples[14];
+        assert_eq!(
+            crate::export::cause_name(s.correlation.cause),
+            name,
+            "{signal}"
+        );
+        let advice = crate::diagnosis::slowdown_next_step(s);
+        assert!(
+            !advice.contains("recomputed") && !advice.contains("limiting speed for heat"),
+            "{advice}"
+        );
+        assert_eq!(
+            crate::drop_marks::linked(&s.correlation),
+            (signal == "watts").then_some(Chart::GpuPower)
+        );
+    }
+}

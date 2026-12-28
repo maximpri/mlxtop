@@ -303,6 +303,10 @@ impl App {
         self.charts.close.borrow_mut().clear();
         self.charts.overview_samples.set(None);
         self.compact.set(self.too_small_for_charts(area));
+        if let Some(inspector) = &self.inspector {
+            inspector.draw(frame, self);
+            return;
+        }
         if self.compact.get() {
             // Too small for the dashboard's charts, but not for what they
             // say: the digest, whatever the view.

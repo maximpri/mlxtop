@@ -408,6 +408,31 @@ its zoom (the sessions panel its own `10m`), while expanded views expose
 detailed window statistics. Over a border it says what a drag does there,
 and while the panels are arranged by hand it shows `L reset layout`.
 
+## Inspect
+
+`i` takes a fixed snapshot of the sample window. Interactive replay uses all
+valid samples in file order. Show the verdict as assessed at each poll,
+including unconfirmed low readings in the traces. A later confirmation
+does not rewrite a previous verdict. The reference changes independently
+of the observation selected with the cursor.
+
+Keep the timestamp and value columns aligned. At 68 columns, draw a shared
+one-cell-per-sample axis. Center the selected poll where possible. Use `▼`
+for selection, `◆` for reference and `▲` for actionable warnings, in that
+priority order. A gap is blank and zero is a dot. Scale percentages to 100
+and other traces to the maximum in the visible window. Display changes in
+percentage points for percentages and degrees of difference for temperature.
+Hide differences across engine or model boundaries.
+
+## Workload fit
+
+Advisor and Inspect both open a fixed-window comparison with `f`. Preserve
+the selected plan as the first row and suppress duplicate alternatives.
+Show demand coverage as a count and full-reservation margin as a separate
+signed quantity. Mark a context beyond training even when memory remains.
+Enter jumps to the first observed capacity miss or, on full coverage, the
+longest individual request. The cursor uses the same poll indices as Inspect.
+
 ## History, labels and review
 
 A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then

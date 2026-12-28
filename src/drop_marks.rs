@@ -16,6 +16,7 @@ pub(crate) fn chart_of(cause: CorrelationCause) -> Option<Chart> {
         | CorrelationCause::ModelMemory
         | CorrelationCause::MetalMemory => Chart::Memory,
         CorrelationCause::Thermal | CorrelationCause::GpuIdle => Chart::Gpu,
+        CorrelationCause::GpuPowerDrop => Chart::GpuPower,
         CorrelationCause::DiskIo => Chart::RuntimeDisk,
         CorrelationCause::ConcurrentPrefill => Chart::Prefill,
         CorrelationCause::Queueing => Chart::Queue,
@@ -25,6 +26,7 @@ pub(crate) fn chart_of(cause: CorrelationCause) -> Option<Chart> {
         // runs, which are the generation chart's own usual speed.
         CorrelationCause::Cpu
         | CorrelationCause::DraftAcceptance
+        | CorrelationCause::KvPressure
         | CorrelationCause::KvPreemption
         | CorrelationCause::EarlierRuns
         | CorrelationCause::Stall

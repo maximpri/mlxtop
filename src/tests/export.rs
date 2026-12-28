@@ -1234,7 +1234,7 @@ fn a_slowdown_names_its_cause_until_it_ends() {
     assert_eq!(names.len(), CAUSES.len());
 }
 
-const CAUSES: [CorrelationCause; 16] = [
+const CAUSES: [CorrelationCause; 18] = [
     CorrelationCause::None,
     CorrelationCause::Stall,
     CorrelationCause::Paging,
@@ -1250,6 +1250,8 @@ const CAUSES: [CorrelationCause; 16] = [
     CorrelationCause::GpuIdle,
     CorrelationCause::DraftAcceptance,
     CorrelationCause::KvPreemption,
+    CorrelationCause::KvPressure,
+    CorrelationCause::GpuPowerDrop,
     CorrelationCause::EarlierRuns,
 ];
 
