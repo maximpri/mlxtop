@@ -421,7 +421,23 @@ else
   binary="$stage_dir/mlxtop"
 fi
 [[ -x "$binary" ]] || { printf 'release binary not found: %s\n' "$binary" >&2; exit 1; }
-"$binary" --help >/dev/null
+# Smoke-test the staged artifact on its target before switching current.
+# Older prebuilt tags predate simulation and still support rollback.
+help_text="$("$binary" --help)"
+if ((build_on_remote)) || [[ "$help_text" == *--simulate-screen* ]]; then
+  check_overview() {
+    local label="$1" frame
+    shift
+    frame="$("$binary" "$@" --simulate-at 25 --simulate-screen 166x42)"
+    [[ "$frame" == *"$label"* && "$frame" == *"sim #25"* && "$frame" == *"KV cache"* && "$frame" == *"prefill"* ]] || {
+      printf 'simulation failed for %s\n' "$label" >&2
+      exit 1
+    }
+  }
+  check_overview "SIM MAC" --simulate-mac m4max 64
+  check_overview "SIM LNX" --simulate-nvidia 4x5090,2x6000 --simulate-platform linux
+  check_overview "SIM WIN" --simulate-nvidia 4x5090,2x6000 --simulate-platform windows
+fi
 chmod 755 "$binary"
 if ((build_on_remote)); then
   printf '%s\n' "$release_id" > "$stage_dir/.release"

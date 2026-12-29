@@ -89,6 +89,7 @@ mod runtime_diagnostics;
 mod sampler;
 mod settings;
 mod simulation;
+mod simulation_mac;
 mod splash_log;
 mod stats;
 mod swap_usage;

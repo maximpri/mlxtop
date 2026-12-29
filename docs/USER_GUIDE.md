@@ -4323,6 +4323,56 @@ The adapters follow the documented read-only APIs:
 [Magnitude API](https://docs.magnitude.dev/api/overview), and
 [GPT4All API server](https://docs.gpt4all.io/gpt4all_api_server/home.html).
 
+### Simulate a Mac
+
+Select an Apple silicon chip and unified memory size on any supported host.
+If you omit the memory size, the profile uses its starred default. The
+default host for `--simulate-mac` or `--simulate-platform macos` is an
+M4 Max with 64 GiB. The list shows representative CPU and GPU core counts.
+A memory size can select a different chip configuration.
+
+```sh
+mlxtop --simulate-mac list
+mlxtop --simulate-mac m1 8
+mlxtop --simulate-mac m4max 64 --simulate-at 25
+mlxtop --simulate-mac m3ultra 512 --simulate-at 44
+```
+
+The `SIM MAC` header marks a synthetic oMLX workload. GPU allocations count
+once within wired memory. Occupied KV blocks, prefill buffers, compression,
+swap and disk activity change with the workload. Hosts with 8 GiB use a
+3B example. Hosts with 16–24 GiB use 8B. Larger profiles use 32B.
+Chip bandwidth sets the decode budget. The working-set ceiling, throughput,
+power and temperatures are illustrative. Use a recording from an actual
+Mac to review measured behavior with `--simulate-recording run.jsonl --simulate-platform macos`.
+
+#### Reproduce a CI failure
+
+```sh
+python3 scripts/uat.py                       # build and run the suite
+python3 scripts/uat.py --binary target/release/mlxtop --captures target/uat
+mlxtop --simulate-mac m4max 64 --simulate-at 25 --simulate-screen 166x42
+mlxtop --simulate-nvidia 4x5090,2x6000 --simulate-platform windows --simulate-at 25 --once --json
+```
+
+The first two commands run from a source checkout. A failed check exits
+with a nonzero status. Captures are opt-in. The suite checks the release
+binary on all three simulated platforms, including the dashboard at
+80×24 and 166×42. It covers the queue at poll 11, decode at 20, prefill
+at 24, SSD restore at 25, swap-out at 29, a pause in paging at 33, swap-in
+at 38 and recovery at 44. Windows reports excess commit and leaves
+unsupported paging rates blank.
+
+`--simulate-screen WIDTHxHEIGHT` draws one plain-text Overview without a
+terminal, then exits. Valid sizes are 60–400 columns by 16–150 rows.
+Use `--simulate-at` to pick a poll. Synthetic charts include the earlier
+polls automatically. Synthetic time starts at noon UTC and advances one
+second per poll. Simulated static reports and screen captures use default
+settings for repeatable checks. Interactive previews use your settings.
+Simulation JSON includes `simulation.mode` and `simulation.poll`. A normal
+live report omits these fields. The suite exercises rendering and analysis.
+Native driver, OS counter and real engine behavior still need hardware tests.
+
 ### Simulate NVIDIA GPUs on a Mac
 
 Choose 1–16 simulated cards. No NVIDIA driver is required.
@@ -4355,7 +4405,7 @@ Both modes skip live sampling and saved speed baselines. Exit and launch normall
 
 **How to read the estimates.** `6000` and `pro6000` select the RTX PRO 6000 Blackwell (96 GiB). `a6000` selects the RTX A6000 (48 GiB). The demo treats nominal memory sizes as GiB. Advisor assumes equal shards. Two 24 GiB cards and one 80 GiB card have 128 GiB installed, but equal shards can use only 3 × 24 = 72 GiB. A single 16 GiB card runs a smaller 8B example with 5 GiB of weights. The other setups use a 32B example with 20 GiB of weights.
 
-The demo estimates decode speed by dividing 60% of the slowest card's bandwidth times the card count by the weight size in bytes. It divides this rate by `1 + 0.10 × additional cards` for synchronization and by `1 + 0.65 × additional active requests` per request. During a simulated transfer, decode speed and core load scale to 55% of their usual values. The demo reserves a 4 GiB KV pool, reduced to 2 GiB on the single 16 or 24 GiB card examples, with 32 KiB per token. Each rank adds 512 MiB of GPU workspace and 1 GiB of host RSS. Another process holds 1 GiB on each card. For two 5090s and two PRO 6000s this gives 20 GiB of weights, 26 GiB of runtime VRAM, 30 GiB of total VRAM use and 4 GiB of host RSS. These are illustrative assumptions. The synthetic workload includes example request and storage data that a standalone engine may omit. Use captured readings and benchmarks for performance decisions.
+The demo estimates decode speed by dividing 60% of the slowest card's bandwidth times the card count by the weight size in bytes. It divides this rate by `1 + 0.10 × additional cards` for synchronization and by `1 + 0.65 × additional active requests` per request. During a simulated transfer, decode speed and core load scale to 55% of their usual values. The demo reserves a 4 GiB KV pool, reduced to 2 GiB on the single 16 or 24 GiB card examples, with 32 KiB per token. Each worker holds 512 MiB of persistent GPU workspace and 1 GiB of host RSS. Another process holds 1 GiB on each card. Active requests, prefill and SSD restores add temporary GPU buffers within each card's available memory. The KV pool stays reserved when occupancy changes. For two 5090s and two PRO 6000s at idle this gives 20 GiB of weights, 26 GiB of runtime VRAM, 30 GiB of total VRAM use and 4 GiB of host RSS. At poll 24 the temporary buffers raise runtime VRAM to 31.5 GiB and total use to 35.5 GiB. These are illustrative assumptions. The synthetic workload includes example request and storage data that a standalone engine may omit. Use captured readings and benchmarks for performance decisions.
 
 Profile references include NVIDIA's [GeForce 3090](https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090-3090ti/), [4090](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/), [5080](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5080/), [5090](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/), [RTX A6000](https://www.nvidia.com/en-us/design-visualization/rtx-a6000/), [RTX PRO 6000](https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-6000/), [L40S](https://www.nvidia.com/en-us/data-center/l40s/), [A100](https://www.nvidia.com/en-us/data-center/a100/) and [HGX systems](https://docs.nvidia.com/reference-architectures/hgx-ai-factory-h100-h200-b200/components).
 

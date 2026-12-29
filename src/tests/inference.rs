@@ -180,10 +180,10 @@ fn six_card_charts_show_the_same_devices_and_separate_host_and_gpu_usage() {
         for label in [
             "Model 20.0 GiB",
             "Host RSS 6.0 GiB",
-            "33.0 / 320.0 GiB",
+            "34.5 / 320.0 GiB",
             "RTX PRO 6000 Blackwell",
             if target == Platform::Linux {
-                "LLM VRAM 27.0 GiB"
+                "LLM VRAM 28.5 GiB"
             } else {
                 "LLM VRAM —"
             },
@@ -206,7 +206,7 @@ fn six_card_charts_show_the_same_devices_and_separate_host_and_gpu_usage() {
         }
         let compact = render_app(&app, 80, 24);
         assert!(
-            compact.contains("PRO 6000") && compact.contains("5.5/96.0 GiB"),
+            compact.contains("PRO 6000") && compact.contains("5.8/96.0 GiB"),
             "{compact}"
         );
     }
@@ -231,7 +231,7 @@ fn swap_out_hold_in_and_recovery_are_inspectable() {
         summary: "critical pressure".into(),
         time: "00:00:24".into(),
     });
-    assert!(render_app(&app, 166, 42).contains("LLM VRAM 25.5 GiB"));
+    assert!(render_app(&app, 166, 42).contains("LLM VRAM 26.6 GiB"));
     key(&mut app, ',');
     assert!(render_app(&app, 166, 42).contains("swap out 256.0 MiB/s"));
     let mut app = fixture(Platform::Linux, 48);

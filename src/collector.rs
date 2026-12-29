@@ -472,7 +472,9 @@ impl Collector {
             crate::config::home_dir(),
         );
         collector.config_ignored = crate::config::config_ignored();
-        if crate::simulation::PREVIEW.get().is_none() {
+        if let Some(preview) = crate::simulation::PREVIEW.get() {
+            preview.prime(&mut collector);
+        } else {
             collector.keep_baselines(crate::baseline_store::default_path(), baselines);
         }
         collector
@@ -495,11 +497,9 @@ impl Collector {
         platform: Platform,
         home: Option<PathBuf>,
     ) -> Self {
-        let (total_memory, page_size, metal) = match platform {
-            _ if crate::simulation::PREVIEW.get().is_some() => {
-                (128_u64 << 30, 4096, MetalTelemetry::default())
-            }
-            Platform::MacOs => {
+        let (total_memory, page_size, metal) = match (platform, crate::simulation::PREVIEW.get()) {
+            (_, Some(preview)) => preview.host(),
+            (Platform::MacOs, None) => {
                 let total_memory = host
                     .command_u64("/usr/sbin/sysctl", &["-n", "hw.memsize"])
                     .unwrap_or(0);
@@ -525,12 +525,12 @@ impl Collector {
                 (total_memory, page_size, metal)
             }
             // Linux (and other non-macOS targets): read from /proc and /sys.
-            Platform::Linux => (
+            (Platform::Linux, None) => (
                 linux_total_memory(host.as_ref()),
                 linux_page_size(host.as_ref()),
                 linux_metal_init(host.as_ref()),
             ),
-            Platform::Windows => (
+            (Platform::Windows, None) => (
                 host.windows().map(|reading| reading.total).unwrap_or(0),
                 4096,
                 MetalTelemetry {
@@ -616,7 +616,7 @@ impl Collector {
             if preview.finished(self.current.sequence) {
                 self.reset();
             }
-            let sample = preview.next(self.current.sequence, self.thresholds);
+            let sample = preview.next(&self.current, self.thresholds);
             return self.conclude(sample, sample_started);
         }
         let now = sample_started;

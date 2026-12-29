@@ -611,10 +611,10 @@ impl App {
             + tab_labels.len().saturating_sub(1) * divider_str.chars().count();
         let demo = crate::simulation::PREVIEW.get().map(|p| {
             let mode = if p.recorded() { "REC" } else { "SIM" };
-            let os = if p.target == Platform::Windows {
-                "WIN"
-            } else {
-                "LNX"
+            let os = match p.target {
+                Platform::MacOs => "MAC",
+                Platform::Windows => "WIN",
+                Platform::Linux => "LNX",
             };
             format!("{mode} {os}")
         });

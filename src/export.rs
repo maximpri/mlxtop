@@ -62,10 +62,18 @@ pub(crate) enum Source {
     Estimate,
 }
 
+#[derive(Serialize)]
+struct Simulation {
+    mode: &'static str,
+    poll: u64,
+}
+
 /// One sample, as `--once --json` prints it and `stream` writes it.
 #[derive(Serialize)]
 pub(crate) struct Snapshot {
     pub(crate) schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simulation: Option<Simulation>,
     pub(crate) mlxtop_version: String,
     /// When the sample was taken, in milliseconds since the Unix epoch.
     pub(crate) ts_ms: Option<u64>,
@@ -163,6 +171,14 @@ fn build(
     let decode = run.map(|run| &run.decode);
     Snapshot {
         schema_version: SCHEMA_VERSION,
+        simulation: crate::simulation::PREVIEW.get().map(|p| Simulation {
+            mode: if p.recorded() {
+                "recording"
+            } else {
+                "synthetic"
+            },
+            poll: sample.sequence,
+        }),
         mlxtop_version: crate::cli::VERSION.into(),
         ts_ms: sample.ts,
         interval_s,

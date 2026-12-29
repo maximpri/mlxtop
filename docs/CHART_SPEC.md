@@ -552,6 +552,8 @@ The `--simulate-nvidia MODEL COUNT` demo opens Overview using the selected Linux
 
 ### Multi-GPU inference
 
+In compact Overview lanes, plot changing per-device VRAM in bytes with a shared GiB range for the visible time window. Round bounds out to 256 MiB. Label both bounds. Keep threshold colors relative to each card's capacity. Use percent when the scale label cannot fit or there is no range. The expanded chart and device table retain capacity utilization. Missing samples leave gaps.
+
 With a runtime and multiple dedicated GPUs, reserve one quarter of the width (34–56 columns) at 120 columns and 18 combined chart rows. Keep load and VRAM on the same page of devices when sizing or dragging the divider. Put latency and the queue under those traces if the Sessions dashboard is enabled. Increase the queue space during a backlog when enough rows remain. A hot GPU or a busy card reporting a clock limit takes priority for sensors.
 
 In the default host row, pair RAM and VRAM, then show KV occupancy and prompt reuse. Show the runtime's disk reads and writes when observed. Give the space to paging during pressure, recent swap traffic or inspection of a swap event. On Windows only plot commitment above RAM when supplied. Leave unsupported traffic unavailable. Keep idle swap in the memory heading.

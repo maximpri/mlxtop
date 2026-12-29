@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Exercise the built mlxtop CLI and real Overview without a TTY or GPU."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+EXE = "mlxtop.exe" if os.name == "nt" else "mlxtop"
+GIB = 1 << 30
+MIB = 1 << 20
+FLEET = ["--simulate-nvidia", "4x5090,2x6000", "--simulate-platform"]
+CASES = {
+    "macos": ["--simulate-mac", "m4max", "64"],
+    "linux": FLEET + ["linux"],
+    "windows": FLEET + ["windows"],
+}
+# poll, active, waiting, swap or excess commit (MiB), signed growth (MiB/s)
+PHASES = [
+    (11, 1, 1, 0, 0),
+    (20, 2, 0, 0, 0),
+    (24, 3, 0, 256, 256),
+    (25, 3, 0, 512, 256),
+    (29, 3, 0, 1536, 256),
+    (33, 3, 0, 2048, 0),
+    (38, 4, 0, 1024, -256),
+    (44, 0, 0, 0, 0),
+]
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def readings(platform, poll, data, active, waiting, used, delta):
+    host, runtime = data["host"], data["runtime"]
+    memory, cards = host["memory"], host["gpus"]
+    mac = platform == "macos"
+    windows = platform == "windows"
+    check(data["simulation"] == {"mode": "synthetic", "poll": poll}, "simulation provenance")
+    check(host["platform"] == platform, "host platform")
+    check(runtime["provider"] == ("oMLX" if mac else "vLLM"), "provider")
+    requests = runtime["requests"]
+    check((requests["active"], requests["waiting"]) == (active, waiting), "request roster")
+    check(len(requests["list"]) == active + waiting, "request details")
+    check((runtime["generation"]["tok_per_s"] > 0) == bool(active), "generation")
+    check(runtime["prefill"]["tok_per_s"] == (2048 if poll in (24, 25) else 0), "prefill")
+    check(0 <= runtime["kv_occupancy_ratio"] <= 1, "KV capacity")
+    check(memory["pressure"] == ("critical" if 24 <= poll <= 33 else "normal"), "pressure")
+    swap = memory["swap"]
+    check(swap["used_bytes"] == used * MIB, "swap or excess commit")
+    check(swap["growth_bytes_per_s"] == delta * MIB, "paging direction")
+    for key, rate in [("in", -delta), ("out", delta)]:
+        check(swap[key + "_bytes_per_s"] == (None if windows else max(rate, 0) * MIB),
+              "unsupported or incorrect paging rate")
+    if poll == 25:
+        check(runtime["cache"]["recent_reuse_ratio"] > 0.66, "cached prefix")
+        check(runtime["cache"]["ssd_loads"] == 192, "SSD restore")
+        check(host["runtime_process"]["disk_read_bytes_per_s"] == (None if windows else 320 * MIB),
+              "runtime disk reads")
+        check(runtime["latency"]["ttft_p50_ms"] > 0, "first token latency")
+    if mac:
+        check(host["chip"] == "Apple M4 Max" and host["gpu_cores"] == 40, "Mac profile")
+        check(len(cards) == 1 and cards[0]["vendor"] == "apple", "Apple GPU")
+        check(memory["layout"] == "unified" and memory["vram"] is None, "double-counted VRAM")
+        ram = memory["ram"]
+        check(ram["used_bytes"] + ram["left_bytes"] == host["ram_bytes"] == 64 * GIB, "RAM")
+        gpu = memory["gpu"]
+        check(0 < gpu["used_bytes"] <= min(gpu["limit_bytes"], ram["wired_bytes"]), "GPU pages")
+        return [gpu["used_bytes"]]
+    check(memory["layout"] == "dedicated", "dedicated GPU memory")
+    check([g["memory_total_bytes"] for g in cards] == [32 * GIB] * 4 + [96 * GIB] * 2, "card limits")
+    check(all(0 < g["memory_used_bytes"] <= g["memory_total_bytes"] for g in cards), "VRAM overflow")
+    allocated = [g["memory_used_bytes"] for g in cards]
+    check(sum(allocated) == memory["vram"]["used_bytes"], "VRAM sum")
+    check(host["runtime_process"]["memory_bytes"] == 6 * GIB, "host RSS")
+    return allocated
+
+
+def overview(platform, size, text):
+    rows = text.splitlines()
+    width, height = map(int, size.split("x"))
+    check(len(rows) == height and all(len(row) == width for row in rows), "frame dimensions")
+    badge = {"macos": "SIM MAC", "linux": "SIM LNX", "windows": "SIM WIN"}[platform]
+    for label in [badge, "sim #25", "KV cache", "requests", "3 active", "generation",
+                  "prefill", "2048.0 tok/s", "GPU load", "12,288 tokens"]:
+        check(label in text, "missing " + label)
+    if size == "80x24":
+        return
+    if platform == "macos":
+        for label in ["Apple M4 Max", "compression", "runtime disk", "SSD", "swap activity"]:
+            check(label in text, "missing " + label)
+        check("VRAM" not in text, "discrete memory on Mac")
+        return
+    for label in ["Host RSS 6.0 GiB", "Model 20.0 GiB", "RTX PRO 6000 Blackwell", "TTFT", "ITL",
+                  "LLM VRAM —" if platform == "windows" else "LLM VRAM 35.5 GiB"]:
+        check(label in text, "missing " + label)
+    # Inspect the actual plotted cells, independent of the card table.
+    for metric in ("GPU load", "VRAM"):
+        start = next((i for i, row in enumerate(rows) if "╭ " + metric + " " in row), None)
+        check(start is not None, "missing " + metric + " chart")
+        x = rows[start].index("╭ " + metric + " ")
+        for index in range(6):
+            lane = rows[start + index + 1][x + 1:]
+            check(re.match(r"[▸ ]" + str(index) + " ", lane), f"{metric} missing GPU {index}")
+            levels = set(lane) & set("─▁▂▃▄▅▆▇█")
+            check(len(levels) >= 2, f"{metric} flat on GPU {index}")
+
+
+def run(binary, captures, home):
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("MLXTOP_", "OMLX_"))}
+    env.update(HOME=home, USERPROFILE=home, XDG_CONFIG_HOME=home, XDG_STATE_HOME=home,
+               APPDATA=home, LOCALAPPDATA=home)
+
+    def invoke(args, capture, reject=False):
+        result = subprocess.run([str(binary)] + args, env=env, cwd=home, capture_output=True,
+                                encoding="utf-8", timeout=20)
+        if reject:
+            check(result.returncode > 0 and "mlxtop:" in result.stderr, "accepted invalid input")
+            return
+        check(result.returncode == 0, result.stderr.strip() or f"exit {result.returncode}")
+        if captures:
+            (captures / capture).write_text(result.stdout, encoding="utf-8")
+        return result.stdout
+
+    for platform, args in CASES.items():
+        points = {}
+        for poll, *expected in PHASES:
+            name = f"{platform}-{poll}"
+            raw = invoke(args + ["--simulate-at", str(poll), "--once", "--json"], name + ".json")
+            try:
+                points[poll] = readings(platform, poll, json.loads(raw), *expected)
+            except (ValueError, KeyError, TypeError) as error:
+                raise ValueError(f"{name} {error}") from error
+        for i, (base, prefill, decode, idle) in enumerate(zip(*(points[p] for p in (20, 25, 29, 44)))):
+            check(prefill > max(base, decode) and idle < base, f"{platform} GPU {i} workspace lifecycle")
+        for size in ("80x24", "166x42"):
+            name = f"{platform}-25-{size}.txt"
+            options = args + ["--simulate-at", "25", "--simulate-screen", size]
+            frame = invoke(options, name)
+            try:
+                overview(platform, size, frame)
+                check(frame == invoke(options, name), "frame changed on repeat")
+            except ValueError as error:
+                raise ValueError(f"{name} {error}") from error
+        recovered = invoke(args + ["--simulate-at", "44", "--simulate-screen", "166x42"],
+                           f"{platform}-44-166x42.txt")
+        check("idle" in recovered and "sim #44" in recovered and "Healthy" in recovered,
+              f"{platform} did not recover")
+        print(f"PASS {platform}  {len(PHASES)} workload phases, 80x24 and 166x42 Overview")
+    for bad in (["--simulate-mac", "m1", "128"], ["--simulate-mac", "--simulate-platform", "windows"],
+                ["--simulate-nvidia", "17"], ["--simulate-mac", "--simulate-at", "49"]):
+        invoke(bad + ["--once", "--json"], "", reject=True)
+    print("PASS invalid configurations rejected")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, help="test this binary instead of building a release")
+    parser.add_argument("--captures", type=Path, help="save synthetic JSON and text frames here")
+    args = parser.parse_args()
+    if args.binary is None:
+        subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", "target"],
+                       cwd=ROOT, check=True)
+        args.binary = ROOT / "target" / "release" / EXE
+    if args.captures:
+        args.captures.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as home:
+        run(args.binary.resolve(), args.captures, home)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Simulation UAT failed — {exc}")

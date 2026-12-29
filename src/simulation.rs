@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! A deterministic, isolated GPU dashboard demonstration.
+//! Isolated, repeatable workloads for testing the production dashboard.
 use crate::host::Platform;
+use crate::simulation_mac::Mac;
 use crate::{
     domain::{RequestUsage, Sample, TelemetrySource},
     gpu::{Device, Limits, Vendor},
@@ -22,6 +23,7 @@ pub(crate) static PREVIEW: OnceLock<Preview> = OnceLock::new();
 
 enum Source {
     Generated(Fleet),
+    Mac(Mac),
     Recorded(Vec<Sample>),
 }
 
@@ -34,13 +36,19 @@ pub(crate) struct Preview {
 impl Preview {
     pub fn parse(args: &mut Vec<String>) -> Result<Option<Self>, String> {
         let recording = args.iter().any(|a| a == "--simulate-recording");
-        let synthetic = args.iter().any(|a| a == "--simulate-nvidia");
-        if recording && (synthetic || !args.iter().any(|a| a == "--simulate-platform")) {
-            return Err("use --simulate-recording FILE with --simulate-platform linux or windows, without --simulate-nvidia".into());
+        let nvidia = args.iter().any(|a| a == "--simulate-nvidia");
+        let mac = args.iter().any(|a| a == "--simulate-mac");
+        if recording && (nvidia || mac || !args.iter().any(|a| a == "--simulate-platform")) {
+            return Err("use --simulate-recording FILE with --simulate-platform macos, linux or windows, without a synthetic profile".into());
         }
         let target = platform(args)?;
+        if (mac && target != Platform::MacOs) || (nvidia && target == Platform::MacOs) {
+            return Err(
+                "use --simulate-mac for macOS or --simulate-nvidia for Linux and Windows".into(),
+            );
+        }
         let first = if let Some(i) = args.iter().position(|a| a == "--simulate-at") {
-            if !recording && !synthetic {
+            if !recording && !nvidia && target != Platform::MacOs {
                 return Err("--simulate-at requires a simulation or recording".into());
             }
             let n = args
@@ -67,9 +75,13 @@ impl Preview {
             if !info.is_file() || info.len() > 64 << 20 {
                 return Err("choose a local mlxtop recording up to 64 MiB".into());
             }
-            let frames = read_recording(std::io::BufReader::new(file))?;
+            let frames = read_recording(std::io::BufReader::new(file), target)?;
             let len = frames.len();
             (Source::Recorded(frames), len)
+        } else if target == Platform::MacOs {
+            let profile = Mac::parse(args)?;
+            check_options(args)?;
+            (Source::Mac(profile), 48)
         } else if let Some(fleet) = parse(args)? {
             (Source::Generated(fleet), 48)
         } else {
@@ -97,14 +109,44 @@ impl Preview {
         matches!(&self.source, Source::Recorded(frames) if sequence >= frames.len() as u64)
     }
 
-    pub fn next(&self, previous: u64, thresholds: crate::config::Thresholds) -> Sample {
-        let sequence = if previous == 0 {
+    pub fn next(&self, previous: &Sample, thresholds: crate::config::Thresholds) -> Sample {
+        let sequence = if previous.sequence == 0 {
             self.first.unwrap_or(1) as u64
         } else {
-            previous + 1
+            previous.sequence + 1
         };
+        self.frame(sequence, previous, thresholds)
+    }
+
+    // Warm the histories the same way as watching from the first poll.
+    // Recorded runs retain their original seek semantics.
+    pub fn prime(&self, collector: &mut crate::collector::Collector) {
+        if !self.recorded() {
+            for t in 1..self.first.unwrap_or(1) {
+                collector.observe(self.frame(t as u64, &collector.current, collector.thresholds));
+            }
+        }
+    }
+
+    pub fn host(&self) -> (u64, u64, crate::domain::MetalTelemetry) {
+        let first = self.next(&Sample::default(), Default::default());
+        let page = if self.target == Platform::MacOs {
+            16384
+        } else {
+            4096
+        };
+        (first.total_memory, page, first.metal)
+    }
+
+    fn frame(
+        &self,
+        sequence: u64,
+        previous: &Sample,
+        thresholds: crate::config::Thresholds,
+    ) -> Sample {
         match &self.source {
             Source::Generated(fleet) => sample(fleet, sequence, self.target, thresholds),
+            Source::Mac(profile) => profile.sample(sequence, previous),
             Source::Recorded(frames) => {
                 let mut sample = frames[sequence as usize - 1].clone();
                 sample.sequence = sequence;
@@ -114,11 +156,47 @@ impl Preview {
     }
 }
 
+/// A finite, unstyled rendering of the real Overview. No terminal modes,
+/// timers or sampler thread, so this also works on a headless CI runner.
+pub(crate) fn screen(
+    size: &str,
+    out: &mut impl std::io::Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (width, height) = size
+        .split_once('x')
+        .and_then(|(w, h)| Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?)))
+        .filter(|(w, h)| (60..=400).contains(w) && (16..=150).contains(h))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected --simulate-screen WIDTHxHEIGHT (60–400 columns and 16–150 rows)",
+            )
+        })?;
+    let config = crate::config::Config {
+        baselines: Some(false),
+        ..Default::default()
+    };
+    let mut collector = crate::collector::Collector::new(60, config.clone());
+    collector.sample();
+    let mut app = crate::app::App::with_sampler(1, 60, config, crate::sampler::Sampler::offline());
+    app.collector = collector.view;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
+    terminal.draw(|f| app.draw(f))?;
+    let buffer = terminal.backend().buffer();
+    for y in 0..height {
+        for x in 0..width {
+            out.write_all(buffer[(x, y)].symbol().as_bytes())?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn finished(sequence: u64) -> bool {
     PREVIEW.get().is_some_and(|p| p.finished(sequence))
 }
 
-fn read_recording(reader: impl std::io::BufRead) -> Result<Vec<Sample>, String> {
+fn read_recording(reader: impl std::io::BufRead, target: Platform) -> Result<Vec<Sample>, String> {
     // Keep complete time series. Silently dropping damaged entries would
     // change the chart alignment and could hide the very issue under test.
     let mut frames = Vec::new();
@@ -131,7 +209,11 @@ fn read_recording(reader: impl std::io::BufRead) -> Result<Vec<Sample>, String> 
     if skipped != 0 || frames.is_empty() || frames.len() > 3600 {
         return Err("expected 1–3600 complete samples from mlxtop --record".into());
     }
-    if !frames
+    if target == Platform::MacOs {
+        if frames.iter().any(|s| !s.gpus.is_empty()) || !frames.iter().any(Sample::apple_gpu) {
+            return Err("expected an Apple silicon recording for --simulate-platform macos".into());
+        }
+    } else if !frames
         .iter()
         .any(|s| s.gpus.iter().any(|g| g.vendor == Vendor::Nvidia))
     {
@@ -142,25 +224,32 @@ fn read_recording(reader: impl std::io::BufRead) -> Result<Vec<Sample>, String> 
 
 pub(crate) fn platform(args: &mut Vec<String>) -> Result<Platform, String> {
     let Some(i) = args.iter().position(|a| a == "--simulate-platform") else {
-        return Ok(if cfg!(windows) {
+        return Ok(if args.iter().any(|a| a == "--simulate-mac") {
+            Platform::MacOs
+        } else if cfg!(windows) {
             Platform::Windows
         } else {
             Platform::Linux
         });
     };
-    if !args
-        .iter()
-        .any(|a| a == "--simulate-nvidia" || a == "--simulate-recording")
+    let target = match args.get(i + 1).map(String::as_str) {
+        Some("macos" | "mac") => Platform::MacOs,
+        Some("linux") => Platform::Linux,
+        Some("windows") => Platform::Windows,
+        _ => return Err("use --simulate-platform macos, linux or windows".into()),
+    };
+    if target != Platform::MacOs
+        && !args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--simulate-nvidia" | "--simulate-recording" | "--simulate-mac"
+            )
+        })
     {
         return Err(
             "--simulate-platform requires --simulate-nvidia or --simulate-recording".into(),
         );
     }
-    let target = match args.get(i + 1).map(String::as_str) {
-        Some("linux") => Platform::Linux,
-        Some("windows") => Platform::Windows,
-        _ => return Err("use --simulate-platform linux or windows".into()),
-    };
     args.drain(i..i + 2);
     Ok(target)
 }
@@ -392,7 +481,7 @@ fn check_options(args: &[String]) -> Result<(), String> {
 
 // The simulated pressure episode starts as the third request arrives. One
 // poll advances one simulated second, including when replayed more slowly.
-fn swap_bytes(phase: u64) -> u64 {
+pub(crate) fn swap_bytes(phase: u64) -> u64 {
     phase
         .saturating_sub(23)
         .min(8)
@@ -400,7 +489,7 @@ fn swap_bytes(phase: u64) -> u64 {
         * (256 << 20)
 }
 
-fn transfer(phase: u64) -> i64 {
+pub(crate) fn transfer(phase: u64) -> i64 {
     swap_bytes(phase) as i64 - swap_bytes(phase.saturating_sub(1)) as i64
 }
 
@@ -484,18 +573,6 @@ pub(crate) fn sample(
     let min_ram = fleet.iter().map(|p| p.gib).min().unwrap();
     let small = min_ram * (n as u64) < 24;
     let weights = if small { 5 } else { 20 };
-    let phase = t % 48;
-    let running = if phase >= 42 { 0 } else { 1 + phase / 12 };
-    let base = bandwidth(min_bw, n) * 1e9 * 0.60 / (weights * gib) as f64;
-    let rate = |tick: u64| {
-        let factor = if transfer(tick) == 0 { 1.0 } else { 0.55 };
-        factor * base / (1.0 + 0.65 * (tick / 12) as f64)
-    };
-    let speed = rate(phase);
-    let transferring = transfer(phase) != 0;
-    // Integrate at each previous concurrency level, so a new arrival
-    // cannot reduce an existing request's generated-token count.
-    let generated = |i: u64| (i * 12 + 2..phase).map(rate).sum::<f64>().round() as u64;
     // Fixed weights and a preallocated KV pool are sharded in whole MiB.
     // Split any remainder across the first ranks. Per-rank workspace and
     // the independent process on each card are separate allocations.
@@ -504,6 +581,9 @@ pub(crate) fn sample(
     } else {
         4096
     };
+    let mut s = workload(t, platform, weights, pool_mib, bandwidth(min_bw, n));
+    let running = s.llm_active_requests.unwrap_or_default();
+    let transferring = transfer(t % 48) != 0;
     let model_mib = weights * 1024 + pool_mib;
     let ranks = n as u64;
     let cards: Vec<_> = fleet
@@ -525,7 +605,10 @@ pub(crate) fn sample(
                 (load * min_bw / p.bandwidth).max(3)
             };
             let shard_mib = model_mib / ranks + u64::from((idx as u64) < model_mib % ranks);
-            let worker = (shard_mib + 512) << 20;
+            let fixed_mib = shard_mib + 512;
+            let worker = (fixed_mib
+                + transient_mib(&s, p.gib * 1024 - fixed_mib - 1024, ranks, small))
+                << 20;
             let held = worker + gib;
             Device {
                 index: i,
@@ -570,46 +653,6 @@ pub(crate) fn sample(
             }
         })
         .collect();
-    // Keep the journal, charts and rate deltas on the same simulated clock
-    // even when the dashboard is paused or advancing at a slower interval.
-    static ORIGIN: OnceLock<std::time::SystemTime> = OnceLock::new();
-    let elapsed = std::time::Duration::from_secs(t);
-    let now = *ORIGIN.get_or_init(|| std::time::SystemTime::now() - elapsed) + elapsed;
-    let ts = crate::collector::epoch_millis(now);
-    let utc = ts.unwrap_or_default() / 1000;
-    let provider = "vLLM";
-    let model = if small {
-        "SIMULATED-8B"
-    } else {
-        "SIMULATED-32B"
-    };
-    // New arrivals restore their prefix, then prefill 4096 tokens over two ticks.
-    let entering = running > 0 && phase % 12 < 2;
-    let decoding = running - u64::from(entering);
-    let done = (phase % 12 + 1) * 2048;
-    let cached = running.saturating_sub(1) * 4096;
-    let waiting = u64::from(phase < 36 && phase % 12 >= 10);
-    let requests: Vec<_> = (0..running + waiting)
-        .map(|i| RequestUsage {
-            provider: provider.into(),
-            model: model.into(),
-            id: format!("sim-{}-{i}", t / 48),
-            prompt: 4096 * (i + 1),
-            queued: i >= running,
-            cached: (i < running).then_some(i * 4096),
-            prefilled: (entering && i + 1 == running).then_some(cached + done),
-            output: (i < running).then(|| generated(i)),
-            output_tps: (i < decoding).then_some(speed),
-            ..Default::default()
-        })
-        .collect();
-    let kv_tokens: u64 = requests
-        .iter()
-        .filter(|r| !r.queued)
-        .map(|r| r.prefilled.unwrap_or(r.prompt) + r.output.unwrap_or(0))
-        .sum();
-    // The fixture assumes a compressed cache at 32 KiB per token.
-    let kv_capacity = pool_mib * 32;
     let workers: Vec<_> = (0..n)
         .map(|i| {
             let name = if windows { "python.exe" } else { "vllm-worker" };
@@ -629,6 +672,108 @@ pub(crate) fn sample(
             }
         })
         .collect();
+    s.gpu_util = crate::gpu::peak_utilization(&cards);
+    s.thermal =
+        crate::platform::linux_thermal_label(cards.iter().filter_map(|g| g.temperature).max());
+    s.gpus = cards;
+    s.cpu_capacity = std::num::NonZeroUsize::new(32);
+    s.llm_count = n as u32;
+    s.llm_cpu = workers.iter().map(|p| p.cpu).sum();
+    s.llm_rss = workers.iter().map(|p| p.rss).sum();
+    s.llm_pid = workers[0].pid;
+    s.llm_top.clone_from(&workers[0].name);
+    s.llm_processes = workers;
+    s.recorded_runtime_vram = s.runtime_vram();
+    memory(&mut s, t % 48, windows, thresholds);
+    s
+}
+
+/// Temporary allocations per rank above the resident model, KV pool and
+/// persistent workspace. Active sequences need buffers, prefill adds
+/// activations and loading a prefix needs staging space until the copy ends.
+/// Scale the buffers down together on constrained cards, leaving 25% of
+/// the remaining space free. KV occupancy never gets charged a second time.
+fn transient_mib(s: &Sample, free: u64, ranks: u64, small: bool) -> u64 {
+    let slots = s.llm_active_requests.unwrap_or_default() * 128;
+    let prefill = if s.llm_prefill_tokens_done.is_some() {
+        1024
+    } else {
+        0
+    };
+    let staging = (s.disk.loads * 2).div_ceil(ranks);
+    let requested = slots + prefill + staging;
+    let peak = 4 * 128 + 1024 + 384;
+    let budget = (free * 3 / 4).min(if small { peak / 2 } else { peak });
+    requested * budget / peak
+}
+
+/// One scripted workload shared by both hardware models.
+pub(crate) fn workload(
+    t: u64,
+    platform: Platform,
+    weights: u64,
+    pool_mib: u64,
+    bandwidth: f64,
+) -> Sample {
+    let gib = 1u64 << 30;
+    let phase = t % 48;
+    let running = if phase >= 42 { 0 } else { 1 + phase / 12 };
+    let base = bandwidth * 1e9 * 0.60 / (weights * gib) as f64;
+    let rate = |tick: u64| {
+        let factor = if transfer(tick) == 0 { 1.0 } else { 0.55 };
+        factor * base / (1.0 + 0.65 * (tick / 12) as f64)
+    };
+    let speed = rate(phase);
+    // Integrate at each previous concurrency level, so a new arrival
+    // cannot reduce an existing request's generated-token count.
+    let generated = |i: u64| (i * 12 + 2..phase).map(rate).sum::<f64>().round() as u64;
+    // Keep the journal, charts and rate deltas on the same simulated clock
+    // even when the dashboard is paused or advancing at a slower interval.
+    // A stable noon UTC epoch makes successive CI captures comparable.
+    let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_735_732_800 + t);
+    let ts = crate::collector::epoch_millis(now);
+    let utc = ts.unwrap_or_default() / 1000;
+    let provider = if platform == Platform::MacOs {
+        "oMLX"
+    } else {
+        "vLLM"
+    };
+    let model = match weights {
+        2 => "SIMULATED-3B",
+        5 => "SIMULATED-8B",
+        _ => "SIMULATED-32B",
+    };
+    // New arrivals restore their prefix, then prefill 4096 tokens over two ticks.
+    let entering = running > 0 && phase % 12 < 2;
+    let decoding = running - u64::from(entering);
+    let done = (phase % 12 + 1) * 2048;
+    let cached = running.saturating_sub(1) * 4096;
+    let waiting = u64::from(phase < 36 && phase % 12 >= 10);
+    let requests: Vec<_> = (0..running + waiting)
+        .map(|i| RequestUsage {
+            provider: provider.into(),
+            model: model.into(),
+            id: format!("sim-{}-{i}", t / 48),
+            prompt: 4096 * (i + 1),
+            queued: i >= running,
+            cached: (i < running).then_some(i * 4096),
+            prefilled: (entering && i + 1 == running).then_some(cached + done),
+            output: (i < running).then(|| generated(i)),
+            output_tps: (i < decoding).then_some(speed),
+            ttft_ms: (i < decoding && phase > i * 12 + 2).then(|| {
+                let wait = if i == 0 { 0 } else { 2000 };
+                2000 + wait + (1000. / rate(i * 12 + 2)).round() as u64
+            }),
+            ..Default::default()
+        })
+        .collect();
+    let kv_tokens: u64 = requests
+        .iter()
+        .filter(|r| !r.queued)
+        .map(|r| r.prefilled.unwrap_or(r.prompt) + r.output.unwrap_or(0))
+        .sum();
+    // The fixture assumes a compressed cache at 32 KiB per token.
+    let kv_capacity = pool_mib * 32;
     // Two seconds for uncached prefill plus the first decode step. A
     // request which arrived at tick 10 waited two ticks for its slot.
     let ttft = 2000. + 1000. / speed + if running > 1 { 2000. } else { 0. };
@@ -636,27 +781,18 @@ pub(crate) fn sample(
     let cache = ssd(t);
     let mut disk =
         crate::collector::disk_activity(None, None, Some(cache), t.checked_sub(1).map(ssd));
-    if !windows && t > 1 {
+    if platform != Platform::Windows && t > 1 {
         disk.read = Some((disk.loads * 2 + if entering { 64 } else { 0 }) << 20);
         disk.write = Some(disk.saves * (2 << 20));
     }
-    let mut s = Sample {
+    Sample {
         sequence: t,
         rate_ready: t > 1,
-        cpu_capacity: std::num::NonZeroUsize::new(32),
-        llm_cpu: workers.iter().map(|p| p.cpu).sum(),
-        llm_rss: workers.iter().map(|p| p.rss).sum(),
-        llm_pid: workers[0].pid,
-        llm_top: workers[0].name.clone(),
-        llm_processes: workers,
         llm_prefix_hit_rate: reuse,
         llm_latency: Some(crate::domain::Latency {
             first_token: (decoding > 0).then_some((ttft, Some(ttft * 1.10))),
             inter_token: (decoding > 0).then_some((1000. / speed, Some(1450. / speed))),
         }),
-        thermal: crate::platform::linux_thermal_label(
-            cards.iter().filter_map(|g| g.temperature).max(),
-        ),
         updated: format!(
             "{:02}:{:02}:{:02}",
             utc / 3600 % 24,
@@ -665,11 +801,8 @@ pub(crate) fn sample(
         ),
         utc_offset: Some(0),
         ts,
-        gpu_util: crate::gpu::peak_utilization(&cards),
-        gpus: cards,
         llm_provider: provider.into(),
         llm_status: if running > 0 { "processing" } else { "idle" }.into(),
-        llm_count: n as u32,
         llm_model: model.into(),
         llm_model_size: Some(weights * gib),
         llm_source: TelemetrySource::Live,
@@ -695,10 +828,7 @@ pub(crate) fn sample(
         llm_active_requests: Some(running),
         llm_requests: requests,
         ..Default::default()
-    };
-    s.recorded_runtime_vram = s.runtime_vram();
-    memory(&mut s, phase, windows, thresholds);
-    s
+    }
 }
 
 #[cfg(test)]

@@ -110,9 +110,11 @@ pub(crate) fn help_text(platform: Platform) -> String {
          Options:\n\
          \x20 -i, --interval N  refresh interval in seconds, 1–60 (default 1)\n\
          \x20 -n, --history N   chart and journal history, 20–3600 samples\n\
+         \x20 --simulate-mac [CHIP [GiB]]  e.g. m4max 64. Use list for profiles\n\
          \x20 --simulate-nvidia MODEL COUNT  e.g. h100 4 or 2x4090,1xh100. Use list for profiles\n\
-         \x20 --simulate-platform linux|windows  NVIDIA preview (Linux by default on Mac)\n\
-         \x20 --simulate-recording FILE  play NVIDIA --record samples with --simulate-platform\n\
+         \x20 --simulate-platform macos|linux|windows  target for simulation and replay\n\
+         \x20 --simulate-recording FILE  play --record samples with --simulate-platform\n\
+         \x20 --simulate-screen WxH  print one dashboard frame for UAT (e.g. 166x42)\n\
          \x20 --simulate-at POLL   start on a specific poll (1–48 for synthetic data)\n\
          \x20 -1, --once        static report\n\
          \x20 --json            static report as one line of JSON (schema {}, experimental)\n\
@@ -477,12 +479,34 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|_| "duplicate plan")?;
         }
     }
+    if args == ["--simulate-mac", "list"] {
+        print!("{}", crate::simulation_mac::list());
+        return Ok(());
+    }
     if args == ["--simulate-nvidia", "list"] {
         println!("{}", crate::simulation::list());
         return Ok(());
     }
+    let screen = if let Some(i) = args.iter().position(|a| a == "--simulate-screen") {
+        args.remove(i);
+        if i >= args.len() {
+            return Err("expected --simulate-screen WIDTHxHEIGHT".into());
+        }
+        Some(args.remove(i))
+    } else {
+        None
+    };
     let simulated = crate::simulation::Preview::parse(&mut args)?;
-    let mut config = if args.first().is_some_and(|arg| arg == "doctor") {
+    if screen.is_some() && (simulated.is_none() || !args.is_empty()) {
+        return Err(
+            "use --simulate-screen with a simulation and without other output modes".into(),
+        );
+    }
+    let mut config = if simulated.is_some()
+        && (screen.is_some() || args.iter().any(|a| matches!(a.as_str(), "--once" | "-1")))
+    {
+        Config::default()
+    } else if args.first().is_some_and(|arg| arg == "doctor") {
         load_doctor_config(&config_path())?
     } else {
         load_config()
@@ -492,6 +516,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
             .set(preview)
             .map_err(|_| "simulation already started")?;
         config.baselines = Some(false);
+        if let Some(size) = screen {
+            crate::simulation::screen(&size, &mut stdout().lock())?;
+            return Ok(());
+        }
     }
     let (interval, history, once, json) = match parse_args(&args, &config)? {
         CliAction::Print(text) => {

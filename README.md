@@ -461,6 +461,8 @@ mlxtop is an independent project and isn't affiliated with Apple.
 
 ### NVIDIA demo on any platform
 
+Preview [Apple silicon](docs/USER_GUIDE.md#simulate-a-mac) with `mlxtop --simulate-mac m4max 64`. List chip, core count, bandwidth and unified memory options with `mlxtop --simulate-mac list`. In a source checkout, run `python3 scripts/uat.py` to build and check the macOS, Linux and Windows dashboards without a driver or inference server.
+
 Try `mlxtop --simulate-nvidia h100 4` for four H100s or `mlxtop --simulate-nvidia 2x4090,1xh100` for a mixed setup. List the profiles and their limits with `mlxtop --simulate-nvidia list`. Add `--simulate-platform linux` or `--simulate-platform windows` to preview that platform’s Overview. Press `g` for workload charts, `t` for sensors and `[` or `]` to select a card. This synthetic demo runs on macOS, Linux and Windows without an NVIDIA driver.
 
 Start `mlxtop --simulate-nvidia 4x5090,2x6000 --simulate-platform linux --simulate-at 29` to see swap-out. The `6000` profile is the 96 GiB RTX PRO 6000 Blackwell. Use `a6000` for the 48 GiB RTX A6000. On multi-GPU Overview, press `,` to pause and step back one poll, `.` to step forward and Space to resume.

@@ -18,11 +18,24 @@ cargo test --locked --all-targets
 python3 -m unittest discover -s scripts -p 'test_*.py'
 shellcheck scripts/cicd.sh scripts/coverage.sh scripts/install.sh scripts/package-dmg.sh scripts/package-release.sh
 cargo build --release --locked
+python3 scripts/uat.py --binary target/release/mlxtop
 ~~~
 
-CI runs these on macOS, Linux and Windows. On Windows it runs only the usage
-recorder's tests (`scripts/test_record_usage.py`), because that is the one
-script Windows users run. The others expect a Unix shell.
+CI runs the Rust checks and simulation UAT on macOS, Linux and Windows.
+On Windows use `python scripts/uat.py --binary target/release/mlxtop.exe`.
+Other Python tests on Windows cover the usage recorder only.
+
+### Simulation acceptance tests
+
+Run `python3 scripts/uat.py` to build and check the release binary in one step.
+The suite uses temporary home and config directories. Each runner tests all
+three simulated platforms. The same checks run before release packaging
+and private RC staging. Use `--captures target/uat` for local JSON and
+plain-text frames. No hardware measurements or recordings are needed.
+
+To reproduce a failure, use the reported platform and poll with
+`--simulate-at` and either `--once --json` or `--simulate-screen 166x42`.
+See the [simulation guide](docs/USER_GUIDE.md#simulate-a-mac).
 
 A new test must fail without the change it tests. To check, copy the file
 aside, undo the change, run the one test, then copy the file back.

@@ -22,6 +22,7 @@ struct Reading {
     uuid: String,
     load: Option<u8>,
     memory: Option<u16>,
+    used: Option<u64>,
     power: Option<u64>,
     temperature: Option<u64>,
 }
@@ -36,6 +37,7 @@ impl From<&Device> for Reading {
             } else {
                 g.memory_percent()
             },
+            used: g.used.filter(|_| !g.unified),
             power: g.limits.power_mw,
             temperature: g.temperature,
         }
@@ -61,15 +63,37 @@ impl History {
     }
 
     fn values(&self, device: &Device, metric: Metric, count: usize) -> Vec<Option<u64>> {
+        self.series(device, count, |r| metric.value(r))
+    }
+
+    fn series(
+        &self,
+        device: &Device,
+        count: usize,
+        read: impl Fn(&Reading) -> Option<u64>,
+    ) -> Vec<Option<u64>> {
         let mut values = vec![None; count.saturating_sub(self.0.len())];
         for poll in self.0.iter().skip(self.0.len().saturating_sub(count)) {
-            values.push(
-                poll.iter()
-                    .find(|r| r.uuid == device.uuid)
-                    .and_then(|r| metric.value(r)),
-            );
+            values.push(poll.iter().find(|r| r.uuid == device.uuid).and_then(&read));
         }
         values
+    }
+
+    // A small allocation on a large card disappears even at whole-percent
+    // resolution. Keep the same byte axis across all GPUs and pages, and
+    // round outwards to quarter GiB boundaries to keep the scale stable.
+    fn vram_bounds(&self, cards: &[Device], count: usize) -> Option<(u64, u64)> {
+        let values = self
+            .0
+            .iter()
+            .rev()
+            .take(count)
+            .flat_map(|poll| poll.iter())
+            .filter(|r| cards.iter().any(|g| g.uuid == r.uuid))
+            .filter_map(|r| r.used);
+        let (min, max) = values.fold((u64::MAX, 0), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let step = 256 << 20;
+        (min < max).then(|| (min / step * step, max.div_ceil(step).saturating_mul(step)))
     }
 }
 
@@ -164,7 +188,30 @@ impl App {
                     .map(|v| format!("max {}", self.temperature_unit.format(v))),
             ),
         };
-        let summary = summary
+        const GIB: f64 = (1u64 << 30) as f64;
+        let history = &self.collector.gpu_series;
+        let axis = if metric == Metric::Memory
+            && self.inference_active()
+            && !self.charts.expanded
+            && area.width >= 30
+            && cards.iter().all(|g| !g.unified)
+        {
+            // Two panel margins and the compact 12-cell gutter.
+            let count = self
+                .charts
+                .visible_samples(Chart::Gpu, usize::from(area.width - 14));
+            history.vram_bounds(cards, count).and_then(|(lo, hi)| {
+                let label = format!("{:.2}–{:.2} GiB", lo as f64 / GIB, hi as f64 / GIB);
+                (label.chars().count() + title.len() + 7 <= usize::from(area.width))
+                    .then_some((lo, hi, label))
+            })
+        } else {
+            None
+        };
+        let summary = axis
+            .as_ref()
+            .map(|a| a.2.clone())
+            .or(summary)
             .filter(|s| s.chars().count() + title.len() + 7 <= area.width as usize)
             .map(|s| Line::from(Span::styled(s, Style::default().fg(MUTED))));
         let selected = &cards[self.gpu_selected.min(cards.len() - 1)];
@@ -242,10 +289,15 @@ impl App {
             Chart::Gpu
         };
         let count = self.charts.visible_samples(focus, width.into());
-        let history = &self.collector.gpu_series;
         let series: Vec<_> = cards[range.clone()]
             .iter()
-            .map(|g| history.values(g, metric, count))
+            .map(|g| {
+                if axis.is_some() {
+                    history.series(g, count, |r| r.used)
+                } else {
+                    history.values(g, metric, count)
+                }
+            })
             .collect();
         let high = match metric {
             Metric::Load | Metric::Memory => 100,
@@ -265,6 +317,9 @@ impl App {
                 .max()
                 .unwrap_or(1),
         );
+        let (low, high) = axis
+            .as_ref()
+            .map_or((0, high), |(lo, hi, _)| (*lo, hi - lo));
         let rows = range.len() as u16;
         for (row, (index, values)) in range.zip(series).enumerate() {
             let g = &cards[index];
@@ -307,9 +362,12 @@ impl App {
                 Metric::Power => g.limits.power_mw,
                 Metric::Temperature => g.temperature,
             };
-            let text = value
-                .map(|v| metric.label(self, v))
-                .unwrap_or_else(|| "—".into());
+            let text = if axis.is_some() {
+                g.used.map(|bytes| format!("{:.2}G", bytes as f64 / GIB))
+            } else {
+                value.map(|v| metric.label(self, v))
+            }
+            .unwrap_or_else(|| "—".into());
             let b = frame.buffer_mut();
             b.set_stringn(
                 inner.x,
@@ -330,8 +388,16 @@ impl App {
             let samples: Vec<_> = values
                 .into_iter()
                 .map(|value| RenderPoint {
-                    value,
-                    tone: value.map_or(Tone::Muted, |v| metric.tone(self, v)),
+                    value: value.map(|v| v.saturating_sub(low)),
+                    tone: value.map_or(Tone::Muted, |v| {
+                        if axis.is_some() {
+                            g.total.filter(|&n| n > 0).map_or(Tone::Blue, |n| {
+                                metric.tone(self, (v as f64 * 100. / n as f64) as u64)
+                            })
+                        } else {
+                            metric.tone(self, v)
+                        }
+                    }),
                     break_before: false,
                     split: None,
                 })

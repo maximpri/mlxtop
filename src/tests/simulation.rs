@@ -213,17 +213,17 @@ fn platform_memory_accounting_matches_paging_and_kv_across_two_cycles() {
 fn runtime_vram_needs_matching_unambiguous_device_rows() {
     let mut s = sample(&config("2x5090,2x6000"), 24);
     assert_eq!(s.llm_rss, 4 << 30);
-    assert_eq!(s.runtime_vram(), Some(26 << 30));
+    assert_eq!(s.runtime_vram(), Some(63 << 29));
     assert_eq!(
         crate::gpu::memory_totals(&s.gpus),
-        Some((30 << 30, 256 << 30))
+        Some((71 << 29, 256 << 30))
     );
     let row = s.gpus[1].limits.processes[0];
     s.gpus[1].limits.processes.push(row);
     assert_eq!(s.runtime_vram(), None);
     s.gpus[1].limits.processes.pop();
     s.gpus[1].limits.processes[0].0 = 8100;
-    assert_eq!(s.runtime_vram(), Some(26 << 30));
+    assert_eq!(s.runtime_vram(), Some(63 << 29));
     s.gpus[1].limits.processes.clear();
     assert_eq!(s.runtime_vram(), None);
 }
@@ -246,10 +246,10 @@ fn preview_selects_a_specific_poll_without_relabeling_or_fabricating_recorded_me
         parse_preview("--simulate-nvidia 4x5090,2x6000 --simulate-platform linux --simulate-at 29")
             .unwrap()
             .unwrap();
-    let s = preview.next(0, Default::default());
+    let s = preview.next(&Sample::default(), Default::default());
     assert_eq!((s.sequence, s.swap_out), (29, 256 << 20));
     assert!(preview.immediate());
-    let mut t = preview.next(29, Default::default());
+    let mut t = preview.next(&s, Default::default());
     t.gpus[0].used = Some(12345);
     t.gpus[1].used = Some(12345);
     t.gpus[0].uuid = "GPU-driver-uuid".into();
@@ -262,12 +262,12 @@ fn preview_selects_a_specific_poll_without_relabeling_or_fabricating_recorded_me
     }
     let captured = Preview {
         target: Platform::Linux,
-        source: Source::Recorded(read_recording(&file[..]).unwrap()),
+        source: Source::Recorded(read_recording(&file[..], Platform::Linux).unwrap()),
         first: None,
     };
-    let one = captured.next(0, Default::default());
+    let one = captured.next(&Sample::default(), Default::default());
     assert!(!captured.finished(one.sequence));
-    let two = captured.next(one.sequence, Default::default());
+    let two = captured.next(&one, Default::default());
     assert!(captured.finished(two.sequence));
     assert_eq!(two.gpus[0].used, Some(12345));
     assert_eq!(two.gpus[0].utilization, None);
@@ -275,11 +275,11 @@ fn preview_selects_a_specific_poll_without_relabeling_or_fabricating_recorded_me
     assert!(two.llm_processes.is_empty());
     // The second frame has inconsistent device totals, so a recorded
     // allocation cannot be used to fill the gap.
-    assert_eq!(one.runtime_vram(), Some(27 << 30));
+    assert_eq!(one.runtime_vram(), Some(117 << 28));
     assert_eq!(two.runtime_vram(), None);
     file.extend_from_slice(b"bad\n");
-    assert!(read_recording(&file[..]).is_err());
-    assert!(read_recording(&b"{}"[..]).is_err());
+    assert!(read_recording(&file[..], Platform::Linux).is_err());
+    assert!(read_recording(&b"{}"[..], Platform::Linux).is_err());
 }
 
 #[test]
@@ -320,4 +320,16 @@ fn simulated_clock_and_cache_deltas_match_the_displayed_rates() {
         );
         before = s;
     }
+}
+
+#[test]
+fn replay_requires_the_right_gpu_family() {
+    let mut args = vec!["--simulate-mac".into()];
+    let preview = Preview::parse(&mut args).unwrap().unwrap();
+    let mac = preview.next(&Sample::default(), Default::default());
+    let file = serde_json::to_vec(&mac).unwrap();
+    assert!(read_recording(&file[..], Platform::MacOs).unwrap()[0].apple_gpu());
+    assert!(read_recording(&file[..], Platform::Linux).is_err());
+    let cards = serde_json::to_vec(&sample(&config("2x4090"), 24)).unwrap();
+    assert!(read_recording(&cards[..], Platform::MacOs).is_err());
 }

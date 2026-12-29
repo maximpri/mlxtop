@@ -116,6 +116,9 @@ def build():
         build_env["SDKROOT"] = subprocess.check_output(["xcrun", "--no-cache", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
     subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", str(OUTPUT / "build")], cwd=PROJECT, env=build_env, check=True)
     binary = OUTPUT / "build" / "release" / "mlxtop"
+    # Test the exact binary before packaging it or moving either RC symlink.
+    subprocess.run([sys.executable, str(PROJECT / "scripts/uat.py"), "--binary", str(binary)],
+                   cwd=PROJECT, check=True)
     revision = subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], cwd=PROJECT, text=True).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=PROJECT))
     build_id = "{}-{}{}-{}".format(version, revision, ".dirty" if dirty else "", time.time_ns())

@@ -142,3 +142,25 @@ fn mixed_workload_keeps_card_identity_and_engine_metrics_separate() {
     assert_eq!(crate::gpu_workload::prompt(&app.collector.current), None);
     assert_eq!(crate::gpu_workload::occupancy(&app.collector.current), None);
 }
+
+#[test]
+fn compact_vram_tracks_sub_percent_changes_and_gaps_with_a_shared_scale() {
+    let mut cards =
+        gpu::parse("0, GPU-A, A, 91, 5120, 98304, 70\n1, GPU-B, B, 12, 5120, 98304, 40\n");
+    let mut h = History::default();
+    h.observe(&cards, 3);
+    assert_eq!(h.vram_bounds(&cards, 3), None);
+    h.observe(&cards[1..], 3);
+    cards[0].used = Some(5248 << 20);
+    h.observe(&cards, 3);
+    assert_eq!(
+        h.values(&cards[0], Metric::Memory, 3),
+        [Some(5), None, Some(5)]
+    );
+    assert_eq!(
+        h.series(&cards[0], 3, |r| r.used),
+        [Some(5120 << 20), None, Some(5248 << 20)]
+    );
+    assert_eq!(h.vram_bounds(&cards, 3), Some((5120 << 20, 5376 << 20)));
+    assert_eq!(h.vram_bounds(&cards[1..], 3), None);
+}
