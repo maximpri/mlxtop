@@ -153,7 +153,9 @@ pub(crate) fn pressure_state_label(sample: &Sample) -> &'static str {
 /// fresh: a live reading a second old needs no "0s old".
 pub(crate) fn telemetry_source(sample: &Sample) -> String {
     if let Some(p) = crate::simulation::PREVIEW.get() {
-        return if p.finished(sample.sequence) {
+        return if sample.sequence == 0 {
+            "WAITING".into()
+        } else if p.finished(sample.sequence) {
             "END · SPACE RESTART".into()
         } else if p.recorded() {
             format!("REPLAY #{}", sample.sequence)

@@ -84,6 +84,14 @@ fn hardware_parts(sample: &Sample) -> Vec<String> {
             format!("{} {} GPUs", sample.gpus.len(), gpu::vendors(&sample.gpus))
         }];
     }
+    if let Some(p) = crate::simulation::PREVIEW.get() {
+        return vec![if p.target == crate::host::Platform::Windows {
+            "Windows"
+        } else {
+            "Linux"
+        }
+        .into()];
+    }
     let mut parts = vec![sample
         .metal
         .device_name

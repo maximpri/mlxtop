@@ -281,3 +281,43 @@ fn preview_selects_a_specific_poll_without_relabeling_or_fabricating_recorded_me
     assert!(read_recording(&file[..]).is_err());
     assert!(read_recording(&b"{}"[..]).is_err());
 }
+
+#[test]
+fn simulated_clock_and_cache_deltas_match_the_displayed_rates() {
+    let cards = config("4x5090,2x6000");
+    let mut before = sample(&cards, 1);
+    for t in 2..=96 {
+        let s = sample(&cards, t);
+        assert_eq!(s.ts.unwrap() - before.ts.unwrap(), 1000);
+        let utc = s.ts.unwrap() / 1000;
+        assert_eq!(
+            s.updated,
+            format!(
+                "{:02}:{:02}:{:02}",
+                utc / 3600 % 24,
+                utc / 60 % 60,
+                utc % 60
+            )
+        );
+        assert_eq!(s.utc_offset, Some(0));
+        let (now, then) = (s.ssd_cache.unwrap(), before.ssd_cache.unwrap());
+        assert_eq!(s.disk.loads, now.loads - then.loads);
+        assert_eq!(s.disk.saves, now.saves - then.saves);
+        assert_eq!(s.disk.evictions, now.evictions - then.evictions);
+        assert_eq!(
+            now.used + (s.disk.evictions << 21),
+            then.used + s.disk.write.unwrap()
+        );
+        assert_eq!(s.disk.write.unwrap(), s.disk.saves << 21);
+        assert_eq!(
+            s.disk.read.unwrap(),
+            (s.disk.loads << 21)
+                + if s.llm_prefill_tps == Some(2048.) {
+                    64 << 20
+                } else {
+                    0
+                }
+        );
+        before = s;
+    }
+}

@@ -453,6 +453,24 @@ fn memory(s: &mut Sample, phase: u64, windows: bool, thresholds: crate::config::
     s.swap_growth = transfer(phase);
 }
 
+/// Simulate a runtime with 2 MiB cache blocks. The first poll of each
+/// prefill reads metadata. The second restores its cached prefix. A new
+/// 4096-token chunk is saved after prefill. Evict those chunks on wrap.
+fn ssd(t: u64) -> crate::domain::SsdCache {
+    let cycle = t / 48;
+    let phase = t % 48;
+    let saves = (phase + 10) / 12;
+    let restored: u64 = (1..4).filter(|i| phase > 12 * i).sum();
+    crate::domain::SsdCache {
+        used: (8 << 30) + saves * (128 << 20),
+        capacity: 64 << 30,
+        loads: (cycle * 6 + restored) * 64,
+        saves: (cycle * 4 + saves) * 64,
+        evictions: cycle * 4 * 64,
+        ..Default::default()
+    }
+}
+
 pub(crate) fn sample(
     fleet: &[&Board],
     t: u64,
@@ -552,7 +570,13 @@ pub(crate) fn sample(
             }
         })
         .collect();
-    let now = std::time::SystemTime::now();
+    // Keep the journal, charts and rate deltas on the same simulated clock
+    // even when the dashboard is paused or advancing at a slower interval.
+    static ORIGIN: OnceLock<std::time::SystemTime> = OnceLock::new();
+    let elapsed = std::time::Duration::from_secs(t);
+    let now = *ORIGIN.get_or_init(|| std::time::SystemTime::now() - elapsed) + elapsed;
+    let ts = crate::collector::epoch_millis(now);
+    let utc = ts.unwrap_or_default() / 1000;
     let provider = "vLLM";
     let model = if small {
         "SIMULATED-8B"
@@ -609,6 +633,13 @@ pub(crate) fn sample(
     // request which arrived at tick 10 waited two ticks for its slot.
     let ttft = 2000. + 1000. / speed + if running > 1 { 2000. } else { 0. };
     let reuse = (running > 0).then(|| 100. * (running - 1) as f64 / (running + 1) as f64);
+    let cache = ssd(t);
+    let mut disk =
+        crate::collector::disk_activity(None, None, Some(cache), t.checked_sub(1).map(ssd));
+    if !windows && t > 1 {
+        disk.read = Some((disk.loads * 2 + if entering { 64 } else { 0 }) << 20);
+        disk.write = Some(disk.saves * (2 << 20));
+    }
     let mut s = Sample {
         sequence: t,
         rate_ready: t > 1,
@@ -626,8 +657,14 @@ pub(crate) fn sample(
         thermal: crate::platform::linux_thermal_label(
             cards.iter().filter_map(|g| g.temperature).max(),
         ),
-        updated: format!("{:02}:{:02}:{:02}", t / 3600 % 24, t / 60 % 60, t % 60),
-        ts: crate::collector::epoch_millis(now),
+        updated: format!(
+            "{:02}:{:02}:{:02}",
+            utc / 3600 % 24,
+            utc / 60 % 60,
+            utc % 60
+        ),
+        utc_offset: Some(0),
+        ts,
         gpu_util: crate::gpu::peak_utilization(&cards),
         gpus: cards,
         llm_provider: provider.into(),
@@ -652,26 +689,8 @@ pub(crate) fn sample(
             kv_occupancy_ratio: Some(kv_tokens as f64 / kv_capacity as f64),
             ..Default::default()
         },
-        ssd_cache: Some(crate::domain::SsdCache {
-            // A 128 MiB write follows each prefill. The fixture resets
-            // the cache at the beginning of the next workload cycle.
-            used: 8 * gib + ((phase + 10) / 12) * (128 << 20),
-            capacity: 64 * gib,
-            ..Default::default()
-        }),
-        disk: crate::domain::DiskActivity {
-            read: (!windows).then_some(if entering {
-                (64 + cached / 32) << 20
-            } else {
-                0
-            }),
-            write: (!windows).then_some(if running > 0 && phase % 12 == 2 {
-                128 << 20
-            } else {
-                0
-            }),
-            ..Default::default()
-        },
+        ssd_cache: Some(cache),
+        disk,
         llm_generation_tps_live: running > 0,
         llm_active_requests: Some(running),
         llm_requests: requests,

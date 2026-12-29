@@ -253,7 +253,13 @@ impl App {
         let interval = Duration::from_secs(interval);
         let thresholds = Thresholds::from_config(&config);
         Self {
-            collector: CollectorView::default(),
+            collector: CollectorView {
+                platform: crate::simulation::PREVIEW
+                    .get()
+                    .map(|p| p.target)
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
             sampler,
             interval,
             paused: false,
