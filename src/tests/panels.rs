@@ -44,6 +44,8 @@ fn every_chart_belongs_to_a_dashboard_and_no_dashboard_claims_two() {
         Chart::Compression,
         Chart::GpuPower,
         Chart::RuntimeDisk,
+        Chart::GpuMemory,
+        Chart::Service,
     ];
     let mut claimed: Vec<Chart> = Vec::new();
     for dashboard in ALL {

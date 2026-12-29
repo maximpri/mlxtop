@@ -1004,7 +1004,7 @@ fn simulated_cards_keep_dedicated_memory_on_mac() {
             .unwrap()
             .unwrap();
         json(
-            &crate::simulation::sample(&cards, 8, Platform::Linux),
+            &crate::simulation::sample(&cards, 8, Platform::Linux, Default::default()),
             Platform::MacOs,
         )
     };

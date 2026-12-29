@@ -212,8 +212,14 @@ impl App {
         {
             inner.height -= 1;
         }
-        let range =
-            crate::gpu_dashboard::visible(cards.len(), inner.height.into(), self.gpu_selected);
+        // Load and VRAM should page together, even after dragging a divider.
+        let mut capacity = inner.height;
+        if !self.charts.expanded && self.inference_active() && !self.charts.gpu_power_split.get() {
+            if let Some([a, b]) = self.charts.geometry.get().gpu {
+                capacity = capacity.min(a.height.min(b.height).saturating_sub(2).max(1));
+            }
+        }
+        let range = crate::gpu_dashboard::visible(cards.len(), capacity.into(), self.gpu_selected);
         let named = self.charts.expanded
             && inner.width >= 32
             && matches!(metric, Metric::Load | Metric::Memory);
@@ -330,13 +336,12 @@ impl App {
                     split: None,
                 })
                 .collect();
-            crate::gpu_plot::trace(
-                frame,
-                Rect::new(inner.x + gutter, y, width, end - y),
-                &samples,
-                high,
-                None,
-            );
+            let rect = Rect::new(inner.x + gutter, y, width, end - y);
+            if self.inference_active() {
+                self.linked_trace(frame, rect, &samples, high, true);
+            } else {
+                crate::gpu_plot::trace(frame, rect, &samples, high, None);
+            }
         }
     }
 

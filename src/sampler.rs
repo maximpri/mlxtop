@@ -127,6 +127,9 @@ impl Sampler {
                             break;
                         }
                     };
+                    if crate::simulation::finished(sample.sequence) {
+                        paused = true;
+                    }
                     // Without a screen the Journal is not read: the notice
                     // goes where `serve` says where it listens.
                     match &output {

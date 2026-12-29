@@ -1125,6 +1125,9 @@ pub(crate) struct Sample {
     pub(crate) vm_counters: Option<VmCounters>,
     pub(crate) llm_count: u32,
     pub(crate) llm_rss: u64,
+    /// Numeric attribution survives recording without retaining command lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recorded_runtime_vram: Option<u64>,
     #[serde(skip)]
     pub(crate) process_memory: Option<process_memory::Reading>,
     pub(crate) process_memory_growth: Option<i64>,
@@ -1321,6 +1324,39 @@ impl Sample {
             .max(self.llm_rss)
     }
 
+    /// Sum the reported allocations of known runtime PIDs only. The same PID
+    /// may own memory on several cards. Reject missing, duplicated or inconsistent
+    /// rows instead of falling back to device-wide memory or the weight size.
+    pub(crate) fn runtime_vram(&self) -> Option<u64> {
+        if self.llm_remote || self.gpus.is_empty() || self.gpus.iter().any(|g| g.unified) {
+            return None;
+        }
+        if self.llm_processes.is_empty() {
+            let (used, _) = gpu::memory_totals(&self.gpus)?;
+            return self.recorded_runtime_vram.filter(|&n| n <= used);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0u64;
+        for card in &self.gpus {
+            let mut subtotal = 0u64;
+            let mut matched = false;
+            for &(pid, used) in &card.limits.processes {
+                if self.llm_processes.iter().any(|p| p.pid == pid) {
+                    if !seen.insert((&card.uuid, pid)) {
+                        return None;
+                    }
+                    matched = true;
+                    subtotal = subtotal.checked_add(used)?;
+                }
+            }
+            if !matched || subtotal > card.used? {
+                return None;
+            }
+            total = total.checked_add(subtotal)?;
+        }
+        Some(total)
+    }
+
     /// RAM in use against all of RAM, and what models can still use before
     /// swapping, as the memory panel's headline says it; the resident figure
     /// only where the OS gives no breakdown.
@@ -1330,12 +1366,26 @@ impl Sample {
             Some(sizes) => format!(
                 "RAM {} · {}",
                 crate::memory_headroom::of_total(sizes[0] + sizes[1] + sizes[2], self.total_memory),
-                crate::memory_headroom::left_for(self, self.gpu_memory())
-                    .map(crate::memory_headroom::Left::short_label)
-                    .unwrap_or_else(|| format!(
-                        "{} before swapping",
-                        bytes(crate::memory_headroom::left(sizes))
-                    ))
+                if self.swap_available && self.swap_used > 0 && self.has_discrete_gpus() {
+                    format!(
+                        "{} {}",
+                        if self.paging_unavailable {
+                            "commit over RAM"
+                        } else {
+                            "swap used"
+                        },
+                        bytes(self.swap_used)
+                    )
+                } else {
+                    crate::memory_headroom::left_for(self, self.gpu_memory())
+                        .map(crate::memory_headroom::Left::short_label)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "{} before swapping",
+                                bytes(crate::memory_headroom::left(sizes))
+                            )
+                        })
+                }
             ),
             None => format!(
                 "RAM resident {}",
@@ -1449,6 +1499,7 @@ impl Sample {
 
     pub(crate) fn has_discrete_gpus(&self) -> bool {
         (cfg!(any(target_os = "linux", target_os = "windows"))
+            || crate::simulation::PREVIEW.get().is_some()
             || self
                 .gpus
                 .first()
@@ -1530,6 +1581,7 @@ impl Default for Sample {
             vm_counters: None,
             llm_count: 0,
             llm_rss: 0,
+            recorded_runtime_vram: None,
             process_memory: None,
             process_memory_growth: None,
             disk: DiskActivity::default(),

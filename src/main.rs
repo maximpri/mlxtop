@@ -46,6 +46,8 @@ mod gpu_workload;
 mod history;
 mod host;
 mod http_client;
+mod inference;
+mod inference_view;
 mod inspect;
 mod ioreport;
 mod journal_turns;

@@ -112,6 +112,8 @@ pub(crate) fn help_text(platform: Platform) -> String {
          \x20 -n, --history N   chart and journal history, 20–3600 samples\n\
          \x20 --simulate-nvidia MODEL COUNT  e.g. h100 4 or 2x4090,1xh100. Use list for profiles\n\
          \x20 --simulate-platform linux|windows  NVIDIA preview (Linux by default on Mac)\n\
+         \x20 --simulate-recording FILE  play NVIDIA --record samples with --simulate-platform\n\
+         \x20 --simulate-at POLL   start on a specific poll (1–48 for synthetic data)\n\
          \x20 -1, --once        static report\n\
          \x20 --json            static report as one line of JSON (schema {}, experimental)\n\
          \x20 --schema N        with --json or stream: stop unless the schema written is N\n\
@@ -415,8 +417,13 @@ pub(crate) fn run_once(
     json: bool,
     out: &mut dyn Write,
 ) -> io::Result<()> {
-    collector.sample();
-    thread::sleep(interval);
+    if !crate::simulation::PREVIEW
+        .get()
+        .is_some_and(|p| p.immediate())
+    {
+        collector.sample();
+        thread::sleep(interval);
+    }
     let sample = collector.sample();
     if json {
         let snapshot = crate::export::snapshot(&sample, collector.platform, interval.as_secs());
@@ -474,16 +481,15 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", crate::simulation::list());
         return Ok(());
     }
-    let target = crate::simulation::platform(&mut args)?;
-    let simulated = crate::simulation::parse(&mut args)?;
+    let simulated = crate::simulation::Preview::parse(&mut args)?;
     let mut config = if args.first().is_some_and(|arg| arg == "doctor") {
         load_doctor_config(&config_path())?
     } else {
         load_config()
     };
-    if let Some(fleet) = simulated {
-        crate::simulation::FLEET
-            .set((fleet, target))
+    if let Some(preview) = simulated {
+        crate::simulation::PREVIEW
+            .set(preview)
             .map_err(|_| "simulation already started")?;
         config.baselines = Some(false);
     }

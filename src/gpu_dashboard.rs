@@ -250,7 +250,14 @@ pub(crate) fn draw(
             devices.len()
         )
     } else if devices.len() > 1 {
-        "device-wide · VRAM belongs to each card · [ / ] select GPU".into()
+        crate::inference::balance(devices)
+            .map(|explanation| {
+                crate::ui::whole_fields(
+                    &format!("{explanation} · [ / ] select GPU"),
+                    usize::from(area.width.saturating_sub(5)),
+                )
+            })
+            .unwrap_or_else(|| "device-wide · VRAM belongs to each card · [ / ] select GPU".into())
     } else {
         format!("device-wide · {}", gpu::source(devices))
     };
@@ -335,7 +342,11 @@ pub(crate) fn draw(
                 Column::Name => text(
                     frame,
                     cell,
-                    compact_label(&device.name, cell.width.saturating_sub(2) as usize),
+                    {
+                        let room = cell.width.saturating_sub(2) as usize;
+                        let name = device.name.trim_start_matches("SIM NVIDIA ");
+                        compact_label(name, room)
+                    },
                     Color::White,
                 ),
                 Column::Utilization => {

@@ -3,7 +3,7 @@ use super::*;
 use crate::advisor::HardwareBudget;
 
 fn sample(cards: &[&Board], t: u64) -> Sample {
-    super::sample(cards, t, Platform::Linux)
+    super::sample(cards, t, Platform::Linux, Default::default())
 }
 
 fn config(spec: &str) -> Fleet {
@@ -100,7 +100,7 @@ fn previews_follow_the_target_collectors() {
         assert_eq!(platform(&mut args).unwrap(), target);
         let cards = parse(&mut args).unwrap().unwrap();
         assert!(args.is_empty());
-        let s = super::sample(&cards, 12, target);
+        let s = super::sample(&cards, 12, target, Default::default());
         let linux = target == Platform::Linux;
         assert_eq!(s.linux_file_paging, linux);
         assert_eq!(s.paging_unavailable, !linux);
@@ -137,4 +137,147 @@ fn previews_follow_the_target_collectors() {
         "4".into()
     ])
     .is_err());
+}
+
+#[test]
+fn six_card_blackwell_mix_uses_the_workstation_profile() {
+    let cards = config("4x5090,2x6000");
+    assert_eq!(cards, config("4x5090,2xpro6000"));
+    assert_ne!(config("6000 2"), config("a6000 2"));
+    assert_eq!(config("6000 2"), config("2xrtx-pro-6000"));
+    assert!(list().contains("alias 6000"));
+    let s = sample(&cards, 20);
+    assert_eq!(s.gpus.len(), 6);
+    assert_eq!(s.gpus[4].total, Some(96 << 30));
+    assert_eq!(
+        HardwareBudget::from_sample(&s).discrete_vram_bytes,
+        Some(320 << 30)
+    );
+    assert_eq!(HardwareBudget::from_sample(&s).budget_bytes, 192 << 30);
+}
+
+#[test]
+fn platform_memory_accounting_matches_paging_and_kv_across_two_cycles() {
+    for target in [Platform::Linux, Platform::Windows] {
+        for spec in [
+            "1x5080",
+            "1x4090",
+            "2x5090,2x6000",
+            "4x5090,2x6000",
+            "16xb200",
+        ] {
+            let fleet = config(spec);
+            let mut previous = 0i64;
+            for t in 1..=96 {
+                let s = super::sample(&fleet, t, target, Default::default());
+                assert_eq!(s.swap_growth, s.swap_used as i64 - previous);
+                previous = s.swap_used as i64;
+                assert!(s.swap_used <= s.swap_total);
+                assert_eq!(s.swap_total, 8 << 30);
+                let used = crate::memory_composition::segments(&s).unwrap();
+                assert_eq!(used.iter().sum::<u64>(), s.total_memory);
+                let avail = used[3] + used[4];
+                assert_eq!(s.availability, Some((100 * avail / s.total_memory) as u8));
+                assert_eq!(
+                    s.llm_rss,
+                    s.llm_processes.iter().map(|p| p.rss).sum::<u64>()
+                );
+                if target == Platform::Linux {
+                    assert_eq!(s.swap_growth, s.swap_out as i64 - s.swap_in as i64);
+                    let vram = s.runtime_vram().unwrap();
+                    let used = s.gpus.iter().map(|g| g.used.unwrap()).sum::<u64>();
+                    assert_eq!(used, vram + ((fleet.len() as u64) << 30));
+                    assert!(vram > s.llm_model_size.unwrap());
+                } else {
+                    assert!(!s.paging_measured());
+                    assert_eq!((s.swap_in, s.swap_out, s.runtime_vram()), (0, 0, None));
+                }
+                assert!(
+                    (0.0..=1.0).contains(&s.llm_extras.kv_occupancy_ratio.unwrap()),
+                    "{t} {spec}"
+                );
+                if (24..=31).contains(&(t % 48)) {
+                    assert!(s.memory_tight());
+                    assert_eq!(s.swap_growth, 256 << 20);
+                } else if (35..=42).contains(&(t % 48)) {
+                    assert_eq!(s.swap_growth, -(256 << 20));
+                } else {
+                    assert_eq!(s.swap_growth, 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn runtime_vram_needs_matching_unambiguous_device_rows() {
+    let mut s = sample(&config("2x5090,2x6000"), 24);
+    assert_eq!(s.llm_rss, 4 << 30);
+    assert_eq!(s.runtime_vram(), Some(26 << 30));
+    assert_eq!(
+        crate::gpu::memory_totals(&s.gpus),
+        Some((30 << 30, 256 << 30))
+    );
+    let row = s.gpus[1].limits.processes[0];
+    s.gpus[1].limits.processes.push(row);
+    assert_eq!(s.runtime_vram(), None);
+    s.gpus[1].limits.processes.pop();
+    s.gpus[1].limits.processes[0].0 = 8100;
+    assert_eq!(s.runtime_vram(), Some(26 << 30));
+    s.gpus[1].limits.processes.clear();
+    assert_eq!(s.runtime_vram(), None);
+}
+
+#[test]
+fn preview_selects_a_specific_poll_without_relabeling_or_fabricating_recorded_measurements() {
+    let parse_preview =
+        |s: &str| Preview::parse(&mut s.split_whitespace().map(str::to_owned).collect());
+    for bad in [
+        "--simulate-at 1",
+        "--simulate-nvidia 4 --simulate-at 49",
+        "--simulate-nvidia 4 --simulate-at 0",
+        "--simulate-recording file",
+        "--simulate-recording file --simulate-platform linux --simulate-nvidia 4",
+        "--simulate-recording file --simulate-platform linux --record output",
+    ] {
+        assert!(parse_preview(bad).is_err(), "{bad}");
+    }
+    let preview =
+        parse_preview("--simulate-nvidia 4x5090,2x6000 --simulate-platform linux --simulate-at 29")
+            .unwrap()
+            .unwrap();
+    let s = preview.next(0, Default::default());
+    assert_eq!((s.sequence, s.swap_out), (29, 256 << 20));
+    assert!(preview.immediate());
+    let mut t = preview.next(29, Default::default());
+    t.gpus[0].used = Some(12345);
+    t.gpus[1].used = Some(12345);
+    t.gpus[0].uuid = "GPU-driver-uuid".into();
+    t.gpus[0].utilization = None;
+    t.swap_in = 56789;
+    let mut file = Vec::new();
+    for frame in [s, t] {
+        serde_json::to_writer(&mut file, &frame).unwrap();
+        file.push(b'\n');
+    }
+    let captured = Preview {
+        target: Platform::Linux,
+        source: Source::Recorded(read_recording(&file[..]).unwrap()),
+        first: None,
+    };
+    let one = captured.next(0, Default::default());
+    assert!(!captured.finished(one.sequence));
+    let two = captured.next(one.sequence, Default::default());
+    assert!(captured.finished(two.sequence));
+    assert_eq!(two.gpus[0].used, Some(12345));
+    assert_eq!(two.gpus[0].utilization, None);
+    assert_eq!(two.swap_in, 56789);
+    assert!(two.llm_processes.is_empty());
+    // The second frame has inconsistent device totals, so a recorded
+    // allocation cannot be used to fill the gap.
+    assert_eq!(one.runtime_vram(), Some(27 << 30));
+    assert_eq!(two.runtime_vram(), None);
+    file.extend_from_slice(b"bad\n");
+    assert!(read_recording(&file[..]).is_err());
+    assert!(read_recording(&b"{}"[..]).is_err());
 }

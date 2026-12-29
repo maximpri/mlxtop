@@ -268,6 +268,13 @@ impl App {
                 );
             }
         }
+        if self.tab == 0 && self.inference_cursor_enabled() && !self.diagnostics_open {
+            hints.insert(0, (", .", "scrub"));
+            if self.paused {
+                hints.retain(|h| h.0 != "Space");
+                hints.insert(0, ("Space", "resume"));
+            }
+        }
         // Even a narrow footer needs to show how to get border drags back.
         if !self.mouse_capture {
             hints.sort_by_key(|(key, _)| *key != "m");

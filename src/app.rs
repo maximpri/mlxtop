@@ -381,6 +381,9 @@ impl App {
                                 .min(view.current.gpus.len().saturating_sub(1))
                         });
                     self.collector = view;
+                    if crate::simulation::finished(self.collector.current.sequence) {
+                        self.paused = true;
+                    }
                     if let Some(inspector) = &mut self.inspector {
                         inspector.fill_if_empty(&self.collector.timeline);
                     }
@@ -775,6 +778,9 @@ impl App {
                 self.charts.serving = false;
             }
             match key.code {
+                KeyCode::Char(c @ (',' | '.')) if self.inference_cursor_enabled() => {
+                    self.step_inference(c == ',');
+                }
                 KeyCode::Char('v')
                     if self.has_serving_metrics()
                         && self
@@ -1515,6 +1521,7 @@ impl App {
                 }
             }
             KeyCode::Char('p') | KeyCode::Char(' ') => {
+                self.charts.cursor.set(0);
                 self.paused = !self.paused;
                 self.sampler.send(SamplerCommand::SetPaused(self.paused));
             }

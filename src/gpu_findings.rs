@@ -113,9 +113,9 @@ impl GpuIssue {
             }
             Self::Offload { .. } => "Use a smaller quantization or context to fit VRAM.",
             Self::VramFull { .. }
-                if crate::simulation::FLEET
-                    .get()
-                    .map_or(cfg!(windows), |(_, p)| *p == crate::host::Platform::Windows) =>
+                if crate::simulation::PREVIEW.get().map_or(cfg!(windows), |p| {
+                    p.target == crate::host::Platform::Windows
+                }) =>
             {
                 "Free VRAM; spill into shared memory is much slower."
             }

@@ -134,6 +134,7 @@ pub(crate) struct CollectorView {
     /// Which host counters exist; Linux has no compressor counters to chart.
     pub(crate) platform: Platform,
     pub(crate) gpu_history: VecDeque<ChartPoint>,
+    pub(crate) inference: VecDeque<crate::inference::Poll>,
     pub(crate) gpu_prompt: VecDeque<ChartPoint>,
     pub(crate) gpu_kv: VecDeque<ChartPoint>,
     pub(crate) gpu_series: crate::gpu_series::History,
@@ -465,13 +466,15 @@ impl Collector {
             history_limit,
             config,
             host::system(),
-            crate::simulation::FLEET
+            crate::simulation::PREVIEW
                 .get()
-                .map_or_else(Platform::current, |(_, p)| *p),
+                .map_or_else(Platform::current, |p| p.target),
             crate::config::home_dir(),
         );
         collector.config_ignored = crate::config::config_ignored();
-        collector.keep_baselines(crate::baseline_store::default_path(), baselines);
+        if crate::simulation::PREVIEW.get().is_none() {
+            collector.keep_baselines(crate::baseline_store::default_path(), baselines);
+        }
         collector
     }
 
@@ -493,7 +496,7 @@ impl Collector {
         home: Option<PathBuf>,
     ) -> Self {
         let (total_memory, page_size, metal) = match platform {
-            _ if crate::simulation::FLEET.get().is_some() => {
+            _ if crate::simulation::PREVIEW.get().is_some() => {
                 (128_u64 << 30, 4096, MetalTelemetry::default())
             }
             Platform::MacOs => {
@@ -609,11 +612,12 @@ impl Collector {
 
     pub(crate) fn sample(&mut self) -> Sample {
         let sample_started = Instant::now();
-        if let Some((n, platform)) = crate::simulation::FLEET.get() {
-            return self.conclude(
-                crate::simulation::sample(n, self.current.sequence + 1, *platform),
-                sample_started,
-            );
+        if let Some(preview) = crate::simulation::PREVIEW.get() {
+            if preview.finished(self.current.sequence) {
+                self.reset();
+            }
+            let sample = preview.next(self.current.sequence, self.thresholds);
+            return self.conclude(sample, sample_started);
         }
         let now = sample_started;
         // The GPU's wired limit is a setting anyone can change while mlxtop
@@ -1156,6 +1160,7 @@ impl Collector {
             }
         }
         (sample.updated, sample.utc_offset) = now_clock(self.host.as_ref(), self.platform);
+        sample.recorded_runtime_vram = sample.runtime_vram();
         sample.ts = epoch_millis(SystemTime::now());
         self.conclude(sample, sample_started)
     }
@@ -1233,6 +1238,7 @@ impl Collector {
                 .as_ref()
                 .is_some_and(|last| *last != identity)
             {
+                self.view.inference.clear();
                 self.view.gpu_prompt.clear();
                 self.view.gpu_kv.clear();
                 self.view.generation_history.clear();
@@ -1547,6 +1553,14 @@ impl Collector {
             .limits
             .observe(&sample, &self.view.request_history);
         self.view.runtime_seen |= !sample.no_runtime();
+        if sample.gpus.len() > 1 || !self.view.inference.is_empty() {
+            self.view
+                .inference
+                .push_back(crate::inference::Poll::new(&sample));
+            while self.view.inference.len() > self.history_limit {
+                self.view.inference.pop_front();
+            }
+        }
         self.view.current = sample;
         let sample = &self.view.current;
         // The verdict's title over time: a healthy title holds a few
@@ -1615,7 +1629,11 @@ impl Collector {
                 Chart::Compression => &mut self.view.compression_history,
                 Chart::Gpu => &mut self.view.gpu_history,
                 // Drawn per request, not per sample: the panel is tagged.
-                Chart::Prompt | Chart::Queue | Chart::Latency => continue,
+                Chart::Prompt
+                | Chart::Queue
+                | Chart::Latency
+                | Chart::GpuMemory
+                | Chart::Service => continue,
             };
             for point in history
                 .iter_mut()

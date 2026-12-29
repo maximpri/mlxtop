@@ -27,7 +27,7 @@ subsequent disconnects. Apply this only to the displayed layout.
 | Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, at least six rows; process footprint stays in Processes and the static report |
 | Requests | Keep the same height from the first frame, even with no work. From 76 columns, show one combined panel. At a manually selected height of three rows, show the selected request in a bordered strip. Below 76 columns keep separate prompt and queue panels. |
 | Throughput | Generation and prefill share the remaining width. On small screens the GPU stays in the third column with its available sensors below load. |
-| GPU column | At 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
+| GPU column | With multiple dedicated cards and an engine, use the inference layout below. Otherwise at 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
 | Recent events | About 16% of the full chart height, at least four rows including borders by default; omitted on compact terminals |
 
 In the limits panel, a cyan meter shows wait time as a percentage of total
@@ -549,3 +549,11 @@ A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then
 With a runtime, expanded GPU load pairs per-device load and memory with engine-wide prompt, prefill, decode, KV occupancy, cache reuse and runtime I/O. These panels share the GPU zoom. Press `t` for sensors and compute allocations. Without runtime data the expanded GPU panel defaults to sensors.
 
 The `--simulate-nvidia MODEL COUNT` demo opens Overview using the selected Linux or Windows platform. Press `g` to expand GPU load. Each simulated device has a stable SIM ID, per-profile VRAM, bandwidth, power and clock limits, and an offset 48-sample cycle. Try `--simulate-nvidia 2x4090,1xh100` for unequal cards or `--simulate-nvidia N` for N RTX A6000s.
+
+### Multi-GPU inference
+
+With a runtime and multiple dedicated GPUs, reserve one quarter of the width (34–56 columns) at 120 columns and 18 combined chart rows. Keep load and VRAM on the same page of devices when sizing or dragging the divider. Put latency and the queue under those traces if the Sessions dashboard is enabled. Increase the queue space during a backlog when enough rows remain. A hot GPU or a busy card reporting a clock limit takes priority for sensors.
+
+In the default host row, pair RAM and VRAM, then show KV occupancy and prompt reuse. Show the runtime's disk reads and writes when observed. Give the space to paging during pressure, recent swap traffic or inspection of a swap event. On Windows only plot commitment above RAM when supplied. Leave unsupported traffic unavailable. Keep idle swap in the memory heading.
+
+All time charts use the same poll window. `,` pauses and moves one poll back. `.` moves ahead and Space returns to live sampling. A highlighted column and historical summary follow the chosen poll. Request bars keep their request axis. Use shaded traces, with eighth-block levels in lanes up to two rows high. Missing samples leave gaps. Throughput footers use minimum, arithmetic mean, nearest-rank p95 and maximum over visible measured polls, including zeroes. Service percentiles come directly from the runtime.

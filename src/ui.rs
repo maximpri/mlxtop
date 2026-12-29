@@ -530,6 +530,18 @@ impl App {
             .style(Style::default().bg(PANEL_RAISED)),
             strip,
         );
+        let sample = &self.collector.current;
+        if sample.has_discrete_gpus() && strip.height >= 2 {
+            let mut r = Rect::new(strip.x, strip.bottom() - 1, strip.width, 1);
+            if self.offset() > 0 {
+                let text = whole_fields(&self.cursor_line(), r.width.into());
+                frame.render_widget(Paragraph::new(text).style(Style::default().fg(CYAN)), r);
+            } else {
+                r.width = r.width.saturating_sub(1);
+                let usage = model_dashboard::usage(sample, r.width.into());
+                frame.render_widget(Paragraph::new(usage).alignment(Alignment::Right), r);
+            }
+        }
     }
 
     /// Overlay strip at the top of the tab content: a critical condition demands
@@ -597,16 +609,18 @@ impl App {
         let divider_str = if tight_header { " " } else { " · " };
         let tabs_width = tab_labels.iter().map(Line::width).sum::<usize>()
             + tab_labels.len().saturating_sub(1) * divider_str.chars().count();
-        let demo = crate::simulation::FLEET.get().map(|(_, p)| {
-            if *p == Platform::Windows {
+        let demo = crate::simulation::PREVIEW.get().map(|p| {
+            let mode = if p.recorded() { "REC" } else { "SIM" };
+            let os = if p.target == Platform::Windows {
                 "WIN"
             } else {
                 "LNX"
-            }
+            };
+            format!("{mode} {os}")
         });
         let title = if tight_header {
             Line::from(Span::styled(
-                demo.map_or_else(|| " mlxtop".into(), |p| format!(" SIM {p}")),
+                demo.map_or_else(|| " mlxtop".into(), |p| format!(" {p}")),
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
@@ -620,7 +634,7 @@ impl App {
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    demo.map_or_else(|| format!("v{VERSION}"), |p| format!("SIM {p}")),
+                    demo.unwrap_or_else(|| format!("v{VERSION}")),
                     Style::default().fg(MUTED),
                 ),
             ])
@@ -700,8 +714,23 @@ impl App {
                 Style::default().fg(CYAN),
             )]
         };
-        // The heartbeat alone: the interval and the charts' window are in
-        // Settings and the help, and a glance needs neither.
+        if self.tab == 0
+            && self.inference_cursor_enabled()
+            && !self.charts.expanded
+            && self.inference_count() > 1
+        {
+            let count = self.inference_count();
+            let text = format!(
+                "{} → now · {} polls · , . inspect   ",
+                self.age_label(count - 1),
+                count
+            );
+            if text.chars().count() + status.iter().map(Span::width).sum::<usize>() + 1
+                < usize::from(chunks[2].width)
+            {
+                status.insert(0, Span::styled(text, Style::default().fg(MUTED)));
+            }
+        }
         status.push(Span::raw(" "));
         frame.render_widget(
             Paragraph::new(Line::from(status)).alignment(Alignment::Right),
@@ -814,6 +843,12 @@ impl App {
             return self.compare_gpus(frame, area);
         }
         match self.charts.focused {
+            Chart::GpuMemory if !self.collector.current.gpus.is_empty() => {
+                self.charts.register(Chart::GpuMemory, area);
+                self.gpu_lanes(frame, area, crate::gpu_series::Metric::Memory);
+            }
+            Chart::GpuMemory => self.draw_gpu_chart(frame, area),
+            Chart::Service => self.service_panel(frame, area),
             Chart::Prompt if self.charts.serving && self.has_serving_metrics() => {
                 self.charts.register(Chart::Prompt, area);
                 self.draw_serving(frame, area);
@@ -864,7 +899,11 @@ impl App {
                     Chart::GpuPower => return self.draw_gpu_power_chart(frame, area),
                     Chart::Memory => ("memory", &self.collector.load_history, ChartMetric::Memory),
                     Chart::Paging => {
-                        self.draw_paging_charts(frame, area);
+                        if self.inference_active() && self.collector.current.paging_unavailable {
+                            self.inference_io(frame, area, true);
+                        } else {
+                            self.draw_paging_charts(frame, area);
+                        }
                         return;
                     }
                     Chart::FileIo => (
@@ -956,15 +995,20 @@ impl App {
         // Only the three chart rows give up width. Keep the status lines
         // and journal full width, and never change saved row heights.
         let mut workload_row = panels.row(2);
-        let rail = area.width >= 144
-            && host_height + request_height + rates_height >= 21
+        let inference = self.inference_active();
+        let rail = area.width >= if inference { 120 } else { 144 }
+            && host_height + request_height + rates_height >= if inference { 18 } else { 21 }
             && workload_row.len() > 1
             && workload_row.contains(&crate::panels::Dashboard::Gpu)
-            && self.shows_gpu_sensors();
+            && (inference || self.shows_gpu_sensors());
         let mut main = area;
         if rail {
             workload_row.retain(|d| *d != crate::panels::Dashboard::Gpu);
-            main.width -= (area.width / 5).clamp(32, 44);
+            main.width -= if inference {
+                (area.width / 4).clamp(34, 56)
+            } else {
+                (area.width / 5).clamp(32, 44)
+            };
         }
         let host = self.host_columns(main);
         let grid = self.grid(main);
@@ -991,7 +1035,13 @@ impl App {
         } else {
             samples
         };
-        self.charts.overview_samples.set(Some(usize::from(samples)));
+        // Do not paint a blank pre-history while the machine warms up.
+        let samples = if inference && !self.collector.inference.is_empty() {
+            usize::from(samples).min(self.collector.inference.len())
+        } else {
+            usize::from(samples)
+        };
+        self.charts.overview_samples.set(Some(samples.max(1)));
         let mut rows: [Rect; 7] = Layout::vertical([
             Constraint::Length(info_height),
             Constraint::Length(summary_height),
@@ -1012,7 +1062,11 @@ impl App {
                 area.width - main.width,
                 rows[5].bottom() - rows[3].y,
             );
-            self.draw_gpu_stack(frame, gpu);
+            if inference && !self.sensor_priority() {
+                self.inference_rail(frame, gpu);
+            } else {
+                self.draw_gpu_stack(frame, gpu);
+            }
         }
         model_dashboard::draw(
             frame,
@@ -1031,6 +1085,16 @@ impl App {
                 usize::from(rows[1].width / 2),
             )),
         );
+        if inference && !self.charts.expanded && self.offset() > 0 {
+            let line = self.cursor_line();
+            let r = Rect::new(rows[1].x, rows[1].bottom() - 1, rows[1].width, 1);
+            frame.render_widget(Clear, r);
+            frame.render_widget(
+                Paragraph::new(whole_fields(&line, r.width.into()))
+                    .style(Style::default().fg(CYAN)),
+                r,
+            );
+        }
         if devices {
             gpu_dashboard::draw(
                 frame,
@@ -1042,7 +1106,17 @@ impl App {
             );
         }
         let host_row = panels.row(0);
-        self.draw_resource_charts(frame, rows[3], &host_row);
+        if inference
+            && !self.shows_compression()
+            && rows[3].height >= 5
+            && host_row.len() == 3
+            && self.charts.arrangement.get().cache_split.is_none()
+            && grid.iter().all(|r| r.width >= 24)
+        {
+            self.inference_resources(frame, rows[3], rail && !self.sensor_priority());
+        } else {
+            self.draw_resource_charts(frame, rows[3], &host_row);
+        }
         self.draw_supporting_charts(frame, rows[4], &request_row);
         self.draw_workload_charts(frame, rows[5], &workload_row);
         // Only register column edges that survived panel merging and hiding.
@@ -1871,7 +1945,9 @@ impl App {
 
     /// Keep at least four rows for load and four for the available sensors.
     pub(crate) fn draw_gpu_chart(&self, frame: &mut Frame, area: Rect) {
-        let split = self.shows_gpu_sensors() && area.height >= 8;
+        let split = self.shows_gpu_sensors()
+            && area.height >= 8
+            && (!self.inference_active() || self.sensor_priority());
         self.charts.gpu_power_split.set(split);
         let (load, power) = if split {
             let [load, power] =
@@ -2117,6 +2193,15 @@ impl App {
             self.gpu_lanes(frame, area, kind);
             self.mark_if_linked(frame, area, Chart::from(metric));
             return;
+        }
+        if self.inference_active()
+            && !self.charts.expanded
+            && area.width >= 34
+            && area.height >= 5
+            && matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
+            && !self.collector.inference.is_empty()
+        {
+            return self.inference_rate(frame, area, name, history, metric);
         }
         let zoom = usize::from(self.charts.zoom(Chart::from(metric)));
         let sample = &self.collector.current;

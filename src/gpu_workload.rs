@@ -96,6 +96,11 @@ impl App {
         let half = area.width / 2;
         let gutter = if half >= 56 { 30 } else { 21 };
         let count = usize::from(half.saturating_sub(gutter + 2).max(1));
+        let count = if self.collector.inference.is_empty() {
+            count
+        } else {
+            count.min(self.collector.inference.len())
+        };
         self.charts.overview_samples.set(Some(count));
         let count = self.charts.visible_samples(Chart::Gpu, count);
         let cell = |x: u16, y: u16, height: u16| {
@@ -106,6 +111,16 @@ impl App {
                 height,
             )
         };
+        if self.offset() > 0 {
+            let line = self.cursor_line();
+            frame.buffer_mut().set_stringn(
+                area.x,
+                area.y + 1,
+                format!("{line:width$}"),
+                width,
+                Style::default().fg(CYAN),
+            );
+        }
         self.gpu_lanes(frame, cell(0, 0, top), Metric::Load);
         self.gpu_lanes(frame, cell(1, 0, top), Metric::Memory);
         let last = |history: &VecDeque<ChartPoint>| history.back().and_then(|p| p.value);
@@ -232,7 +247,7 @@ impl App {
                     inner.width.saturating_sub(gutter),
                     inner.height,
                 );
-                crate::gpu_plot::trace(frame, plot, &samples, scale, None);
+                self.linked_trace(frame, plot, &samples, scale, true);
                 let label = match i {
                     0 => format!("max {}", token_count(high)),
                     1 | 2 => format!("max {:.1}", high as f64 / 10.),

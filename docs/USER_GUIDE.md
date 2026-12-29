@@ -365,14 +365,20 @@ individual estimates can still appear. Where two rows fit, the chart prints each
 the request number. A finished request keeps its history and loses its live
 reading.
 
-At 144 columns or wider, **Overview** can group GPU load, power and
+With an inference engine and several dedicated GPUs, Overview prioritizes
+per-card load and VRAM, latency and queue depth. The right column needs
+120 columns and 18 combined chart rows. Heat or a reported clock limit
+brings power and temperature back into view. Open `g` and press `t` to
+see those sensors at any time.
+
+For other layouts at 144 columns or wider, **Overview** can group GPU load, power and
 temperature down the right side. Read straight down to compare them at the
 same moment. The column needs 21 rows across the main charts, a throughput
 panel and a power or temperature sensor. The saved Requests height stays in
 place. Smaller layouts keep the GPU in the throughput row.
 
-With multiple GPUs, press `Enter` on a GPU chart to compare load, power,
-temperature and memory by card. Use `[` and `]` to see more cards.
+With multiple GPUs, press `g` to compare load and memory by card.
+Press `t` for power and temperature. Use `[` and `]` to see more cards.
 History follows each device if the driver changes their order.
 
 **GPU load** shows a stepped trace on a fixed 0–100% scale. Each sample and
@@ -416,7 +422,7 @@ and the keys that act on it. Over a border it says what a
 drag does there (`drag ↕ to resize rows · double-click resets`); while the
 layout differs from the default it shows `L reset layout`.
 
-Press **L** to restore the startup layout. At 166×42 with the GPU column
+Press **L** to restore the startup layout. At 166×42 with the original sensor column
 visible, the top row gives memory 54 columns, KV cache 37 and paging 42.
 The GPU column uses the remaining 33. Requests splits about 40% to the live
 list and 60% to history. The host, Requests, throughput and recent journal
@@ -1267,8 +1273,8 @@ recorded once it worked a fifth of the time.
 
 The GPU charts share a time window.
 
-- With multiple GPUs, press `Enter` on a GPU chart to compare load, power,
-temperature and memory by card. Use `[` and `]` to see more cards.
+- With multiple GPUs, press `g` to compare load and memory by card.
+Press `t` for power and temperature. Use `[` and `]` to see more cards.
 History follows each device if the driver changes their order.
 
 **GPU load** shows the busy share on a 0–100% scale. The trace and
@@ -4327,6 +4333,7 @@ mlxtop --simulate-nvidia h100 4                 # four H100s
 mlxtop --simulate-nvidia 2x4090,1xh100 --simulate-platform linux
 mlxtop --simulate-nvidia 2x4090,1xh100 --simulate-platform windows
 mlxtop --simulate-nvidia 4                      # four RTX A6000s
+mlxtop --simulate-nvidia 4x5090,2x6000 --simulate-platform linux --simulate-at 29
 mlxtop --simulate-nvidia 1x5080 --once --json  # one snapshot
 ```
 
@@ -4336,11 +4343,19 @@ Press `g` in Overview to open the GPU view. The load rows name each GPU and the 
 
 With a runtime connected, the charts below the cards show the whole engine. Prompt sums the input tokens of running requests when available. It falls back to the reported prompt count or a labeled server median. Prefill and decode show tokens per second. KV cache shows occupancy or available space. Cache reuse shows the share of prompt tokens served from cache. The I/O trace sums runtime reads and writes, with separate current rates and SSD cache usage when available. A dash marks a missing reading. Power, temperature, clocks and compute processes remain available with `t`.
 
-Simulation skips live sampling and saved speed baselines. Exit and launch normally for real readings.
+**Reading the Overview.** `Model` is the reported model size. `Host RSS` sums the resident sizes of runtime processes, which can include shared pages more than once. `LLM VRAM` sums allocations attributed to matching runtime PIDs on the cards. A dash means attribution is incomplete or unavailable. The memory panel and device table include other users of the cards. Model weights already count toward the runtime allocation when loaded on the GPU.
 
-**How to read the estimates.** The demo treats nominal memory sizes as GiB. Advisor assumes equal shards. Two 24 GiB cards and one 80 GiB card have 128 GiB installed, but equal shards can use only 3 × 24 = 72 GiB. A single 16 GiB card runs a smaller 8B example with 5 GiB of weights. The other setups use a 32B example with 20 GiB of weights.
+On multi-GPU systems with an engine, press `,` to pause and go back one poll. Use `,` and `.` to compare samples, then Space to resume. Read the historical summary under the current status. The card table and chart headings keep the latest values. Use `+` and `-` to change the time window. The rate footers summarize visible polls, including measured zeroes and skipping missing samples. The per-request rate averages the reported rates of decoding requests when the roster is complete. Latency uses the engine's reported first-token and inter-token percentiles. The small traces follow the medians. Missing readings leave gaps.
 
-The demo estimates decode speed by dividing 60% of the slowest card's bandwidth times the card count by the weight size in bytes. It divides this rate by `1 + 0.10 × additional cards` for synchronization and by `1 + 0.65 × additional active requests` per request. These are illustrative assumptions. A 48-poll cycle generates fictional requests, clocks, power and allocations. Use real benchmarks for performance decisions.
+**Reproduce memory pressure.** `--simulate-at N` starts on a particular poll. With `--once` it reports just that poll. Without a starting poll, the demo advances through a repeating 48-poll cycle. One poll represents one simulated second. On Linux, polls 24–31 write 256 MiB per poll to swap. Polls 32–34 hold 2 GiB. Polls 35–42 read it back, then the system recovers. The Windows collector shows commit above physical RAM. Its paging I/O rates are unavailable. The simulation uses both platforms' memory accounting rules without allocating the memory on your computer.
+
+**Replay captured NVIDIA readings.** Run `mlxtop --record run.jsonl` on the target Linux or Windows host. Quit after the scenario, then open the file on the test computer with `mlxtop --simulate-recording run.jsonl --simulate-platform linux` or `--simulate-platform windows`, matching the source. The `REC` header identifies playback. One captured sample advances per refresh. Playback pauses on the last sample. Press Space to restart or add `--simulate-at N` to start at a particular sample. The file must contain 1–3,600 complete samples from `--record`, up to 64 MiB. JSON snapshots from `--once` use a different format. Keep recordings private as they can contain model names and device identifiers. Process command lines are omitted. New recordings retain the aggregate runtime VRAM value when available. Older files can lack this field. The dashboard recalculates findings with local settings and the history seen so far.
+
+Both modes skip live sampling and saved speed baselines. Exit and launch normally for live monitoring.
+
+**How to read the estimates.** `6000` and `pro6000` select the RTX PRO 6000 Blackwell (96 GiB). `a6000` selects the RTX A6000 (48 GiB). The demo treats nominal memory sizes as GiB. Advisor assumes equal shards. Two 24 GiB cards and one 80 GiB card have 128 GiB installed, but equal shards can use only 3 × 24 = 72 GiB. A single 16 GiB card runs a smaller 8B example with 5 GiB of weights. The other setups use a 32B example with 20 GiB of weights.
+
+The demo estimates decode speed by dividing 60% of the slowest card's bandwidth times the card count by the weight size in bytes. It divides this rate by `1 + 0.10 × additional cards` for synchronization and by `1 + 0.65 × additional active requests` per request. During a simulated transfer, decode speed and core load scale to 55% of their usual values. The demo reserves a 4 GiB KV pool, reduced to 2 GiB on the single 16 or 24 GiB card examples, with 32 KiB per token. Each rank adds 512 MiB of GPU workspace and 1 GiB of host RSS. Another process holds 1 GiB on each card. For two 5090s and two PRO 6000s this gives 20 GiB of weights, 26 GiB of runtime VRAM, 30 GiB of total VRAM use and 4 GiB of host RSS. These are illustrative assumptions. The synthetic workload includes example request and storage data that a standalone engine may omit. Use captured readings and benchmarks for performance decisions.
 
 Profile references include NVIDIA's [GeForce 3090](https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090-3090ti/), [4090](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/), [5080](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5080/), [5090](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/), [RTX A6000](https://www.nvidia.com/en-us/design-visualization/rtx-a6000/), [RTX PRO 6000](https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-6000/), [L40S](https://www.nvidia.com/en-us/data-center/l40s/), [A100](https://www.nvidia.com/en-us/data-center/a100/) and [HGX systems](https://docs.nvidia.com/reference-architectures/hgx-ai-factory-h100-h200-b200/components).
 

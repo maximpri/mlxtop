@@ -463,6 +463,10 @@ mlxtop is an independent project and isn't affiliated with Apple.
 
 Try `mlxtop --simulate-nvidia h100 4` for four H100s or `mlxtop --simulate-nvidia 2x4090,1xh100` for a mixed setup. List the profiles and their limits with `mlxtop --simulate-nvidia list`. Add `--simulate-platform linux` or `--simulate-platform windows` to preview that platform’s Overview. Press `g` for workload charts, `t` for sensors and `[` or `]` to select a card. This synthetic demo runs on macOS, Linux and Windows without an NVIDIA driver.
 
+Start `mlxtop --simulate-nvidia 4x5090,2x6000 --simulate-platform linux --simulate-at 29` to see swap-out. The `6000` profile is the 96 GiB RTX PRO 6000 Blackwell. Use `a6000` for the 48 GiB RTX A6000. On multi-GPU Overview, press `,` to pause and step back one poll, `.` to step forward and Space to resume.
+
+To review measurements captured on a different machine, use `mlxtop --simulate-recording run.jsonl --simulate-platform linux` with a file from `mlxtop --record run.jsonl`. Choose `windows` for a Windows capture. See the [NVIDIA preview guide](docs/USER_GUIDE.md#simulate-nvidia-gpus-on-a-mac).
+
 ### Test a plan
 
 [Compare two configured local endpoints](docs/USER_GUIDE.md#verify-and-learn-from-a-comparison) with `mlxtop compare`. Use `--workload FILE` for synthetic requests sized from a recording. [Proxy turn analysis](docs/USER_GUIDE.md#agent-turns-in-advisor) shows what changed in recent traffic. Opt in to cross-session observations with `mlxtop proxy ENGINE --learn-plan CONTEXTxSLOTS/KV`.

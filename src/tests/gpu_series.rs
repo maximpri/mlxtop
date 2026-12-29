@@ -98,7 +98,8 @@ fn mixed_workload_keeps_card_identity_and_engine_metrics_separate() {
     ])
     .unwrap()
     .unwrap();
-    app.collector.current = crate::simulation::sample(&fleet, 12, crate::host::Platform::Linux);
+    app.collector.current =
+        crate::simulation::sample(&fleet, 12, crate::host::Platform::Linux, Default::default());
     let key = |a: &mut App, c| a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     key(&mut app, 'g');
     for (w, h) in [(80, 24), (132, 40), (166, 42)] {

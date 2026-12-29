@@ -127,14 +127,26 @@ pub(crate) fn write_static(
     } else {
         writeln!(out, "GPU          no NVIDIA or AMD counters")?;
     }
-    writeln!(
-        out,
-        "RUNTIME      thermal {} · LLM {} · footprint {} · Metal limit {}",
-        sample.thermal_display(),
-        sample.llm_count,
-        optional_bytes(sample.mlx.process_footprint),
-        optional_bytes(sample.metal.resource_limit)
-    )?;
+    if !sample.gpus.is_empty() && sample.gpus.iter().all(|g| !g.unified) {
+        writeln!(
+            out,
+            "RUNTIME      thermal {} · LLM {} processes · Host RSS {} · LLM VRAM {} · Model {}",
+            sample.thermal_display(),
+            sample.llm_count,
+            optional_bytes((sample.llm_count > 0).then_some(sample.llm_rss)),
+            optional_bytes(sample.runtime_vram()),
+            optional_bytes(sample.llm_model_size.filter(|_| sample.llm_fresh()))
+        )?;
+    } else {
+        writeln!(
+            out,
+            "RUNTIME      thermal {} · LLM {} · footprint {} · Metal limit {}",
+            sample.thermal_display(),
+            sample.llm_count,
+            optional_bytes(sample.mlx.process_footprint),
+            optional_bytes(sample.metal.resource_limit)
+        )?;
+    }
     if matches!(sample.llm_provider.as_str(), "none" | "not detected") {
         writeln!(out, "LLM          none detected")?;
     } else {
@@ -222,7 +234,7 @@ pub(crate) fn write_static(
             "ENGINE       {engine} under {} · engine status is private to {}",
             sample.llm_provider, sample.llm_provider
         )?;
-    } else {
+    } else if platform == Platform::MacOs || sample.mlx.version.is_some() {
         writeln!(
             out,
             "MLX          version {} · active {} · cache {} · peak {}",
