@@ -1197,6 +1197,8 @@ pub(crate) struct Sample {
     /// speed and model load, matched to `llm_requests` by request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) llm_request_timings: Vec<RequestTiming>,
+    #[serde(skip)]
+    pub(crate) trials: crate::compare::Advice,
     /// Structured engine telemetry beyond the shared top-level fields.
     #[serde(default, skip_serializing_if = "EngineExtras::is_empty")]
     pub(crate) llm_extras: EngineExtras,
@@ -1565,6 +1567,7 @@ impl Default for Sample {
             llm_max_concurrent: None,
             llama: Default::default(),
             llm_request_timings: Vec::new(),
+            trials: Default::default(),
             llm_extras: EngineExtras::default(),
             llm_active_requests: None,
             llm_waiting_requests: None,

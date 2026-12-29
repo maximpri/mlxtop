@@ -4327,4 +4327,29 @@ With an active proxy, press `4` for the last completed turn. The same numeric su
 
 LM Studio native tool events measure the union of start-to-success or failure intervals, including argument construction. For external tools have the client attach `X-MLXTop-Tool-Ms` with the preceding measured execution time in milliseconds to the next request. Native spans take precedence. Both custom headers are stripped before forwarding. A tool request alone cannot establish execution time. Missing measurements show a dash.
 
-The dashboard aligns retained GPU and paging peaks to local proxy request intervals. Concurrent work shares those samples. A fast request may fall entirely between polls. A remote target or missing history cannot supply local attribution. The timing starts after receipt of the request body. Text, arguments, client session identifiers and their fingerprints stay out of the numeric summary. Tool result bytes count string results. Schema bytes use compact JSON.
+The dashboard aligns retained GPU, memory pressure and paging peaks to local proxy request intervals. Concurrent work shares those samples. A fast request may fall entirely between polls. A remote target or missing history cannot supply local attribution. The timing starts after receipt of the request body. Text, arguments, client session identifiers and their fingerprints stay out of the numeric summary. Tool result bytes count string results. Schema bytes use compact JSON.
+
+### Verify and learn from a comparison
+
+In `4`, press `f` and pick two fitting plans. Configure each on a separate local OpenAI-compatible server with the same model and weights. Supply each port with its actual context, slot count and KV label. Match the row text exactly, quoting labels with spaces.
+
+~~~sh
+mlxtop compare ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
+mlxtop compare --workload run.rec ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
+~~~
+
+This sends real synthetic inference traffic to two through four already running loopback ports at `/v1/chat/completions`. Choose local models and check the upstream route first. A local server can itself forward calls. The command trusts your labels and leaves settings alone. It reverses endpoint order each round. A plan qualifies only if all four arithmetic checks return the expected integers. Compare median wall time including any load, scheduling and client costs. A lead of over 5% breaks a tie. The test checks exact answers on small tasks. Verify your actual task quality before changing settings.
+
+With `--workload` the input is a trusted mlxtop recording. Four batches approximate low through peak combined prompt demand. Each uses up to four concurrent requests with synthetic padding capped at 8,192 words per request. Tokenization varies. The benchmark uses only lengths and overlap, without replaying any original instructions, tools or output. It measures batch completion time. Tests with different shapes are kept separate.
+
+To learn from future sessions, explicitly label each proxy run with the real settings of its upstream. For example
+
+~~~sh
+mlxtop proxy ollama --learn-plan 16384x2/Q8_0
+~~~
+
+Change the label after changing the server settings. The proxy saves first visible output latency for local completed requests with prompt counts. Advisor compares the same engine, exact model name and power-of-two prompt size range. At least four observations across two proxy runs per plan are needed. A failed native tool or missing positive output excludes a plan from that comparison. Completed output alone cannot prove task success. HTTP errors and client disconnects remain separate counters. Compare like workloads and cache conditions.
+
+Advisor shows qualifying pairs on `4` and in `--once`, with numbers of observations and runs in plan order. Matching live evidence can supersede the synthetic preference. A measured preference only breaks ties after coverage and the memory safety class, with current weights and the same engine. The simulated winner may differ from the fastest measured option. A stale, remote or simulated engine does not load saved trials.
+
+Local trial storage uses `advisor-trials-v1.json` beside the usual speed baselines. It holds up to 2,048 rows with an engine/model fingerprint, plan, timestamp, workload bucket or suite fingerprint, latency and result. Observations older than 14 days are ignored and pruned on the next write. This opt-in store is independent of the standard baseline switch. Remove the file to reset it, including after hardware, model or runtime changes under the same name. No private messages or credentials are saved.

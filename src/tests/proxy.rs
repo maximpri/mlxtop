@@ -729,10 +729,10 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     };
     ledger.end(
         n,
-        Outcome::Completed(counts.clone()),
+        Outcome::Completed(Box::new(counts.clone())),
         UNIX_EPOCH + Duration::from_millis(1_700_000_000_250),
     );
-    ledger.end(n, Outcome::Completed(counts), UNIX_EPOCH);
+    ledger.end(n, Outcome::Completed(Box::new(counts)), UNIX_EPOCH);
     let state = ledger.state(
         "l",
         "t",
@@ -773,7 +773,7 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     };
     for _ in 0..KEPT + 5 {
         let n = ledger.begin(None, at(0));
-        ledger.end(n, Outcome::Completed(counts.clone()), UNIX_EPOCH);
+        ledger.end(n, Outcome::Completed(Box::new(counts.clone())), UNIX_EPOCH);
     }
     // A request that named no model takes the name its answer gives.
     let unnamed = ledger.begin(None, at(0));

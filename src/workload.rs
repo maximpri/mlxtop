@@ -65,6 +65,7 @@ impl Demand {
 
 /// Sizing inputs at the cursor. Retain numbers and categorical facts only.
 pub(crate) struct Capacity {
+    trials: crate::compare::Advice,
     model: ActiveModelProfile,
     budget: HardwareBudget,
     engine: EngineKind,
@@ -85,6 +86,7 @@ impl Capacity {
             name.retain(|ch| !ch.is_control());
         }
         Some(Box::new(Self {
+            trials: s.trials.clone(),
             model,
             budget: HardwareBudget::from_sample(s),
             engine: defaults.resolved_engine(s).0,
@@ -138,6 +140,7 @@ pub(crate) struct Review {
     summary: String,
     assumptions: String,
     engine: EngineKind,
+    evidence: Vec<String>,
     pub(crate) from_advisor: bool,
 }
 
@@ -148,6 +151,7 @@ impl Review {
         plan: Option<&crate::advisor::AdvisorReport>,
     ) -> Self {
         let mut review = Self {
+            evidence: Vec::new(),
             rows: Vec::new(),
             selected: 0,
             size: demand.len(),
@@ -272,10 +276,25 @@ impl Review {
                 },
             )
         };
+        let trials =
+            (engine == cap.engine && weights == QuantChoice::Current).then_some(&cap.trials);
+        if let Some(trials) = trials {
+            review.evidence.clone_from(&trials.evidence);
+        }
+        let preferred = trials.and_then(|a| a.winner.as_deref());
         let rank = |r: &Row| {
             (
                 coverage(r),
                 r.grade == FitGrade::Comfortable,
+                preferred.is_some_and(|p| {
+                    format!(
+                        "{}x{}/{}",
+                        r.pick.ctx,
+                        r.pick.slots,
+                        r.pick.kv.label(engine)
+                    )
+                    .eq_ignore_ascii_case(p)
+                }),
                 r.pick.kv == selected.kv,
                 (r.pick.kv.factor() * 100.0).round() as u32,
                 r.free,
@@ -423,6 +442,9 @@ impl Review {
             };
             push(&self.row_text(" ", r), color);
         }
+        for line in &self.evidence {
+            push(&format!(" {line}"), CYAN);
+        }
         lines
     }
 
@@ -514,6 +536,9 @@ impl Review {
                 lines.push(display);
             }
             lines.push(Line::default());
+            for measured in &self.evidence {
+                lines.push(line(measured, CYAN));
+            }
             let detail = if self.peak.is_none() {
                 "No measured coverage yet. Compare context and slots with Selected.".into()
             } else if let Some((i, d)) = chosen.first_miss {

@@ -17,6 +17,7 @@ mod chart_scale;
 mod chip_facts;
 mod cli;
 mod collector;
+mod compare;
 mod completion_log;
 mod compressed_memory;
 mod config;

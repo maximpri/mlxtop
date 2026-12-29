@@ -44,6 +44,7 @@ fn a_chat_stream_is_counted_a_piece_a_token_and_ends_with_the_engines_counts() {
         assert_eq!(
             observer.counts,
             Counts {
+                tool_call: true,
                 prompt: Some(900),
                 cached: Some(800),
                 output: Some(3),

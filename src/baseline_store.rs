@@ -508,7 +508,7 @@ pub(crate) fn write(path: &Path, entries: &[Entry]) -> io::Result<bool> {
 
 /// `folder` and the folders above it that are missing, each readable by its
 /// owner only; `folder` is made so if it already exists.
-fn private_folder(folder: &Path) -> io::Result<()> {
+pub(crate) fn private_folder(folder: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

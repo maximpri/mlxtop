@@ -1133,6 +1133,21 @@ impl Collector {
         if process_snapshot.hosted_splash_cpu.is_some() {
             apply_hosted_splash(&mut sample, self.thresholds);
         }
+        if !sample.llm_remote && sample.llm_status != "stale" {
+            if let Some(engine) = crate::advisor::EngineKind::from_provider(
+                &sample.llm_provider,
+                sample.llm_engine.as_deref(),
+            ) {
+                let key = crate::compare::identity(engine, &sample.llm_model);
+                let size = sample
+                    .llm_extras
+                    .agent_turn
+                    .as_ref()
+                    .and_then(|t| t.input)
+                    .or(sample.llm_prompt_tokens);
+                sample.trials = crate::compare::evaluate(&crate::compare::read(), key, size);
+            }
+        }
         (sample.updated, sample.utc_offset) = now_clock(self.host.as_ref(), self.platform);
         sample.ts = epoch_millis(SystemTime::now());
         self.conclude(sample, sample_started)

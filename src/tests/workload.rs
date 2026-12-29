@@ -358,3 +358,51 @@ fn mixed_workload_explains_a_final_length_miss_even_if_all_active_polls_fit() {
         "{screen}"
     );
 }
+
+#[test]
+fn measured_result_breaks_a_tie_but_never_sacrifices_demand() {
+    let mut s = point();
+    let d = Demand::of(&s).unwrap();
+    for (winner, ctx) in [("32768x2/int8", 32768), ("8192x2/int8", 16384)] {
+        s.trials.winner = Some(winner.into());
+        let cap = Capacity::of(&s).unwrap();
+        let review = Review::new(Some(&cap), &[(1, d)], None);
+        let pick = review.rows[review.best.unwrap()].pick;
+        assert_eq!(pick.ctx, ctx);
+        assert_eq!(pick.slots, 2);
+    }
+}
+
+#[test]
+fn proxy_host_overlap_uses_only_local_samples_in_the_turn() {
+    let mut collector = crate::collector::Collector::with_host(
+        30,
+        Config::default(),
+        Box::new(crate::test_support::FakeHost::default()),
+        crate::host::Platform::MacOs,
+        None,
+    );
+    let mut history = crate::inspect::Timeline::new();
+    for (ts, load, remote) in [
+        (100, 99, false),
+        (600, 27, false),
+        (700, 64, false),
+        (800, 89, true),
+        (1001, 100, false),
+    ] {
+        let mut s = point();
+        s.ts = Some(ts);
+        s.gpu_util = Some(load);
+        s.llm_remote = remote;
+        let finding = collector.observe(s);
+        history.push_back(crate::inspect::Moment::capture(&collector.view(), finding));
+    }
+    let turn = crate::agent_turn::Turn {
+        end: 1000,
+        duration: 500,
+        local: true,
+        ..Default::default()
+    };
+    let line = crate::inspect::turn_host(&history, &turn);
+    assert!(line.contains("2 polls") && line.contains("64%"), "{line}");
+}

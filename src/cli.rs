@@ -96,7 +96,7 @@ pub(crate) enum CliAction {
 
 pub(crate) fn help_text(platform: Platform) -> String {
     format!(
-        "Usage: mlxtop [refresh-seconds] [options]\n       mlxtop stream [--interval N] [--schema 1]\n       mlxtop serve [--listen ADDR] [--interval N]\n       mlxtop doctor [--interval N]\n       mlxtop proxy ENGINE [--to URL] [--listen ADDR]\n       mlxtop update [--rc]\n       mlxtop replay FILE [--inspect] [--baselines KEPT]\n\n\
+        "Usage: mlxtop [refresh-seconds] [options]\n       mlxtop stream [--interval N] [--schema 1]\n       mlxtop serve [--listen ADDR] [--interval N]\n       mlxtop doctor [--interval N]\n       mlxtop proxy ENGINE [--to URL] [--listen ADDR] [--learn-plan CONTEXTxSLOTS/KV]\n       mlxtop compare [--workload FILE] ENGINE MODEL PORT@CONTEXTxSLOTS/KV PORT@CONTEXTxSLOTS/KV\n       mlxtop update [--rc]\n       mlxtop replay FILE [--inspect] [--baselines KEPT]\n\n\
          stream writes the --json snapshot of every sample, a line each, until stopped\n\
          serve answers /metrics (Prometheus), /snapshot and /health on loopback only;\n\
          \x20 another machine reaches it with ssh -L {port}:127.0.0.1:{port} HOST\n\
@@ -434,6 +434,9 @@ pub(crate) fn run_once(
         collector.thresholds,
         collector.platform,
     )?;
+    for line in &sample.trials.evidence {
+        writeln!(out, "ADVISOR      {line}")?;
+    }
     for line in crate::agent_turn::lines(&sample, &collector.timeline) {
         writeln!(out, "TURN         {line}")?;
     }
@@ -451,6 +454,21 @@ fn note_config_ignored(collector: &Collector) {
 
 pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "compare") {
+        return crate::compare::run(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "proxy") {
+        if let Some(i) = args.iter().position(|a| a == "--learn-plan") {
+            let plan = args
+                .get(i + 1)
+                .and_then(|s| crate::compare::plan(s))
+                .ok_or("expected --learn-plan CONTEXTxSLOTS/KV")?;
+            args.drain(i..=i + 1);
+            crate::compare::LEARN
+                .set(plan)
+                .map_err(|_| "duplicate plan")?;
+        }
+    }
     let simulated = crate::simulation::parse(&mut args)?;
     let mut config = if args.first().is_some_and(|arg| arg == "doctor") {
         load_doctor_config(&config_path())?

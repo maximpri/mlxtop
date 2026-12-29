@@ -150,8 +150,18 @@ pub(crate) fn turn_host(history: &Timeline, t: &crate::agent_turn::Turn) -> Stri
         || "—".into(),
         |v| format!("{}/s", crate::formatting::bytes(v)),
     );
+    let pressure = samples
+        .iter()
+        .map(|p| p.pressure)
+        .max_by_key(|p| match *p {
+            "critical" => 3,
+            "watch" => 2,
+            "normal" => 1,
+            _ => 0,
+        })
+        .unwrap_or("unavailable");
     format!(
-        "During turn · {} polls · GPU peak {gpu} · paging peak {paging}",
+        "{} polls · GPU peak {gpu} · paging peak {paging} · pressure {pressure}",
         samples.len()
     )
 }

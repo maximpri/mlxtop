@@ -275,7 +275,7 @@ struct Flight {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Outcome {
     /// Upstream answered 2xx and the full response streamed to the client.
-    Completed(Counts),
+    Completed(Box<Counts>),
     /// Upstream answered with HTTP 4xx.
     Http4xx,
     /// Upstream answered with HTTP 5xx, failed to connect, or cut the body short.
@@ -288,6 +288,7 @@ pub(crate) enum Outcome {
 
 /// The requests passing through, and the last that finished.
 pub(crate) struct Ledger {
+    trials: Vec<crate::compare::ResultRow>,
     latest: Option<crate::agent_turn::Turn>,
     prior: VecDeque<(u64, u64)>,
     provider: &'static str,
@@ -310,6 +311,7 @@ impl Ledger {
         Self {
             provider,
             session,
+            trials: Vec::new(),
             latest: None,
             prior: VecDeque::new(),
             next: 0,
@@ -388,7 +390,7 @@ impl Ledger {
         };
         self.changed = true;
         let counts = match outcome {
-            Outcome::Completed(ref counts) => Some(counts),
+            Outcome::Completed(ref counts) => Some(counts.as_ref()),
             Outcome::Http4xx => {
                 self.http_4xx_total = self.http_4xx_total.saturating_add(1);
                 self.errors_total = self.errors_total.saturating_add(1);
@@ -452,6 +454,16 @@ impl Ledger {
                 self.prior.push_back((key, p));
                 if self.prior.len() > KEPT {
                     self.prior.pop_front();
+                }
+            }
+            if let Some(model) = flight.model.as_deref().or(c.model.as_deref()) {
+                if let Some(row) = crate::compare::observation(
+                    self.provider,
+                    model,
+                    self.session.saturating_mul(1000),
+                    &t,
+                ) {
+                    self.trials.push(row);
                 }
             }
             self.latest = Some(t);
@@ -877,7 +889,11 @@ pub(crate) fn run(
         let due = !ledger.flights.is_empty() && quiet >= PUBLISH;
         if stopped || ledger.changed || due {
             let mut written = ledger.state(&listen, &to, now, SystemTime::now());
+            let rows = std::mem::take(&mut ledger.trials);
             drop(ledger);
+            if let Err(e) = crate::compare::append(rows) {
+                eprintln!("mlxtop: unable to save Advisor observations: {e}");
+            }
             written.stopped = stopped;
             published = now;
             let _ = written.write(path);
@@ -1296,7 +1312,7 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Outcome 
         return Outcome::Http5xx;
     }
     if request.flight.is_some() {
-        Outcome::Completed(observer.counts)
+        Outcome::Completed(Box::new(observer.counts))
     } else {
         Outcome::Other
     }

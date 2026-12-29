@@ -462,3 +462,7 @@ mlxtop is an independent project and isn't affiliated with Apple.
 ### NVIDIA demo on any platform
 
 Run `mlxtop --simulate-nvidia 4` for an isolated four-card demo on macOS, Linux or Windows. Use `[` and `]` to inspect a card. No NVIDIA driver is needed.
+
+### Test a plan
+
+[Compare two configured local endpoints](docs/USER_GUIDE.md#verify-and-learn-from-a-comparison) with `mlxtop compare`. Use `--workload FILE` for synthetic requests sized from a recording. [Proxy turn analysis](docs/USER_GUIDE.md#agent-turns-in-advisor) shows what changed in recent traffic. Opt in to cross-session observations with `mlxtop proxy ENGINE --learn-plan CONTEXTxSLOTS/KV`.
