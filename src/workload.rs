@@ -217,7 +217,9 @@ impl Review {
         if cap.model.weights_include_overhead {
             caveats.push("footprint includes buffers".into());
         }
-        if budget.budget_source.contains(" GPU VRAM") {
+        if budget.budget_source.starts_with("equal split") {
+            caveats.push("equal shards limited by smallest GPU".into());
+        } else if budget.budget_source.contains(" GPU VRAM") {
             caveats.push("pooled VRAM assumes sharding".into());
         }
         review.assumptions = caveats.join(" · ");

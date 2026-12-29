@@ -492,7 +492,7 @@ impl Host {
 /// names it, decided by the platform the sample was taken on.
 fn published_bandwidth(sample: &Sample, platform: Platform) -> Option<u64> {
     let bandwidth = match platform {
-        Platform::MacOs => crate::chip_facts::lookup(
+        Platform::MacOs if !sample.has_discrete_gpus() => crate::chip_facts::lookup(
             sample.metal.device_name.as_deref()?,
             sample.metal.gpu_cores,
             Some(sample.total_memory),
@@ -1735,7 +1735,7 @@ pub(crate) fn cause_name(cause: CorrelationCause) -> &'static str {
 /// platform it runs on.
 fn gpu_memory(sample: &Sample, platform: Platform) -> crate::gpu::Memory {
     match platform {
-        Platform::MacOs => crate::gpu::Memory::Shared,
+        Platform::MacOs if !sample.has_discrete_gpus() => crate::gpu::Memory::Shared,
         _ => crate::gpu::memory(&sample.gpus),
     }
 }

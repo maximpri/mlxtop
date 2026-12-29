@@ -301,6 +301,9 @@ impl App {
         let card = &s.gpus[self.gpu_selected.min(s.gpus.len() - 1)];
         let limits = &card.limits;
         let mut fields = Vec::new();
+        if let Some(p) = crate::simulation::simulated(card) {
+            fields.push(format!("{} GB/s peak", p.bandwidth));
+        }
         if let Some(n) = limits.clock_mhz {
             fields.push(format!("SM {n} MHz"));
         }

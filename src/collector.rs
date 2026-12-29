@@ -602,7 +602,7 @@ impl Collector {
 
     pub(crate) fn sample(&mut self) -> Sample {
         let sample_started = Instant::now();
-        if let Some(&n) = crate::simulation::COUNT.get() {
+        if let Some(n) = crate::simulation::FLEET.get() {
             return self.conclude(
                 crate::simulation::sample(n, self.current.sequence + 1),
                 sample_started,

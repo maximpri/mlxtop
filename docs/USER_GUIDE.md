@@ -4319,7 +4319,23 @@ The adapters follow the documented read-only APIs:
 
 ### Simulate NVIDIA GPUs on a Mac
 
-Run `mlxtop --simulate-nvidia 4` to open four synthetic 48 GiB RTX A6000 cards in the GPU dashboard. Choose 1–16 cards. Use `[` and `]` to select a device, `Esc` to restore Overview and `4` to explore the simulated workload. Try `mlxtop --simulate-nvidia 2 --once --json` for one snapshot. A repeating 48-poll cycle varies load, clocks, power and allocations independently. The model, host readings, processes and cards are fictional. This mode skips live sampling and saved speed baselines. Exit and launch normally for your Mac's real readings.
+Choose 1–16 simulated cards. No NVIDIA driver is required.
+
+```sh
+mlxtop --simulate-nvidia list                   # IDs and per-card limits
+mlxtop --simulate-nvidia h100 4                 # four H100s
+mlxtop --simulate-nvidia 2x4090,1xh100         # two RTX 4090s and one H100
+mlxtop --simulate-nvidia 4                      # four RTX A6000s
+mlxtop --simulate-nvidia 1x5080 --once --json  # one snapshot
+```
+
+Use `[` and `]` to select a card, `Esc` to restore Overview and `4` to open Advisor. Simulation skips live sampling and saved speed baselines. Exit and launch normally for real readings.
+
+**How to read the estimates.** The demo treats nominal memory sizes as GiB. Advisor assumes equal shards. Two 24 GiB cards and one 80 GiB card have 128 GiB installed, but equal shards can use only 3 × 24 = 72 GiB. A single 16 GiB card runs a smaller 8B example with 5 GiB of weights. The other setups use a 32B example with 20 GiB of weights.
+
+The demo estimates decode speed by dividing 60% of the slowest card's bandwidth times the card count by the weight size in bytes. It divides this rate by `1 + 0.10 × additional cards` for synchronization and by `1 + 0.65 × additional active requests` per request. These are illustrative assumptions. A 48-poll cycle generates fictional requests, clocks, power and allocations. Use real benchmarks for performance decisions.
+
+Profile references include NVIDIA's [GeForce 3090](https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090-3090ti/), [4090](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/), [5080](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5080/), [5090](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/), [RTX A6000](https://www.nvidia.com/en-us/design-visualization/rtx-a6000/), [RTX PRO 6000](https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-6000/), [L40S](https://www.nvidia.com/en-us/data-center/l40s/), [A100](https://www.nvidia.com/en-us/data-center/a100/) and [HGX systems](https://docs.nvidia.com/reference-architectures/hgx-ai-factory-h100-h200-b200/components).
 
 ### Agent turns in Advisor
 

@@ -998,6 +998,26 @@ pub(crate) fn linux_workstation() -> Sample {
 }
 
 #[test]
+fn simulated_cards_keep_dedicated_memory_on_mac() {
+    let report = |spec: &str| {
+        let cards = crate::simulation::parse(&mut vec!["--simulate-nvidia".into(), spec.into()])
+            .unwrap()
+            .unwrap();
+        json(&crate::simulation::sample(&cards, 8), Platform::MacOs)
+    };
+    let mixed = report("2x4090,1xh100");
+    let memory = &mixed["host"]["memory"];
+    assert_eq!(memory["layout"], "dedicated");
+    assert_eq!(memory["gpu"], Value::Null);
+    assert_eq!(memory["vram"]["total_bytes"], 128 * GIB);
+    assert_eq!(mixed["host"]["gpus"][2]["memory_total_bytes"], 80 * GIB);
+    assert_eq!(
+        report("1xh100")["host"]["published_bandwidth_bytes_per_s"],
+        3_350_000_000_000_u64
+    );
+}
+
+#[test]
 fn memory_follows_the_hardware() {
     // Apple Silicon: one pool. The GPU's part is RAM, held to its limit.
     let mac = json(&mac_studio_slowdown(), Platform::MacOs);

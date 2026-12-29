@@ -201,6 +201,11 @@ pub(crate) fn lookup(name: &str, gpu_cores: Option<u16>, memory: Option<u64>) ->
 
 /// A card as `nvidia-smi` or amdgpu report it, with its own memory.
 pub(crate) fn card(gpu: &gpu::Device) -> Option<Bandwidth> {
+    if let Some(p) = crate::simulation::simulated(gpu) {
+        return Some(Bandwidth {
+            gb_s: p.bandwidth as f64,
+        });
+    }
     lookup(&gpu.name, None, gpu.total)
 }
 

@@ -733,7 +733,10 @@ fn is_apple_silicon(sample: &Sample) -> bool {
 impl HardwareBudget {
     pub(crate) fn from_sample(sample: &Sample) -> Self {
         let apple = is_apple_silicon(sample);
-        let peak_gb_s = chip_facts::of_sample(sample).map(|bw| bw.gb_s);
+        let simulation = crate::simulation::limits(&sample.gpus);
+        let peak_gb_s = simulation
+            .map(|(_, speed)| speed)
+            .or_else(|| chip_facts::of_sample(sample).map(|bw| bw.gb_s));
         let metal_wired_limit = sample.metal.resource_limit.or(sample.mlx.resource_limit);
         let memory_pool = match crate::gpu::memory(&sample.gpus) {
             crate::gpu::Memory::Unknown if apple => crate::gpu::Memory::Shared,
@@ -750,7 +753,10 @@ impl HardwareBudget {
         let (chip_label, budget_bytes, budget_source, discrete_vram_bytes) =
             if !discrete_gpus.is_empty() && discrete_vram_total > 0 {
                 let first = &discrete_gpus[0].name;
-                let chip = if discrete_gpus.len() > 1 {
+                let mixed = discrete_gpus.iter().any(|g| g.name != *first);
+                let chip = if mixed && simulation.is_some() {
+                    format!("SIM · {} mixed GPUs", discrete_gpus.len())
+                } else if discrete_gpus.len() > 1 {
                     format!("{}× {}", discrete_gpus.len(), first)
                 } else {
                     first.clone()
@@ -760,7 +766,13 @@ impl HardwareBudget {
                 } else {
                     "GPU VRAM".into()
                 };
-                (chip, discrete_vram_total, source, Some(discrete_vram_total))
+                let budget = simulation.map_or(discrete_vram_total, |(ram, _)| ram);
+                let source = if budget < discrete_vram_total {
+                    format!("equal split · {} GiB installed", discrete_vram_total >> 30)
+                } else {
+                    source
+                };
+                (chip, budget, source, Some(discrete_vram_total))
             } else if apple {
                 let name = sample
                     .metal

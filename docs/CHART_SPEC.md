@@ -546,4 +546,4 @@ A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then
   rate. A completion without timing must not promote a retained sample to AVG.
   Keep prompt panel allocation unchanged and preserve size labels on its bars.
 
-The `--simulate-nvidia N` demo feeds the same GPU charts synthetic measurements with stable SIM device IDs and offset 48-sample cycles. It opens on the expanded GPU panel.
+The `--simulate-nvidia MODEL COUNT` demo opens the expanded GPU panel. Each simulated device has a stable SIM ID, per-profile VRAM, bandwidth, power and clock limits, and an offset 48-sample cycle. Try `--simulate-nvidia 2x4090,1xh100` for unequal cards or `--simulate-nvidia N` for N RTX A6000s.
