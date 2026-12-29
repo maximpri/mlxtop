@@ -454,10 +454,6 @@ pub(crate) fn with_usage(path: &str, body: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The model a request body names.
-#[cfg(test)]
-pub(crate) fn request_model(body: &[u8]) -> Option<String> {
-    model_of(&serde_json::from_slice::<Value>(body).ok()?)
-}
 pub(crate) fn model_of(value: &Value) -> Option<String> {
     let model: String = value
         .get("model")?

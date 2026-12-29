@@ -382,3 +382,7 @@ fn overlapping_native_tool_calls_measure_union_and_failures() {
     counts.note(&json!({"type":"tool_call.failure"}));
     assert!(counts.tool_failed && counts.tool_span_ms.is_some() && counts.tool_call);
 }
+
+fn request_model(body: &[u8]) -> Option<String> {
+    model_of(&serde_json::from_slice::<Value>(body).ok()?)
+}

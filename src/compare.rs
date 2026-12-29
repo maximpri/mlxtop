@@ -12,7 +12,7 @@ use std::{
 };
 
 pub(crate) static LEARN: OnceLock<String> = OnceLock::new();
-pub(crate) const HELP:&str="mlxtop compare [--workload FILE] ENGINE MODEL PORT@CONTEXTxSLOTS/KV PORT@CONTEXTxSLOTS/KV [up to four endpoints]\nExample: mlxtop compare ollama qwen3 11434@16384x2/int8 11435@32768x4/int8\nRun four synthetic checks per configured loopback server. Plan labels are supplied by you. No configuration changes.\nmlxtop proxy ENGINE --learn-plan CONTEXTxSLOTS/KV";
+pub(crate) const HELP:&str="mlxtop compare [--workload FILE] ENGINE MODEL PORT@CONTEXTxSLOTS/KV PORT@CONTEXTxSLOTS/KV [up to four endpoints]\nExample: mlxtop compare ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0\nRun four synthetic checks per configured loopback server. Plan labels are supplied by you. No configuration changes.\nmlxtop proxy ENGINE --learn-plan CONTEXTxSLOTS/KV";
 
 pub(crate) fn plan(s: &str) -> Option<String> {
     let (shape, kv) = s.split_once('/')?;
@@ -336,48 +336,5 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rank_only_reliable_trials() {
-        assert_eq!(plan("16384x4/Q4_0").unwrap(), "16384x4/q4_0");
-        assert_eq!(plan("16384x0/K"), None);
-        let mut rows = Vec::new();
-        for i in 0..4 {
-            for (ms, p) in [(200, "a"), (120, "b")] {
-                rows.push(ResultRow {
-                    key: 4,
-                    session: i,
-                    suite: 0,
-                    plan: p.into(),
-                    bucket: None,
-                    ms,
-                    ok: true,
-                });
-            }
-        }
-        assert_eq!(evaluate(&rows, 4, None).winner.as_deref(), Some("b"));
-        rows[1].ok = false;
-        assert!(evaluate(&rows, 4, None).winner.is_none());
-        for r in &mut rows {
-            r.ok = true;
-            r.bucket = Some(10);
-        }
-        assert!(evaluate(&rows, 4, Some(512)).winner.is_none());
-        assert_eq!(evaluate(&rows, 4, Some(1300)).winner.as_deref(), Some("b"));
-    }
-}
-#[cfg(test)]
-#[test]
-fn recording_shapes_bound_parallel_load() {
-    let work = shapes(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/tests/fixtures/splash_five_sessions_2026-12-07.rec"
-    ))
-    .unwrap();
-    assert_eq!(work.len(), 4);
-    assert!(work
-        .iter()
-        .all(|batch| batch.len() <= 4 && batch.iter().all(|n| *n <= 8192)));
-    assert_eq!(work.last().unwrap().len(), 4);
-}
+#[path = "tests/compare.rs"]
+mod tests;
