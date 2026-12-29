@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.12.0-rc.7 — 2026-12-29
+
+Repeat a simulation and get the same request times and chart ages.
+
+### Highlights
+
+- **Check the last request after recovery.** At poll 44, the last active request now reads three seconds old. The previous preview used your computer's clock and could show zero seconds.
+- **Compare every poll.** Run `python3 scripts/uat.py --full` from a checkout to repeat the whole workload. Earlier checks covered selected polls only.
+
 ## 3.12.0-rc.6 — 2026-12-29
 
 Preview Apple silicon and reproduce a workload at the same point on any test machine.
