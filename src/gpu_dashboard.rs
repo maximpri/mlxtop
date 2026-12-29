@@ -202,6 +202,17 @@ fn columns(area: Rect, plan: &[Column]) -> Vec<Rect> {
     Layout::horizontal(widths).split(area).to_vec()
 }
 
+// Use the same poll window as the rest of Overview, including when
+// scrubbing. The table margins and trend gutter each take two cells.
+pub(crate) fn trend_width(width: u16, devices: &[gpu::Device]) -> Option<usize> {
+    let header = Rect::new(0, 0, width.saturating_sub(2), 1);
+    let plan = plan(header.width, devices);
+    let index = plan.iter().position(|c| matches!(c, Column::History))?;
+    Some(usize::from(
+        columns(header, &plan)[index].width.saturating_sub(2),
+    ))
+}
+
 fn text(frame: &mut Frame, area: Rect, value: impl Into<String>, color: Color) {
     frame.render_widget(
         Paragraph::new(value.into()).style(Style::default().fg(color)),
@@ -279,6 +290,20 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: 
             Style::default().fg(MUTED),
         ),
     ]);
+    // Keep combined board power when sensor charts give way to the
+    // table. Never present a partial sum as the fleet's power.
+    let power = gpu::board_power_mw(devices)
+        .filter(|_| devices.len() > 1 || area.width < 112)
+        .map(|mw| gpu::power_label(Some(mw), gpu::power_cap_mw(devices)))
+        .map(|value| {
+            if devices.len() > 1 {
+                format!("total {value}")
+            } else {
+                value
+            }
+        })
+        .filter(|s| title.width() + s.len() + 7 <= usize::from(area.width))
+        .map(|s| Line::styled(s, Style::default().fg(MUTED)));
     let inner = if dense {
         frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
         Rect::new(area.x + 1, area.y, area.width - 2, area.height)
@@ -287,10 +312,21 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: 
             frame,
             area,
             title,
-            None,
+            power,
             Some(Line::from(Span::styled(footer, Style::default().fg(MUTED)))),
         )
     };
+    // A dense table uses every body row. Mark the header gutter
+    // without painting over the last device's sensor readings.
+    if matches!(
+        crate::drop_marks::linked(&app.collector.current.correlation),
+        Some(crate::chart_navigation::Chart::Gpu | crate::chart_navigation::Chart::GpuPower)
+    ) {
+        let x = area.x + u16::from(crate::theme::has_panel_border(area));
+        frame.buffer_mut()[(x, area.y)]
+            .set_symbol("▲")
+            .set_fg(crate::theme::UNUSUAL);
+    }
     if inner.height < 2 || inner.width < 2 {
         return;
     }

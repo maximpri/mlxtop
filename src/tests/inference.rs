@@ -9,7 +9,6 @@ use crate::{
     tests::{render_app, test_app},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::Rect;
 
 fn fixture(target: Platform, end: u64) -> App {
     fleet_fixture(target, end, "2x5090,1xh100")
@@ -106,11 +105,19 @@ fn adapts_to_pressure_queue_and_missing_counters() {
     let queued = size(&app);
     app.collector.current.llm_waiting_requests = Some(0);
     render_app(&app, 166, 42);
-    assert!(size(&app) < queued);
+    assert_eq!(
+        size(&app),
+        queued,
+        "queue changes must not move the top row"
+    );
     app.collector.current.gpus[0].temperature = Some(95);
     let screen = render_app(&app, 166, 42);
     assert!(
-        screen.contains("GPU temp") && screen.contains("GPU power"),
+        screen.contains("95°C")
+            && screen.contains("POWER")
+            && screen.contains("TEMP")
+            && screen.contains("╭ latency ")
+            && !screen.contains("╭ GPU load "),
         "{screen}"
     );
     app.collector.current.gpus[0].temperature = None;
@@ -176,7 +183,7 @@ fn queued_and_idle_simulations_do_not_invent_throttling() {
 }
 
 #[test]
-fn six_card_charts_show_the_same_devices_and_separate_host_and_gpu_usage() {
+fn six_card_table_keeps_details_accessible_and_frees_the_full_width_below() {
     for target in [Platform::Linux, Platform::Windows] {
         let mut app = fleet_fixture(target, 20, "4x5090,2x6000");
         let page = render_app(&app, 166, 42);
@@ -194,16 +201,33 @@ fn six_card_charts_show_the_same_devices_and_separate_host_and_gpu_usage() {
             assert!(page.contains(label), "{label}\n{page}");
         }
         assert!(!page.contains("LLM 6.0 GiB"));
-        let [load, memory] = app.charts.geometry.get().gpu.unwrap();
-        let lanes = |r: Rect| -> Vec<String> {
-            page.lines()
-                .skip(usize::from(r.y) + 1)
-                .take(usize::from(r.height) - 2)
-                .map(|l| l.chars().skip(usize::from(r.x) + 1).take(2).collect())
-                .collect()
+        assert!(app.charts.geometry.get().gpu.is_none());
+        let regions = app.charts.regions.borrow().clone();
+        let region = |chart| regions.iter().find(|(id, _)| *id == chart).unwrap().1;
+        let table = region(Chart::Gpu);
+        assert_eq!(table.width, 166);
+        assert_eq!(table.bottom(), region(Chart::Generation).y);
+        assert_eq!(region(Chart::Prompt).width, 166);
+        // The cache panel uses the disk column when I/O is unavailable.
+        let rightmost = if target == Platform::Linux {
+            Chart::RuntimeDisk
+        } else {
+            Chart::Cache
         };
-        assert_eq!(lanes(load), ["▸0", " 1", " 2", " 3", " 4", " 5"]);
-        assert_eq!(lanes(load), lanes(memory));
+        assert_eq!(region(rightmost).right(), 166);
+        assert!(!page.contains("╭ GPU load ") && !page.contains("╭ VRAM "));
+        for (index, row) in page
+            .lines()
+            .skip(usize::from(table.y) + 2)
+            .take(6)
+            .enumerate()
+        {
+            assert!(row.starts_with(&format!("│{} {index} ", if index == 0 { "▸" } else { " " })));
+        }
+        key(&mut app, 'g');
+        let details = render_app(&app, 166, 42);
+        assert!(details.contains("╭ GPU load ") && details.contains("╭ VRAM "));
+        key(&mut app, 'g');
         for _ in 0..5 {
             key(&mut app, ']');
         }
@@ -420,7 +444,7 @@ fn expanded_device_dashboard_uses_the_overview_forms() {
 }
 
 #[test]
-fn overview_prioritizes_live_work_and_labels_the_basis_of_each_comparison() {
+fn overview_keeps_the_combined_device_table_above_live_work_and_comparisons() {
     for platform in [Platform::Linux, Platform::Windows] {
         let mut app = fleet_fixture(platform, 22, "4x5090,2x6000");
         let screen = render_app(&app, 166, 42);
@@ -430,11 +454,23 @@ fn overview_prioritizes_live_work_and_labels_the_basis_of_each_comparison() {
         assert!(y("╭ generation ") < y("╭ requests "));
         assert!(y("╭ requests ") < y("╭ memory "));
         assert!(y("╭ memory ") < y("╭ recent journal "));
-        assert!(y("╭ recent journal ") < y("╭ GPU devices "));
+        let devices = y("╭ GPU devices ");
+        assert_eq!(devices, 4);
+        assert!(devices < y("╭ generation "));
+        let header = screen.lines().nth(devices + 1).unwrap();
         for label in [
+            "UTILIZATION",
             "LOAD TREND",
-            "min 62% · 34 pp spread",
-            "5–17% used",
+            "VRAM USED / TOTAL",
+            "POWER",
+            "CLOCK",
+            "MEM BUSY",
+            "TEMP",
+        ] {
+            assert!(header.contains(label), "{label} missing from {header}");
+        }
+        for label in [
+            "GPU 0 96% vs GPU 5 62% · 34 pp spread",
             "last 2048.0 tok/s · 9s ago",
             "p50 vs recent median",
             "+33%",

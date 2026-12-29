@@ -698,13 +698,19 @@ fn gpu_device_layouts_pass_the_qa_judge() {
 }
 
 #[test]
-fn the_gpu_panel_edge_adds_power_and_memory_activity_while_it_has_room() {
+fn the_device_table_preserves_power_and_memory_activity_without_duplicate_plots() {
     let app = linux_cards(1);
     let narrow = text(&draw_devices(&app, 80, 24)).join("\n");
     assert!(narrow.contains("448/450 W"), "{narrow}");
     assert!(!narrow.contains("mem busy"), "{narrow}");
     let wide = text(&draw_devices(&app, 200, 60)).join("\n");
-    assert!(wide.contains("448/450 W · mem busy 93%"), "{wide}");
+    assert!(
+        wide.contains("MEM BUSY")
+            && wide
+                .lines()
+                .any(|r| r.contains("448/450 W") && r.contains("93%")),
+        "{wide}"
+    );
     // Two cards: what they draw together; no single card's memory.
     let two = text(&draw_devices(&linux_cards(2), 200, 60)).join("\n");
     assert!(
@@ -736,7 +742,15 @@ fn multiple_gpu_charts_keep_each_reading_when_one_sensor_is_missing() {
             .observe(&app.collector.current.gpus, 60);
     }
     let overview = text(&draw_devices(&app, 166, 42)).join("\n");
-    for reading in ["GPU load", "GPU power", "GPU temp", "448 W", "63°C", "▸0"] {
+    for reading in [
+        "GPU devices",
+        "UTILIZATION",
+        "POWER",
+        "TEMP",
+        "448/450 W",
+        "63°C",
+        "▸ 0",
+    ] {
         assert!(overview.contains(reading), "{reading}\n{overview}");
     }
     assert!(!overview.contains("750/900 W"));

@@ -129,14 +129,40 @@ def chart_styles(rows):
         check(("─" in baseline) == (title == "prefill"), title + " unexpected gaps")
 
 
+def device_table(rows, count):
+    check("GPU devices" in rows[4], "device table must follow the status lines")
+    check(not any(re.search(r"╭ (?:[^\w\s] )?(?:GPU load|VRAM) [─ ]", row)
+                  or "GPU load " in row for row in rows),
+          "duplicate per-card chart on Overview")
+    if len(rows[0]) < 152:
+        return
+    header = next((i for i, row in enumerate(rows) if "LOAD TREND" in row), None)
+    check(header is not None, "device load history missing")
+    for title in ("UTILIZATION", "VRAM USED / TOTAL", "POWER", "CLOCK", "MEM BUSY", "TEMP"):
+        check(title in rows[header], "missing device column " + title)
+    left, right = rows[header].index("LOAD TREND"), rows[header].index("STATE")
+    for index, row in enumerate(rows[header + 1:header + count + 1]):
+        check(re.match(r"[│ ][▸ ] " + str(index) + " ", row), f"missing GPU {index}")
+        check_trace([row[left:right]], f"device {index} load history")
+    check(panel_position(rows, "requests")[0] < panel_position(rows, "memory")[0],
+          "workload rows out of order")
+    for title in ("requests", "memory"):
+        y, _ = panel_position(rows, title)
+        check(rows[y].endswith("╮"), title + " row must span the screen")
+
+
 def overview(platform, size, text):
     rows = text.splitlines()
     width, height = map(int, size.split("x"))
     check(len(rows) == height and all(len(row) == width for row in rows), "frame dimensions")
     badge = {"macos": "SIM MAC", "linux": "SIM LNX", "windows": "SIM WIN"}[platform]
     for label in [badge, "sim #25", "MEMORY BOTTLENECK", "KV cache", "requests", "3 active",
-                  "prefill", "GPU load", "12,288 tokens"]:
+                  "prefill", "12,288 tokens"]:
         check(label in text, "missing " + label)
+    if platform == "macos":
+        check("GPU load" in text, "missing Apple GPU chart")
+    else:
+        device_table(rows, 6)
     if size == "80x24":
         check("generation" in text or "╭ gen " in text, "missing compact generation")
         check("2048.0 tok/s" in text or "2048.0/s" in text, "missing compact rate")
@@ -167,21 +193,10 @@ def overview(platform, size, text):
     for label in ["Host RSS 6.0 GiB", "Model 20.0 GiB", "RTX PRO 6000 Blackwell", "TTFT", "ITL",
                   "LLM VRAM —" if platform == "windows" else "LLM VRAM 35.5 GiB"]:
         check(label in text, "missing " + label)
-    check(panel_row("GPU devices") > panel_row("recent journal"), "device table is out of order")
+    check(panel_row("GPU devices") < panel_row("generation"), "device table is out of order")
     check("LOAD TREND" in text and "prompt reuse" in text, "missing load trend or cache reuse")
     check(("per-process VRAM unavailable" if platform == "windows" else "LLM 35.5 GiB · other 6.0 GiB")
           in text, "incorrect VRAM attribution")
-    header = panel_row("GPU devices") + 1
-    left, right = rows[header].index("LOAD TREND"), rows[header].index("STATE")
-    for index, row in enumerate(rows[header + 1:header + 7]):
-        check_trace([row[left:right]], f"device {index} load history")
-    # Inspect the actual plotted cells, independent of the card table.
-    for metric in ("GPU load", "VRAM"):
-        body = chart_body(rows, metric)
-        check(len(body) >= 6, metric + " lanes missing")
-        for index, lane in enumerate(body[:6]):
-            check(re.match(r"[▸ ]" + str(index) + " ", lane), f"{metric} missing GPU {index}")
-            check_trace([lane], f"{metric} on GPU {index}")
 
 
 def run(binary, captures, home, full):
@@ -239,8 +254,7 @@ def run(binary, captures, home, full):
                    "--simulate-at", "25", "--simulate-screen", "166x42"]
         rows = invoke(options, f"{platform}-single-25-166x42.txt").splitlines()
         chart_styles(rows)
-        for title in ("GPU load", "GPU power", "GPU temperature"):
-            check_trace(chart_body(rows, title), f"{platform} single {title}")
+        device_table(rows, 1)
     print("PASS generation, prefill and GPU chart styles across single and mixed fleets")
 
     for bad in (["--simulate-mac", "m1", "128"], ["--simulate-mac", "--simulate-platform", "windows"],

@@ -857,7 +857,10 @@ impl App {
     }
 
     pub(crate) fn draw_overview_layout(&self, frame: &mut Frame, area: Rect, devices: bool) {
+        use crate::panels::Dashboard;
         let compact = area.height < 30;
+        let panels = self.visible_panels();
+        let devices = devices && panels.shown(Dashboard::Gpu);
         let info_height = OVERVIEW_INFO_HEIGHT;
         let device_height = if devices {
             gpu_dashboard::height(
@@ -871,8 +874,8 @@ impl App {
         } else {
             0
         };
-        // Keep live performance at the top. Device inventory has its
-        // own full-width section below the resizable chart rows.
+        // The combined device table sits directly below the status lines,
+        // above the resizable chart rows.
         let summary_height = self.summary_height();
         // Rows left for charts and Journal once the context strips are placed.
         let available = area
@@ -880,12 +883,18 @@ impl App {
             .saturating_sub(info_height + summary_height + device_height);
         // Which dashboards are on (`panels` in the config): a row with none
         // left in it takes no rows, and what it had goes to the rest.
-        let panels = self.visible_panels();
         let request_row = panels.row(1);
+        let mut workload_row = panels.row(2);
+        // The table is the GPU dashboard on this layout. Remove its old
+        // slot before assigning row heights, including in host-only mode.
+        if devices {
+            workload_row.retain(|d| *d != Dashboard::Gpu);
+            self.charts.gpu_power_split.set(false);
+        }
         let shown = [
             panels.row_shown(0),
             panels.row_shown(1),
-            panels.row_shown(2),
+            !workload_row.is_empty(),
             panels.row_shown(3),
         ];
         let [mut host_height, mut request_height, mut rates_height, mut journal_height] =
@@ -912,7 +921,6 @@ impl App {
         // widen those same observations across larger panels. No decimation.
         // Only the three chart rows give up width. Keep the status lines
         // and journal full width, and never change saved row heights.
-        let mut workload_row = panels.row(2);
         let inference = self.inference_active();
         let rail = area.width >= if inference { 120 } else { 144 }
             && host_height + request_height + rates_height >= if inference { 18 } else { 21 }
@@ -959,16 +967,22 @@ impl App {
         } else {
             usize::from(samples)
         };
+        let samples = if devices {
+            gpu_dashboard::trend_width(area.width, &self.collector.current.gpus)
+                .map_or(samples, |width| samples.min(width))
+        } else {
+            samples
+        };
         self.charts.overview_samples.set(Some(samples.max(1)));
-        let [info, assessment, mut rates, mut requests, mut resources, journal_area, inventory] =
+        let [info, assessment, inventory, mut rates, mut requests, mut resources, journal_area] =
             Layout::vertical([
                 Constraint::Length(info_height),
                 Constraint::Length(summary_height),
+                Constraint::Length(device_height),
                 Constraint::Length(rates_height),
                 Constraint::Length(request_height),
                 Constraint::Length(host_height),
                 Constraint::Length(journal_height),
-                Constraint::Length(device_height),
             ])
             .areas(area);
         if rail {
@@ -1022,7 +1036,17 @@ impl App {
             );
         }
         if devices {
+            self.charts.register(Chart::Gpu, inventory);
             gpu_dashboard::draw(frame, inventory, &self.collector.current.gpus, self);
+        }
+        let inline_latency = devices
+            && !workload_row.is_empty()
+            && rates.height >= 5
+            && rates.width >= 96
+            && panels.shown(Dashboard::Sessions)
+            && (inference || self.has_latency_readings());
+        if inline_latency {
+            workload_row.push(Dashboard::Sessions);
         }
         let host_row = panels.row(0);
         if inference
@@ -1032,7 +1056,11 @@ impl App {
             && self.charts.arrangement.get().cache_split.is_none()
             && grid.iter().all(|r| r.width >= 24)
         {
-            self.inference_resources(frame, resources, rail && !self.sensor_priority());
+            self.inference_resources(
+                frame,
+                resources,
+                inline_latency || (rail && !self.sensor_priority()),
+            );
         } else {
             self.draw_resource_charts(frame, resources, &host_row);
         }
@@ -1772,6 +1800,7 @@ impl App {
                     &self.collector.prefill_history,
                     ChartMetric::Prefill,
                 ),
+                crate::panels::Dashboard::Sessions => self.service_panel(frame, *column),
                 crate::panels::Dashboard::Gpu => self.draw_gpu_chart(frame, *column),
                 _ => {}
             }

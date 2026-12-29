@@ -82,7 +82,7 @@ latest p50 with the median of the previous 5 to 30 consecutive p50 readings
 for this runtime and model. A rise of 20% or more appears in amber and a
 fall of 20% or more in green. Missing samples interrupt the comparison.
 
-The device table at the bottom shows each card's limits and, on wide screens,
+The device table below the status lines shows each card’s limits and, on wide screens,
 its load history and VRAM changes since the previous poll. A spread of 20 pp
 means the busiest GPU ran 20 percentage points above the least busy GPU.
 
@@ -379,17 +379,18 @@ individual estimates can still appear. Where two rows fit, the chart prints each
 the request number. A finished request keeps its history and loses its live
 reading.
 
-With an inference engine and several dedicated GPUs, Overview prioritizes
-latency and queue depth above per-card load and VRAM. The memory panel
-separates host RAM from device memory. Where the driver reports process
+When **GPU devices** is visible, use the table at the top to compare each
+card’s load, memory, power and temperature. Press `g` for load and VRAM
+histories or `g` then `t` for sensor details. With enough room, latency
+and queue depth sit beside generation and prefill. Requests and host
+resources use the full width below.
+
+The memory panel separates host RAM from device memory. Where the driver reports process
 allocations, the VRAM meter distinguishes the runtime from other allocations.
 Press `,` to inspect their histories and Space to resume. The KV cache
 panel separates occupancy, prompt reuse and evictions. Evicted tokens
 refer to the last interval and SSD eviction totals count blocks over the
-cache's lifetime. The right column needs
-120 columns and 18 combined chart rows. Heat or a reported clock limit
-brings power and temperature back into view. Open `g` and press `t` to
-see those sensors at any time.
+cache's lifetime.
 
 For other layouts at 144 columns or wider, **Overview** can group GPU load, power and
 temperature down the right side. Read straight down to compare them at the
@@ -443,7 +444,7 @@ drag does there (`drag ↕ to resize rows · double-click resets`); while the
 layout differs from the default it shows `L reset layout`.
 
 Press **L** to restore the startup layout. At 166×42 with the original sensor column
-visible, the top row gives memory 54 columns, KV cache 37 and paging 42.
+visible, the host row gives memory 54 columns, KV cache 37 and paging 42.
 The GPU column uses the remaining 33. Requests splits about 40% to the live
 list and 60% to history. The host, Requests, throughput and recent journal
 use 11, 10, 10 and 6 rows respectively. These proportions scale with the

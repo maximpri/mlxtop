@@ -125,13 +125,17 @@ impl App {
     }
 
     pub(crate) fn show_latency_above_sensors(&self, area: Rect) -> bool {
-        let s = &self.collector.current;
         area.height >= 20
             && !self.sensor_priority()
             && self
                 .visible_panels()
                 .shown(crate::panels::Dashboard::Sessions)
-            && !s.no_runtime()
+            && self.has_latency_readings()
+    }
+
+    pub(crate) fn has_latency_readings(&self) -> bool {
+        let s = &self.collector.current;
+        !s.no_runtime()
             && (s.llm_latency.is_some()
                 || s.llm_extras.mean_ttft_ms.is_some()
                 || s.llm_extras.mean_itl_ms.is_some()

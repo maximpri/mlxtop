@@ -39,13 +39,13 @@ subsequent disconnects. Apply this only to the displayed layout.
 | Row | Space allocation |
 | --- | --- |
 | Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), with live generation speed, active requests and queue state when healthy and space permits |
+| Devices | Keep the combined device table directly below the assessment. Include a per-device load trace from 150 usable columns and show changes in allocated VRAM when both polls identify the same card. |
 | Grid | The host and throughput rows share three columns. At 96 columns or more the default shares are 54:37:42 (40.6%, 27.8% and 31.6%). Narrower terminals use thirds. Each column keeps at least 20 cells. |
-| Throughput | Generation and prefill share the remaining width. On small screens the GPU stays in the third column with its available sensors below load. |
+| Throughput | Generation and prefill share the remaining width. With a device table, show latency in the third column when space and readings permit. Without the table, small screens can show the GPU in that column. |
 | Requests | Keep the same height from the first frame, even with no work. From 76 columns, show one combined panel. At a manually selected height of three rows, show the selected request in a bordered strip. Below 76 columns keep separate prompt and queue panels. |
 | Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, at least six rows; process footprint stays in Processes and the static report |
-| GPU column | With multiple dedicated cards and an engine, use the inference layout below. Otherwise at 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
+| GPU column | Skip the GPU column when the combined device table is visible. Without the table, at 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
 | Recent events | About 16% of the full chart height, at least four rows including borders by default; omitted on compact terminals |
-| Devices | Place the full-width inventory last. Include a per-device load trace from 150 usable columns and show changes in allocated VRAM when both polls identify the same card. |
 
 In the limits panel, a cyan meter shows wait time as a percentage of total
 request time. When there are at least two work estimates, amber bars compare each with
@@ -569,11 +569,9 @@ The `--simulate-nvidia MODEL COUNT` demo opens Overview using the selected Linux
 
 ### Multi-GPU inference
 
-In compact Overview lanes, plot changing per-device VRAM in bytes with a shared GiB range for the visible time window. Round bounds out to 256 MiB. Label both bounds. Keep threshold colors relative to each card's capacity. Use percent when the scale label cannot fit or there is no range. The expanded chart and device table retain capacity utilization. Missing samples leave gaps.
+When Overview shows the combined table, place it directly below the assessment. Keep per-card utilization, VRAM, power, clocks and temperatures together. Include load history where space allows. Show total power only when all cards report it. Keep the sensor and VRAM charts available in GPU details (`g`) and give requests and host resources the full width. Keep the host RAM and aggregate VRAM meters for capacity and runtime attribution.
 
-With a runtime and multiple dedicated GPUs, reserve one quarter of the width (34–56 columns) at 120 columns and 18 combined chart rows. Keep load and VRAM on the same page of devices when sizing or dragging the divider. Put latency and the queue above those traces if the Sessions dashboard is enabled. Increase the queue space during a backlog when enough rows remain. A hot GPU or a busy card reporting a clock limit takes priority for sensors.
-
-When a runtime supplies latency readings, show TTFT and inter-token latency at the top of the sensor column wherever space permits. Compare the latest reported p50 with the median of the preceding 5–30 consecutive valid p50 readings. Reset on a runtime or model change. Hide the comparison when the baseline is zero or the data is stale. Use amber at a rise of 20% or more and green at a drop of 20% or more.
+When a runtime supplies latency readings, show TTFT and inter-token latency beside throughput where the device table is visible, or above the sensor column on other layouts. Compare the latest reported p50 with the median of the preceding 5–30 consecutive valid p50 readings. Reset on a runtime or model change. Hide the comparison when the baseline is zero or the data is stale. Use amber at a rise of 20% or more and green at a drop of 20% or more.
 
 In the default host row, pair RAM and VRAM meters, then show KV occupancy, prompt reuse and available eviction counters. Distinguish a change in evicted tokens from the SSD cache's lifetime block count. Restore the memory histories during inspection. Show the runtime's disk reads and writes when observed. Give the space to paging during pressure, recent swap traffic or inspection of a swap event. On Windows only plot commitment above RAM when supplied. Leave unsupported traffic unavailable. Keep idle swap in the memory heading.
 
