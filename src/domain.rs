@@ -1497,6 +1497,10 @@ impl Sample {
         self.paging_in().saturating_add(self.paging_out())
     }
 
+    pub(crate) fn has_gpu_details(&self) -> bool {
+        self.apple_gpu() || !self.gpus.is_empty()
+    }
+
     pub(crate) fn has_discrete_gpus(&self) -> bool {
         (cfg!(any(target_os = "linux", target_os = "windows"))
             || crate::simulation::PREVIEW.get().is_some()

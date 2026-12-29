@@ -416,7 +416,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert_eq!(screen.matches(" generation ").count(), 1);
         assert!(!screen.contains("cache / queue"));
         let regions = app.charts.regions.borrow();
-        // Swap, file I/O and compression are one paging panel; unified requests sits above.
+        // Swap, file I/O and compression are one paging panel; unified requests sits below.
         let paging = regions
             .iter()
             .find(|(chart, _)| *chart == Chart::Paging)
@@ -427,7 +427,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
             .find(|(chart, _)| *chart == Chart::Prompt)
             .unwrap()
             .1;
-        assert!(requests.bottom() <= paging.y);
+        assert!(paging.bottom() <= requests.y);
         assert_eq!(requests.right(), paging.right());
         assert!(screen.contains("1 active"), "{screen}");
         assert!(screen.contains("0 queued"), "{screen}");
@@ -830,8 +830,10 @@ fn nvidia_overview_keeps_primary_values_and_every_card_reachable() {
 fn tab_switches_views_and_arrows_stay_contextual() {
     let mut app = test_app(0);
     render_app(&app, 180, 50);
-    // Requests sit between throughput and host resources.
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    // Throughput sits between requests and host resources.
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.charts.focused, Chart::Prefill);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Cache);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Memory);
@@ -840,7 +842,9 @@ fn tab_switches_views_and_arrows_stay_contextual() {
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Paging);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.charts.focused, Chart::Prefill);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Prompt);
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.tab, 0);
@@ -1116,7 +1120,7 @@ fn overview_keeps_the_grid_fixed_as_requests_arrive() {
         assert_eq!(region(Chart::Paging).x, region(Chart::Gpu).x);
         for chart in [Chart::Memory, Chart::Cache, Chart::Paging] {
             assert_eq!(region(chart).y, region(Chart::Memory).y);
-            assert!(region(Chart::Prompt).bottom() <= region(chart).y);
+            assert!(region(chart).bottom() <= region(Chart::Generation).y);
         }
         for chart in [Chart::Memory, Chart::Cache] {
             assert!(region(chart).height >= 6);
@@ -1146,8 +1150,9 @@ fn overview_keeps_the_grid_fixed_as_requests_arrive() {
             // The rates row never drops below its compact floor.
             assert!(region(Chart::Prefill).height >= 4);
         }
-        // No border should move when the engine starts work.
+        // No border should move when the engine starts work on the same host.
         populate_dashboard_fixture(&mut app);
+        app.collector.current.metal = Default::default();
         render_app(&app, width, height);
         let live = app.charts.regions.borrow().clone();
         let live_region = |chart| live.iter().find(|(id, _)| *id == chart).unwrap().1;
@@ -2008,7 +2013,7 @@ fn overview_review_fixtures_keep_readouts_visible_at_supported_sizes() {
 }
 
 #[test]
-fn host_row_groups_memory_cache_paging_and_compression_below_requests() {
+fn host_row_groups_memory_cache_paging_and_compression_above_requests() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     let screen = render_app(&app, 120, 40);
@@ -2033,12 +2038,12 @@ fn host_row_groups_memory_cache_paging_and_compression_below_requests() {
     assert!(memory.right() <= cache.x && cache.right() <= paging.x);
     let requests = region(Chart::Prompt).unwrap();
     // Paging, then compression in a chart of its own under it, ends the
-    // host's third column; unified requests spans the full width above.
+    // host's third column; unified requests spans the full width below.
     let compression = region(Chart::Compression).unwrap();
     assert!(screen.contains(" compression "), "{screen}");
     assert_eq!(compression.y, paging.bottom());
     assert_eq!(compression.bottom(), memory.bottom());
-    assert!(requests.bottom() <= memory.y);
+    assert!(memory.bottom() <= requests.y);
     assert_eq!(requests.right(), paging.right());
     // Expanding compression keeps its own history and readings, the ratio among them.
     app.charts.focused = Chart::Compression;
@@ -2058,7 +2063,7 @@ fn host_row_groups_memory_cache_paging_and_compression_below_requests() {
     assert!(!render_app(&app, 120, 40).contains("│compression"));
     let find = |chart| regions.iter().find(|(c, _)| *c == chart).unwrap().1;
     assert_eq!(find(Chart::Memory).y, find(Chart::Cache).y);
-    assert!(find(Chart::Prompt).bottom() <= find(Chart::Paging).y);
+    assert!(find(Chart::Paging).bottom() <= find(Chart::Prompt).y);
 }
 
 #[test]
@@ -4272,7 +4277,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     fill(&mut app.collector.file_history, 400 * 1024, Tone::Blue);
     // A trickle of compression: the lane is busy, nothing is heavy.
     fill(&mut app.collector.compression_history, 4 * MIB, Tone::Green);
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     let paging = region(&app, Chart::Paging);
     assert!(screen.contains("memory not tight"), "{screen}");
     assert!(!screen.contains("file I/O"), "{screen}");
@@ -4286,7 +4291,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     assert!(!screen.contains("│held "), "{screen}");
     assert!(paging.height > 6, "{screen}");
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     assert!(screen.contains("swapping 2.0 MiB/s"), "{screen}");
     assert!(screen.contains("1.1 GiB in swap"), "{screen}");
     fill(&mut app.collector.swap_history, 0, Tone::Green);
@@ -4294,7 +4299,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     // its rate, and a lane of its own opens below swap, so a red HEAVY
     // PAGING always has its samples on the chart.
     fill(&mut app.collector.file_history, 8 * MIB, Tone::Yellow);
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     assert!(screen.contains("file paging 8.0 MiB/s"), "{screen}");
     assert_eq!(
         lane(&screen, paging, "file paging") - lane(&screen, paging, "swap"),
@@ -4304,7 +4309,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     // Swapping too: the title names the worst, with its rate, and swap's
     // lane opens.
     fill(&mut app.collector.swap_history, 2 * MIB, Tone::Yellow);
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     assert!(screen.contains("swapping 2.0 MiB/s"), "{screen}");
     assert!(
         lane(&screen, paging, "file paging") - lane(&screen, paging, "swap") > 2,
@@ -4312,7 +4317,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     );
     // Under the OS's own warning the title leads with the level.
     app.collector.current.pressure = "YELLOW".into();
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     assert!(
         screen.contains("pressure watch · swapping 2.0 MiB/s"),
         "{screen}"
@@ -4322,20 +4327,20 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
     // since the pressure is why, and never as "memory is short".
     fill(&mut app.collector.swap_history, 600 * 1024, Tone::Green);
     fill(&mut app.collector.file_history, 0, Tone::Blue);
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     assert!(
         screen.contains("pressure watch · swapping 600.0 KiB/s"),
         "{screen}"
     );
     assert!(!screen.contains("memory is short"), "{screen}");
     app.collector.current.pressure = "RED".into();
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     assert!(
         screen.contains("pressure critical · swapping 600.0 KiB/s"),
         "{screen}"
     );
     app.collector.current.pressure = "GREEN".into();
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     assert!(screen.contains("memory not tight"), "{screen}");
     // What the lanes drew more than ten seconds ago is their history, not
     // the title's: an old swap storm leaves `memory not tight`.
@@ -4349,7 +4354,7 @@ fn paging_is_one_panel_whose_title_says_what_memory_is_doing_now_and_compression
         Tone::Green,
         300,
     );
-    let screen = render_app(&app, 180, 50);
+    let screen = render_app(&app, 180, 54);
     assert!(screen.contains("memory not tight"), "{screen}");
 }
 
@@ -4764,7 +4769,7 @@ fn the_kv_cache_and_the_runtimes_disk_are_charts_of_their_own() {
 }
 
 #[test]
-fn the_gpu_power_chart_has_four_rows_or_more_under_the_load_at_42_rows() {
+fn apple_gpu_details_keep_power_under_load_and_restore_the_table() {
     let mut app = apple_gpu_app(100, 44_000, Some(1_577));
     populate_dashboard_fixture(&mut app);
     app.collector.current.soc = apple_gpu_app(100, 44_000, Some(1_577))
@@ -4772,12 +4777,26 @@ fn the_gpu_power_chart_has_four_rows_or_more_under_the_load_at_42_rows() {
         .current
         .soc;
     let screen = render_app(&app, 170, 42);
-    let regions = app.charts.regions.borrow().clone();
-    let region = |chart| regions.iter().find(|(id, _)| *id == chart).unwrap().1;
-    let (load, power) = (region(Chart::Gpu), region(Chart::GpuPower));
-    assert_eq!(load.bottom(), power.y, "{screen}");
-    assert!(load.height >= 4 && power.height >= 4, "{screen}");
-    assert_eq!(power.bottom(), region(Chart::Memory).bottom(), "{screen}");
+    for label in ["GPU devices", "POWER", "44 W", "CLOCK", "1577/"] {
+        assert!(screen.contains(label), "{screen}");
+    }
+    assert!(!screen.contains("GPU power"));
+    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+    let workload = render_app(&app, 170, 42);
+    assert!(
+        workload.contains("GPU load") && workload.contains("Cache reuse"),
+        "{workload}"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
+    let expanded = render_app(&app, 170, 42);
+    assert!(expanded.contains("GPU power"), "{expanded}");
+    let [load, power] = app.charts.geometry.get().gpu.unwrap();
+    assert_eq!(load.bottom(), power.y);
+    assert!(load.height >= 4 && power.height >= 4);
+    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+    let restored = render_app(&app, 170, 42);
+    assert!(restored.contains("GPU devices") && !app.charts.expanded);
+    assert_eq!(restored.lines().nth(6), screen.lines().nth(6));
 }
 
 #[test]
@@ -6004,7 +6023,7 @@ fn a_manually_reduced_request_strip_keeps_history_and_live_counts() {
     app.charts
         .arrangement
         .set(crate::overview_layout::Arrangement {
-            rows: Some([11., 3., 17., 6.]),
+            rows: Some([17., 11., 3., 6.]),
             ..Default::default()
         });
     app.collector.current.llm_status = "idle".into();

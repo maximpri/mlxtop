@@ -189,18 +189,21 @@ impl App {
     pub(crate) fn draw_load_trend(&self, frame: &mut Frame, plot: Rect, card: &Device) {
         use crate::chart_render::plot::Series;
         let count = self.charts.visible_samples(Chart::Gpu, plot.width.into());
-        let points: Vec<_> = self
-            .collector
-            .gpu_series
-            .values(card, Metric::Load, count)
-            .into_iter()
-            .map(|value| RenderPoint {
-                value,
-                tone: Tone::Muted,
-                split: None,
-                break_before: false,
-            })
-            .collect();
+        let points = if card.vendor == gpu::Vendor::Apple {
+            crate::chart_render::chart_columns(&self.collector.gpu_history, count)
+        } else {
+            self.collector
+                .gpu_series
+                .values(card, Metric::Load, count)
+                .into_iter()
+                .map(|value| RenderPoint {
+                    value,
+                    tone: Tone::Muted,
+                    split: None,
+                    break_before: false,
+                })
+                .collect()
+        };
         self.chart_engine()
             .draw(frame, plot, &points, 100, Series::Metric(ChartMetric::Gpu));
     }
@@ -598,6 +601,15 @@ impl App {
             && (!self.collector.current.no_runtime() || self.shows_runtime_disk())
         {
             return self.gpu_workload(frame, area);
+        }
+        if self.collector.current.gpus.is_empty() {
+            if self.shows_gpu_sensors() && area.height >= 12 {
+                self.draw_gpu_stack(frame, area);
+            } else {
+                self.draw_gpu_chart(frame, area);
+            }
+            self.charts.register(Chart::Gpu, area);
+            return;
         }
         let area = self.gpu_details(frame, area);
         let mut metrics = vec![Metric::Load, Metric::Memory];

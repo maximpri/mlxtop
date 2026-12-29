@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Multi-GPU Overview. All time plots read from one bounded window.
+//! Inference Overview. All time plots read from one bounded window.
 //! Request bars in the centre retain their ordinal, per-request axis.
 use crate::{
     app::App,
@@ -7,7 +7,6 @@ use crate::{
     chart_render::{chart_columns, plot::Series, RenderPoint},
     domain::Tone,
     formatting::{bytes, rate},
-    gpu_series::Metric,
     inference::Poll,
     theme::{draw_canvas_panel, heading_span, BLUE, CYAN, GREEN, MUTED, YELLOW},
 };
@@ -216,17 +215,30 @@ impl App {
             }
         }
         let has_baseline = changes.iter().any(Option::is_some);
+        let simulated = crate::simulation::PREVIEW
+            .get()
+            .is_some_and(|p| !p.recorded());
+        let footer = if has_baseline {
+            "p50 vs recent median"
+        } else {
+            ""
+        };
+        let footer = if simulated && (footer.is_empty() || room >= 36) {
+            if has_baseline {
+                "p50 vs recent median · simulated"
+            } else {
+                "simulated"
+            }
+        } else {
+            footer
+        };
         let inner = panel(
             frame,
             area,
             "latency",
             slots,
             if busy { YELLOW } else { CYAN },
-            if has_baseline {
-                "p50 vs recent median".into()
-            } else {
-                String::new()
-            },
+            footer.into(),
         );
         if inner.height < 3 {
             return;
@@ -252,7 +264,18 @@ impl App {
                 );
                 label.width -= w + 1;
             }
-            pair(frame, label, name, &reading, tone.color());
+            let expanded = match i {
+                0 => "TTFT · first token",
+                1 => "ITL · token gap",
+                _ => name,
+            };
+            let caption =
+                if expanded.chars().count() + reading.chars().count() < usize::from(label.width) {
+                    expanded
+                } else {
+                    name
+                };
+            pair(frame, label, caption, &reading, tone.color());
             if h > 1 {
                 self.poll_trace(
                     frame,
@@ -267,38 +290,6 @@ impl App {
                     Series::Activity,
                 );
             }
-        }
-    }
-
-    pub(crate) fn inference_rail(&self, frame: &mut Frame, area: Rect) {
-        let s = &self.collector.current;
-        let show_service = self
-            .visible_panels()
-            .shown(crate::panels::Dashboard::Sessions);
-        let waiting = s.llm_fresh() && s.llm_waiting_requests.is_some_and(|n| n > 0);
-        let latency = if show_service {
-            let reserve = 2 * (s.gpus.len() as u16 + 2).max(5);
-            (if waiting { 11 } else { 8 }).min(area.height.saturating_sub(reserve).max(7))
-        } else {
-            0
-        };
-        let charts = area.height - latency;
-        let share = self.charts.arrangement.get().gpu_split.unwrap_or(0.5);
-        let [a, b] = crate::overview_layout::apportion(charts, [share, 1. - share], [5, 5]);
-        let load = row(area, latency, a);
-        let memory = row(area, latency + a, b);
-        let mut geometry = self.charts.geometry.get();
-        geometry.gpu = Some([load, memory]);
-        geometry.gpu_column = true;
-        self.charts.geometry.set(geometry);
-        self.charts.gpu_power_split.set(false);
-        self.charts.register(Chart::Gpu, load);
-        self.gpu_lanes(frame, load, Metric::Load);
-        self.mark_if_linked(frame, load, Chart::Gpu);
-        self.charts.register(Chart::GpuMemory, memory);
-        self.gpu_lanes(frame, memory, Metric::Memory);
-        if latency > 0 {
-            self.service_panel(frame, row(area, 0, latency));
         }
     }
 
@@ -575,10 +566,17 @@ impl App {
             return;
         }
         let (title, footer, names) = if paging {
-            let used = if s.swap_available {
+            let used = if s.swap_available && area.width < 32 {
+                format!("{} used", bytes(s.swap_used))
+            } else if s.swap_available {
                 format!("{} / {} used", bytes(s.swap_used), bytes(s.swap_total))
             } else {
                 "swap unavailable".into()
+            };
+            let used = if self.shows_compression() && area.width >= 44 {
+                format!("{} · compression {}", bytes(s.swap_used), rate(s.compress))
+            } else {
+                used
             };
             ("swap activity", used, ["in", "out"])
         } else {
@@ -683,8 +681,19 @@ impl App {
         } else {
             "swap idle".into()
         };
-        self.inference_memory(frame, a, &swap);
+        if s.apple_gpu() {
+            self.render_indicator_chart(
+                frame,
+                a,
+                "memory",
+                &self.collector.load_history,
+                crate::domain::ChartMetric::Memory,
+            );
+        } else {
+            self.inference_memory(frame, a, &swap);
+        }
         self.charts.disk_split.set(false);
+        self.charts.compression_split.set(false);
         if paging || io {
             self.inference_cache(frame, b);
             self.inference_io(frame, c, paging);

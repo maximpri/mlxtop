@@ -1504,7 +1504,7 @@ impl Collector {
         self.view
             .gpu_series
             .observe(&sample.gpus, self.history_limit);
-        if !sample.gpus.is_empty()
+        if sample.has_gpu_details()
             || !self.view.gpu_prompt.is_empty()
             || sample.llm_extras.kv_occupancy_ratio.is_some()
         {

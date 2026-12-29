@@ -169,6 +169,13 @@ impl App {
                             format!("last {rate} · {}", telemetry_age(Some(point.observed_at)));
                         // Narrow panels keep the state word (decoding), which
                         // says why there is no current rate.
+                        if metric == ChartMetric::Prefill
+                            && area.height <= 4
+                            && sample.llm_status == "generating"
+                            && area.width >= 44
+                        {
+                            return format!("decoding · last {rate}");
+                        }
                         if area.width >= 44 {
                             return with_age;
                         } else if area.width >= 38 {

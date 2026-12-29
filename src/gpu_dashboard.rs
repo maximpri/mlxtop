@@ -15,6 +15,39 @@ use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 use std::ops::Range;
 
+/// Project the single Metal device into the same table as driver cards.
+/// Never add it to Sample.gpus: its memory is already counted in host RAM.
+pub(crate) fn metal_row(s: &crate::domain::Sample) -> Option<gpu::Device> {
+    if !s.apple_gpu() {
+        return None;
+    }
+    let clock = s.soc.and_then(|soc| soc.gpu_clock());
+    Some(gpu::Device {
+        index: 0,
+        uuid: String::new(),
+        vendor: gpu::Vendor::Apple,
+        name: s
+            .metal
+            .device_name
+            .clone()
+            .unwrap_or_else(|| "Apple GPU".into()),
+        utilization: s.gpu_util,
+        used: None,
+        total: None,
+        temperature: s.gpu_celsius,
+        throttle_reasons: None,
+        unified: true,
+        limits: gpu::Limits {
+            ram_used: s.gpu_in_use,
+            ram_limit: crate::memory_composition::gpu_limit(s),
+            power_mw: s.soc.and_then(|soc| soc.gpu_mw),
+            clock_mhz: clock.map(|(mhz, _)| mhz),
+            clock_max_mhz: clock.and_then(|(_, max)| max),
+            ..Default::default()
+        },
+    })
+}
+
 pub(crate) fn height(count: usize, available: u16) -> u16 {
     // Top border + column labels + at most eight devices + bottom border.
     (count.min(8) as u16 + 3).min(available)
@@ -252,10 +285,10 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: 
     let thresholds = app.thresholds;
     let unit = app.temperature_unit;
     let history = &app.collector.gpu_series;
-    if area.width < 4 || area.height < 4 || devices.is_empty() {
+    if area.width < 4 || area.height < 2 || devices.is_empty() {
         return;
     }
-    let dense = area.height == 4 && devices.len() > 1;
+    let dense = area.height < 4 || (area.height == 4 && devices.len() > 1);
     let visible_rows = area.height.saturating_sub(if dense { 1 } else { 3 }) as usize;
     let range = visible(devices.len(), visible_rows.max(1), selected);
     let footer = if range.len() < devices.len() {
@@ -274,6 +307,8 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: 
                 )
             })
             .unwrap_or_else(|| "device-wide · VRAM belongs to each card · [ / ] select GPU".into())
+    } else if devices[0].vendor == gpu::Vendor::Apple {
+        "Metal · GPU memory is part of unified RAM".into()
     } else {
         format!("device-wide · {}", gpu::source(devices))
     };
@@ -281,20 +316,28 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: 
         heading_span("GPU devices"),
         Span::styled("  g details", Style::default().fg(CYAN)),
         Span::styled(
-            format!(
-                "  {} · {} {}",
-                gpu::vendors(devices),
-                devices.len(),
-                if devices.len() == 1 { "card" } else { "cards" }
-            ),
+            if devices[0].vendor == gpu::Vendor::Apple {
+                "  Apple · unified memory".to_owned()
+            } else {
+                format!(
+                    "  {} · {} {}",
+                    gpu::vendors(devices),
+                    devices.len(),
+                    if devices.len() == 1 { "card" } else { "cards" }
+                )
+            },
             Style::default().fg(MUTED),
         ),
     ]);
     // Keep combined board power when sensor charts give way to the
     // table. Never present a partial sum as the fleet's power.
+    let power_label = |mw, cap| match (devices[0].vendor, mw) {
+        (gpu::Vendor::Apple, Some(mw)) => crate::ioreport::watts_label(mw),
+        _ => gpu::power_label(mw, cap),
+    };
     let power = gpu::board_power_mw(devices)
         .filter(|_| devices.len() > 1 || area.width < 112)
-        .map(|mw| gpu::power_label(Some(mw), gpu::power_cap_mw(devices)))
+        .map(|mw| power_label(Some(mw), gpu::power_cap_mw(devices)))
         .map(|value| {
             if devices.len() > 1 {
                 format!("total {value}")
@@ -304,6 +347,10 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: 
         })
         .filter(|s| title.width() + s.len() + 7 <= usize::from(area.width))
         .map(|s| Line::styled(s, Style::default().fg(MUTED)));
+    let compact_power = power
+        .as_ref()
+        .filter(|_| dense && devices.len() == 1)
+        .map(ToString::to_string);
     let inner = if dense {
         frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
         Rect::new(area.x + 1, area.y, area.width - 2, area.height)
@@ -335,14 +382,27 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: 
     let held = Held::of(devices);
     for (area, column) in columns(header, &plan).into_iter().zip(&plan) {
         if dense && *column == Column::Name {
-            text(
-                frame,
-                area,
-                format!("GPU devices · {} · g", devices.len()),
-                CYAN,
-            );
+            if devices.len() == 1 {
+                let slot = Rect::new(header.x, header.y, area.right() - header.x, 1);
+                let watts = compact_power.as_deref().unwrap_or("");
+                let hint = if watts.len() + 17 <= usize::from(slot.width) {
+                    " · g"
+                } else {
+                    ""
+                };
+                text(frame, slot, format!("GPU devices{hint}  {watts}"), CYAN);
+            } else {
+                text(
+                    frame,
+                    area,
+                    format!("GPU devices · {} · g", devices.len()),
+                    CYAN,
+                );
+            }
         } else if dense && *column == Column::Card {
-            text(frame, area, "[ / ]", MUTED);
+            if devices.len() > 1 {
+                text(frame, area, "[ / ]", MUTED);
+            }
         } else {
             text(frame, area, label(*column, held), MUTED);
         }
@@ -437,7 +497,7 @@ pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: 
                 Column::Power => text(
                     frame,
                     cell,
-                    gpu::power_label(limits.power_mw, limits.power_cap_mw),
+                    power_label(limits.power_mw, limits.power_cap_mw),
                     MUTED,
                 ),
                 Column::Clock => text(

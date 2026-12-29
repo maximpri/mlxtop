@@ -206,7 +206,9 @@ fn six_card_table_keeps_details_accessible_and_frees_the_full_width_below() {
         let region = |chart| regions.iter().find(|(id, _)| *id == chart).unwrap().1;
         let table = region(Chart::Gpu);
         assert_eq!(table.width, 166);
-        assert_eq!(table.bottom(), region(Chart::Generation).y);
+        assert_eq!(table.bottom(), region(Chart::Memory).y);
+        assert_eq!(table.bottom(), region(Chart::Cache).y);
+        assert_eq!(region(Chart::Memory).bottom(), region(Chart::Generation).y);
         assert_eq!(region(Chart::Prompt).width, 166);
         // The cache panel uses the disk column when I/O is unavailable.
         let rightmost = if target == Platform::Linux {
@@ -309,7 +311,7 @@ fn rate_panels_are_identical_across_platforms_and_fleet_sizes() {
                 let mut app = fixture(Platform::Linux, 25);
                 app.collector.platform = platform;
                 app.collector.current.gpus.truncate(n);
-                assert_eq!(app.inference_active(), n > 1);
+                assert_eq!(app.inference_active(), n > 0);
                 app.charts.overview_samples.set(Some(25));
                 let history = match metric {
                     ChartMetric::Generation => &app.collector.generation_history,
@@ -452,11 +454,11 @@ fn overview_keeps_the_combined_device_table_above_live_work_and_comparisons() {
         assert_eq!(y("╭ generation "), y("╭ latency "));
         assert_eq!(y("╭ generation "), y("╭ prefill "));
         assert!(y("╭ generation ") < y("╭ requests "));
-        assert!(y("╭ requests ") < y("╭ memory "));
-        assert!(y("╭ memory ") < y("╭ recent journal "));
+        assert!(y("╭ memory ") < y("╭ generation "));
+        assert!(y("╭ requests ") < y("╭ recent journal "));
         let devices = y("╭ GPU devices ");
         assert_eq!(devices, 4);
-        assert!(devices < y("╭ generation "));
+        assert_eq!(devices + 9, y("╭ memory "));
         let header = screen.lines().nth(devices + 1).unwrap();
         for label in [
             "UTILIZATION",
@@ -547,4 +549,37 @@ fn single_row_traces_preserve_seven_levels_and_match_the_inspector() {
         assert!(glyphs.insert(glyph));
         assert_eq!(glyph, Series::Level.inline(u64::from(x), 6).to_string());
     }
+}
+
+#[test]
+fn metal_table_keeps_missing_sensors_unknown_and_does_not_create_vram() {
+    let mut app = test_app(0);
+    let s = &mut app.collector.current;
+    s.metal.gpu_cores = Some(16);
+    s.metal.resource_limit = Some(24 << 30);
+    s.gpu_util = Some(52);
+    s.gpu_alloc = Some(8 << 30);
+    let gpu = crate::gpu_dashboard::metal_row(s).unwrap();
+    assert_eq!(gpu.utilization, Some(52));
+    assert!(gpu.unified && gpu.total.is_none() && gpu.used.is_none());
+    assert_eq!(gpu.ram_percent(), None);
+    assert_eq!(gpu.temperature, None);
+    assert_eq!(gpu.limits.power_mw, None);
+    assert!(s.gpus.is_empty() && s.runtime_vram().is_none());
+    s.gpu_in_use = Some(6 << 30);
+    let gpu = crate::gpu_dashboard::metal_row(s).unwrap();
+    assert_eq!(gpu.ram_percent(), Some(25));
+    assert_eq!(crate::gpu_dashboard::memory_label(&gpu), "6.0/24.0 GiB");
+}
+
+#[test]
+fn a_single_gpu_gets_the_same_poll_cursor_and_latency_panel() {
+    let mut app = fleet_fixture(Platform::Linux, 25, "1x5090");
+    let wide = render_app(&app, 166, 42);
+    assert!(wide.contains("TTFT · first token") && wide.contains("ITL · token gap"));
+    key(&mut app, ',');
+    assert_eq!(app.offset(), 1);
+    assert!(render_app(&app, 166, 42).contains("−1s · gen"));
+    key(&mut app, ' ');
+    assert!(!app.paused);
 }

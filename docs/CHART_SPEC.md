@@ -41,9 +41,9 @@ subsequent disconnects. Apply this only to the displayed layout.
 | Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), with live generation speed, active requests and queue state when healthy and space permits |
 | Devices | Keep the combined device table directly below the assessment. Include a per-device load trace from 150 usable columns and show changes in allocated VRAM when both polls identify the same card. |
 | Grid | The host and throughput rows share three columns. At 96 columns or more the default shares are 54:37:42 (40.6%, 27.8% and 31.6%). Narrower terminals use thirds. Each column keeps at least 20 cells. |
+| Host | Place memory, KV cache and disk activity immediately below GPU devices. Swap activity or Windows commit can take the disk slot under pressure. On Apple silicon, account for GPU use within unified RAM. Preserve the stacked disk, paging and compression panels when the available readings or saved splits call for them. |
 | Throughput | Generation and prefill share the remaining width. With a device table, show latency in the third column when space and readings permit. Without the table, small screens can show the GPU in that column. |
 | Requests | Keep the same height from the first frame, even with no work. From 76 columns, show one combined panel. At a manually selected height of three rows, show the selected request in a bordered strip. Below 76 columns keep separate prompt and queue panels. |
-| Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, at least six rows; process footprint stays in Processes and the static report |
 | GPU column | Skip the GPU column when the combined device table is visible. Without the table, at 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
 | Recent events | About 16% of the full chart height, at least four rows including borders by default; omitted on compact terminals |
 
@@ -57,20 +57,18 @@ the panel.
 Drag a border or use Ctrl/Alt+arrows to adjust the layout. Only visible
 borders respond. The `layout` setting saves row heights, grid widths and
 independent splits as shares. Stacked pairs include KV cache and runtime
-disk, paging and compression, and GPU load and power. Use a short handle on a free border stroke so captions remain readable. Row minima are 4/3/6/3
+disk, paging and compression, and GPU load and power. Use a short handle on a free border stroke so captions remain readable. Row minima are 6/4/3/3
 and each stacked chart keeps at least four rows. The requests divider leaves
 at least 28 columns for live requests and 36 for history. Compact terminals
 keep their own row heights and allow column resizing.
 
 Use the saved row shares from startup. Activity, history selection and
-zoom never move the row boundaries. At 166×42 the default layout uses
-ten rows for throughput, ten for Requests, eleven for the host and
-six for the Journal. Scale these proportions from 35 available rows.
-Shorter screens use six or seven rows for Requests. The default divider
-gives the live list 52 of 129 usable columns and history the other 77.
-Pressing `L` restores these defaults.
-At 40 terminal rows or more the host row keeps at least eleven so the
-KV cache and runtime disk panels have room for both charts.
+zoom never move the row boundaries. Reserve the device table first.
+At 166×42 one visible GPU leaves 33 rows, with ten for resources, nine
+each for throughput and requests, and five for the Journal. At 35 or
+more available rows, keep at least eleven rows for the host. Press `L`
+to restore defaults. Keep saved shares associated with their original
+panels across upgrades.
 
 **Below the dashboard's size** (72 columns; 22 rows, or 24 with the cards'
 table) no chart is drawn and nothing is refused: the **digest** is one
@@ -567,9 +565,9 @@ With a runtime, expanded GPU load pairs per-device load and memory with engine-w
 
 The `--simulate-nvidia MODEL COUNT` demo opens Overview using the selected Linux or Windows platform. Press `g` to expand GPU load. Each simulated device has a stable SIM ID, per-profile VRAM, bandwidth, power and clock limits, and an offset 48-sample cycle. Try `--simulate-nvidia 2x4090,1xh100` for unequal cards or `--simulate-nvidia N` for N RTX A6000s.
 
-### Multi-GPU inference
+### GPU inference
 
-When Overview shows the combined table, place it directly below the assessment. Keep per-card utilization, VRAM, power, clocks and temperatures together. Include load history where space allows. Show total power only when all cards report it. Keep the sensor and VRAM charts available in GPU details (`g`) and give requests and host resources the full width. Keep the host RAM and aggregate VRAM meters for capacity and runtime attribution.
+Use the same table and row order for Apple silicon and driver-reported devices. Place the table directly below the assessment. For Metal, display GPU RAM in use against the reported limit, leaving unknown sensors blank or marked `—`. Keep per-card utilization, VRAM, power, clocks and temperatures together. Include load history where space allows. Show total power only when all cards report it. Keep the sensor and VRAM charts available in GPU details (`g`) and give requests and host resources the full width. Keep the host RAM and aggregate VRAM meters for capacity and runtime attribution.
 
 When a runtime supplies latency readings, show TTFT and inter-token latency beside throughput where the device table is visible, or above the sensor column on other layouts. Compare the latest reported p50 with the median of the preceding 5–30 consecutive valid p50 readings. Reset on a runtime or model change. Hide the comparison when the baseline is zero or the data is stale. Use amber at a rise of 20% or more and green at a drop of 20% or more.
 

@@ -129,23 +129,33 @@ def chart_styles(rows):
         check(("─" in baseline) == (title == "prefill"), title + " unexpected gaps")
 
 
-def device_table(rows, count):
+def device_table(rows, count, *, unified=False):
     check("GPU devices" in rows[4], "device table must follow the status lines")
     check(not any(re.search(r"╭ (?:[^\w\s] )?(?:GPU load|VRAM) [─ ]", row)
                   or "GPU load " in row for row in rows),
           "duplicate per-card chart on Overview")
+    check(not any(re.search(r"╭ (?:[^\w\s] )?GPU (?:power|temperature) ", row)
+                  for row in rows), "separate GPU sensors on Overview")
     if len(rows[0]) < 152:
+        if len(rows) == 24:
+            top = 6 if count == 1 else 8
+            check("memory" in rows[top] and "KV cache" in rows[top],
+                  "compact resources must directly follow the table")
         return
     header = next((i for i, row in enumerate(rows) if "LOAD TREND" in row), None)
     check(header is not None, "device load history missing")
-    for title in ("UTILIZATION", "VRAM USED / TOTAL", "POWER", "CLOCK", "MEM BUSY", "TEMP"):
+    memory = ("RAM LOAD", "RAM USED / LIMIT") if unified else ("VRAM USED / TOTAL", "CLOCK", "MEM BUSY")
+    for title in ("UTILIZATION", "POWER", "TEMP", *memory):
         check(title in rows[header], "missing device column " + title)
     left, right = rows[header].index("LOAD TREND"), rows[header].index("STATE")
     for index, row in enumerate(rows[header + 1:header + count + 1]):
         check(re.match(r"[│ ][▸ ] " + str(index) + " ", row), f"missing GPU {index}")
         check_trace([row[left:right]], f"device {index} load history")
-    check(panel_position(rows, "requests")[0] < panel_position(rows, "memory")[0],
-          "workload rows out of order")
+    host = panel_position(rows, "memory")[0]
+    rates = panel_position(rows, "generation")[0]
+    check(host == header + count + 2 == panel_position(rows, "KV cache")[0],
+          "resource row must directly follow the device table")
+    check(host < rates < panel_position(rows, "requests")[0], "workload rows out of order")
     for title in ("requests", "memory"):
         y, _ = panel_position(rows, title)
         check(rows[y].endswith("╮"), title + " row must span the screen")
@@ -159,15 +169,16 @@ def overview(platform, size, text):
     for label in [badge, "sim #25", "MEMORY BOTTLENECK", "KV cache", "requests", "3 active",
                   "prefill", "12,288 tokens"]:
         check(label in text, "missing " + label)
-    if platform == "macos":
-        check("GPU load" in text, "missing Apple GPU chart")
-    else:
-        device_table(rows, 6)
+    mac = platform == "macos"
+    device_table(rows, 1 if mac else 6, unified=mac)
+    if mac:
+        check("Apple M4 Max" in text and "VRAM" not in text, "incorrect Apple GPU accounting")
     if size == "80x24":
         check("generation" in text or "╭ gen " in text, "missing compact generation")
         check("2048.0 tok/s" in text or "2048.0/s" in text, "missing compact rate")
         if platform == "macos":
-            check("critical" in chart_header(rows, "paging"), "clipped pressure state")
+            check("critical" in chart_header(rows, "memory") and "256.0 MiB/s" in text,
+                  "missing compact pressure or paging rate")
         elif platform == "linux":
             check("swap 512.0 MiB" in chart_header(rows, "memory"), "clipped swap reading")
         return
@@ -179,21 +190,18 @@ def overview(platform, size, text):
     def panel_row(title):
         return panel_position(rows, title)[0]
 
-    check(0 < panel_row("generation") == panel_row("prefill") == panel_row("latency")
-          < panel_row("requests") < panel_row("memory") < panel_row("recent journal"),
+    check(0 < panel_row("memory") < panel_row("generation") == panel_row("prefill") == panel_row("latency")
+          < panel_row("requests") < panel_row("recent journal"),
           "inference panels out of order")
-    check("p50 vs recent median" in text, "latency comparison missing")
+    for label in ("TTFT · first token", "ITL · token gap", "p50 vs recent median · simulated"):
+        check(label in text, "missing latency explanation " + label)
     if platform == "macos":
-        for title in ("GPU load", "GPU power", "GPU temperature"):
-            check_trace(chart_body(rows, title), title)
-        for label in ["Apple M4 Max", "compression", "runtime disk", "SSD", "swap activity"]:
+        for label in ["unified memory", "compression", "SSD", "swap activity", "prompt reuse"]:
             check(label in text, "missing " + label)
-        check("VRAM" not in text, "discrete memory on Mac")
         return
     for label in ["Host RSS 6.0 GiB", "Model 20.0 GiB", "RTX PRO 6000 Blackwell", "TTFT", "ITL",
                   "LLM VRAM —" if platform == "windows" else "LLM VRAM 35.5 GiB"]:
         check(label in text, "missing " + label)
-    check(panel_row("GPU devices") < panel_row("generation"), "device table is out of order")
     check("LOAD TREND" in text and "prompt reuse" in text, "missing load trend or cache reuse")
     check(("per-process VRAM unavailable" if platform == "windows" else "LLM 35.5 GiB · other 6.0 GiB")
           in text, "incorrect VRAM attribution")
@@ -242,6 +250,11 @@ def run(binary, captures, home, full):
                 check(frame == invoke(options, ""), "frame changed on repeat")
             except ValueError as error:
                 raise ValueError(f"{name} {error}") from error
+        if platform != "windows":
+            normal = invoke(args + ["--simulate-at", "6", "--simulate-screen", "166x42"],
+                            f"{platform}-6-166x42.txt").splitlines()
+            check(panel_position(normal, "SSD I/O")[0] == panel_position(normal, "memory")[0],
+                  "SSD I/O must line up with memory")
         recovered = invoke(args + ["--simulate-at", "44", "--simulate-screen", "166x42"],
                            f"{platform}-44-166x42.txt")
         check("idle" in recovered and "sim #44" in recovered and "Healthy" in recovered,

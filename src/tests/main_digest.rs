@@ -643,22 +643,22 @@ fn drawn_rows(app: &App, height: u16) -> [u16; 4] {
 }
 
 #[test]
-fn from_forty_rows_the_host_row_keeps_both_stacked_charts() {
+fn forty_rows_plus_device_table_keeps_both_stacked_charts() {
     let app = five_sessions();
     assert!(
         app.shows_runtime_disk(),
         "the fixture has runtime disk traffic"
     );
-    for height in 40..=60 {
-        let [throughput, requests, host, journal] = drawn_rows(&app, height);
+    for height in 44..=60 {
+        let [host, throughput, requests, journal] = drawn_rows(&app, height);
         assert!(host >= 11, "host {host} at {height} rows");
         assert!(throughput >= 8, "throughput {throughput} at {height} rows");
         assert!(
             requests.abs_diff(throughput) <= 1 && journal >= 4,
             "at {height} rows"
         );
-        // 2 rows of tabs and keys, 3 of runtime strip and verdict.
-        assert_eq!(host + requests + throughput + journal, height - 5);
+        // 2 rows of tabs and keys, 3 of runtime and verdict, 4 for the GPU.
+        assert_eq!(host + requests + throughput + journal, height - 9);
         // Both stacked charts in the KV cache column, five rows or more each.
         let regions = app.charts.regions.borrow().clone();
         let region = |chart| {
@@ -672,11 +672,11 @@ fn from_forty_rows_the_host_row_keeps_both_stacked_charts() {
         assert!(cache.height >= 5 && disk.height >= 5, "at {height} rows");
     }
     // The default height is fixed for a given terminal.
-    assert_eq!(drawn_rows(&app, 40), [9, 9, 11, 6]);
-    assert_eq!(drawn_rows(&app, 41), [9, 10, 11, 6]);
-    assert_eq!(drawn_rows(&app, 42), [10, 10, 11, 6]);
-    assert_eq!(drawn_rows(&app, 43), [10, 10, 12, 6]);
-    assert_eq!(crate::ui::default_rows(34, false), [10, 7, 11, 6]);
+    assert_eq!(drawn_rows(&app, 44), [11, 9, 9, 6]);
+    assert_eq!(drawn_rows(&app, 45), [11, 9, 10, 6]);
+    assert_eq!(drawn_rows(&app, 46), [11, 10, 10, 6]);
+    assert_eq!(drawn_rows(&app, 47), [12, 10, 10, 6]);
+    assert_eq!(crate::ui::default_rows(34, false), [10, 9, 9, 6]);
     assert_eq!(crate::ui::default_rows(19, true), [7, 7, 5, 0]);
 }
 
@@ -687,10 +687,10 @@ fn a_saved_arrangement_still_wins_over_the_held_host_row() {
     app.charts
         .arrangement
         .set(crate::overview_layout::Arrangement {
-            rows: Some([10.0, 12.0, 9.0, 6.0]),
+            rows: Some([9.0, 10.0, 12.0, 6.0]),
             ..Default::default()
         });
-    assert_eq!(drawn_rows(&app, 42), [10, 12, 9, 6]);
+    assert_eq!(drawn_rows(&app, 46), [9, 10, 12, 6]);
 }
 
 #[test]

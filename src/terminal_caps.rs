@@ -192,7 +192,7 @@ pub(crate) fn panel_icon(title: &str) -> Option<&'static str> {
         "queue" => Some("≡"),
         "generation" => Some("▸"),
         "prefill" => Some("▹"),
-        "GPU" | "GPU load" => Some("◇"),
+        "GPU" | "GPU load" | "GPU devices" => Some("◇"),
         "GPU power" => Some("◈"),
         // U+2630 is double-width in some terminals and shifts the next row.
         "recent journal" => Some("≣"),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Extra readings for the shared multi-GPU time axis. Never combine server
+//! Extra readings for the shared inference time axis. Never combine server
 //! percentiles into a new percentile or infer request speed from queue depth.
 use crate::{
     app::App,
@@ -137,12 +137,14 @@ impl App {
     }
 
     pub(crate) fn inference_active(&self) -> bool {
-        self.multi_gpu()
-            && !self.collector.current.no_runtime()
-            && self.collector.current.gpus.iter().all(|g| !g.unified)
+        let sample = &self.collector.current;
+        !sample.no_runtime()
+            && (sample.apple_gpu()
+                || (!sample.gpus.is_empty() && sample.gpus.iter().all(|g| !g.unified)))
     }
     pub(crate) fn inference_cursor_enabled(&self) -> bool {
         self.inference_active()
+            && !self.collector.inference.is_empty()
             && !self.compact.get()
             && (!self.charts.expanded || (self.charts.focused == Chart::Gpu && !self.gpu_sensors))
     }

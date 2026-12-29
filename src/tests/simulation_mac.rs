@@ -125,12 +125,23 @@ fn mac_dashboard_uses_the_unified_layout_and_full_history_at_a_selected_poll() {
                 "requests",
                 "prefill",
                 "generation",
-                "GPU load",
+                "GPU devices",
                 "256.0 MiB/s",
             ] {
                 assert!(page.contains(label), "{spec} {label}\n{page}");
             }
             assert!(!page.contains("VRAM") && !page.contains("NVIDIA"), "{page}");
+            let screen: Vec<_> = page.lines().collect();
+            let y = |title: &str| screen.iter().position(|r| r.contains(title)).unwrap();
+            assert_eq!(y("GPU devices"), 4);
+            assert!(screen[if w == 80 { 6 } else { 8 }].contains("KV cache"));
+            assert!(!page.contains("GPU load") && !page.contains("GPU power"));
+            assert!(page.contains("RAM USED / LIMIT"));
+            assert!(y("KV cache") < y("generation") && y("generation") < y("╭ requests "));
+            if w >= 166 {
+                assert_eq!(y("╭ latency "), y("╭ generation "));
+                assert!(page.contains("TTFT · first token") && page.contains("ITL · token gap"));
+            }
         }
     }
 }

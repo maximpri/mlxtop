@@ -248,7 +248,7 @@ impl App {
         if self.tab == 0
             && self.charts.expanded
             && self.charts.focused == crate::chart_navigation::Chart::Gpu
-            && !self.collector.current.gpus.is_empty()
+            && self.collector.current.has_gpu_details()
             && !self.diagnostics_open
         {
             if self.multi_gpu() {
@@ -578,7 +578,9 @@ impl App {
                 Line::from("Home / End      newest / oldest prompt"),
                 Line::from("PgUp / PgDn     move by ten requests"),
                 Line::from(if self.collector.current.has_discrete_gpus() {
-                    "[ / ] GPUs      select previous / next GPU card"
+                    "g GPU details   [ / ] select previous / next GPU card"
+                } else if self.collector.current.apple_gpu() {
+                    "g GPU details   t switches workload and sensor histories"
                 } else {
                     ""
                 }),

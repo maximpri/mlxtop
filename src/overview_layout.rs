@@ -11,11 +11,11 @@ use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The Overview rows a user can resize: throughput, requests,
-/// host resources and the recent Journal.
+/// The Overview rows a user can resize: host resources, throughput,
+/// requests and the recent Journal.
 pub(crate) const ROWS: usize = 4;
 /// Fewest rows each of those keeps once the user has arranged them.
-pub(crate) const ROW_MIN: [u16; ROWS] = [4, 3, 6, 3];
+pub(crate) const ROW_MIN: [u16; ROWS] = [6, 4, 3, 3];
 /// Fewest columns a grid column keeps.
 pub(crate) const COLUMN_MIN: u16 = 20;
 /// Fewest rows each of two stacked charts keeps.
@@ -28,7 +28,7 @@ pub(crate) const REQUEST_MINS: [u16; 2] = [28, 36];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Arrangement {
-    /// Shares of the four rows' height: throughput, requests, host, Journal.
+    /// Shares of the four rows' height: host, throughput, requests, Journal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) rows: Option<[f64; ROWS]>,
     /// Shares of the width for the grid's three columns, which every row's
@@ -89,10 +89,10 @@ impl Arrangement {
             serde_json::from_value(value?.get(key)?.clone()).ok()
         }
         Self {
-            // Config files store host first. Preserve the user's shares
+            // Config files store requests before rates. Preserve the user's shares
             // by panel identity across upgrades and downgrades.
             rows: shares(part(value, "rows"))
-                .map(|[host, requests, rates, journal]| [rates, requests, host, journal]),
+                .map(|[host, requests, rates, journal]| [host, rates, requests, journal]),
             columns: shares(part(value, "columns")),
             gpu_split: share(part(value, "gpu_split")),
             cache_split: share(part(value, "cache_split")),
@@ -108,7 +108,7 @@ impl Arrangement {
     /// As the config file keeps it; `None` once nothing is arranged.
     pub(crate) fn to_value(mut self) -> Option<Value> {
         if let Some(rows) = &mut self.rows {
-            rows.swap(0, 2);
+            rows.swap(1, 2);
         }
         (!self.is_default())
             .then(|| serde_json::to_value(self).ok())

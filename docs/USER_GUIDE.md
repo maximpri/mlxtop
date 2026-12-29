@@ -72,8 +72,9 @@ under [Decode efficiency](#decode-efficiency) and
 [GPU findings](#gpu-findings).
 
 On a healthy server, the verdict can show live generation speed, active
-requests and queue depth. Read down the screen from generation and prefill
-to requests, memory and recent events. An idle prefill chart keeps the
+requests and queue depth. Below GPU devices, read memory, KV cache and
+disk or paging activity together. Generation, prefill and latency follow,
+then requests and recent events. An idle prefill chart keeps the
 last measured rate and its age while the reading remains in view.
 
 On a wide screen the latency panel shows time to first token (TTFT) and
@@ -81,6 +82,17 @@ inter-token latency (ITL) in milliseconds. A signed percentage compares the
 latest p50 with the median of the previous 5 to 30 consecutive p50 readings
 for this runtime and model. A rise of 20% or more appears in amber and a
 fall of 20% or more in green. Missing samples interrupt the comparison.
+
+**4/4 active** means the server is using all four request slots. The queue
+counts requests still waiting for a slot. TTFT measures the initial wait
+and ITL measures the gap between output tokens. A positive ITL change
+means a longer pause between tokens. Each plot uses its own vertical scale.
+The time plots track p50, the median. The p95 value describes the slower
+end of the distribution.
+
+In a generated simulation the timings are synthetic. The simulator models
+the median from the workload and sets p95 to 1.10 times the first-token
+wait and 1.45 times the token gap. Use live readings for performance tests.
 
 The device table below the status lines shows each card’s limits and, on wide screens,
 its load history and VRAM changes since the previous poll. A spread of 20 pp
@@ -380,12 +392,14 @@ the request number. A finished request keeps its history and loses its live
 reading.
 
 When **GPU devices** is visible, use the table at the top to compare each
-card’s load, memory, power and temperature. Press `g` for load and VRAM
-histories or `g` then `t` for sensor details. With enough room, latency
-and queue depth sit beside generation and prefill. Requests and host
-resources use the full width below.
+GPU’s load, memory, power and temperature. Press `g` for the workload,
+then `t` for sensors. With enough room, latency and queue depth sit beside
+generation and prefill. Requests span the full width below them.
 
-The memory panel separates host RAM from device memory. Where the driver reports process
+On a Mac, **RAM USED / LIMIT** shows the part of unified RAM held by
+the GPU and the Metal limit when known. The memory panel includes this
+usage in system RAM. On dedicated cards the panel separates host RAM
+from device memory. Where the driver reports process
 allocations, the VRAM meter distinguishes the runtime from other allocations.
 Press `,` to inspect their histories and Space to resume. The KV cache
 panel separates occupancy, prompt reuse and evictions. Evicted tokens
@@ -443,12 +457,12 @@ and the keys that act on it. Over a border it says what a
 drag does there (`drag ↕ to resize rows · double-click resets`); while the
 layout differs from the default it shows `L reset layout`.
 
-Press **L** to restore the startup layout. At 166×42 with the original sensor column
-visible, the host row gives memory 54 columns, KV cache 37 and paging 42.
-The GPU column uses the remaining 33. Requests splits about 40% to the live
-list and 60% to history. The host, Requests, throughput and recent journal
-use 11, 10, 10 and 6 rows respectively. These proportions scale with the
-terminal. Short screens keep the compact layout.
+Press **L** to restore the startup layout. At 166×42 with one GPU,
+the resource row gives memory 67 columns, KV cache 46 and I/O 53.
+The resource, throughput, requests and recent journal rows use 10, 9, 9
+and 5 lines respectively. Requests gives about 40% of its width to live
+work and 60% to history. The layout adapts to terminal size and the
+number of visible GPUs.
 
 ### How charts are drawn
 
@@ -1749,11 +1763,10 @@ terminal's selection modifier (Shift in most terminals, Option in iTerm2 and Ter
 
 ### Small terminals
 
-The charts need 72 columns and 22 rows (24 rows on a machine with a table
-of GPU cards above them). An 80×24 terminal with a tmux status line, 80×23,
-therefore keeps its charts, in the compact rows every terminal under 32 rows
-uses. From 40 rows the host row keeps at least eleven rows by default, enough for
-the KV cache and runtime disk charts at five rows each.
+The charts need 72 columns and 22 rows on Mac, or 24 rows with a
+discrete GPU table. At 80×24 one GPU fits in a two-line table. A Mac in
+an 80×23 tmux window keeps the compact charts and omits the table.
+When the cache and runtime disk charts stack, they each need five rows.
 
 Smaller than that, mlxtop does not refuse: it shows a **digest**, one
 column with the most important first, as many lines as the terminal has

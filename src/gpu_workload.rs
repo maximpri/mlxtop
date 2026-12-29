@@ -40,7 +40,15 @@ impl App {
     pub(crate) fn gpu_workload(&self, frame: &mut Frame, area: Rect) {
         let c = &self.collector;
         let s = &c.current;
-        let card = &s.gpus[self.gpu_selected.min(s.gpus.len() - 1)];
+        let metal = crate::gpu_dashboard::metal_row(s);
+        let Some(card) = s
+            .gpus
+            .get(self.gpu_selected)
+            .or(s.gpus.first())
+            .or(metal.as_ref())
+        else {
+            return;
+        };
         let width = usize::from(area.width);
         let mut hardware = format!(
             " GPU {} · {} · {} · {}",
@@ -122,8 +130,25 @@ impl App {
                 Style::default().fg(CYAN),
             );
         }
-        self.gpu_lanes(frame, cell(0, 0, top), Metric::Load);
-        self.gpu_lanes(frame, cell(1, 0, top), Metric::Memory);
+        if s.gpus.is_empty() {
+            self.render_indicator_chart(
+                frame,
+                cell(0, 0, top),
+                "GPU load",
+                &c.gpu_history,
+                ChartMetric::Gpu,
+            );
+            self.render_indicator_chart(
+                frame,
+                cell(1, 0, top),
+                "memory",
+                &c.load_history,
+                ChartMetric::Memory,
+            );
+        } else {
+            self.gpu_lanes(frame, cell(0, 0, top), Metric::Load);
+            self.gpu_lanes(frame, cell(1, 0, top), Metric::Memory);
+        }
         let last = |history: &VecDeque<ChartPoint>| history.back().and_then(|p| p.value);
         let speed = |history: &VecDeque<ChartPoint>, fallback: Option<f64>, live: bool| {
             if s.llm_status == "stale" {

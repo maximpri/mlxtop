@@ -805,12 +805,12 @@ impl App {
                 KeyCode::Char('t')
                     if self.charts.expanded
                         && self.charts.focused == Chart::Gpu
-                        && !self.collector.current.gpus.is_empty() =>
+                        && self.collector.current.has_gpu_details() =>
                 {
                     self.gpu_sensors = !self.gpu_sensors;
                 }
                 KeyCode::Char('g')
-                    if !self.collector.current.gpus.is_empty()
+                    if self.collector.current.has_gpu_details()
                         && self.visible_panels().shown(crate::panels::Dashboard::Gpu) =>
                 {
                     self.charts.expanded =

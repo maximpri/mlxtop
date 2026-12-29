@@ -832,6 +832,7 @@ impl Gpu {
             vendor: match card.vendor {
                 crate::gpu::Vendor::Nvidia => "nvidia",
                 crate::gpu::Vendor::Amd => "amd",
+                crate::gpu::Vendor::Apple => "apple",
             },
             name: Some(card.name.clone()),
             busy_ratio: card.utilization.map(percent_ratio),

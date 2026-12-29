@@ -24,7 +24,7 @@ use ratatui::Frame;
 use std::collections::VecDeque;
 use std::time::Instant;
 
-/// At 40 terminal rows there is room for both stacked host charts,
+/// With 35 rows after status and devices, there is room for both host charts,
 /// the full Requests card and eight or more rows of throughput.
 const FULL_LAYOUT_ROWS: u16 = 35;
 /// The runtime strip: one row, no box.
@@ -34,11 +34,17 @@ const OVERVIEW_INFO_HEIGHT: u16 = 1;
 /// alone. Neither the first prompt nor a change of queue depth may move a
 /// border, including the ones above and below the Requests panel.
 pub(crate) fn default_rows(available: u16, compact: bool) -> [u16; 4] {
-    if !compact && available >= FULL_LAYOUT_ROWS {
+    if !compact && available >= 30 {
+        // Keep space for stacked cache and disk plots above the token rates.
+        let host_min = if available >= FULL_LAYOUT_ROWS {
+            11
+        } else {
+            10
+        };
         return crate::overview_layout::apportion(
             available,
             crate::overview_layout::DEFAULT_ROWS,
-            [11, 8, 8, 4],
+            [host_min, 8, 8, 4],
         );
     }
     // Short terminals reserve enough space for the live request and rates.
@@ -757,7 +763,7 @@ impl App {
             self.charts.register(Chart::Memory, area);
             return;
         }
-        if (!self.collector.current.gpus.is_empty() && self.charts.focused == Chart::Gpu)
+        if (self.collector.current.has_gpu_details() && self.charts.focused == Chart::Gpu)
             || (self.multi_gpu() && self.charts.focused == Chart::GpuPower)
         {
             self.charts.register(self.charts.focused, area);
@@ -848,24 +854,33 @@ impl App {
         if self.collector.current.has_discrete_gpus() {
             self.draw_gpu_overview(frame, area);
         } else {
-            self.draw_overview_layout(frame, area, false);
+            let metal = gpu_dashboard::metal_row(&self.collector.current);
+            self.draw_overview_layout(frame, area, metal.as_slice());
         }
     }
 
     pub(crate) fn draw_gpu_overview(&self, frame: &mut Frame, area: Rect) {
-        self.draw_overview_layout(frame, area, true);
+        self.draw_overview_layout(frame, area, &self.collector.current.gpus);
     }
 
-    pub(crate) fn draw_overview_layout(&self, frame: &mut Frame, area: Rect, devices: bool) {
+    pub(crate) fn draw_overview_layout(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        cards: &[crate::gpu::Device],
+    ) {
         use crate::panels::Dashboard;
         let compact = area.height < 30;
         let panels = self.visible_panels();
-        let devices = devices && panels.shown(Dashboard::Gpu);
+        // Leave the 22/23-line dashboard usable under a tmux status line.
+        let devices = !cards.is_empty() && area.height >= 22 && panels.shown(Dashboard::Gpu);
         let info_height = OVERVIEW_INFO_HEIGHT;
         let device_height = if devices {
             gpu_dashboard::height(
-                self.collector.current.gpus.len(),
-                if compact {
+                cards.len(),
+                if area.height < 28 && cards.len() == 1 {
+                    2
+                } else if compact {
                     4
                 } else {
                     area.height.saturating_sub(28).clamp(6, 11)
@@ -898,12 +913,17 @@ impl App {
             panels.row_shown(3),
         ];
         let [mut host_height, mut request_height, mut rates_height, mut journal_height] =
-            default_rows(available, compact);
+            if device_height == 2 && available == 17 {
+                // 80×24 with one GPU. Keep a context forecast and four rate rows.
+                [7, 6, 4, 0]
+            } else {
+                default_rows(available, compact)
+            };
         // Rows the user arranged keep their shares at any size, each at
         // least its minimum; compact terminals keep their own rows.
         if let Some(shares) = self.charts.arrangement.get().rows.filter(|_| !compact) {
             let total = host_height + request_height + rates_height + journal_height;
-            [rates_height, request_height, host_height, journal_height] =
+            [host_height, rates_height, request_height, journal_height] =
                 crate::overview_layout::apportion(total, shares, crate::overview_layout::ROW_MIN);
         }
         [host_height, request_height, rates_height, journal_height] =
@@ -921,20 +941,19 @@ impl App {
         // widen those same observations across larger panels. No decimation.
         // Only the three chart rows give up width. Keep the status lines
         // and journal full width, and never change saved row heights.
-        let inference = self.inference_active();
-        let rail = area.width >= if inference { 120 } else { 144 }
-            && host_height + request_height + rates_height >= if inference { 18 } else { 21 }
+        let inference =
+            !cards.is_empty() && self.inference_active() && !self.collector.inference.is_empty();
+        // Unidentified sensors have no device row, so retain their plots.
+        let rail = cards.is_empty()
+            && area.width >= 144
+            && host_height + request_height + rates_height >= 21
             && workload_row.len() > 1
-            && workload_row.contains(&crate::panels::Dashboard::Gpu)
-            && (inference || self.shows_gpu_sensors());
+            && workload_row.contains(&Dashboard::Gpu)
+            && self.shows_gpu_sensors();
         let mut main = area;
         if rail {
-            workload_row.retain(|d| *d != crate::panels::Dashboard::Gpu);
-            main.width -= if inference {
-                (area.width / 4).clamp(34, 56)
-            } else {
-                (area.width / 5).clamp(32, 44)
-            };
+            workload_row.retain(|d| *d != Dashboard::Gpu);
+            main.width -= (area.width / 5).clamp(32, 44);
         }
         let host = self.host_columns(main);
         let grid = self.grid(main);
@@ -968,20 +987,20 @@ impl App {
             usize::from(samples)
         };
         let samples = if devices {
-            gpu_dashboard::trend_width(area.width, &self.collector.current.gpus)
+            gpu_dashboard::trend_width(area.width, cards)
                 .map_or(samples, |width| samples.min(width))
         } else {
             samples
         };
         self.charts.overview_samples.set(Some(samples.max(1)));
-        let [info, assessment, inventory, mut rates, mut requests, mut resources, journal_area] =
+        let [info, assessment, inventory, mut resources, mut rates, mut requests, journal_area] =
             Layout::vertical([
                 Constraint::Length(info_height),
                 Constraint::Length(summary_height),
                 Constraint::Length(device_height),
+                Constraint::Length(host_height),
                 Constraint::Length(rates_height),
                 Constraint::Length(request_height),
-                Constraint::Length(host_height),
                 Constraint::Length(journal_height),
             ])
             .areas(area);
@@ -991,13 +1010,11 @@ impl App {
             }
             let gpu = Rect::new(
                 main.right(),
-                rates.y,
+                resources.y,
                 area.width - main.width,
-                resources.bottom() - rates.y,
+                requests.bottom() - resources.y,
             );
-            if inference && !self.sensor_priority() {
-                self.inference_rail(frame, gpu);
-            } else if !inference && self.show_latency_above_sensors(gpu) {
+            if self.show_latency_above_sensors(gpu) {
                 let h = rates_height.clamp(7, 10).min(gpu.height - 12);
                 self.service_panel(frame, Rect::new(gpu.x, gpu.y, gpu.width, h));
                 self.draw_gpu_stack(
@@ -1037,7 +1054,7 @@ impl App {
         }
         if devices {
             self.charts.register(Chart::Gpu, inventory);
-            gpu_dashboard::draw(frame, inventory, &self.collector.current.gpus, self);
+            gpu_dashboard::draw(frame, inventory, cards, self);
         }
         let inline_latency = devices
             && !workload_row.is_empty()
@@ -1049,18 +1066,20 @@ impl App {
             workload_row.push(Dashboard::Sessions);
         }
         let host_row = panels.row(0);
+        // Without occupancy data the stacked cache and disk panels can
+        // still show measured hit rates, paging and compression.
+        let cache_telemetry = self.collector.gpu_kv.iter().any(|p| p.value.is_some())
+            || self.collector.current.llm_kv_free_bytes.is_some()
+            || self.collector.current.llm_kv_free_tokens.is_some();
         if inference
-            && !self.shows_compression()
+            && (cache_telemetry || !self.shows_compression())
             && resources.height >= 5
             && host_row.len() == 3
             && self.charts.arrangement.get().cache_split.is_none()
+            && self.charts.arrangement.get().paging_split.is_none()
             && grid.iter().all(|r| r.width >= 24)
         {
-            self.inference_resources(
-                frame,
-                resources,
-                inline_latency || (rail && !self.sensor_priority()),
-            );
+            self.inference_resources(frame, resources, inline_latency);
         } else {
             self.draw_resource_charts(frame, resources, &host_row);
         }
@@ -1068,10 +1087,10 @@ impl App {
         self.draw_workload_charts(frame, rates, &workload_row);
         // Only register column edges that survived panel merging and hiding.
         let mut geometry = self.charts.geometry.get();
-        geometry.rows = (!compact).then_some([rates, requests, resources, journal_area]);
+        geometry.rows = (!compact).then_some([resources, rates, requests, journal_area]);
         geometry.columns = Some(grid);
         geometry.grid_borders = [grid[1].x, grid[2].x].map(|edge| {
-            [rates, requests, resources].map(|row| {
+            [resources, rates, requests].map(|row| {
                 let visible = self
                     .charts
                     .regions
@@ -1292,7 +1311,7 @@ impl App {
                     .any(|g| g.temperature.is_some()))
     }
 
-    fn shows_gpu_sensors(&self) -> bool {
+    pub(crate) fn shows_gpu_sensors(&self) -> bool {
         self.has_gpu_temperature() || self.shows_gpu_power()
     }
 
@@ -1838,7 +1857,7 @@ impl App {
 
     /// A single GPU column. Power and temperature keep their shared
     /// selection, so either opens the larger pair with Enter.
-    fn draw_gpu_stack(&self, frame: &mut Frame, area: Rect) {
+    pub(crate) fn draw_gpu_stack(&self, frame: &mut Frame, area: Rect) {
         let watts = self.shows_gpu_power();
         let temp = self.has_gpu_temperature();
         let pair = watts && temp;

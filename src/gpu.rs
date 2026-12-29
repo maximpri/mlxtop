@@ -79,6 +79,8 @@ pub(crate) struct Limits {
 pub(crate) enum Vendor {
     Nvidia,
     Amd,
+    /// Presentation adapter for the Metal counters on a Sample.
+    Apple,
 }
 
 impl Vendor {
@@ -86,6 +88,7 @@ impl Vendor {
         match self {
             Self::Nvidia => "NVIDIA",
             Self::Amd => "AMD",
+            Self::Apple => "Apple",
         }
     }
 
@@ -94,6 +97,7 @@ impl Vendor {
         match self {
             Self::Nvidia => "nvidia-smi",
             Self::Amd => "amdgpu sysfs",
+            Self::Apple => "Metal",
         }
     }
 }
