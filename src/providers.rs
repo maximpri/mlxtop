@@ -1397,6 +1397,9 @@ pub(crate) fn proxied(
     }
     let now_ms = crate::proxy::unix_ms(now);
     let alive = state.alive(now_ms);
+    if alive {
+        result.extras.agent_turn = state.turn.clone();
+    }
     let running = state.running(now_ms);
     if alive && !state.listen.is_empty() {
         let through = format!("through mlxtop proxy on {}", state.listen);

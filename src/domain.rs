@@ -830,6 +830,8 @@ pub(crate) struct ServingHistogram {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(crate) struct EngineExtras {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_turn: Option<crate::agent_turn::Turn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) serving_histograms: Vec<ServingHistogram>,
     #[serde(skip_serializing_if = "Option::is_none")]

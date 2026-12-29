@@ -112,6 +112,7 @@ impl Metric {
 }
 
 pub(crate) struct Moment {
+    stamp: Option<u64>,
     time: String,
     runtime: String,
     model: String,
@@ -129,6 +130,30 @@ pub(crate) struct Moment {
     unusual: String,
     values: [Option<u64>; METRICS.len()],
     tones: [Option<Tone>; METRICS.len()],
+}
+
+pub(crate) fn turn_host(history: &Timeline, t: &crate::agent_turn::Turn) -> String {
+    let start = t.end.saturating_sub(t.duration);
+    let samples: Vec<_> = history
+        .iter()
+        .filter(|p| !p.remote && p.stamp.is_some_and(|x| x >= start && x <= t.end))
+        .collect();
+    if samples.is_empty() {
+        return "No host poll during this turn".into();
+    }
+    let peak = |metric: Metric| {
+        let i = METRICS.iter().position(|m| *m == metric)?;
+        samples.iter().filter_map(|p| p.values[i]).max()
+    };
+    let gpu = peak(Gpu).map_or_else(|| "—".into(), |v| format!("{v}%"));
+    let paging = peak(Paging).map_or_else(
+        || "—".into(),
+        |v| format!("{}/s", crate::formatting::bytes(v)),
+    );
+    format!(
+        "During turn · {} polls · GPU peak {gpu} · paging peak {paging}",
+        samples.len()
+    )
 }
 
 impl Moment {
@@ -187,6 +212,7 @@ impl Moment {
             })
             .collect();
         Arc::new(Self {
+            stamp: s.ts,
             time: compact_label(&clean(&s.updated), 8),
             runtime: if s.no_runtime() {
                 String::new()

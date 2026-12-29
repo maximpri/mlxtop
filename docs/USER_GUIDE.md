@@ -4320,3 +4320,11 @@ The adapters follow the documented read-only APIs:
 ### Simulate NVIDIA GPUs on a Mac
 
 Run `mlxtop --simulate-nvidia 4` to open four synthetic 48 GiB RTX A6000 cards in the GPU dashboard. Choose 1–16 cards. Use `[` and `]` to select a device, `Esc` to restore Overview and `4` to explore the simulated workload. Try `mlxtop --simulate-nvidia 2 --once --json` for one snapshot. A repeating 48-poll cycle varies load, clocks, power and allocations independently. The model, host readings, processes and cards are fictional. This mode skips live sampling and saved speed baselines. Exit and launch normally for your Mac's real readings.
+
+### Agent turns in Advisor
+
+With an active proxy, press `4` for the last completed turn. The same numeric summary appears in `--once`. Compare prompt change, uncached tokens, reasoning, first output, first visible output (including tool requests), tool payload bytes, schema bytes and missing usage. Counts come from the engine. Missing input or output marks a completion incomplete. The latest turn is for that proxy, across its clients. Growth compares completed calls to the same requested model using `X-MLXTop-Session` or a transient fingerprint of the first text user message. Shared starting instructions can match unrelated sessions. Use distinct opaque session headers for precision.
+
+LM Studio native tool events measure the union of start-to-success or failure intervals, including argument construction. For external tools have the client attach `X-MLXTop-Tool-Ms` with the preceding measured execution time in milliseconds to the next request. Native spans take precedence. Both custom headers are stripped before forwarding. A tool request alone cannot establish execution time. Missing measurements show a dash.
+
+The dashboard aligns retained GPU and paging peaks to local proxy request intervals. Concurrent work shares those samples. A fast request may fall entirely between polls. A remote target or missing history cannot supply local attribution. The timing starts after receipt of the request body. Text, arguments, client session identifiers and their fingerprints stay out of the numeric summary. Tool result bytes count string results. Schema bytes use compact JSON.

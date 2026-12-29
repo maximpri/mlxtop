@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 mod advisor;
+mod agent_turn;
 mod analysis;
 mod anomaly;
 mod app;

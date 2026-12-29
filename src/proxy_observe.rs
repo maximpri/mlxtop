@@ -49,6 +49,11 @@ impl Format {
 /// The engine's counts for one request, as far as its response gave them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Counts {
+    pub(crate) tool_call: bool,
+    pub(crate) tool_span_ms: Option<u64>,
+    pub(crate) tool_started: Option<std::time::Instant>,
+    pub(crate) tool_depth: u32,
+    pub(crate) tool_failed: bool,
     /// Every prompt token, cached ones included.
     pub(crate) prompt: Option<u64>,
     pub(crate) cached: Option<u64>,
@@ -98,6 +103,28 @@ impl Counts {
     /// it carried output (a token, or a few) to the client.
     pub(crate) fn note(&mut self, value: &Value) -> bool {
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "tool_call.start" => {
+                if self.tool_depth == 0 {
+                    self.tool_started = Some(std::time::Instant::now());
+                }
+                self.tool_depth = self.tool_depth.saturating_add(1);
+            }
+            "tool_call.success" | "tool_call.failure" => {
+                self.tool_failed |= kind.ends_with("failure");
+                self.tool_depth = self.tool_depth.saturating_sub(1);
+                if self.tool_depth == 0 {
+                    if let Some(start) = self.tool_started.take() {
+                        self.tool_span_ms = Some(
+                            self.tool_span_ms
+                                .unwrap_or_default()
+                                .saturating_add(start.elapsed().as_millis() as u64),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
         // Anthropic's and the Responses API's events wrap their subject.
         let subject = value
             .get("message")
@@ -173,6 +200,12 @@ impl Counts {
                     .collect(),
             );
         }
+        self.tool_call |= delta.is_some_and(|d| d["tool_calls"].is_array())
+            || value["message"]["tool_calls"].is_array()
+            || value["content_block"]["type"] == "tool_use"
+            || kind.contains("function_call")
+            || kind.starts_with("tool_call.")
+            || finish == Some("tool_calls");
         let openai_visible = ["content", "tool_calls"]
             .iter()
             .any(|key| has_text(delta.and_then(|delta| delta.get(key))))
@@ -421,8 +454,11 @@ pub(crate) fn with_usage(path: &str, body: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The model a request body names.
+#[cfg(test)]
 pub(crate) fn request_model(body: &[u8]) -> Option<String> {
-    let value = serde_json::from_slice::<Value>(body).ok()?;
+    model_of(&serde_json::from_slice::<Value>(body).ok()?)
+}
+pub(crate) fn model_of(value: &Value) -> Option<String> {
     let model: String = value
         .get("model")?
         .as_str()?

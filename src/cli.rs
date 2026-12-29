@@ -434,6 +434,9 @@ pub(crate) fn run_once(
         collector.thresholds,
         collector.platform,
     )?;
+    for line in crate::agent_turn::lines(&sample, &collector.timeline) {
+        writeln!(out, "TURN         {line}")?;
+    }
     // What limits this server, as far as one pass can know it.
     crate::report::write_limits(out, &crate::limits::of(collector))
 }

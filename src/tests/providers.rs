@@ -2186,6 +2186,7 @@ fn strata_keeps_its_newest_128_requests() {
 fn idle_proxy_retains_truncated_and_error_outcome_counters() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let state = crate::proxy::State {
+        turn: None,
         provider: "mlx-lm".into(),
         listen: "127.0.0.1:10064".into(),
         to: "http://127.0.0.1:8080".into(),
@@ -2241,6 +2242,7 @@ fn proxy_plumbs_reasoning_first_visible_and_finish_reason_end_to_end() {
         }
     });
     let state = crate::proxy::State {
+        turn: None,
         provider: "mlx-lm".into(),
         listen: "127.0.0.1:10064".into(),
         to: "http://127.0.0.1:8080".into(),

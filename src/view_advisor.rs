@@ -57,7 +57,7 @@ impl App {
         let report = self.advisor.report_for(&self.collector);
 
         let top_height = if area.height >= 26 { 5 } else { 4 };
-        let options = report
+        let mut options = report
             .options
             .as_ref()
             .map(|review| {
@@ -65,6 +65,21 @@ impl App {
                 review.overview(usize::from(area.width), height)
             })
             .unwrap_or_default();
+        if area.height >= 19 {
+            for line in crate::agent_turn::lines(&self.collector.current, &self.collector.timeline)
+            {
+                options.push(Line::styled(
+                    format!(
+                        " {}",
+                        crate::formatting::compact_label(
+                            &line,
+                            usize::from(area.width.saturating_sub(1))
+                        )
+                    ),
+                    CYAN,
+                ));
+            }
+        }
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([

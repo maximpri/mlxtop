@@ -370,3 +370,14 @@ fn lm_studio_native_chat_reads_counts_without_changing_the_payload() {
     assert!(counts.note(&json!({"type":"message.delta","content":"y"})));
     assert!(counts.seen_visible);
 }
+
+#[test]
+fn overlapping_native_tool_calls_measure_union_and_failures() {
+    let mut counts = Counts::default();
+    for kind in ["tool_call.start", "tool_call.start", "tool_call.success"] {
+        counts.note(&json!({"type":kind}));
+    }
+    assert!(counts.tool_span_ms.is_none());
+    counts.note(&json!({"type":"tool_call.failure"}));
+    assert!(counts.tool_failed && counts.tool_span_ms.is_some() && counts.tool_call);
+}
