@@ -458,3 +458,7 @@ External contributions are credited here, with thanks.
 
 [MIT](LICENSE). Dependencies keep their [own licenses](THIRD_PARTY_NOTICES.md).
 mlxtop is an independent project and isn't affiliated with Apple.
+
+### NVIDIA demo on any platform
+
+Run `mlxtop --simulate-nvidia 4` for an isolated four-card demo on macOS, Linux or Windows. Use `[` and `]` to inspect a card. No NVIDIA driver is needed.

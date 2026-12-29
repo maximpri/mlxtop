@@ -545,3 +545,5 @@ A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then
   and its age. Missing/invalid timing never becomes zero or another request's
   rate. A completion without timing must not promote a retained sample to AVG.
   Keep prompt panel allocation unchanged and preserve size labels on its bars.
+
+The `--simulate-nvidia N` demo feeds the same GPU charts synthetic measurements with stable SIM device IDs and offset 48-sample cycles. It opens on the expanded GPU panel.

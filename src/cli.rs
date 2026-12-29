@@ -110,6 +110,7 @@ pub(crate) fn help_text(platform: Platform) -> String {
          Options:\n\
          \x20 -i, --interval N  refresh interval in seconds, 1–60 (default 1)\n\
          \x20 -n, --history N   chart and journal history, 20–3600 samples\n\
+         \x20 --simulate-nvidia N  demo with 1–16 NVIDIA cards, including on macOS\n\
          \x20 -1, --once        static report\n\
          \x20 --json            static report as one line of JSON (schema {}, experimental)\n\
          \x20 --schema N        with --json or stream: stop unless the schema written is N\n\
@@ -446,12 +447,19 @@ fn note_config_ignored(collector: &Collector) {
 }
 
 pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let config = if args.first().is_some_and(|arg| arg == "doctor") {
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    let simulated = crate::simulation::parse(&mut args)?;
+    let mut config = if args.first().is_some_and(|arg| arg == "doctor") {
         load_doctor_config(&config_path())?
     } else {
         load_config()
     };
+    if let Some(n) = simulated {
+        crate::simulation::COUNT
+            .set(n)
+            .map_err(|_| "simulation already started")?;
+        config.baselines = Some(false);
+    }
     let (interval, history, once, json) = match parse_args(&args, &config)? {
         CliAction::Print(text) => {
             println!("{text}");
@@ -638,6 +646,10 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     interactive(config, |config| {
         let mut app = App::new(interval, history, config);
         app.load_layout();
+        if simulated.is_some() {
+            app.charts.focused = crate::chart_navigation::Chart::Gpu;
+            app.charts.expanded = true;
+        }
         app
     })
 }

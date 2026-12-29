@@ -83,6 +83,7 @@ mod run;
 mod runtime_diagnostics;
 mod sampler;
 mod settings;
+mod simulation;
 mod splash_log;
 mod stats;
 mod swap_usage;

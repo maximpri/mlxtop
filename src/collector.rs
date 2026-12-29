@@ -602,6 +602,12 @@ impl Collector {
 
     pub(crate) fn sample(&mut self) -> Sample {
         let sample_started = Instant::now();
+        if let Some(&n) = crate::simulation::COUNT.get() {
+            return self.conclude(
+                crate::simulation::sample(n, self.current.sequence + 1),
+                sample_started,
+            );
+        }
         let now = sample_started;
         // The GPU's wired limit is a setting anyone can change while mlxtop
         // runs (and runtimes do as they load and unload models): read it

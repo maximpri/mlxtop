@@ -4316,3 +4316,7 @@ The adapters follow the documented read-only APIs:
 [Jan CLI](https://www.jan.ai/docs/desktop/cli),
 [Magnitude API](https://docs.magnitude.dev/api/overview), and
 [GPT4All API server](https://docs.gpt4all.io/gpt4all_api_server/home.html).
+
+### Simulate NVIDIA GPUs on a Mac
+
+Run `mlxtop --simulate-nvidia 4` to open four synthetic 48 GiB RTX A6000 cards in the GPU dashboard. Choose 1–16 cards. Use `[` and `]` to select a device, `Esc` to restore Overview and `4` to explore the simulated workload. Try `mlxtop --simulate-nvidia 2 --once --json` for one snapshot. A repeating 48-poll cycle varies load, clocks, power and allocations independently. The model, host readings, processes and cards are fictional. This mode skips live sampling and saved speed baselines. Exit and launch normally for your Mac's real readings.
