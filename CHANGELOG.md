@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.12.0-rc.11 — 2026-12-29
+
+Mac and NVIDIA users now see the same Overview layout. Memory, KV cache and disk activity sit directly under GPU devices. Press `g` to inspect the workload and `t` for sensors.
+
+### Highlights
+
+- **Check GPU memory.** The Mac table shows how much unified RAM the GPU uses and its limit when available. Dedicated cards show VRAM per device.
+- **Read latency.** Wide charts spell out the wait for the first token and the gap between tokens. Simulated runs label the timing estimates.
+
 ## 3.12.0-rc.10 — 2026-12-29
 
 The GPU devices table is back at the top of Overview, just below the status lines. Load, VRAM, power, clocks and temperature stay together. Requests and memory use the full width. Press `g` for detailed load and VRAM histories.
