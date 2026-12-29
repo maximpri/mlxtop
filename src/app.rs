@@ -759,7 +759,32 @@ impl App {
         }
         if self.tab == 0 {
             let last = self.collector.request_history.len().saturating_sub(1);
+            if !self.charts.expanded
+                || matches!(
+                    key.code,
+                    KeyCode::Up
+                        | KeyCode::Down
+                        | KeyCode::Left
+                        | KeyCode::Right
+                        | KeyCode::Esc
+                        | KeyCode::Enter
+                )
+            {
+                self.charts.serving = false;
+            }
             match key.code {
+                KeyCode::Char('v')
+                    if self.has_serving_metrics()
+                        && self
+                            .visible_panels()
+                            .shown(crate::panels::Dashboard::PromptLoad) =>
+                {
+                    self.charts.expanded = !self.charts.expanded
+                        || self.charts.focused != Chart::Prompt
+                        || !(self.charts.serving || self.serving_stats());
+                    self.charts.serving = self.charts.expanded;
+                    self.charts.focused = Chart::Prompt;
+                }
                 KeyCode::Char('g')
                     if !self.collector.current.gpus.is_empty()
                         && self.visible_panels().shown(crate::panels::Dashboard::Gpu) =>
@@ -767,6 +792,7 @@ impl App {
                     self.charts.expanded =
                         !self.charts.expanded || self.charts.focused != Chart::Gpu;
                     self.charts.focused = Chart::Gpu;
+                    self.charts.serving = false;
                 }
                 KeyCode::Char(key @ ('[' | ']')) => self.select_gpu(key),
                 KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {

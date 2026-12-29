@@ -74,6 +74,8 @@ impl Chart {
 pub(super) struct Navigation {
     pub focused: Chart,
     pub expanded: bool,
+    /// Explicitly open server metrics even when request history is present.
+    pub serving: bool,
     zoom: [u16; 13],
     pub overview_samples: Cell<Option<usize>>,
     pub regions: RefCell<Vec<(Chart, Rect)>>,
@@ -114,6 +116,7 @@ impl Default for Navigation {
         Self {
             focused: Chart::Prompt,
             expanded: false,
+            serving: false,
             zoom: [1; 13],
             overview_samples: Cell::new(None),
             regions: RefCell::new(Vec::new()),

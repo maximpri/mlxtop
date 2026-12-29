@@ -923,6 +923,23 @@ fn draw_request_totals(frame: &mut Frame, area: Rect, shown: &[(usize, &Entry)])
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+/// A model inventory cannot reveal requests made through other clients.
+fn request_hint(s: &Sample) -> Option<String> {
+    if s.llm_status == "proxy idle · API unavailable" {
+        return Some("Proxy listening · check engine API with d".into());
+    }
+    if !s.llm_fresh() || s.llm_active_requests.is_some() || s.llm_waiting_requests.is_some() {
+        return None;
+    }
+    let provider = crate::provider_registry::find_by_name(&s.llm_provider)?;
+    provider.proxy_eligible.then(|| {
+        format!(
+            "mlxtop proxy {} · route client through proxy",
+            provider.choice
+        )
+    })
+}
+
 /// A manually reduced three-row card still follows the selected request.
 fn draw_request_strip(
     frame: &mut Frame,
@@ -1115,7 +1132,12 @@ fn draw_request_strip(
         } else {
             "No requests yet"
         };
-        append_detail(&mut line, label.into(), MUTED, width);
+        append_detail(
+            &mut line,
+            request_hint(sample).unwrap_or_else(|| label.into()),
+            MUTED,
+            width,
+        );
     }
     frame.render_widget(
         Paragraph::new(line),
@@ -1413,7 +1435,10 @@ fn draw_prompt_body(
     let Some(index) = selected else {
         // Nothing to chart yet: one line says why, and the Overview gives
         // this panel no more rows than that line needs.
-        let line = if sample.llm_status == "untracked" {
+        let hint = request_hint(sample);
+        let line = if let Some(hint) = hint.as_deref() {
+            hint
+        } else if sample.llm_status == "untracked" {
             "busy outside oMLX · requests sent straight to Splash report no prompt counts"
         } else if sample.llm_active_requests.is_some_and(|n| n > 0) {
             "waiting for the prompt size"

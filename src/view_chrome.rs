@@ -112,6 +112,12 @@ impl App {
         let mut line = Line::from(Span::styled(
             if self.diagnostics_open {
                 " diagnostics".into()
+            } else if self.tab == 0
+                && (self.serving_stats()
+                    || (self.charts.expanded && self.charts.serving && self.has_serving_metrics()))
+                && self.charts.focused == crate::chart_navigation::Chart::Prompt
+            {
+                format!(" {} serving", self.collector.current.llm_provider)
             } else if self.tab == 0 && self.shows_conversations() {
                 // Live requests and queue strip share this panel while the
                 // runtime lists individual requests.

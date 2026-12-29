@@ -189,6 +189,7 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 | `L` | Reset the whole layout to the default |
 | `Space` / `p` | Pause or resume sampling |
 | `{` `}` | Change the refresh interval |
+| `v` | Compare [server timings](docs/USER_GUIDE.md#serving-statistics) on engines with metrics |
 | `g` | Compare device charts and compute allocations where available |
 | `[` `]` | Select a GPU across the table and charts |
 | `i` | Inspect recent readings, jump to issues and compare two moments |
@@ -211,19 +212,19 @@ what each engine adds.
 
 | Engine | Speed | Queue | Cache reuse | Engine memory | Also shows |
 | --- | :---: | :---: | :---: | :---: | --- |
-| [Ollama](https://github.com/ollama/ollama) | 🟢 proxy | ✅ proxy | ✅ proxy | ✅ | Loaded models, time to unload, CPU/GPU placement, quantization, context size |
-| [LM Studio](https://lmstudio.ai) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Loaded instances, quantization, context size, parallel requests |
+| [Ollama](https://github.com/ollama/ollama) | 🟢 proxy | ✅ metrics or proxy | ✅ metrics or proxy | ✅ | Optional server timings, loaded models, time to unload, CPU/GPU placement, quantization, context size |
+| [LM Studio](https://lmstudio.ai) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Native chat through the proxy, loaded instances, quantization, context size, parallel requests |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | 🟢 live | ✅ | ✅ | — | Active slots, decode batch width, queue and cache readings with `--metrics` |
-| [vLLM](https://github.com/vllm-project/vllm) | 🟢 live | ✅ | ✅ | — | KV-cache occupancy, preemptions, draft tokens per pass, p50/p95 latency |
-| [SGLang](https://github.com/sgl-project/sglang) | 🟢 live | ✅ | ✅ | — | Live prefill, draft acceptance, p50/p95 latency, KV-cache room and retractions |
+| [vLLM](https://github.com/vllm-project/vllm) | 🟢 live | ✅ | ✅ | — | KV-cache occupancy, preemptions, draft tokens per pass, p50/p95/p99 latency |
+| [SGLang](https://github.com/sgl-project/sglang) | 🟢 live | ✅ | ✅ | — | Live prefill, draft acceptance, p50/p95/p99 latency, KV-cache room and retractions |
 | [oMLX](https://github.com/jundot/omlx) | 🟢 live | ✅ | ✅ | ✅ | Requests with prefill progress; follows oMLX serving through Splash |
 | [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Model catalogue |
 | [KoboldCpp](https://github.com/LostRuins/koboldcpp) | 🟡 last request | ✅ | — | — | Model name, the last request's token counts |
 | [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request speed, timed engine prefill, prompt estimates, draft acceptance, latency, KV occupancy, SSD cache and decode batches |
-| [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | 🟢 live | ✅ | ✅ | ✅ | Each running request's own speed (mlx-serve needs `--metrics`) |
-| [TensorFold](https://github.com/ashhart/TensorFold) | 🟢 live | ✅ | ✅ | ✅ | Draft tokens per pass, preemptions, refused requests |
-| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, p50/p95 latency, each finished request's prompt and cache share |
-| [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | p50/p95 latency, spilled experts and model state |
+| [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | 🟢 live | ✅ | ✅ | ✅ | Request speeds and server latency percentiles (mlx-serve needs `--metrics`) |
+| [TensorFold](https://github.com/ashhart/TensorFold) | 🟢 live | ✅ | ✅ | ✅ | Draft tokens per pass, preemptions, refusals and server latency |
+| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, p50/p95/p99 latency, each finished request's prompt and cache share |
+| [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | p50/p95/p99 latency, finished requests when exposed, spilled experts and model state |
 
 When the engine reports reasoning tokens, select a request to see how much
 of the output went to thinking. The Journal marks answers that hit the token
@@ -242,11 +243,11 @@ custom URLs and authentication, and the
 
 ### Proxy mode for quiet engines
 
-Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude report
-nothing while a request runs. Their speed and token counts travel only
-inside each answer, and the answer goes straight to your client. On its own,
-mlxtop shows these engines' memory and GPU, but no tokens per second, no
-queue and no cache reuse.
+For Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude,
+the model list alone cannot show individual requests. Builds of Ollama
+that expose `/metrics` also give server totals, queue counts and timings.
+The proxy adds the requests passing through it, including streaming speed.
+The in-flight count alone cannot tell how many are waiting in the engine.
 
 `mlxtop proxy` closes that gap. It is a small pass-through on your machine.
 Your client talks to the proxy, the proxy forwards every request to the

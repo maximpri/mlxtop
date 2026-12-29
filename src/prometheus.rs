@@ -217,6 +217,50 @@ impl Metrics {
         Some((buckets, total))
     }
 
+    /// Only compare a poll mean with *cumulative* quantiles. Never silently
+    /// switch the tails to a one-request window or invent a finite p99.
+    pub(crate) fn serving_histogram(
+        &self,
+        previous: Option<&Self>,
+        name: &str,
+    ) -> Option<crate::domain::ServingHistogram> {
+        let interval_mean = previous.and_then(|old| self.mean_since(old, name));
+        let Some((buckets, total)) = self.histogram_buckets(name) else {
+            // A summary with a count and sum but no finite bucket still
+            // supports a mean. A missing distribution is not a zero tail.
+            let observations = self.count(&format!("{name}_count")).filter(|n| *n > 0)?;
+            return Some(crate::domain::ServingHistogram {
+                metric: name.into(),
+                observations,
+                percentiles: [None; 3],
+                upper_bound: None,
+                interval_mean: Some(interval_mean?),
+            });
+        };
+        let &(upper_bound, within) = buckets.last()?;
+        if !total.is_finite()
+            || total < 1.0
+            || within > total
+            || buckets.windows(2).any(|pair| pair[0].1 > pair[1].1)
+        {
+            return None;
+        }
+        let percentiles = [0.5, 0.95, 0.99].map(|q| {
+            if q * total > within {
+                None
+            } else {
+                quantile_from_buckets(&buckets, total, q)
+            }
+        });
+        Some(crate::domain::ServingHistogram {
+            metric: name.into(),
+            observations: total as u64,
+            percentiles,
+            upper_bound: Some(upper_bound),
+            interval_mean,
+        })
+    }
+
     /// Estimate `(p50, Some(p95))` from Prometheus `*_bucket{le="..."}` series.
     ///
     /// Prefers the delta since `previous` when counters grew by at least

@@ -84,3 +84,33 @@ h_bucket{engine="1",le="+Inf"} 5
     assert!((p50 - 0.2).abs() < 1e-6, "p50={p50}");
     assert!((p95.unwrap() - 0.92).abs() < 1e-6, "p95={p95:?}");
 }
+
+#[test]
+fn serving_histograms_keep_cumulative_tails_and_separate_poll_means() {
+    let snapshot = |small, large, total, sum| {
+        Metrics::parse(&format!(
+        "s_bucket{{le=\"0.5\"}} {small}\ns_bucket{{le=\"2\"}} {large}\ns_bucket{{le=\"+Inf\"}} {total}\ns_count {total}\ns_sum {sum}"
+    ))
+    };
+    let before = snapshot(50, 95, 99, 75);
+    let after = snapshot(50, 95, 100, 84);
+    let h = after.serving_histogram(Some(&before), "s").unwrap();
+    assert_eq!(h.observations, 100);
+    assert_eq!(h.percentiles, [Some(0.5), Some(2.0), None]);
+    assert_eq!(h.upper_bound, Some(2.0));
+    assert_eq!(h.interval_mean, Some(9.0));
+    for prev in [None, Some(&after)] {
+        assert!(before
+            .serving_histogram(prev, "s")
+            .unwrap()
+            .interval_mean
+            .is_none());
+    }
+    for malformed in [
+        snapshot(1, 0, 2, 1),
+        snapshot(1, 3, 2, 1),
+        snapshot(0, 0, 0, 0),
+    ] {
+        assert!(malformed.serving_histogram(None, "s").is_none());
+    }
+}

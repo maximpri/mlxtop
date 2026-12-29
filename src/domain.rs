@@ -813,12 +813,27 @@ impl Latency {
     }
 }
 
+/// Server-wide cumulative histogram, in seconds or tokens as exposed.
+/// A missing percentile lies above the largest finite bucket.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ServingHistogram {
+    pub(crate) metric: String,
+    pub(crate) observations: u64,
+    pub(crate) percentiles: [Option<f64>; 3],
+    pub(crate) upper_bound: Option<f64>,
+    pub(crate) interval_mean: Option<f64>,
+}
+
 /// Structured engine telemetry carried alongside `Sample` and `LlmTelemetry`
 /// so analytics, diagnostics, UI views, JSON, and Prometheus never have to
 /// reverse-parse `llm_details`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(crate) struct EngineExtras {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) serving_histograms: Vec<ServingHistogram>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) preemptions_delta: Option<u64>,
     /// KV-cache occupancy share, 0.0..=1.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) kv_occupancy_ratio: Option<f64>,

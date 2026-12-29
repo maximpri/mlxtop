@@ -174,6 +174,15 @@ pub(crate) fn write_static(
             .unwrap_or_else(|| "—".into()),
         percent(sample.llm_cache_efficiency)
     )?;
+    if sample.llm_fresh() && !sample.llm_extras.serving_histograms.is_empty() {
+        writeln!(
+            out,
+            "SERVER       cumulative percentiles · N observations · mean since last poll"
+        )?;
+        for row in crate::view_serving::table(sample, 80) {
+            writeln!(out, "            {row}")?;
+        }
+    }
     writeln!(
         out,
         "TOKENS       prompt {} · out {}",

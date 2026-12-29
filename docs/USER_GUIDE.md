@@ -2100,6 +2100,37 @@ back to all.
 | `f` / `]` | Next event filter |
 | `[` | Previous event filter |
 
+### Serving statistics
+
+On Overview press `v` to compare the latest interval with the server's
+history. This works with vLLM, SGLang, TensorFold, Strata, Basalt,
+mlx-serve (including sushi) and Ollama builds exposing `/metrics`.
+Enable the Prompt load panel if hidden. Press `v` again or `Esc` to return.
+Before there are individual requests to chart, the prompt panel shows a
+short version beside the live queue. Actual request history takes priority.
+The `--once` report includes the stage table where available.
+
+- **Poll avg** divides the increase in a histogram's sum by the increase
+  in its count between matching scrapes. Idle intervals, counter resets
+  and the first scrape can leave this blank.
+- **p50, p95, p99** estimate the median and tails from the cumulative
+  buckets exported by the server. `N` counts observations for that row.
+  Token gaps can have many more observations than complete requests.
+  `>1.00s` means the percentile falls above the last finite bucket, one
+  second here. A dash means unavailable. Treat small samples cautiously.
+- The server may expose first token, queue wait, end to end, prompt read,
+  decode, token gaps, time per output token or input/output sizes.
+  **Time/output** is a distribution of per-request averages. **Token gap**
+  uses individual intervals. These rows can describe different requests
+  and overlap. Do not add them. Token lengths are in tokens, timings in
+  ms or seconds. Server aggregates cannot recover one request's timeline.
+- When available, the panel separates KV occupancy from prefix reuse,
+  room left, current preemptions or retractions, total preemptions and
+  speculative decoding. Traces use one column per poll, newest on the
+  right, for the same server and model. Missing values leave gaps.
+  A remote server excludes local sensors. Press `i` to investigate a
+  change in more detail.
+
 ### Advisor
 
 **Advisor** (`4`) focuses on the active model loaded on this server, combining
@@ -3526,7 +3557,7 @@ sessions to monitor independent endpoints concurrently.
 
 | Provider name | Default port | Read-only endpoints |
 | --- | --- | --- |
-| `ollama` | 11434 | `/api/ps`; `POST /api/show` once per model (read-only, see below) |
+| `ollama` | 11434 | `/api/ps`, optional `/metrics` and read-only `POST /api/show` once per model |
 | `lmstudio` or `llmster` | 1234 | `/api/v1/models`, fallback `/api/v0/models`, then `/v1/models` |
 | `vllm` | 8000 | `/metrics` |
 | `sglang` | 30000 | `/metrics` (requires `--enable-metrics`) |
@@ -3647,7 +3678,14 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   has counted millions the figure waits until enough passes are counted to
   read it to within a hundredth. Use the usage-file integration below for
   exact completion usage.
-- **Ollama:** `/api/ps` supplies loaded models and summed resident VRAM, and for a
+- **Ollama:** After a valid inventory response mlxtop checks for
+  [native metrics](https://github.com/ollama/ollama/blob/32f332fef119ce261fbe0c6d5319c898b2c6d855/docs/metrics.mdx).
+  Where available they give server-wide running and waiting requests,
+  prefix reuse, timing distributions and token rates at completion.
+  Historical rates can jump after a long request finishes. The inventory
+  remains usable if metrics are missing. A 404 delays the next metrics
+  check by five minutes, other failures by 30 seconds.
+  `/api/ps` supplies loaded models and summed resident VRAM, and for a
   single model its architecture and runner (`llama on llama.cpp`, `on MLX`), its
   quantization and the context it is loaded with. Residency does not establish
   request activity. For that model mlxtop also asks `POST /api/show` once per model
@@ -3831,9 +3869,9 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   `/metrics` (JSON) and `/v1/status` report its KV cache format (`nvfp4`,
   `k8v4`, `k8v5`, `int8`, `fp16`) and configured/elastic context ceiling (with
   `--kv` and `--max-context` flags read from local process arguments as fallback).
-  Basalt has no KV occupancy gauge;
-  an unloaded, loading or asleep model shows as such. Request history needs the
-  client usage recorder with provider `basalt`. Set `MLXTOP_PROVIDER_PORT` to the
+  An unloaded, loading or asleep model shows as such. When the JSON
+  `/metrics` response lists finished requests, mlxtop adds them to history.
+  Otherwise use the client recorder with provider `basalt`. Set `MLXTOP_PROVIDER_PORT` to the
   `server.port` in `basalt_config.json`, and a configured API key in
   `MLXTOP_PROVIDER_API_KEY`.
 - **Magnitude:** detected by the `magnitude` CLI, the Magnitude desktop app
@@ -3841,7 +3879,7 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   its `magnitude-inference` engine, or selected with `MLXTOP_PROVIDER=magnitude`.
   mlxtop reads the model catalogue at `/inference/v1/models` on port 10100.
   Magnitude publishes no live rates, queues or cache counters there; its engine's
-  own routes are private to the app. Request history needs the client usage
+  own routes are private to the app. For request history use `mlxtop proxy magnitude` or the client
   recorder with provider `magnitude`; Magnitude's responses carry
   `usage.prompt_tokens_details.cached_tokens`. Set `MLXTOP_PROVIDER_URL` to the
   server root or to the same `…/inference` base your clients use. A server with
@@ -3858,9 +3896,9 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
 
 ### Live readings through mlxtop proxy
 
-Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude report nothing
-while a request runs. Their speed and token counts exist only inside each
-response, which goes to the client. `mlxtop proxy` sits between the client
+Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude can
+provide individual usage through the proxy. Server-wide totals cannot
+separate individual clients. `mlxtop proxy` sits between the client
 and the engine and counts each response as it passes.
 
 Start it with the engine's name, then point the client at the proxy's port

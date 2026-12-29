@@ -428,6 +428,17 @@ and other traces to the maximum in the visible window. Display changes in
 percentage points for percentages and degrees of difference for temperature.
 Hide differences across engine or model boundaries.
 
+## Serving statistics
+
+On a server with aggregate metrics, use the empty prompt panel for a stage
+table and retain the queue chart. Show the mean since the last poll
+beside cumulative p50, p95 and p99 estimates with the observation count.
+Drop trailing columns on narrow panels. Show a greater-than sign above
+the last finite bucket and a dash for an unavailable measurement. Distinguish
+time per output token from gaps between individual tokens. Preserve real
+request history when present. Pressing `v` expands the server data including
+aligned traces for the current run. Exclude local sensors for remote engines.
+
 ## Workload fit
 
 Advisor opens with the selected plan and the best distinct options already

@@ -97,6 +97,7 @@ mod view_advisor;
 mod view_chrome;
 mod view_journal;
 mod view_processes;
+mod view_serving;
 mod workload;
 
 fn main() {

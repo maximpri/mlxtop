@@ -2798,3 +2798,172 @@ fn sglang_names_live_computed_prefill_separately_from_cached_tokens() {
     assert!(details.contains("live prefill"), "{details}");
     assert!(!details.contains("prefill at completion"));
 }
+
+#[test]
+fn vllm_compares_current_waits_with_cumulative_tails_without_inventing_requests() {
+    use crate::tests::{render_app, test_app};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut extended = VLLM_1.to_owned();
+    for metric in [
+        "e2e_request_latency_seconds",
+        "request_prefill_time_seconds",
+        "request_decode_time_seconds",
+        "request_prompt_tokens",
+        "request_generation_tokens",
+    ] {
+        extended.push_str(&format!(
+            "\nvllm:{metric}_bucket{{le=\"2000\"}} 100\nvllm:{metric}_bucket{{le=\"+Inf\"}} 100\n"
+        ));
+    }
+    let (first, second) = scrapes("vLLM", VLLM_0, &extended, 2);
+    assert_eq!(first.extras.preemptions_delta, None);
+    assert_eq!(second.extras.preemptions_delta, Some(1));
+    assert_eq!(second.extras.serving_histograms.len(), 8);
+    let mut app = test_app(0);
+    let mut s = crate::domain::Sample {
+        llm_source: crate::domain::TelemetrySource::Live,
+        llm_provider: "vLLM".into(),
+        llm_model: "test".into(),
+        llm_status: "generating".into(),
+        llm_extras: second.extras,
+        llm_active_requests: second.active_requests,
+        llm_waiting_requests: second.waiting_requests,
+        llm_preemptions_total: second.preemptions_total,
+        llm_kv_free_tokens: second.kv_free_tokens,
+        llm_prefix_hit_rate: second.prefix_hit_rate,
+        llm_draft_acceptance: second.draft_acceptance,
+        llm_tokens_per_pass: second.tokens_per_pass,
+        llm_generation_tps: second.generation_tps,
+        gpu_util: Some(71),
+        total_memory: 1 << 30,
+        ..Default::default()
+    };
+    let mut collector = crate::collector::Collector::with_host(
+        30,
+        crate::config::Config::default(),
+        Box::new(FakeHost::default()),
+        crate::host::Platform::MacOs,
+        None,
+    );
+    collector.conclude(s.clone(), Instant::now());
+    app.collector = collector.view();
+    let mut report = Vec::new();
+    crate::report::write_static(
+        &mut report,
+        &app.collector.current,
+        1,
+        app.thresholds,
+        crate::host::Platform::MacOs,
+    )
+    .unwrap();
+    let plain = String::from_utf8(report).unwrap();
+    assert!(
+        plain.contains("cumulative percentiles")
+            && plain.contains("p99")
+            && plain.contains(">1.00s")
+    );
+    for (width, height) in [(80, 24), (120, 36), (190, 48)] {
+        let visible = render_app(&app, width, height);
+        for text in ["First token", "Queue wait", "p95", "v details"] {
+            assert!(visible.contains(text), "{text}\n{visible}");
+        }
+        assert!(!visible.contains("waiting for the prompt size"));
+    }
+    let key = |app: &mut crate::app::App, c| {
+        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    };
+    key(&mut app, 'v');
+    let page = render_app(&app, 108, 35);
+    for text in [
+        "+1 preempted",
+        "Queue wait",
+        "1.20s",
+        "Token gap",
+        "24ms",
+        "p99",
+        ">1.00s",
+        "End to end",
+        "Input tok",
+        "Output tok",
+        "1.0k",
+        "41247 tokens free",
+        "4 preemptions total",
+        "2.90 tokens/pass",
+        "GPU load",
+        "71%",
+        "engine + host",
+    ] {
+        assert!(page.contains(text), "{text}\n{page}");
+    }
+    s.llm_remote = true;
+    s.llm_extras.preemptions_delta = Some(0);
+    collector.conclude(s.clone(), Instant::now());
+    app.collector = collector.view();
+    let page = render_app(&app, 80, 24);
+    assert!(
+        page.contains("capacity")
+            && page.contains("remote engine only")
+            && !page.contains("GPU load"),
+        "{page}"
+    );
+    s.llm_extras.serving_histograms.clear();
+    s.llm_cache_interval_efficiency = Some(55.0);
+    s.llm_waiting_requests = Some(0);
+    app.collector.current = s;
+    let empty = render_app(&app, 90, 24);
+    assert!(
+        empty.contains("No histogram observations") && empty.contains("reuse 55% this poll"),
+        "{empty}"
+    );
+    app.collector.current.llm_status = "stale".into();
+    let stale = render_app(&app, 100, 30);
+    assert!(
+        stale.contains("Waiting for fresh") && !stale.contains("41247"),
+        "{stale}"
+    );
+    key(&mut app, 'м');
+    assert!(!app.charts.expanded);
+    app.collector.current.llm_requests.push(Default::default());
+    assert!(!app.serving_stats());
+}
+
+#[test]
+fn serving_view_uses_each_runtime_histogram_and_preserves_real_sessions() {
+    use crate::tests::{render_app, test_app};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let base = mlx_serve(100, 30, 40, 2);
+    let extra = format!("{base}\nvllm:request_prefill_time_seconds_bucket{{le=\"1\"}} 12\nvllm:request_prefill_time_seconds_bucket{{le=\"+Inf\"}} 12\n");
+    let sushi = sushi_metrics(&base);
+    let sushi_extra = sushi_metrics(&extra);
+    for (provider, before, after, label) in [
+        ("SGLang", SGLANG_0, SGLANG_1, "Queue wait"),
+        ("TensorFold", TENSORFOLD_0, TENSORFOLD_1, "Decode"),
+        ("Basalt", BASALT_READING, BASALT_GENERATING, "Time/output"),
+        ("Strata", STRATA_READING, STRATA_GENERATING, "End to end"),
+        ("mlx-serve", &base, &extra, "Prefill"),
+        ("mlx-serve", &sushi, &sushi_extra, "Prefill"),
+    ] {
+        let (_, result) = scrapes(provider, before, after, 2);
+        assert!(!result.extras.serving_histograms.is_empty(), "{provider}");
+        let mut app = test_app(0);
+        let s = &mut app.collector.current;
+        s.llm_source = crate::domain::TelemetrySource::Live;
+        s.llm_provider = provider.into();
+        s.llm_status = "generating".into();
+        s.llm_extras = result.extras;
+        s.llm_preemptions_total = result.preemptions_total;
+        let page = render_app(&app, 116, 32);
+        assert!(
+            page.contains("v details") && !page.contains("waiting for the prompt size"),
+            "{page}"
+        );
+        app.collector.current.llm_requests.push(Default::default());
+        assert!(!app.serving_stats());
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+        let page = render_app(&app, 116, 32);
+        assert!(
+            page.contains(label) && page.contains("Poll avg"),
+            "{provider} {label}\n{page}"
+        );
+    }
+}

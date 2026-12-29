@@ -636,9 +636,7 @@ impl Adapter {
                     }
                     telemetry
                 }
-                Some("Ollama") => self.get_json(11434, "/api/ps").and_then(|value| {
-                    native::ollama_with_shown(&value, &self.endpoint.ollama_shown.borrow())
-                }),
+                Some("Ollama") => self.poll_ollama(now),
                 Some("LM Studio") => self
                     .get_json(1234, "/api/v1/models")
                     .and_then(|value| native::lm_studio(&value))
@@ -714,7 +712,15 @@ impl Adapter {
                     .filter(|state| state.provider == provider)
             });
         match state {
-            Some(state) => Some(proxied(reported, &state, SystemTime::now())),
+            Some(state) => {
+                let mut result = proxied(reported, &state, SystemTime::now());
+                if self.diagnostics.borrow().failed() && result.status.as_deref() == Some("idle") {
+                    // A proxy heartbeat is evidence about the listener only.
+                    result.status = Some("proxy idle · API unavailable".into());
+                    result.active_requests = None;
+                }
+                Some(result)
+            }
             None => reported,
         }
     }
@@ -828,6 +834,49 @@ impl Adapter {
             path,
             serde_json::from_str(&body).map_err(|_| ProbeIssue::InvalidResponse),
         )
+    }
+
+    /// Inventory is authoritative for the loaded model. Newer versions
+    /// also export server totals. Never make the latter a prerequisite.
+    fn poll_ollama(&mut self, now: Instant) -> Option<LlmTelemetry> {
+        let ps = self.get_json(11434, "/api/ps")?;
+        let mut inventory = native::ollama_with_shown(&ps, &self.endpoint.ollama_shown.borrow())?;
+        if self.metrics.ollama_retry.is_some_and(|next| now < next) {
+            return Some(inventory);
+        }
+        let port = self.port_for(11434, "/api/ps");
+        let reply = self.endpoint.get(port, "/metrics");
+        let delay = if matches!(reply, Err(ProbeIssue::Http(404))) {
+            300
+        } else {
+            30
+        };
+        let Some(stats) = reply
+            .ok()
+            .and_then(|body| self.metrics.observe("Ollama", &body, now))
+        else {
+            self.metrics.ollama_retry = Some(now + Duration::from_secs(delay));
+            return Some(inventory);
+        };
+        self.metrics.ollama_retry = None;
+        inventory.active_requests = stats.active_requests;
+        inventory.waiting_requests = stats.waiting_requests;
+        if stats.active_requests.is_some() || stats.waiting_requests.is_some() {
+            inventory.status = stats.status;
+        }
+        inventory.generation_tps = stats.generation_tps;
+        inventory.prefill_tps = stats.prefill_tps;
+        inventory.total_prompt_tokens = stats.total_prompt_tokens;
+        inventory.total_cached_tokens = stats.total_cached_tokens;
+        inventory.cache_efficiency = stats.cache_efficiency;
+        inventory.cache_interval_efficiency = stats.cache_interval_efficiency;
+        inventory.prefix_hit_rate = stats.prefix_hit_rate;
+        inventory.extras = stats.extras;
+        inventory
+            .details
+            .get_or_insert_with(String::new)
+            .push_str(" · /metrics · rates at completion");
+        Some(inventory)
     }
 
     /// mlx-serve: Prometheus counters for rates and queues, and `/metrics.json`
@@ -1389,7 +1438,7 @@ pub(crate) fn proxied(
         // A proxy that is there and has nothing passing: the engine is
         // idle, as far as its clients go through the proxy. One that
         // stopped says nothing about now.
-        if alive {
+        if alive && result.active_requests.is_none() && result.waiting_requests.is_none() {
             result.active_requests = Some(0);
             result.status = Some("idle".into());
         }
@@ -1415,7 +1464,9 @@ pub(crate) fn proxied(
         }
         .into(),
     );
-    result.active_requests = Some(running.len() as u64);
+    // Native active and queued counts describe the server. The proxy can
+    // see a subset of its clients, including requests still waiting.
+    result.active_requests.get_or_insert(running.len() as u64);
     if let [only] = running {
         result.output_tokens = (only.pieces > 0).then_some(only.pieces);
         result.prompt_tokens = only.prompt.or(result.prompt_tokens);

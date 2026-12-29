@@ -616,6 +616,8 @@ pub(super) struct MetricsHistory {
     no_sessions: Option<f64>,
     /// Whether `/v1/status` answered 404 on the connected Basalt server.
     no_status: bool,
+    /// Older Ollama builds serve /api/ps but no /metrics.
+    pub(super) ollama_retry: Option<Instant>,
     /// Where SGLang's schedulers spent the last half-minute.
     scheduler: SchedulerTime,
 }
@@ -649,6 +651,13 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
     // mlx-serve publishes vLLM-named queues and its own series beside them. Sushi
     // serves the same gauges under `sushi:` instead of `mlx_serve:`.
     let (prefix, active, waiting, kv, native) = match provider {
+        "Ollama" => (
+            "ollama_",
+            "requests_running",
+            "requests_waiting",
+            "kv_cache_usage_perc",
+            None,
+        ),
         "TensorFold" => (
             "tensorfold:",
             "requests_running",
@@ -720,6 +729,11 @@ fn series(provider: &str, metrics: &Metrics) -> Option<Series> {
         live_prefill: String::new(),
         live_state: String::new(),
     };
+    if provider == "Ollama" {
+        series.generation = key("completion_tokens_total");
+        series.hits = key("cached_tokens_total");
+        series.queries = key("prompt_tokens_total");
+    }
     if provider == "TensorFold" {
         series.hits = key("prompt_tokens_cached_total");
         series.queries = key("prompt_tokens_total");
@@ -1003,8 +1017,8 @@ impl MetricsHistory {
             });
             details[0] = "throughput: completed-request token deltas".into();
         }
-        if provider == "SGLang" {
-            // SGLang adds a request's tokens to its counters when it finishes.
+        if matches!(provider, "Ollama" | "SGLang") {
+            // Each adds a request's tokens to its counters when it finishes.
             result.generation_tps_live = false;
             result.prefill_tps_live = false;
             details[0] = "throughput: completed-request token deltas".into();
@@ -1063,6 +1077,12 @@ impl MetricsHistory {
         let previous = since.zip(self.previous.as_ref().map(|(_, _, previous)| previous));
         let interval = previous.map(|(elapsed, previous)| Interval { previous, elapsed });
         match provider {
+            "Ollama" => {
+                result.total_prompt_tokens = metrics.count(&series.prompt);
+                result.total_cached_tokens = metrics
+                    .count(&series.hits)
+                    .filter(|n| result.total_prompt_tokens.is_some_and(|p| p >= *n));
+            }
             "vLLM" => vllm_attribution(&metrics, interval, &mut result, &mut details),
             "SGLang" => sglang_attribution(
                 &metrics,
@@ -1147,10 +1167,79 @@ impl MetricsHistory {
             }
             _ => {}
         }
+        serving_metrics(
+            provider,
+            &metrics,
+            interval.map(|i| i.previous),
+            &mut result.extras,
+        );
         result.details = Some(details.join(" · "));
         self.previous = Some((provider.to_owned(), now, metrics));
         Some(result)
     }
+}
+
+/// Preserve the engine's metric name and observation unit. Some runtimes
+/// export two names for the same series, so only use one per stage.
+pub(super) fn serving_metrics(
+    provider: &str,
+    metrics: &Metrics,
+    previous: Option<&Metrics>,
+    extras: &mut crate::domain::EngineExtras,
+) {
+    let counter = match provider {
+        "vLLM" => Some("vllm:num_preemptions_total"),
+        "SGLang" => Some("sglang:num_retracted_requests_total"),
+        "TensorFold" => Some("tensorfold:preemptions_total"),
+        _ => None,
+    };
+    extras.preemptions_delta = counter
+        .and_then(|name| metrics.delta(previous?, name))
+        .map(|v| v as u64);
+    let histograms: &[&str] = match provider {
+        "Ollama" => &[
+            "ollama_time_to_first_token_seconds",
+            "ollama_time_per_output_token_seconds",
+            "ollama_request_duration_seconds",
+        ],
+        "vLLM" | "Strata" | "mlx-serve" => &[
+            "vllm:time_to_first_token_seconds",
+            "vllm:request_queue_time_seconds",
+            "vllm:inter_token_latency_seconds",
+            "vllm:e2e_request_latency_seconds",
+            "vllm:request_prefill_time_seconds",
+            "vllm:request_decode_time_seconds",
+            "vllm:request_prompt_tokens",
+            "vllm:request_generation_tokens",
+        ],
+        "SGLang" => &[
+            "sglang:time_to_first_token_seconds",
+            "sglang:queue_time_seconds",
+            "sglang:inter_token_latency_seconds",
+            "sglang:e2e_request_latency_seconds",
+            "sglang:request_time_per_output_token_seconds",
+        ],
+        "TensorFold" => &[
+            "tensorfold:time_to_first_token_seconds",
+            "tensorfold:request_queue_seconds",
+            "tensorfold:request_time_per_output_token_seconds",
+            "tensorfold:request_latency_seconds",
+            "tensorfold:request_prefill_seconds",
+            "tensorfold:request_decode_seconds",
+            "tensorfold:request_prompt_tokens",
+        ],
+        "Basalt" => &[
+            "basalt_time_to_first_token_seconds",
+            "basalt_request_queue_time_seconds",
+            "basalt_time_per_output_token_seconds",
+            "basalt_request_duration_seconds",
+        ],
+        _ => return,
+    };
+    extras.serving_histograms = histograms
+        .iter()
+        .filter_map(|name| metrics.serving_histogram(previous, name))
+        .collect();
 }
 
 /// What Basalt is set to hold: the context it allows (`--max-context`, or

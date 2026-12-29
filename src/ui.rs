@@ -701,6 +701,10 @@ impl App {
 
     pub(crate) fn draw_request_chart(&self, frame: &mut Frame, area: Rect) {
         self.charts.register(Chart::Prompt, area);
+        if self.serving_stats() {
+            self.draw_serving(frame, area);
+            return;
+        }
         request_dashboard::draw(
             frame,
             area,
@@ -800,6 +804,11 @@ impl App {
             return self.compare_gpus(frame, area);
         }
         match self.charts.focused {
+            Chart::Prompt if self.charts.serving && self.has_serving_metrics() => {
+                self.charts.register(Chart::Prompt, area);
+                self.draw_serving(frame, area);
+            }
+            Chart::Prompt if self.serving_stats() => self.draw_request_chart(frame, area),
             Chart::Prompt
                 if area.width >= request_dashboard::UNIFIED_MIN_WIDTH
                     && self
@@ -1691,7 +1700,8 @@ impl App {
         area: Rect,
         shown: &[crate::panels::Dashboard],
     ) {
-        if area.width >= request_dashboard::UNIFIED_MIN_WIDTH
+        if !self.serving_stats()
+            && area.width >= request_dashboard::UNIFIED_MIN_WIDTH
             && shown.contains(&crate::panels::Dashboard::PromptLoad)
             && shown.contains(&crate::panels::Dashboard::Sessions)
         {

@@ -305,6 +305,102 @@ pub(crate) fn workload_window(
     demand
 }
 
+/// Draw one column per poll for the current server, keeping gaps. Exclude
+/// local GPU readings altogether when watching a remote engine.
+pub(crate) fn serving_history(points: &Timeline, width: usize, unit: Unit) -> Vec<Line<'static>> {
+    let Some(current) = points.back() else {
+        return Vec::new();
+    };
+    let count = points
+        .iter()
+        .rev()
+        .take(width.saturating_sub(31))
+        .take_while(|p| current.same_runtime(p))
+        .count();
+    if count == 0 {
+        return Vec::new();
+    }
+    let start = points.len() - count;
+    let source = if current.remote {
+        "remote engine only"
+    } else {
+        "engine + host"
+    };
+    let mut lines = vec![Line::from(text(
+        format!(" {count} polls · {source} · newest at right · i inspect"),
+        MUTED,
+    ))
+    .style(Style::default().bg(SELECTED_ROW))];
+    for metric in [
+        Generation,
+        Queued,
+        KvFill,
+        Gpu,
+        GpuMemory,
+        Power,
+        Temperature,
+        Paging,
+        Room,
+        Active,
+        Cache,
+        Disk,
+    ] {
+        if current.remote && !matches!(metric, Generation | Queued | KvFill | Active | Cache) {
+            continue;
+        }
+        let slot = METRICS.iter().position(|m| *m == metric).unwrap();
+        if !(start..points.len()).any(|i| points[i].values[slot].is_some()) {
+            continue;
+        }
+        let now =
+            current.values[slot].map_or_else(|| "—".into(), |v| metric.format(v, unit, false));
+        let mut spans = vec![text(
+            format!(" {:<14}{:>13}  ", metric.label(), now),
+            metric.color(),
+        )];
+        let peak = trace_peak(points, metric, slot, start..points.len());
+        for p in points.iter().skip(start) {
+            let (glyph, color) = trace_point(p, metric, slot, peak);
+            spans.push(text(glyph.to_string(), color));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
+}
+
+fn trace_peak(
+    points: &Timeline,
+    metric: Metric,
+    slot: usize,
+    mut indices: std::ops::Range<usize>,
+) -> u64 {
+    match metric {
+        Gpu | Cache | KvFill => 100,
+        _ => indices
+            .by_ref()
+            .filter_map(|i| points[i].values[slot])
+            .max()
+            .unwrap_or(1)
+            .max(1),
+    }
+}
+
+fn trace_point(point: &Moment, metric: Metric, slot: usize, peak: u64) -> (char, Color) {
+    match point.values[slot] {
+        None => (' ', DIM),
+        Some(0) => ('·', DIM),
+        Some(value) => {
+            let levels = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+            let glyph =
+                levels[((value as f64 / peak as f64 * 8.0).round() as usize).clamp(1, 8) - 1];
+            (
+                glyph,
+                point.tones[slot].map_or_else(|| metric.color(), Tone::color),
+            )
+        }
+    }
+}
+
 /// A click is resolved against the window that was actually drawn.
 #[derive(Default, Clone, Copy)]
 struct Hits {
@@ -913,31 +1009,9 @@ impl Inspector {
         indices: std::ops::Range<usize>,
         reference: Option<usize>,
     ) {
-        let peak = match metric {
-            Gpu | Cache | KvFill => 100,
-            _ => indices
-                .clone()
-                .filter_map(|i| self.points[i].values[slot])
-                .max()
-                .unwrap_or(1)
-                .max(1),
-        };
+        let peak = trace_peak(&self.points, metric, slot, indices.clone());
         for i in indices {
-            let point = &self.points[i];
-            let v = point.values[slot];
-            let glyph = match v {
-                None => ' ',
-                Some(0) => '·',
-                Some(value) => {
-                    let levels = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-                    levels[((value as f64 / peak as f64 * 8.0).round() as usize).clamp(1, 8) - 1]
-                }
-            };
-            let color = if v.is_none() || v == Some(0) {
-                DIM
-            } else {
-                point.tones[slot].map_or_else(|| metric.color(), Tone::color)
-            };
+            let (glyph, color) = trace_point(&self.points[i], metric, slot, peak);
             let style = if i == self.cursor {
                 Style::default().bg(CYAN).fg(PANEL)
             } else if Some(i) == reference {

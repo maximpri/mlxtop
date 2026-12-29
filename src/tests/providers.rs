@@ -2277,3 +2277,75 @@ fn proxy_plumbs_reasoning_first_visible_and_finish_reason_end_to_end() {
     assert_eq!(active.first_visible_token_ms, Some(610));
     assert_eq!(result.extras.truncated_total, Some(1));
 }
+
+#[test]
+fn ollama_optional_metrics_add_load_without_losing_inventory_or_inventing_speeds() {
+    let ps = r#"{"models":[{"name":"local","size_vram":1234,"context_length":8192}]}"#;
+    let metrics = "ollama_requests_running 2\nollama_requests_waiting 1\nollama_prompt_tokens_total 500\nollama_cached_tokens_total 250\nollama_completion_tokens_total 100\nollama_time_to_first_token_seconds_bucket{le=\"1\"} 20\nollama_time_to_first_token_seconds_bucket{le=\"+Inf\"} 20\n";
+    let later = metrics.replace("total 100", "total 135");
+    let (port, server) = serve(vec![
+        reply("GET /api/ps", 200, ps),
+        reply("GET /metrics", 200, metrics),
+        reply("GET /api/ps", 200, ps),
+        reply("GET /metrics", 200, &later),
+    ]);
+    let mut adapter = diagnostic_adapter("ollama", port);
+    assert!(adapter.selected(None));
+    let first = adapter.poll().unwrap();
+    assert_eq!(first.model_memory, Some(1234));
+    assert_eq!(first.active_requests, Some(2));
+    assert_eq!(first.waiting_requests, Some(1));
+    assert_eq!(first.cache_efficiency, Some(50.0));
+    assert!(first.generation_tps.is_none());
+    assert_eq!(first.extras.serving_histograms.len(), 1);
+    adapter.next_poll = Instant::now();
+    let later = adapter.poll().unwrap();
+    assert!(later.generation_tps.is_some_and(|v| v > 0.0) && !later.generation_tps_live);
+    let now = SystemTime::now();
+    let idle = crate::proxy::State {
+        provider: "Ollama".into(),
+        written_ms: crate::proxy::unix_ms(now),
+        ..Default::default()
+    };
+    assert_eq!(proxied(Some(later), &idle, now).active_requests, Some(2));
+    server.join().unwrap();
+    let (port, server) = serve(vec![
+        reply("GET /api/ps", 200, ps),
+        reply("GET /metrics", 404, ""),
+        reply("GET /api/ps", 200, ps),
+    ]);
+    let mut adapter = diagnostic_adapter("ollama", port);
+    assert!(adapter.selected(None));
+    for _ in 0..2 {
+        adapter.next_poll = Instant::now();
+        let old = adapter.poll().unwrap();
+        assert_eq!(old.active_requests, None);
+        assert_eq!(old.model_memory, Some(1234));
+        assert!(!adapter.report().failed());
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn an_idle_proxy_does_not_mask_a_failed_inventory_poll() {
+    let folder = env::temp_dir().join(format!("mlxtop-api-down-{}", std::process::id()));
+    let (port, server) = serve(vec![reply("GET /v1/models", 401, "")]);
+    let mut adapter = diagnostic_adapter("gpt4all", port);
+    adapter.proxy_folder = Some(folder.clone());
+    assert!(adapter.selected(None));
+    let state = crate::proxy::State {
+        provider: "GPT4All".into(),
+        listen: "127.0.0.1:10064".into(),
+        written_ms: crate::proxy::unix_ms(SystemTime::now()),
+        ..Default::default()
+    };
+    state
+        .write(&crate::proxy::State::path_in(&folder, "GPT4All"))
+        .unwrap();
+    let s = adapter.poll().unwrap();
+    let _ = fs::remove_dir_all(folder);
+    server.join().unwrap();
+    assert!(adapter.report().failed());
+    assert_eq!(s.active_requests, None);
+    assert_eq!(s.status.as_deref(), Some("proxy idle · API unavailable"));
+}
