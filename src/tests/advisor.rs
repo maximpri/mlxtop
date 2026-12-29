@@ -759,3 +759,24 @@ fn advisor_respects_missing_vram_and_pressure_even_when_telemetry_is_stale() {
         .iter()
         .any(|item| item.value.contains("sysctl") || item.impact == AdviceImpact::LiveAction));
 }
+
+#[test]
+fn preview_switches_away_from_basalt_only_formats_and_flags_excess_context() {
+    let mut s = splash_m4_max_sample();
+    s.model.resident_weights_bytes = Some(4 * GIB);
+    let mut state = AdvisorState {
+        kv_precision: KvPrecision::K8v4,
+        kv_follows_live: false,
+        engine_override: Some(EngineKind::Basalt),
+        ..Default::default()
+    };
+    assert_eq!(state.effective_kv(&s), KvPrecision::K8v4);
+    state.engine_override = Some(EngineKind::LlamaCpp);
+    assert_eq!(state.effective_kv(&s), KvPrecision::Int8);
+    state.context_index = 6;
+    state.context_follows_live = false;
+    let report = AdvisorReport::build(&s, &[], &state);
+    let row = report.quant_impact.iter().find(|r| r.is_live).unwrap();
+    assert_eq!(row.eval.grade, FitGrade::Overflow);
+    assert!(row.verdict.contains("model cap"), "{}", row.verdict);
+}

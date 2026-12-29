@@ -393,10 +393,7 @@ impl AdvisorState {
         collector: &crate::collector::CollectorView,
     ) -> std::rc::Rc<AdvisorReport> {
         let sample = &collector.current;
-        if sample.sequence == 0 {
-            let limits = crate::limits::of(collector);
-            return std::rc::Rc::new(AdvisorReport::build(sample, &limits, self));
-        }
+
         let key = AdvisorCacheKey {
             focus: self.focus,
             sequence: sample.sequence,
@@ -412,12 +409,22 @@ impl AdvisorState {
             kv_is_live: self.kv_follows_live && self.live_kv(sample).is_some(),
         };
         if let Some((cached_key, cached)) = self.cached_report.borrow().as_ref() {
-            if *cached_key == key {
+            if sample.sequence != 0 && *cached_key == key {
                 return std::rc::Rc::clone(cached);
             }
         }
         let limits = crate::limits::of(collector);
-        let built = std::rc::Rc::new(AdvisorReport::build(sample, &limits, self));
+        let mut report = AdvisorReport::build(sample, &limits, self);
+        if let Some(capacity) = crate::workload::Capacity::of(sample) {
+            let points = &collector.timeline;
+            let demand = crate::inspect::workload_window(points, points.len().saturating_sub(1));
+            report.options = Some(crate::workload::Review::new(
+                Some(&capacity),
+                &demand,
+                Some(&report),
+            ));
+        }
+        let built = std::rc::Rc::new(report);
         *self.cached_report.borrow_mut() = Some((key, std::rc::Rc::clone(&built)));
         built
     }
@@ -478,10 +485,18 @@ impl AdvisorState {
     /// The KV precision the report plans for: the live server's until the
     /// operator picks one.
     pub(crate) fn effective_kv(&self, sample: &Sample) -> KvPrecision {
-        self.kv_follows_live
+        let selected = self
+            .kv_follows_live
             .then(|| self.live_kv(sample))
             .flatten()
-            .unwrap_or(self.kv_precision)
+            .unwrap_or(self.kv_precision);
+        if matches!(selected, KvPrecision::K8v4 | KvPrecision::K8v5)
+            && self.resolved_engine(sample).0 != EngineKind::Basalt
+        {
+            KvPrecision::Int8
+        } else {
+            selected
+        }
     }
 
     /// Leave the live context for the presets: the preset nearest to it
@@ -1170,6 +1185,7 @@ pub(crate) struct AdviceItem {
 /// Complete computed view model for the `4 Advisor` tab.
 #[derive(Clone, Debug)]
 pub(crate) struct AdvisorReport {
+    pub(crate) options: Option<crate::workload::Review>,
     pub(crate) engine: EngineKind,
     pub(crate) engine_is_live: bool,
     pub(crate) live_summary: Option<String>,
@@ -1539,6 +1555,7 @@ impl AdvisorReport {
         );
 
         Self {
+            options: None,
             engine,
             engine_is_live,
             live_summary,
@@ -1590,10 +1607,20 @@ fn quant_verdict(
         let over = fixed.saturating_sub(budget.budget_bytes);
         return format!("won't fit (+{} over)", compact_gib(over));
     }
+    if eval.grade == FitGrade::Overflow {
+        return if eval.headroom_bytes < 0 {
+            format!(
+                "{} over · {} max",
+                compact_gib(eval.headroom_bytes.unsigned_abs()),
+                compact_tokens(max_ctx_by_kv[2])
+            )
+        } else {
+            format!("model cap {}", compact_tokens(cap))
+        };
+    }
     if max_ctx_by_kv[0] >= cap {
         if grade_by_kv[0] == FitGrade::Comfortable {
-            let free = eval.headroom_bytes.max(0) as u64;
-            format!("fits easily ({} free)", compact_gib(free))
+            format!("FP16 KV fits {}", compact_tokens(cap))
         } else {
             format!("fits · {kv8} KV safer")
         }

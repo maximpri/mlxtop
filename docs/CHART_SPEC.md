@@ -426,7 +426,12 @@ Hide differences across engine or model boundaries.
 
 ## Workload fit
 
-Advisor and Inspect both open a fixed-window comparison with `f`. Preserve
+Advisor opens with the selected plan and the best distinct options already
+compared. DONE counts once per finished request with a known final length.
+BUSY tests context and overlap together once per sized active observation.
+Leave unknown coverage blank with a dash. Label target-only comparisons
+when there is no sized work. Advisor and Inspect open the same comparison
+with a fixed window using `f`. Preserve
 the selected plan as the first row and suppress duplicate alternatives.
 Show demand coverage as a count and full-reservation margin as a separate
 signed quantity. Mark a context beyond training even when memory remains.

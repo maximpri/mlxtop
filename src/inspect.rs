@@ -120,6 +120,9 @@ pub(crate) struct Moment {
     pressure: &'static str,
     finding: Finding,
     demand: Option<crate::workload::Demand>,
+    // Only the local history number and final context. The proxy repeats
+    // recent completions, often reporting sizes for the first time at EOF.
+    finished: Vec<(u64, u64)>,
     capacity: Option<Box<crate::workload::Capacity>>,
     can_compare: bool,
     baseline: String,
@@ -163,6 +166,26 @@ impl Moment {
             }
         }
         let demand = crate::workload::Demand::of(s);
+        let finished = s
+            .llm_requests
+            .iter()
+            .filter(|r| {
+                !s.llm_remote
+                    && s.llm_status != "stale"
+                    && r.completed
+                    && !r.queued
+                    && !r.id.is_empty()
+                    && r.prompt > 0
+                    && r.provider == s.llm_provider
+                    && r.model == s.llm_model
+            })
+            .filter_map(|r| {
+                Some((
+                    view.request_history.entry_for(r)?.number,
+                    r.prompt.saturating_add(r.output?),
+                ))
+            })
+            .collect();
         Arc::new(Self {
             time: compact_label(&clean(&s.updated), 8),
             runtime: if s.no_runtime() {
@@ -176,6 +199,7 @@ impl Moment {
             pressure: pressure_state_label(s),
             finding,
             demand,
+            finished,
             capacity: crate::workload::Capacity::of(s),
             can_compare: (s.no_runtime() || fresh) && !insight.slow && !insight.is_material_drop(),
             baseline,
@@ -242,6 +266,43 @@ impl Moment {
     fn same_runtime(&self, other: &Self) -> bool {
         self.runtime == other.runtime && self.model == other.model && self.remote == other.remote
     }
+}
+
+/// The same contiguous run feeds the live comparison and frozen inspector.
+/// Deduplicate by request number independently of repeated sample times.
+pub(crate) fn workload_window(
+    points: &Timeline,
+    cursor: usize,
+) -> Vec<(usize, crate::workload::Demand)> {
+    let Some(point) = points.get(cursor) else {
+        return Vec::new();
+    };
+    let start = (0..cursor)
+        .rev()
+        .find(|&i| !point.same_runtime(&points[i]))
+        .map_or(0, |i| i + 1);
+    let mut demand = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut last = None;
+    for (i, p) in points
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take_while(|(_, p)| point.same_runtime(p))
+    {
+        if let Some(d) = p.demand {
+            if d.observed.is_none() || d.observed != last {
+                last = d.observed;
+                demand.push((i, d));
+            }
+        }
+        for &(number, size) in &p.finished {
+            if seen.insert(number) {
+                demand.push((i, crate::workload::Demand::finished(size)));
+            }
+        }
+    }
+    demand
 }
 
 /// A click is resolved against the window that was actually drawn.
@@ -321,31 +382,9 @@ impl Inspector {
         let Some(point) = self.points.get(self.cursor) else {
             return;
         };
-        // Restrict sizing to the uninterrupted run around the selection.
-        let start = (0..self.cursor)
-            .rev()
-            .find(|&i| !point.same_runtime(&self.points[i]))
-            .map_or(0, |i| i + 1);
-        let mut last = None;
-        let mut demand = Vec::new();
-        for (i, p) in self
-            .points
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take_while(|(_, p)| point.same_runtime(p))
-        {
-            if let Some(d) = p.demand {
-                if d.observed.is_some() && d.observed == last {
-                    continue;
-                }
-                last = d.observed;
-                demand.push((i, d));
-            }
-        }
         self.review = Some(crate::workload::Review::new(
             point.capacity.as_deref(),
-            &demand,
+            &workload_window(&self.points, self.cursor),
             plan,
         ));
     }

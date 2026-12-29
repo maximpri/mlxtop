@@ -2096,6 +2096,12 @@ back to all.
 its measured weight bytes, per-slot state, KV bytes per token, and this
 machine's memory budget and peak bandwidth across all 17 supported engines.
 
+**Best options** compares the selected plan with alternatives automatically.
+It updates as work arrives or you change a setting. The comparison keeps
+your engine and weights fixed. A starved workload and an idle server can
+have the same memory use, so check both coverage columns and the margin.
+Open `f` for the full comparison and the first miss.
+
 For a remote engine, open Advisor on the serving machine or inspect its
 recording locally. Advisor does not combine a remote model with local
 memory. If no GPU budget is visible, the llama.cpp preview starts with
@@ -2149,14 +2155,23 @@ when available, and one slot. A preview never changes the server.
 | `t` | Try a fitting alternative in Advisor when opened from that tab and the controls support the preset |
 | `Esc` / `f` | Go back |
 
-**Covered** counts distinct busy observations with enough detail in the
-same uninterrupted run of the model and engine. Each must fit both the
-longest prompt plus output so far and the simultaneous requests already
-running. Queued work, completed requests and incomplete rosters do not add
-slots. The full prompt counts during prefill. For an engine that gives
-only totals, a single active request with known context can count.
-Identical consecutive observation timestamps count once. The result is a
-share of samples, not a count of requests or a prediction of wait time.
+**DONE** counts the finished requests whose final prompt plus output fits
+the context. A proxy can provide lengths only at the end. Each identified
+request with known sizes counts once in the window, even if its completion
+appears on several polls. Some providers estimate output from stream pieces.
+Completions alone reveal no overlap, so Advisor keeps your slot target
+when possible. No prompt or response text is needed.
+
+**BUSY** counts distinct busy observations from the same uninterrupted
+model and engine run. Each must fit both the longest prompt plus output
+so far and the number of requests already running. The full prompt counts
+during prefill. Queued work, completions and incomplete rosters add no
+slots. A single active request with known context can count. Repeated
+observation timestamps count once. A slow request can span many polls.
+
+A dash means no evidence for that column. With neither measurement,
+**Target only** compares the selected slot and context targets. These
+results estimate capacity. They cannot predict latency, quality or speed.
 
 **Margin** estimates the memory left after reserving the full context in
 every slot, including weights, state and runtime buffers. Context beyond a
@@ -2167,10 +2182,15 @@ and still be too large if every slot fills up.
 
 With the weight choice fixed, mlxtop searches the context presets, selected
 context and model cap at 1, 2, 4 and 8 slots across the modelled KV formats.
-**Best fit** covers the most samples within budget and the model limit.
-Ties prefer a comfortable margin, unchanged KV format, higher KV precision,
-then a smaller allocation. **Keep KV** holds the format fixed and
-**12% spare** requires the comfortable margin. Duplicate rows appear once.
+**Best fit** maximizes the lower of the two measured coverage fractions
+within budget and model limits, then the higher fraction. Equal pairs favor
+finished requests.
+With only one measurement it optimizes that one. Ties favor a comfortable
+margin, unchanged KV format, higher KV precision, then a smaller allocation.
+**Keep KV** holds the format fixed and **12% spare** requires a comfortable
+margin. **More room** frees memory at equal coverage. **Longer** and
+**More slots** show what scales while holding the other dimension fixed.
+Identical plans appear once. **Best (sel)** means your choice already wins.
 Some engines allocate KV on demand. Estimated weights can include buffers.
 Verify model support for KV formats and how the runtime shards a multi-GPU
 model before using a plan.

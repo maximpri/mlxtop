@@ -327,3 +327,27 @@ fn advisor_keeps_commands_whole_and_separates_remote_capacity() {
         "{page}"
     );
 }
+
+#[test]
+fn advisor_compares_plans_on_open_and_keeps_selection_under_manual_control() {
+    let mut app = advisor_app();
+    for (w, h) in [(72, 22), (80, 24), (104, 27), (120, 36), (160, 50)] {
+        let page = render_app(&app, w, h);
+        assert!(
+            page.contains("Best options")
+                && page.contains("Target only")
+                && page.contains("More room"),
+            "{page}"
+        );
+        assert!(page.contains("32768") && page.contains("MARGIN"), "{page}");
+    }
+    press(&mut app, KeyCode::Char('c'));
+    let page = render_app(&app, 120, 36);
+    assert!(page.contains("65536"), "{page}");
+    assert_eq!(app.advisor.context_tokens(), 65536);
+    app.collector.current.llm_remote = true;
+    assert!(!render_app(&app, 120, 36).contains("Best options"));
+    app.collector.current.llm_remote = false;
+    app.collector.current.llm_status = "stale".into();
+    assert!(!render_app(&app, 120, 36).contains("Best options"));
+}

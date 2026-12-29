@@ -52,10 +52,11 @@ rates, queue depth, memory and GPU readings at the same two moments.
 
 **Whether a model fits — and how far you can push it.** The memory panel shows
 how many GiB are left before the OS starts to swap, and flags when a model is
-read from disk while it answers. Press `4` for **Advisor** to see in one table
-which quantization, context window and KV cache (`FP16`, `int8`, `Q4`) fit on
-your server for the loaded model. Use the arrows to tune the simulation.
-Press `f` to [test it against recent requests](docs/USER_GUIDE.md#workload-fit).
+read from disk while it answers. Press `4` for **Advisor**. It automatically
+compares context, slots and KV settings for your model, showing which plans
+cover finished requests and busy periods and how much memory would remain.
+Use the arrows to tune the simulation. Press `f` for
+[the evidence behind each plan](docs/USER_GUIDE.md#workload-fit).
 Enter jumps to the first sample that exceeded the plan.
 
 **Why the first token is late.** The requests card separates work still in
