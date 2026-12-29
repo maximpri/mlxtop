@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.12.0-rc.3 — 2026-12-29
+
+Choose a GPU model and count, mix cards and see how the smallest memory and slowest bandwidth affect a simulated workload.
+
+### Highlights
+
+- **Run `mlxtop --simulate-nvidia list`** to see 11 profiles with individual memory, bandwidth and power limits. Try `--simulate-nvidia h100 4` for four H100s. The original count alone still selects RTX A6000s.
+- **Try `--simulate-nvidia 2x4090,1xh100` and press `4`.** Advisor now separates installed memory from what fits when each card holds an equal share. Simulated speeds are illustrative estimates.
+
 ## 3.12.0-rc.2 — 2026-12-29
 
 Try the NVIDIA dashboard on a Mac, investigate the last proxy turn and test which plan completed the same work faster.
