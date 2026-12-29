@@ -29,8 +29,9 @@ Other Python tests on Windows cover the usage recorder only.
 
 Run `python3 scripts/uat.py` to build and check the release binary in one step.
 The suite uses temporary home and config directories. Each runner tests all
-three simulated platforms. The same checks run before release packaging
-and private RC staging. Use `--captures target/uat` for local JSON and
+three simulated platforms. The same checks run before release packaging.
+CI and private RC staging add `--full` to repeat all 48 polls under two
+time zones. Use `--captures target/uat` for local JSON and
 plain-text frames. No hardware measurements or recordings are needed.
 
 To reproduce a failure, use the reported platform and poll with

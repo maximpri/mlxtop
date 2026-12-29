@@ -1191,6 +1191,7 @@ impl Collector {
     /// Shared by live collection and interactive replay. No recording or
     /// sample logging here, and no access to the host being monitored.
     pub(crate) fn observe(&mut self, mut sample: Sample) -> crate::diagnosis::Finding {
+        crate::simulation::use_poll_time(&sample);
         sample.chart_thresholds = self.thresholds;
         let previous = if self.current.updated == "waiting" {
             None
@@ -2448,7 +2449,7 @@ impl Collector {
                         .map(|(_, marks)| marks.clone())
                 })
                 .flatten();
-            let recorded_at = SystemTime::now();
+            let recorded_at = crate::simulation::now();
             // A state that went back to the one it left within half a
             // minute was flip-flopping: its rows are not news for the
             // preview. A row in red is, however brief.

@@ -4350,7 +4350,7 @@ Mac to review measured behavior with `--simulate-recording run.jsonl --simulate-
 
 ```sh
 python3 scripts/uat.py                       # build and run the suite
-python3 scripts/uat.py --binary target/release/mlxtop --captures target/uat
+python3 scripts/uat.py --full --binary target/release/mlxtop --captures target/uat
 mlxtop --simulate-mac m4max 64 --simulate-at 25 --simulate-screen 166x42
 mlxtop --simulate-nvidia 4x5090,2x6000 --simulate-platform windows --simulate-at 25 --once --json
 ```
@@ -4360,14 +4360,17 @@ with a nonzero status. Captures are opt-in. The suite checks the release
 binary on all three simulated platforms, including the dashboard at
 80×24 and 166×42. It covers the queue at poll 11, decode at 20, prefill
 at 24, SSD restore at 25, swap-out at 29, a pause in paging at 33, swap-in
-at 38 and recovery at 44. Windows reports excess commit and leaves
+at 38 and recovery at 44. Add `--full` to compare JSON and both frame
+sizes at every poll across two runs. CI and private RC builds run this
+extended check automatically. Windows reports excess commit and leaves
 unsupported paging rates blank.
 
 `--simulate-screen WIDTHxHEIGHT` draws one plain-text Overview without a
 terminal, then exits. Valid sizes are 60–400 columns by 16–150 rows.
 Use `--simulate-at` to pick a poll. Synthetic charts include the earlier
 polls automatically. Synthetic time starts at noon UTC and advances one
-second per poll. Simulated static reports and screen captures use default
+second per poll. Request timestamps and chart ages follow this same clock,
+including when the dashboard is paused. Simulated static reports and screen captures use default
 settings for repeatable checks. Interactive previews use your settings.
 Simulation JSON includes `simulation.mode` and `simulation.poll`. A normal
 live report omits these fields. The suite exercises rendering and analysis.

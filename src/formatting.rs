@@ -240,7 +240,7 @@ pub(crate) fn telemetry_age(observed_at: Option<SystemTime>) -> String {
     let Some(observed_at) = observed_at else {
         return "age —".into();
     };
-    let seconds = SystemTime::now()
+    let seconds = crate::simulation::now()
         .duration_since(observed_at)
         .map(|age| age.as_secs())
         .unwrap_or(0);

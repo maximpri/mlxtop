@@ -113,7 +113,7 @@ def overview(platform, size, text):
             check(len(levels) >= 2, f"{metric} flat on GPU {index}")
 
 
-def run(binary, captures, home):
+def run(binary, captures, home, full):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("MLXTOP_", "OMLX_"))}
     env.update(HOME=home, USERPROFILE=home, XDG_CONFIG_HOME=home, XDG_STATE_HOME=home,
                APPDATA=home, LOCALAPPDATA=home)
@@ -153,17 +153,41 @@ def run(binary, captures, home):
                            f"{platform}-44-166x42.txt")
         check("idle" in recovered and "sim #44" in recovered and "Healthy" in recovered,
               f"{platform} did not recover")
+        check("12:00:41" in recovered and "3s old" in recovered,
+              f"{platform} last request did not use the simulated clock")
         print(f"PASS {platform}  {len(PHASES)} workload phases, 80x24 and 166x42 Overview")
     for bad in (["--simulate-mac", "m1", "128"], ["--simulate-mac", "--simulate-platform", "windows"],
                 ["--simulate-nvidia", "17"], ["--simulate-mac", "--simulate-at", "49"]):
         invoke(bad + ["--once", "--json"], "", reject=True)
+    for size in ("80", "0x42", "400x151", "401x80"):
+        invoke(["--simulate-mac", "--simulate-screen", size], "", reject=True)
     print("PASS invalid configurations rejected")
+
+    if full:
+        # Run whole passes separately so wall-clock leaks also show up in
+        # short-lived frames. Report the precise CLI input on a mismatch.
+        outputs = [(["--once", "--json"], ".json"),
+                   (["--simulate-screen", "80x24"], "-80x24.txt"),
+                   (["--simulate-screen", "166x42"], "-166x42.txt")]
+        baseline = {}
+        for zone in ("Asia/Tokyo", "America/Toronto"):
+            env["TZ"] = zone
+            for platform, args in CASES.items():
+                for poll in range(1, 49):
+                    for output, suffix in outputs:
+                        key = f"{platform}-{poll}{suffix}"
+                        options = args + ["--simulate-at", str(poll)] + output
+                        value = invoke(options, "" if key in baseline else key)
+                        check(value == baseline.setdefault(key, value),
+                              "changed on repeat " + " ".join(options))
+        print(f"PASS {len(baseline)} repeat comparisons across all 48 polls")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, help="test this binary instead of building a release")
     parser.add_argument("--captures", type=Path, help="save synthetic JSON and text frames here")
+    parser.add_argument("--full", action="store_true", help="compare all 48 polls in two runs")
     args = parser.parse_args()
     if args.binary is None:
         subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", "target"],
@@ -172,7 +196,7 @@ def main():
     if args.captures:
         args.captures.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as home:
-        run(args.binary.resolve(), args.captures, home)
+        run(args.binary.resolve(), args.captures, home, args.full)
 
 
 if __name__ == "__main__":

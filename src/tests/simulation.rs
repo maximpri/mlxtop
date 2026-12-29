@@ -289,6 +289,7 @@ fn simulated_clock_and_cache_deltas_match_the_displayed_rates() {
     for t in 2..=96 {
         let s = sample(&cards, t);
         assert_eq!(s.ts.unwrap() - before.ts.unwrap(), 1000);
+        assert!(s.llm_requests.iter().all(|r| r.observed_at == s.wall_at()));
         let utc = s.ts.unwrap() / 1000;
         assert_eq!(
             s.updated,

@@ -290,6 +290,7 @@ impl PagingVerdict {
 impl App {
     /// Draws a frame, then recolours it in the chosen theme.
     pub(crate) fn draw(&self, frame: &mut Frame) {
+        crate::simulation::use_poll_time(&self.collector.current);
         crate::terminal_caps::set_enhanced_active(self.terminal_caps.enhanced());
         self.draw_frame(frame);
         crate::terminal_caps::set_enhanced_active(false);

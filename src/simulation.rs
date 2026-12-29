@@ -6,7 +6,7 @@ use crate::{
     domain::{RequestUsage, Sample, TelemetrySource},
     gpu::{Device, Limits, Vendor},
 };
-use std::sync::OnceLock;
+use std::{cell::Cell, sync::OnceLock, time::SystemTime};
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Board {
     id: &'static str,
@@ -20,6 +20,23 @@ pub(crate) struct Board {
 }
 type Fleet = Vec<&'static Board>;
 pub(crate) static PREVIEW: OnceLock<Preview> = OnceLock::new();
+
+// Sampling and rendering run on different threads. A paused display can
+// show an earlier poll, so each thread uses its own frame's clock for
+// timestamps and ages. Native collection and file playback are unaffected.
+thread_local! {
+    static POLL_TIME: Cell<Option<SystemTime>> = const { Cell::new(None) };
+}
+
+pub(crate) fn use_poll_time(sample: &Sample) {
+    if PREVIEW.get().is_some_and(|p| !p.recorded()) {
+        POLL_TIME.set(sample.wall_at());
+    }
+}
+
+pub(crate) fn now() -> SystemTime {
+    POLL_TIME.get().unwrap_or_else(SystemTime::now)
+}
 
 enum Source {
     Generated(Fleet),
@@ -732,7 +749,7 @@ pub(crate) fn workload(
     // Keep the journal, charts and rate deltas on the same simulated clock
     // even when the dashboard is paused or advancing at a slower interval.
     // A stable noon UTC epoch makes successive CI captures comparable.
-    let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_735_732_800 + t);
+    let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_735_732_800 + t);
     let ts = crate::collector::epoch_millis(now);
     let utc = ts.unwrap_or_default() / 1000;
     let provider = if platform == Platform::MacOs {
@@ -756,6 +773,7 @@ pub(crate) fn workload(
             provider: provider.into(),
             model: model.into(),
             id: format!("sim-{}-{i}", t / 48),
+            observed_at: Some(now),
             prompt: 4096 * (i + 1),
             queued: i >= running,
             cached: (i < running).then_some(i * 4096),
