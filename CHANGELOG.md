@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.12.0-rc.2 — 2026-12-29
+
+Try the NVIDIA dashboard on a Mac, investigate the last proxy turn and test which plan completed the same work faster.
+
+### Highlights
+
+- **Try `mlxtop --simulate-nvidia 4`.** The dashboard opens on four simulated RTX A6000 cards. You previously needed a machine with supported GPUs to explore the charts.
+- **Press `4` after a proxy request.** Advisor puts prompt growth, cache misses, reasoning, tool timing and overlapping host measurements together. Previously you had to piece the evidence together across views.
+- **Run `mlxtop compare --help` to test plans.** Compare two to four local endpoints on checked synthetic answers. Use `--workload FILE` to exercise prompt sizes and overlap from a recording. Advisor previously relied on capacity estimates alone.
+- **Opt in with `mlxtop proxy ENGINE --learn-plan CONTEXTxSLOTS/KV`.** Comparable first-output times from subsequent sessions can now break ties between plans with equal coverage and memory safety.
+
 ## 3.12.0-rc.1 — 2026-12-29
 
 Advisor now compares plans as soon as you open it. You can also check whether a delay coincided with a queue, a cache shortage or a busy GPU.
