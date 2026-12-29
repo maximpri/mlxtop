@@ -179,7 +179,9 @@ pub(crate) fn screen(
     let mut collector = crate::collector::Collector::new(60, config.clone());
     collector.sample();
     let mut app = crate::app::App::with_sampler(1, 60, config, crate::sampler::Sampler::offline());
-    app.collector = collector.view;
+    // Alerts must appear in captures without writing terminal control bytes.
+    app.bell = || {};
+    app.receive_view(collector.view);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
     terminal.draw(|f| app.draw(f))?;
     let buffer = terminal.backend().buffer();

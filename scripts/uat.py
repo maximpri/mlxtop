@@ -88,7 +88,7 @@ def overview(platform, size, text):
     width, height = map(int, size.split("x"))
     check(len(rows) == height and all(len(row) == width for row in rows), "frame dimensions")
     badge = {"macos": "SIM MAC", "linux": "SIM LNX", "windows": "SIM WIN"}[platform]
-    for label in [badge, "sim #25", "KV cache", "requests", "3 active", "generation",
+    for label in [badge, "sim #25", "MEMORY BOTTLENECK", "KV cache", "requests", "3 active", "generation",
                   "prefill", "2048.0 tok/s", "GPU load", "12,288 tokens"]:
         check(label in text, "missing " + label)
     if size == "80x24":
@@ -125,7 +125,7 @@ def run(binary, captures, home):
             check(result.returncode > 0 and "mlxtop:" in result.stderr, "accepted invalid input")
             return
         check(result.returncode == 0, result.stderr.strip() or f"exit {result.returncode}")
-        if captures:
+        if captures and capture:
             (captures / capture).write_text(result.stdout, encoding="utf-8")
         return result.stdout
 
@@ -146,7 +146,7 @@ def run(binary, captures, home):
             frame = invoke(options, name)
             try:
                 overview(platform, size, frame)
-                check(frame == invoke(options, name), "frame changed on repeat")
+                check(frame == invoke(options, ""), "frame changed on repeat")
             except ValueError as error:
                 raise ValueError(f"{name} {error}") from error
         recovered = invoke(args + ["--simulate-at", "44", "--simulate-screen", "166x42"],

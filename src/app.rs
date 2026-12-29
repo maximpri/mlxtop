@@ -363,45 +363,48 @@ impl App {
         diagnostics_log("INFO", "api_key_prompt", format!("need={need:?}"));
     }
 
+    /// Apply a sampled view to both interactive and headless dashboards.
+    pub(crate) fn receive_view(&mut self, view: CollectorView) {
+        self.track_critical_alert(&view);
+        self.gpu_selected = self
+            .collector
+            .current
+            .gpus
+            .get(self.gpu_selected)
+            .and_then(|selected| {
+                view.current
+                    .gpus
+                    .iter()
+                    .position(|gpu| gpu.uuid == selected.uuid)
+            })
+            .unwrap_or_else(|| {
+                self.gpu_selected
+                    .min(view.current.gpus.len().saturating_sub(1))
+            });
+        self.collector = view;
+        if crate::simulation::finished(self.collector.current.sequence) {
+            self.paused = true;
+        }
+        if let Some(inspector) = &mut self.inspector {
+            inspector.fill_if_empty(&self.collector.timeline);
+        }
+        if !self.collector.runtime_seen {
+            self.focus_a_shown_chart();
+        }
+        self.collector.current.temperature_unit = self.temperature_unit;
+        self.collector.current.chart_thresholds = self.thresholds;
+        self.sampler_disconnected = false;
+        self.last_view_at = Instant::now();
+        self.prompt_for_key();
+    }
+
     pub(crate) fn tick(&mut self) {
         if self.inspector.as_ref().is_some_and(|i| i.is_replay()) {
             return;
         }
         loop {
             match self.sampler.try_recv_latest() {
-                Ok(view) => {
-                    self.track_critical_alert(&view);
-                    self.gpu_selected = self
-                        .collector
-                        .current
-                        .gpus
-                        .get(self.gpu_selected)
-                        .and_then(|selected| {
-                            view.current
-                                .gpus
-                                .iter()
-                                .position(|gpu| gpu.uuid == selected.uuid)
-                        })
-                        .unwrap_or_else(|| {
-                            self.gpu_selected
-                                .min(view.current.gpus.len().saturating_sub(1))
-                        });
-                    self.collector = view;
-                    if crate::simulation::finished(self.collector.current.sequence) {
-                        self.paused = true;
-                    }
-                    if let Some(inspector) = &mut self.inspector {
-                        inspector.fill_if_empty(&self.collector.timeline);
-                    }
-                    if !self.collector.runtime_seen {
-                        self.focus_a_shown_chart();
-                    }
-                    self.collector.current.temperature_unit = self.temperature_unit;
-                    self.collector.current.chart_thresholds = self.thresholds;
-                    self.sampler_disconnected = false;
-                    self.last_view_at = Instant::now();
-                    self.prompt_for_key();
-                }
+                Ok(view) => self.receive_view(view),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !self.sampler_disconnected {
