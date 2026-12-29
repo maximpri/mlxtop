@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.12.0-rc.6 — 2026-12-29
+
+Preview Apple silicon and reproduce a workload at the same point on any test machine.
+
+### Highlights
+
+- **Choose a Mac.** Try `--simulate-mac m4max 64` or use `--simulate-mac list` to see the supported chips and unified memory sizes. Earlier previews required NVIDIA profiles.
+- **Watch VRAM change.** The previous demo kept allocations flat. Overview now shows temporary buffers growing during prefill and shrinking after it finishes, even on large cards.
+- **Reproduce a dashboard in CI.** Add `--simulate-at 25 --simulate-screen 166x42` to print Overview with chart history. Previously, jumping to a poll started with empty charts.
+
 ## 3.12.0-rc.5 — 2026-12-29
 
 Compare inference speed with per-card GPU load, VRAM and paging on the same timeline.
