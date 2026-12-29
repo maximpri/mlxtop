@@ -59,6 +59,8 @@ pub(crate) struct Counts {
     pub(crate) prompt_tps: Option<f64>,
     /// Milliseconds the request waited for the model to load.
     pub(crate) load_ms: Option<u64>,
+    /// Server-reported first token when a non-streaming response gives it.
+    pub(crate) first_token_ms: Option<u64>,
     /// Reasoning/thinking tokens inside `output`, when reported by the engine.
     pub(crate) reasoning_tokens: Option<u64>,
     /// Monotonic latch: true once any visible (non-reasoning) output chunk has
@@ -101,9 +103,11 @@ impl Counts {
             .get("message")
             .filter(|_| kind == "message_start")
             .or_else(|| value.get("response").filter(|inner| inner.is_object()))
+            .or_else(|| value.get("result").filter(|_| kind == "chat.end"))
             .unwrap_or(value);
         if let Some(model) = subject
             .get("model")
+            .or_else(|| subject.get("model_instance_id"))
             .or_else(|| value.get("model"))
             .and_then(Value::as_str)
         {
@@ -122,6 +126,27 @@ impl Counts {
             .filter(|usage| usage.is_object())
         {
             self.usage(usage);
+        }
+        // LM Studio returns the same result as a document and inside
+        // chat.end. Do not count this replay of all output as another delta.
+        if let Some(stats) = subject
+            .get("stats")
+            .filter(|_| subject.get("model_instance_id").is_some())
+        {
+            let ms = |key: &str| {
+                let n = stats.get(key)?.as_f64()? * 1000.0;
+                (n.is_finite() && n >= 0.0 && n < u64::MAX as f64).then_some(n.round() as u64)
+            };
+            self.prompt = count(stats, &["input_tokens"]).or(self.prompt);
+            self.output = count(stats, &["total_output_tokens"]).or(self.output);
+            self.reasoning_tokens =
+                count(stats, &["reasoning_output_tokens"]).or(self.reasoning_tokens);
+            self.output_tps = rate(stats, "tokens_per_second").or(self.output_tps);
+            self.first_token_ms = ms("time_to_first_token_seconds");
+            self.load_ms = ms("model_load_time_seconds").or(self.load_ms);
+        }
+        if kind == "model_load.end" {
+            self.load_ms = rate(value, "load_time_seconds").map(|n| (n * 1000.0).round() as u64);
         }
         if let Some(timings) = value.get("timings").filter(|timings| timings.is_object()) {
             self.cached = self.cached.or_else(|| count(timings, &["cache_n"]));
@@ -173,8 +198,13 @@ impl Counts {
                 .and_then(Value::as_str)
                 .is_some_and(|t| t == "thinking_delta")
             && !kind.contains("reasoning");
-        self.seen_visible |= openai_visible || ollama_visible || event_visible;
-        openai || ollama || event
+        let lm_delta =
+            matches!(kind, "message.delta" | "reasoning.delta") && has_text(value.get("content"));
+        self.seen_visible |= openai_visible
+            || ollama_visible
+            || event_visible
+            || (lm_delta && kind == "message.delta");
+        openai || ollama || event || lm_delta
     }
 
     fn usage(&mut self, usage: &Value) {
@@ -414,6 +444,7 @@ pub(crate) fn measured(method: &str, path: &str) -> bool {
             "/responses",
             "/messages",
             "/api/chat",
+            "/api/v1/chat",
             "/api/generate",
         ]
         .iter()

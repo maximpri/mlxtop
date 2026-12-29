@@ -530,6 +530,8 @@ fn record(provider: &str, flight: &Flight, counts: &Counts, at: SystemTime) -> O
     if let Some(first) = flight.first {
         timings["time_to_first_token_ms"] =
             json!(first.saturating_duration_since(flight.began).as_millis() as u64);
+    } else if let Some(ms) = counts.first_token_ms {
+        timings["time_to_first_token_ms"] = json!(ms);
     }
     let mut record = json!({
         "provider": provider,
@@ -1071,14 +1073,16 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Outcome 
         Err(error) => return unreachable(client, error),
     };
     if asked && matches!(answered.2.status(), Some(400 | 422)) {
-        // The engine refuses the added field: ask as the client asked, and
-        // add nothing from here on.
-        shared.inject.store(false, Ordering::SeqCst);
+        // A validation error may be unrelated to the added field. Only
+        // stop asking for usage if the original body actually succeeds.
         asked = false;
         answered = match exchange(client, shared, request, request.body) {
             Ok(answered) => answered,
             Err(error) => return unreachable(client, error),
         };
+        if matches!(answered.2.status(), Some(200..=299)) {
+            shared.inject.store(false, Ordering::SeqCst);
+        }
     }
     let (upstream, held, answer) = answered;
     let status = answer.status().unwrap_or(0);

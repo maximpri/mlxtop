@@ -927,3 +927,23 @@ fn the_command_names_an_engine_and_where_it_is() {
         matches!(parse(&["proxy", "--help"]), Ok(CliAction::Print(help)) if help.contains("mlxtop proxy ENGINE"))
     );
 }
+
+#[test]
+fn unrelated_validation_errors_do_not_disable_usage_for_later_requests() {
+    let invalid = "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 2\r\n\r\nno";
+    let engine = engine(vec![
+        answer(invalid),
+        answer(invalid),
+        answer("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"),
+    ]);
+    let proxy = proxy("invalid", engine.port);
+    let request = post("/v1/chat/completions", "", CHAT);
+    assert!(parts(&proxy.ask(&request)).0.line.contains("422"));
+    proxy.ask(&request);
+    let sent: Vec<_> = (0..3)
+        .map(|_| String::from_utf8(engine.requests.recv_timeout(WAIT).unwrap().1).unwrap())
+        .collect();
+    assert!(sent[0].contains("stream_options"));
+    assert_eq!(sent[1], CHAT);
+    assert!(sent[2].contains("stream_options"));
+}

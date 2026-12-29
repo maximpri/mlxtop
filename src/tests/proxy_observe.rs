@@ -334,3 +334,39 @@ fn extracts_reasoning_tokens_visible_flag_and_finish_reason() {
     assert_eq!(counts.reasoning_tokens, Some(35));
     assert_eq!(counts.finish_reason.as_deref(), Some("length"));
 }
+
+#[test]
+fn lm_studio_native_chat_reads_counts_without_changing_the_payload() {
+    assert!(measured("POST", "/api/v1/chat?stream=true"));
+    assert!(!measured("GET", "/api/v1/chat"));
+    let result = json!({"model_instance_id":"qwen","output":[{"type":"message","content":"hello"}],
+        "stats":{"input_tokens":329,"total_output_tokens":268,"reasoning_output_tokens":5,
+        "tokens_per_second":32.8,"time_to_first_token_seconds":0.781,"model_load_time_seconds":0.25}});
+    let msgs = [
+        event(&json!({"type":"chat.start","model_instance_id":"qwen"})),
+        event(&json!({"type":"reasoning.delta","content":"private"})),
+        event(&json!({"type":"message.delta","content":"hello"})),
+        event(&json!({"type":"chat.end","result":result})),
+    ]
+    .concat();
+    for (format, body) in [
+        (Format::Document, result.to_string()),
+        (Format::Events, msgs),
+    ] {
+        let mut observer = Observer::new(format, false);
+        assert_eq!(pass(&mut observer, body.as_bytes(), 1), body.as_bytes());
+        assert_eq!(observer.counts.model.as_deref(), Some("qwen"));
+        assert_eq!(observer.counts.prompt, Some(329));
+        assert_eq!(observer.counts.output, Some(268));
+        assert_eq!(observer.counts.reasoning_tokens, Some(5));
+        assert_eq!(observer.counts.output_tps, Some(32.8));
+        assert_eq!(observer.counts.load_ms, Some(250));
+        assert_eq!(observer.counts.first_token_ms, Some(781));
+    }
+    let mut counts = Counts::default();
+    assert!(counts.note(&json!({"type":"reasoning.delta","content":"x"})));
+    assert!(!counts.seen_visible);
+    assert!(!counts.note(&json!({"type":"message.delta","content":""})));
+    assert!(counts.note(&json!({"type":"message.delta","content":"y"})));
+    assert!(counts.seen_visible);
+}

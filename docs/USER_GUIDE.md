@@ -3880,14 +3880,18 @@ What the proxy does with a request:
 
 - It forwards every request, not only completions. Completions are counted:
   `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`,
-  `/api/chat` and `/api/generate`.
+  `/api/chat`, `/api/generate` and LM Studio's native `/api/v1/chat`.
+  For native LM Studio chat, reasoning chunks start the first-token timer
+  and text chunks mark the first visible answer. The final result supplies
+  input, output, reasoning, speed and load time where reported.
 - It keeps counts, timings and the engine’s stop reason. A prompt and its answer pass through
   memory and are never stored, logged or sent anywhere but the engine.
 - It adds `stream_options.include_usage` to a streaming OpenAI request that
   sets no stream options, because most engines send no token counts without
   it. The extra usage chunk is removed before the client sees the stream.
-  If the engine refuses the field, the proxy sends the request again
-  unchanged and stops adding it.
+  On HTTP 400 or 422 it retries once with the original request. Only a
+  successful retry turns off injection for the rest of the proxy run.
+  A request that fails twice leaves later usage collection enabled.
 - It asks the engine for an uncompressed answer to a completion, so it can
   read it.
 - When the client hangs up, the proxy closes its connection to the engine,
@@ -3896,8 +3900,9 @@ What the proxy does with a request:
 
 Limits to know:
 
-- The live speed counts pieces of the stream, one a token from these
-  engines. The finished request shows the engine's own count.
+- Live speed uses stream pieces as a token estimate. On completion the
+  engine's own output count takes priority. Without a prompt count the
+  proxy cannot add a finished request to the size history.
 - A request waiting for its first token may be queued or may be reading its
   prompt. The proxy cannot tell which, so mlxtop shows it as reading.
 - A request that does not stream is counted when it ends.
