@@ -167,7 +167,7 @@ pub(crate) fn capacity(
     let b = frame.buffer_mut();
     for (count, color) in used {
         for _ in 0..count.min(area.right() - x) {
-            b[(x, area.y)].set_symbol(" ").set_bg(color);
+            b[(x, area.y)].set_symbol("█").set_fg(color).set_bg(color);
             x += 1;
         }
     }

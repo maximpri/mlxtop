@@ -186,6 +186,14 @@ fn dot_mask(dot: u64, level: u64) -> usize {
     (if level == dot { 3 } else { 1 }) << (2 * (3 - level % 4))
 }
 
+// Stagger the two dots by half a step between rows. Even the smallest
+// sensor lane and the inspector now distinguish seven vertical positions.
+fn micro_point(half: u64) -> char {
+    let left = half / 2;
+    let right = half.div_ceil(2);
+    BRAILLE[(1 << (2 * (3 - left))) | (2 << (2 * (3 - right)))]
+}
+
 pub(crate) fn trace(
     frame: &mut Frame,
     plot: Rect,
@@ -196,7 +204,11 @@ pub(crate) fn trace(
     if plot.is_empty() || high == 0 {
         return;
     }
-    let last = u64::from(plot.height) * 4 - 1;
+    let last = if plot.height == 1 {
+        6
+    } else {
+        u64::from(plot.height) * 4 - 1
+    };
     let level = |v| level(v, high, last);
     // Rounding alone can map 74% and 75% onto the same dot. Give each
     // nonempty band at least one position even for adjacent custom limits.
@@ -228,6 +240,17 @@ pub(crate) fn trace(
                 dot.min(w - 1)
             };
         }
+        if plot.height == 1 {
+            let tone = limits.map_or(p.tone, |(_, _, w, h)| load_tone(dot, w, h));
+            b[(plot.x + x as u16, plot.y)]
+                .set_char(micro_point(dot))
+                .set_style(
+                    Style::default()
+                        .fg(tone.color())
+                        .add_modifier(Modifier::BOLD),
+                );
+            continue;
+        }
         // Exclude the previous endpoint. Its colour belongs to the last
         // cell, including when a change crosses a limit by just one dot.
         let start = match previous {
@@ -256,7 +279,7 @@ pub(crate) fn trace(
             };
             let cell = &mut b[(plot.x + x as u16, plot.bottom() - 1 - row as u16)];
             cell.set_char(BRAILLE[mask]).set_fg(tone.color());
-            if p.tone == Tone::Unusual {
+            if plot.height <= 2 || p.tone == Tone::Unusual {
                 cell.set_style(Style::default().add_modifier(Modifier::BOLD));
             }
         }
@@ -287,10 +310,7 @@ impl Series {
     /// A single reading in the Inspector or a text row.
     pub(crate) fn inline(self, value: u64, high: u64) -> char {
         match self.form() {
-            ChartForm::Line => {
-                let y = level(value, high, 3);
-                BRAILLE[dot_mask(y, y)]
-            }
+            ChartForm::Line => micro_point(level(value, high, 6)),
             ChartForm::Bars => BLOCKS[self.bar_height(value, high, 1)],
         }
     }

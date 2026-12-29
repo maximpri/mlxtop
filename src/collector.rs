@@ -1504,7 +1504,10 @@ impl Collector {
         self.view
             .gpu_series
             .observe(&sample.gpus, self.history_limit);
-        if !sample.gpus.is_empty() || !self.view.gpu_prompt.is_empty() {
+        if !sample.gpus.is_empty()
+            || !self.view.gpu_prompt.is_empty()
+            || sample.llm_extras.kv_occupancy_ratio.is_some()
+        {
             push_history_with_tone(
                 &mut self.view.gpu_prompt,
                 crate::gpu_workload::prompt(&sample),
@@ -1554,13 +1557,16 @@ impl Collector {
             .limits
             .observe(&sample, &self.view.request_history);
         self.view.runtime_seen |= !sample.no_runtime();
-        if sample.gpus.len() > 1 || !self.view.inference.is_empty() {
-            self.view
-                .inference
-                .push_back(crate::inference::Poll::new(&sample));
-            while self.view.inference.len() > self.history_limit {
-                self.view.inference.pop_front();
-            }
+        // Keep a common clock for rate labels and latency comparisons.
+        let mut poll = crate::inference::Poll::new(&sample);
+        let previous = &self.view.current;
+        poll.new_runtime = previous.llm_model != sample.llm_model
+            || previous.llm_provider != sample.llm_provider
+            || previous.llm_pid != sample.llm_pid
+            || !previous.llm_fresh();
+        self.view.inference.push_back(poll);
+        while self.view.inference.len() > self.history_limit {
+            self.view.inference.pop_front();
         }
         self.view.current = sample;
         let sample = &self.view.current;

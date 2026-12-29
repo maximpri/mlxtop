@@ -119,6 +119,26 @@ impl App {
         self.chart_engine().draw(frame, area, &points, top, series);
     }
 
+    pub(crate) fn show_latency_above_sensors(&self, area: Rect) -> bool {
+        let s = &self.collector.current;
+        area.height >= 20
+            && !self.sensor_priority()
+            && self
+                .visible_panels()
+                .shown(crate::panels::Dashboard::Sessions)
+            && !s.no_runtime()
+            && (s.llm_latency.is_some()
+                || s.llm_extras.mean_ttft_ms.is_some()
+                || s.llm_extras.mean_itl_ms.is_some()
+                || self
+                    .collector
+                    .inference
+                    .iter()
+                    .rev()
+                    .take(self.inference_count())
+                    .any(|p| p.ttft.is_some() || p.itl.is_some()))
+    }
+
     pub(crate) fn service_panel(&self, frame: &mut Frame, area: Rect) {
         self.charts.register(Chart::Service, area);
         let s = &self.collector.current;
@@ -131,17 +151,10 @@ impl App {
             .filter(|_| s.llm_fresh())
             .map(|(n, total)| format!("{n}/{total} active"))
             .unwrap_or_default();
-        let inner = panel(
-            frame,
-            area,
-            "latency",
-            slots,
-            if busy { YELLOW } else { CYAN },
-            String::new(),
-        );
-        if inner.height < 3 {
-            return;
-        }
+        let deltas = [
+            self.latency_delta(|p| p.ttft),
+            self.latency_delta(|p| p.itl),
+        ];
         let millis = |v: Option<crate::domain::Percentiles>, mean: Option<f64>| {
             let fmt = |v: f64| {
                 if v < 10. {
@@ -158,9 +171,7 @@ impl App {
                     .map_or_else(|| "—".into(), |v| format!("mean {} ms", fmt(v))),
             }
         };
-        let a = inner.height.div_ceil(3);
-        let b = (inner.height - a).div_ceil(2);
-        let labels = [
+        let mut labels = [
             (
                 "TTFT",
                 millis(latest.ttft, s.llm_extras.mean_ttft_ms),
@@ -177,9 +188,62 @@ impl App {
                 if busy { Tone::Yellow } else { Tone::Muted },
             ),
         ];
+        // Keep the units and both percentile names on narrow rails.
+        let room = usize::from(area.width.saturating_sub(2));
+        let mut changes = [None, None];
+        for (i, (name, reading, _)) in labels.iter_mut().take(2).enumerate() {
+            let Some(delta) = deltas[i] else { continue };
+            let change = if delta.abs() < 0.5 {
+                "0%".to_owned()
+            } else {
+                format!("{delta:+.0}%")
+            };
+            let fixed = name.len() + change.len() + 2;
+            if fixed + reading.chars().count() > room {
+                *reading = reading.replace(" · ", " ").replace(" ms", "ms");
+            }
+            if fixed + reading.chars().count() <= room {
+                changes[i] = Some((delta, change));
+            }
+        }
+        let has_baseline = changes.iter().any(Option::is_some);
+        let inner = panel(
+            frame,
+            area,
+            "latency",
+            slots,
+            if busy { YELLOW } else { CYAN },
+            if has_baseline {
+                "p50 vs recent median".into()
+            } else {
+                String::new()
+            },
+        );
+        if inner.height < 3 {
+            return;
+        }
+        let a = inner.height.div_ceil(3);
+        let b = (inner.height - a).div_ceil(2);
         for (i, (name, reading, tone)) in labels.into_iter().enumerate() {
             let (y, h) = [(0, a), (a, b), (a + b, inner.height - a - b)][i];
-            pair(frame, row(inner, y, 1), name, &reading, tone.color());
+            let mut label = row(inner, y, 1);
+            if let Some((delta, change)) = changes.get(i).and_then(Option::as_ref) {
+                let w = change.len() as u16;
+                write(
+                    frame,
+                    Rect::new(label.right() - w, label.y, w, 1),
+                    change,
+                    if *delta >= 20. {
+                        YELLOW
+                    } else if *delta <= -20. {
+                        GREEN
+                    } else {
+                        MUTED
+                    },
+                );
+                label.width -= w + 1;
+            }
+            pair(frame, label, name, &reading, tone.color());
             if h > 1 {
                 self.poll_trace(
                     frame,
@@ -212,8 +276,8 @@ impl App {
         let charts = area.height - latency;
         let share = self.charts.arrangement.get().gpu_split.unwrap_or(0.5);
         let [a, b] = crate::overview_layout::apportion(charts, [share, 1. - share], [5, 5]);
-        let load = row(area, 0, a);
-        let memory = row(area, a, b);
+        let load = row(area, latency, a);
+        let memory = row(area, latency + a, b);
         let mut geometry = self.charts.geometry.get();
         geometry.gpu = Some([load, memory]);
         geometry.gpu_column = true;
@@ -225,7 +289,7 @@ impl App {
         self.charts.register(Chart::GpuMemory, memory);
         self.gpu_lanes(frame, memory, Metric::Memory);
         if latency > 0 {
-            self.service_panel(frame, row(area, charts, latency));
+            self.service_panel(frame, row(area, 0, latency));
         }
     }
 
@@ -261,6 +325,61 @@ impl App {
             &label(ram.map(|v| (v, s.total_memory))),
             s.pressure_tone.color(),
         );
+        // Capacity is easier to compare as a meter. Scrubbing restores
+        // the historical curves and the time-aligned cursor.
+        if self.offset() == 0 && inner.height >= 4 {
+            use crate::chart_render::meter::{capacity, partition};
+            if let Some((used, total)) = vram.filter(|(u, t)| *t > 0 && u <= t) {
+                let attributed = s.runtime_vram().filter(|v| *v <= used);
+                let model = attributed.unwrap_or(used);
+                let [llm, other, _] = partition(
+                    [model, used - model, total - used],
+                    inner.width.into(),
+                    total,
+                );
+                capacity(
+                    frame,
+                    row(inner, 1, 1),
+                    [(llm, BLUE), (other, crate::theme::OTHER_WIRED)],
+                );
+                if split >= 3 {
+                    let detail = attributed.map_or_else(
+                        || "per-process VRAM unavailable".into(),
+                        |n| format!("LLM {} · other {}", bytes(n), bytes(used - n)),
+                    );
+                    write(frame, row(inner, 2, 1), &detail, MUTED);
+                }
+            }
+            let track = row(inner, split + 1, 1);
+            if let Some([wired, app, comp, _, _]) = crate::memory_composition::segments(s) {
+                let cells = partition(
+                    [wired, app, comp, s.total_memory - wired - app - comp],
+                    inner.width.into(),
+                    s.total_memory,
+                );
+                capacity(
+                    frame,
+                    track,
+                    cells.into_iter().zip([
+                        crate::theme::OTHER_WIRED,
+                        CYAN,
+                        crate::theme::COMPRESSED,
+                    ]),
+                );
+            } else if let Some(n) = ram.filter(|n| s.total_memory > 0 && *n <= s.total_memory) {
+                let [used, _] =
+                    partition([n, s.total_memory - n], inner.width.into(), s.total_memory);
+                capacity(frame, track, [(used, s.pressure_tone.color())]);
+            }
+            if inner.height - split >= 3 {
+                if let Some(n) = ram.filter(|n| *n <= s.total_memory) {
+                    let info = format!("{} headroom", bytes(s.total_memory - n));
+                    pair(frame, row(inner, split + 2, 1), "Host RAM", &info, MUTED);
+                }
+            }
+            self.mark_if_linked(frame, area, Chart::Memory);
+            return;
+        }
         if let Some((_, total)) = vram {
             let n = self.inference_count();
             let h = &self.collector.gpu_memory_history;
@@ -330,9 +449,40 @@ impl App {
         if let Some(cache) = s.ssd_cache.filter(|_| s.llm_fresh()) {
             footer += &format!(" · {} on SSD", bytes(cache.used));
         }
+        let evictions = if !s.llm_fresh() {
+            None
+        } else if let Some(tokens) = s.llm_extras.kv_evicted_tokens_delta {
+            Some(format!(
+                "evicted {} tok",
+                crate::formatting::count(Some(tokens))
+            ))
+        } else {
+            s.ssd_cache.map(|cache| {
+                format!(
+                    "SSD evictions {} total",
+                    crate::formatting::count(Some(cache.evictions))
+                )
+            })
+        };
+        let eviction_row = area.height >= 7 && self.offset() == 0;
+        if let Some(value) = evictions.as_ref().filter(|_| !eviction_row) {
+            footer = format!("{value} · {footer}");
+        }
         let inner = panel(frame, area, "KV cache", used, BLUE, footer);
         if inner.height < 2 {
             return;
+        }
+        let mut inner = inner;
+        if eviction_row {
+            inner.height -= 1;
+            let changed =
+                s.llm_extras.kv_evicted_tokens_delta.unwrap_or(0) > 0 || s.disk.evictions > 0;
+            write(
+                frame,
+                row(inner, inner.height, 1),
+                evictions.as_deref().unwrap_or("evictions —"),
+                if changed { YELLOW } else { MUTED },
+            );
         }
         let split = inner.height / 2;
         let n = self.inference_count();

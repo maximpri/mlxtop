@@ -22,8 +22,8 @@ pub(crate) const BLUE: Color = Color::Rgb(116, 178, 255);
 /// Reserved for impact: no grade or series uses it. A clear yellow; the
 /// warning grade is amber beside it.
 pub(crate) const UNUSUAL: Color = Color::Rgb(250, 224, 96);
-pub(crate) const MUTED: Color = Color::Rgb(138, 146, 158);
-pub(crate) const DIM: Color = Color::Rgb(72, 78, 90);
+pub(crate) const MUTED: Color = Color::Rgb(157, 168, 182);
+pub(crate) const DIM: Color = Color::Rgb(99, 110, 126);
 /// Flat true-black canvas: panels share the background and separate with whitespace.
 pub(crate) const PANEL: Color = Color::Rgb(0, 0, 0);
 /// Subtle near-black surface for selected rows and floating overlays.
@@ -219,7 +219,7 @@ pub(crate) fn draw_bordered_panel(
         if !ends_space {
             spans.push(Span::styled(" ", Style::default().bg(PANEL)));
         }
-        Line::from(spans)
+        Line::from(spans).style(line.style)
     }
     let left_line = pad_line(title, edge_w);
     if let Some(reading) = reading {
@@ -484,7 +484,7 @@ const LIGHT: [(Color, Color); 18] = [
     (BACKGROUND, Color::Rgb(255, 255, 255)),
     (PANEL_RAISED, Color::Rgb(242, 244, 248)),
     (EDGE, Color::Rgb(210, 216, 226)),
-    (DIM, Color::Rgb(165, 174, 188)),
+    (DIM, Color::Rgb(117, 128, 144)),
     (MUTED, Color::Rgb(92, 102, 118)),
     (Color::White, Color::Rgb(18, 22, 30)),
     (Color::Black, Color::Rgb(255, 255, 255)),

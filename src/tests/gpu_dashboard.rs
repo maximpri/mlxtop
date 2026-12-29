@@ -82,17 +82,11 @@ fn apu() -> gpu::Device {
 fn table(devices: &[gpu::Device], width: u16) -> String {
     let height = devices.len() as u16 + 3;
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    let mut app = crate::tests::test_app(0);
+    app.gpu_selected = 1;
+    app.collector.gpu_series.observe(devices, 20);
     terminal
-        .draw(|frame| {
-            draw(
-                frame,
-                frame.area(),
-                devices,
-                1,
-                Thresholds::default(),
-                Default::default(),
-            )
-        })
+        .draw(|frame| draw(frame, frame.area(), devices, &app))
         .unwrap();
     let buffer = terminal.backend().buffer().clone();
     (0..height)
@@ -180,7 +174,7 @@ fn a_gpu_without_memory_of_its_own_shows_the_ram_it_holds() {
         "{screen}"
     );
     assert!(
-        !screen.contains("LIMIT") && !screen.contains("LOAD"),
+        !screen.contains("LIMIT") && !screen.contains("RAM LOAD") && !screen.contains("VRAM LOAD"),
         "{screen}"
     );
 }

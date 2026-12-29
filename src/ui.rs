@@ -871,11 +871,8 @@ impl App {
         } else {
             0
         };
-        // Host resources come first in a compact row: memory, the runtime's
-        // cache and paging decide whether a model keeps its speed, but on a
-        // model server they are usually quiet. Prompt size drives KV-cache
-        // memory, so it follows. Throughput is the outcome and what moves
-        // with every request, so it takes the height left.
+        // Keep live performance at the top. Device inventory has its
+        // own full-width section below the resizable chart rows.
         let summary_height = self.summary_height();
         // Rows left for charts and Journal once the context strips are placed.
         let available = area
@@ -897,7 +894,7 @@ impl App {
         // least its minimum; compact terminals keep their own rows.
         if let Some(shares) = self.charts.arrangement.get().rows.filter(|_| !compact) {
             let total = host_height + request_height + rates_height + journal_height;
-            [host_height, request_height, rates_height, journal_height] =
+            [rates_height, request_height, host_height, journal_height] =
                 crate::overview_layout::apportion(total, shares, crate::overview_layout::ROW_MIN);
         }
         [host_height, request_height, rates_height, journal_height] =
@@ -963,52 +960,60 @@ impl App {
             usize::from(samples)
         };
         self.charts.overview_samples.set(Some(samples.max(1)));
-        let mut rows: [Rect; 7] = Layout::vertical([
-            Constraint::Length(info_height),
-            Constraint::Length(summary_height),
-            Constraint::Length(device_height),
-            Constraint::Length(host_height),
-            Constraint::Length(request_height),
-            Constraint::Length(rates_height),
-            Constraint::Length(journal_height),
-        ])
-        .areas(area);
+        let [info, assessment, mut rates, mut requests, mut resources, journal_area, inventory] =
+            Layout::vertical([
+                Constraint::Length(info_height),
+                Constraint::Length(summary_height),
+                Constraint::Length(rates_height),
+                Constraint::Length(request_height),
+                Constraint::Length(host_height),
+                Constraint::Length(journal_height),
+                Constraint::Length(device_height),
+            ])
+            .areas(area);
         if rail {
-            for row in &mut rows[3..6] {
+            for row in [&mut rates, &mut requests, &mut resources] {
                 row.width = main.width;
             }
             let gpu = Rect::new(
                 main.right(),
-                rows[3].y,
+                rates.y,
                 area.width - main.width,
-                rows[5].bottom() - rows[3].y,
+                resources.bottom() - rates.y,
             );
             if inference && !self.sensor_priority() {
                 self.inference_rail(frame, gpu);
+            } else if !inference && self.show_latency_above_sensors(gpu) {
+                let h = rates_height.clamp(7, 10).min(gpu.height - 12);
+                self.service_panel(frame, Rect::new(gpu.x, gpu.y, gpu.width, h));
+                self.draw_gpu_stack(
+                    frame,
+                    Rect::new(gpu.x, gpu.y + h, gpu.width, gpu.height - h),
+                );
             } else {
                 self.draw_gpu_stack(frame, gpu);
             }
         }
         model_dashboard::draw(
             frame,
-            rows[0],
+            info,
             &self.collector.current,
             &self.collector.request_history,
         );
         crate::diagnostics_view::summary(
             frame,
-            rows[1],
+            assessment,
             &self.collector,
             self.paused,
             self.sampler_disconnected,
             Some(model_dashboard::usage(
                 &self.collector.current,
-                usize::from(rows[1].width / 2),
+                usize::from(assessment.width / 2),
             )),
         );
         if inference && !self.charts.expanded && self.offset() > 0 {
             let line = self.cursor_line();
-            let r = Rect::new(rows[1].x, rows[1].bottom() - 1, rows[1].width, 1);
+            let r = Rect::new(assessment.x, assessment.bottom() - 1, assessment.width, 1);
             frame.render_widget(Clear, r);
             frame.render_widget(
                 Paragraph::new(whole_fields(&line, r.width.into()))
@@ -1017,35 +1022,28 @@ impl App {
             );
         }
         if devices {
-            gpu_dashboard::draw(
-                frame,
-                rows[2],
-                &self.collector.current.gpus,
-                self.gpu_selected,
-                self.thresholds,
-                self.temperature_unit,
-            );
+            gpu_dashboard::draw(frame, inventory, &self.collector.current.gpus, self);
         }
         let host_row = panels.row(0);
         if inference
             && !self.shows_compression()
-            && rows[3].height >= 5
+            && resources.height >= 5
             && host_row.len() == 3
             && self.charts.arrangement.get().cache_split.is_none()
             && grid.iter().all(|r| r.width >= 24)
         {
-            self.inference_resources(frame, rows[3], rail && !self.sensor_priority());
+            self.inference_resources(frame, resources, rail && !self.sensor_priority());
         } else {
-            self.draw_resource_charts(frame, rows[3], &host_row);
+            self.draw_resource_charts(frame, resources, &host_row);
         }
-        self.draw_supporting_charts(frame, rows[4], &request_row);
-        self.draw_workload_charts(frame, rows[5], &workload_row);
+        self.draw_supporting_charts(frame, requests, &request_row);
+        self.draw_workload_charts(frame, rates, &workload_row);
         // Only register column edges that survived panel merging and hiding.
         let mut geometry = self.charts.geometry.get();
-        geometry.rows = (!compact).then_some([rows[3], rows[4], rows[5], rows[6]]);
+        geometry.rows = (!compact).then_some([rates, requests, resources, journal_area]);
         geometry.columns = Some(grid);
         geometry.grid_borders = [grid[1].x, grid[2].x].map(|edge| {
-            [rows[3], rows[4], rows[5]].map(|row| {
+            [rates, requests, resources].map(|row| {
                 let visible = self
                     .charts
                     .regions
@@ -1060,18 +1058,19 @@ impl App {
             })
         });
         self.charts.geometry.set(geometry);
-        let journal = rows[6].height > 0 && shown[3];
+        let journal = journal_area.height > 0 && shown[3];
         let latency = self.collector.operator_history.has_latency() && area.width >= 120;
+        let journal_panel = if journal && latency {
+            let [events, first_token] =
+                Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
+                    .areas(journal_area);
+            self.draw_operator_chart(frame, first_token, Chart::Latency);
+            events
+        } else {
+            journal_area
+        };
         if journal {
-            if latency {
-                let columns =
-                    Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
-                        .split(rows[6]);
-                self.draw_signal_log(frame, columns[0]);
-                self.draw_operator_chart(frame, columns[1], Chart::Latency);
-            } else {
-                self.draw_signal_log(frame, rows[6]);
-            }
+            self.draw_signal_log(frame, journal_panel);
         }
         // Every panel drawn, for the close mark in its corner. A dashboard
         // is more than one panel sometimes — the queue under the sessions,
@@ -1088,13 +1087,7 @@ impl App {
         if journal {
             // The Journal's own panel is not a chart, so it is not in the
             // regions; the latency chart beside it is.
-            let panel = if latency {
-                Layout::horizontal([Constraint::Percentage(70), Constraint::Percentage(30)])
-                    .split(rows[6])[0]
-            } else {
-                rows[6]
-            };
-            close.push((crate::panels::Dashboard::Journal, panel));
+            close.push((crate::panels::Dashboard::Journal, journal_panel));
         }
         *self.charts.close.borrow_mut() = close;
     }
@@ -1165,66 +1158,53 @@ impl App {
         }
     }
 
-    /// The border being dragged, or the one under the pointer, drawn as a
-    /// heavy white line where a press grabs it, with arrows at the pointer
-    /// for the way it moves: `◀▶` across a column border, `↕` on a row
-    /// border. A plain border is thin and dim and the selected chart's frame
-    /// is cyan, so the line to drag is told from both, in every terminal,
-    /// pointer shapes or not.
+    /// Keep titles, footers and plot cells intact. Snap to the closest
+    /// border stroke even when the pointer is directly over a caption.
     fn highlight_dragged_border(&self, frame: &mut Frame) {
-        let area = frame.area();
+        let Some((px, py)) = self.charts.pointer.get() else {
+            return;
+        };
         let geometry = self.charts.geometry.get();
-        let pointer = self.charts.pointer.get();
-        let grab = Style::default()
+        let bounds = frame.area();
+        let style = Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD);
         for split in self.resizing() {
-            let cells: Vec<(u16, u16)> = geometry
-                .border_cells(split)
-                .into_iter()
-                .filter(|(x, y)| *x < area.right() && *y < area.bottom())
-                .collect();
-            let line_glyph = if split.moves_horizontally() {
-                "┃"
-            } else {
-                "━"
-            };
-            for (x, y) in &cells {
-                let cell = &mut frame.buffer_mut()[(*x, *y)];
-                let heavy = match cell.symbol() {
-                    " " | "─" | "═" | "│" | "║" => Some(line_glyph),
-                    "┌" | "╔" => Some("┏"),
-                    "┐" | "╗" => Some("┓"),
-                    "└" | "╚" => Some("┗"),
-                    "┘" | "╝" => Some("┛"),
-                    _ => None,
-                };
-                if let Some(heavy) = heavy {
-                    cell.set_symbol(heavy);
-                }
-                cell.set_style(grab);
-            }
-            let Some((px, py)) = pointer else {
-                continue;
-            };
-            match split {
-                // The two edge columns at the pointer's row: left and right.
-                split if split.moves_horizontally() => {
-                    let mut edges: Vec<u16> = cells
-                        .iter()
-                        .filter(|(_, y)| *y == py)
-                        .map(|(x, _)| *x)
-                        .collect();
-                    edges.sort_unstable();
-                    if let [left, right] = edges.as_slice() {
-                        frame.buffer_mut()[(*left, py)].set_symbol("◀");
-                        frame.buffer_mut()[(*right, py)].set_symbol("▶");
+            let cells = geometry.border_cells(split);
+            let b = frame.buffer_mut();
+            let inside = |x, y| bounds.contains((x, y).into());
+            if split.moves_horizontally() {
+                let mut edges: Vec<_> = cells
+                    .iter()
+                    .filter(|(_, y)| *y == py)
+                    .map(|(x, _)| *x)
+                    .collect();
+                edges.sort_unstable();
+                if let [left, right] = edges.as_slice() {
+                    for (&x, glyph) in [(left, "◀"), (right, "▶")] {
+                        if inside(x, py) && matches!(b[(x, py)].symbol(), "│" | "┃" | "║" | " ")
+                        {
+                            b[(x, py)].set_symbol(glyph).set_style(style);
+                        }
                     }
                 }
-                // The grab line at the pointer's column: up and down.
-                _ => {
-                    if let Some((x, y)) = cells.iter().find(|(x, _)| *x == px) {
-                        frame.buffer_mut()[(*x, *y)].set_symbol("↕");
+            } else {
+                let stroke = |x, y| inside(x, y) && matches!(b[(x, y)].symbol(), "─" | "═");
+                if let Some(&(center, y)) = cells
+                    .iter()
+                    .filter(|&&(x, y)| stroke(x, y))
+                    .min_by_key(|(x, _)| x.abs_diff(px))
+                {
+                    for &(x, row) in &cells {
+                        if row == y
+                            && x.abs_diff(center) <= 2
+                            && inside(x, y)
+                            && matches!(b[(x, y)].symbol(), "─" | "═")
+                        {
+                            b[(x, y)]
+                                .set_symbol(if x == center { "↕" } else { "━" })
+                                .set_style(style);
+                        }
                     }
                 }
             }
@@ -1314,8 +1294,20 @@ impl App {
         let split = self.shows_runtime_disk() && area.height >= 10;
         self.charts.disk_split.set(split);
         let (name, history, metric) = self.cache_panel();
+        let draw_cache = |frame: &mut Frame, r: Rect| {
+            if r.height >= 5
+                && r.width >= 24
+                && self.collector.current.llm_fresh()
+                && crate::gpu_workload::occupancy(&self.collector.current).is_some()
+                && (split || !self.shows_runtime_disk())
+            {
+                self.inference_cache(frame, r);
+            } else {
+                self.render_indicator_chart(frame, r, name, history, metric);
+            }
+        };
         if !split {
-            self.render_indicator_chart(frame, area, name, history, metric);
+            draw_cache(frame, area);
             self.mark_if_linked(frame, area, Chart::RuntimeDisk);
             return;
         }
@@ -1324,7 +1316,7 @@ impl App {
         let mut geometry = self.charts.geometry.get();
         geometry.cache = Some([cache, disk]);
         self.charts.geometry.set(geometry);
-        self.render_indicator_chart(frame, cache, name, history, metric);
+        draw_cache(frame, cache);
         self.render_indicator_chart(
             frame,
             disk,

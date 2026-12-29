@@ -79,6 +79,9 @@ impl App {
                     "generating" => "decoding".into(),
                     "idle" | "last result" => "idle".into(),
                     "waiting" => "waiting".into(),
+                    _ if sample.llm_fresh() && sample.request_roster().prefilling == 0 => {
+                        "idle".into()
+                    }
                     _ => "0.0 tok/s".into(),
                 }
             }
@@ -309,12 +312,18 @@ impl App {
                     if history.back()?.value != Some(0) || !sample.llm_prefill_tps_live {
                         return None;
                     }
-                    let last = history
+                    let (ago, last) = history
                         .iter()
                         .rev()
                         .take(visible)
-                        .find_map(|point| point.value.filter(|v| *v > 0))?;
-                    Some(format!("last {:.1} tok/s", last as f64 / 10.0))
+                        .enumerate()
+                        .find_map(|(i, p)| p.value.filter(|v| *v > 0).map(|v| (i, v)))?;
+                    let age = self.age_label(ago);
+                    Some(format!(
+                        "last {:.1} tok/s · {} ago",
+                        last as f64 / 10.,
+                        age.trim_start_matches('−')
+                    ))
                 })
                 .or_else(|| sampled.then(|| "tok/s".into())),
             // oMLX and Splash report generation summed over running requests;

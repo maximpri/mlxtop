@@ -416,7 +416,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
         assert_eq!(screen.matches(" generation ").count(), 1);
         assert!(!screen.contains("cache / queue"));
         let regions = app.charts.regions.borrow();
-        // Swap, file I/O and compression are one paging panel; unified requests sits below.
+        // Swap, file I/O and compression are one paging panel; unified requests sits above.
         let paging = regions
             .iter()
             .find(|(chart, _)| *chart == Chart::Paging)
@@ -427,7 +427,7 @@ fn consolidated_dashboard_keeps_metrics_once_and_gpu_bands_visible() {
             .find(|(chart, _)| *chart == Chart::Prompt)
             .unwrap()
             .1;
-        assert!(paging.bottom() <= requests.y);
+        assert!(requests.bottom() <= paging.y);
         assert_eq!(requests.right(), paging.right());
         assert!(screen.contains("1 active"), "{screen}");
         assert!(screen.contains("0 queued"), "{screen}");
@@ -830,8 +830,8 @@ fn nvidia_overview_keeps_primary_values_and_every_card_reachable() {
 fn tab_switches_views_and_arrows_stay_contextual() {
     let mut app = test_app(0);
     render_app(&app, 180, 50);
-    // Host resources sit above unified requests; throughput sits below it.
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    // Requests sit between throughput and host resources.
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Cache);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Memory);
@@ -840,9 +840,9 @@ fn tab_switches_views_and_arrows_stay_contextual() {
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Paging);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Prompt);
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.tab, 0);
     assert_eq!(app.charts.focused, Chart::Prefill);
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
@@ -871,7 +871,7 @@ fn chart_controls_focus_zoom_and_expand_without_changing_sampling() {
     let mut app = test_app(0);
     render_app(&app, 180, 50);
     let original_interval = app.interval;
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     assert_eq!(app.charts.focused, Chart::Generation);
     app.handle_key(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE));
@@ -1093,7 +1093,7 @@ fn overview_keeps_the_grid_fixed_as_requests_arrive() {
             region(Chart::Prefill).height
         );
         assert!(region(Chart::Generation).right() <= region(Chart::Prefill).x);
-        assert!(region(Chart::Prompt).bottom() <= region(Chart::Generation).y);
+        assert!(region(Chart::Generation).bottom() <= region(Chart::Prompt).y);
         assert_eq!(
             region(Chart::Prompt).width,
             region(Chart::Paging).right() - region(Chart::Memory).x
@@ -1116,7 +1116,7 @@ fn overview_keeps_the_grid_fixed_as_requests_arrive() {
         assert_eq!(region(Chart::Paging).x, region(Chart::Gpu).x);
         for chart in [Chart::Memory, Chart::Cache, Chart::Paging] {
             assert_eq!(region(chart).y, region(Chart::Memory).y);
-            assert!(region(chart).bottom() <= region(Chart::Prompt).y);
+            assert!(region(Chart::Prompt).bottom() <= region(chart).y);
         }
         for chart in [Chart::Memory, Chart::Cache] {
             assert!(region(chart).height >= 6);
@@ -2008,7 +2008,7 @@ fn overview_review_fixtures_keep_readouts_visible_at_supported_sizes() {
 }
 
 #[test]
-fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
+fn host_row_groups_memory_cache_paging_and_compression_below_requests() {
     let mut app = test_app(0);
     populate_dashboard_fixture(&mut app);
     let screen = render_app(&app, 120, 40);
@@ -2033,12 +2033,12 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     assert!(memory.right() <= cache.x && cache.right() <= paging.x);
     let requests = region(Chart::Prompt).unwrap();
     // Paging, then compression in a chart of its own under it, ends the
-    // host's third column; unified requests spans the full width below.
+    // host's third column; unified requests spans the full width above.
     let compression = region(Chart::Compression).unwrap();
     assert!(screen.contains(" compression "), "{screen}");
     assert_eq!(compression.y, paging.bottom());
     assert_eq!(compression.bottom(), memory.bottom());
-    assert!(compression.bottom() <= requests.y);
+    assert!(requests.bottom() <= memory.y);
     assert_eq!(requests.right(), paging.right());
     // Expanding compression keeps its own history and readings, the ratio among them.
     app.charts.focused = Chart::Compression;
@@ -2058,7 +2058,7 @@ fn host_row_is_memory_cache_and_paging_and_compression_sits_above_the_queue() {
     assert!(!render_app(&app, 120, 40).contains("│compression"));
     let find = |chart| regions.iter().find(|(c, _)| *c == chart).unwrap().1;
     assert_eq!(find(Chart::Memory).y, find(Chart::Cache).y);
-    assert!(find(Chart::Paging).bottom() <= find(Chart::Prompt).y);
+    assert!(find(Chart::Prompt).bottom() <= find(Chart::Paging).y);
 }
 
 #[test]
@@ -4777,11 +4777,7 @@ fn the_gpu_power_chart_has_four_rows_or_more_under_the_load_at_42_rows() {
     let (load, power) = (region(Chart::Gpu), region(Chart::GpuPower));
     assert_eq!(load.bottom(), power.y, "{screen}");
     assert!(load.height >= 4 && power.height >= 4, "{screen}");
-    assert_eq!(
-        power.bottom(),
-        region(Chart::Generation).bottom(),
-        "{screen}"
-    );
+    assert_eq!(power.bottom(), region(Chart::Memory).bottom(), "{screen}");
 }
 
 #[test]

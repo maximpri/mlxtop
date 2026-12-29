@@ -11,6 +11,8 @@ use crate::{
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Poll {
     pub stamp: Option<u64>,
+    pub new_runtime: bool,
+    pub tight: bool,
     pub ttft: Option<Percentiles>,
     pub itl: Option<Percentiles>,
     pub waiting: Option<u64>,
@@ -52,6 +54,8 @@ impl Poll {
                 });
         Self {
             stamp: s.ts,
+            new_runtime: false,
+            tight: s.memory_tight(),
             ttft: pair(latency.first_token),
             itl: pair(latency.inter_token),
             waiting: s.llm_waiting_requests.filter(|_| fresh),
@@ -103,6 +107,35 @@ pub(crate) fn balance(cards: &[Device]) -> Option<String> {
 }
 
 impl App {
+    /// Relative change of the latest reported p50 against the preceding
+    /// polls. Never merge percentile buckets across servers or models.
+    pub(crate) fn latency_delta(&self, read: impl Fn(&Poll) -> Option<Percentiles>) -> Option<f64> {
+        let mut polls = self.collector.inference.iter().rev();
+        let last = polls.next()?;
+        let current = read(last)?.0;
+        if last.new_runtime || !self.collector.current.llm_fresh() {
+            return None;
+        }
+        let mut values = Vec::new();
+        for poll in polls.take(30) {
+            let Some((v, _)) = read(poll) else {
+                break;
+            };
+            values.push(v);
+            if poll.new_runtime {
+                break;
+            }
+        }
+        let n = values.len();
+        if n < 5 {
+            return None;
+        }
+        values.sort_by(f64::total_cmp);
+        let mid = values[(n - 1) / 2] / 2. + values[n / 2] / 2.;
+        let delta = (current / mid - 1.) * 100.;
+        (mid > 0. && delta.is_finite()).then_some(delta)
+    }
+
     pub(crate) fn inference_active(&self) -> bool {
         self.multi_gpu()
             && !self.collector.current.no_runtime()

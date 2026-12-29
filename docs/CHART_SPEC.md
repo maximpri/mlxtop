@@ -38,13 +38,14 @@ subsequent disconnects. Apply this only to the displayed layout.
 
 | Row | Space allocation |
 | --- | --- |
-| Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), then the compact table of GPU cards when present |
+| Context | A one-row top bar (views and the heartbeat), a one-row runtime strip, a two-row borderless assessment (one line, plus one for an action, a missing reading or the biggest limit), with live generation speed, active requests and queue state when healthy and space permits |
 | Grid | The host and throughput rows share three columns. At 96 columns or more the default shares are 54:37:42 (40.6%, 27.8% and 31.6%). Narrower terminals use thirds. Each column keeps at least 20 cells. |
-| Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, at least six rows; process footprint stays in Processes and the static report |
-| Requests | Keep the same height from the first frame, even with no work. From 76 columns, show one combined panel. At a manually selected height of three rows, show the selected request in a bordered strip. Below 76 columns keep separate prompt and queue panels. |
 | Throughput | Generation and prefill share the remaining width. On small screens the GPU stays in the third column with its available sensors below load. |
+| Requests | Keep the same height from the first frame, even with no work. From 76 columns, show one combined panel. At a manually selected height of three rows, show the selected request in a bordered strip. Below 76 columns keep separate prompt and queue panels. |
+| Host | Memory, the KV cache (with the runtime disk chart under it while the runtime reports its disk) and paging, one column each (on Linux and Windows the paging panel has the swap lane alone); about 30% of the chart height, at least six rows; process footprint stays in Processes and the static report |
 | GPU column | With multiple dedicated cards and an engine, use the inference layout below. Otherwise at 144 columns and 21 combined chart rows, stack load, power and temperature along the right edge when GPU and a throughput panel are enabled and at least one sensor is available. Use one fifth of the width, clamped to 32–44 columns. The header and Journal retain their full width. |
 | Recent events | About 16% of the full chart height, at least four rows including borders by default; omitted on compact terminals |
+| Devices | Place the full-width inventory last. Include a per-device load trace from 150 usable columns and show changes in allocated VRAM when both polls identify the same card. |
 
 In the limits panel, a cyan meter shows wait time as a percentage of total
 request time. When there are at least two work estimates, amber bars compare each with
@@ -56,14 +57,14 @@ the panel.
 Drag a border or use Ctrl/Alt+arrows to adjust the layout. Only visible
 borders respond. The `layout` setting saves row heights, grid widths and
 independent splits as shares. Stacked pairs include KV cache and runtime
-disk, paging and compression, and GPU load and power. Row minima are 6/3/4/3
+disk, paging and compression, and GPU load and power. Use a short handle on a free border stroke so captions remain readable. Row minima are 4/3/6/3
 and each stacked chart keeps at least four rows. The requests divider leaves
 at least 28 columns for live requests and 36 for history. Compact terminals
 keep their own row heights and allow column resizing.
 
 Use the saved row shares from startup. Activity, history selection and
 zoom never move the row boundaries. At 166×42 the default layout uses
-eleven rows for the host, ten for Requests, ten for throughput and
+ten rows for throughput, ten for Requests, eleven for the host and
 six for the Journal. Scale these proportions from 35 available rows.
 Shorter screens use six or seven rows for Requests. The default divider
 gives the live list 52 of 129 usable columns and history the other 77.
@@ -195,7 +196,7 @@ gaps must explain the missing samples, even if older off-screen data exists.
 | A composition over time | Stacked columns with eighth-cell boundaries | KV cache shares in tall or expanded panels, compact queue counts |
 | A token rate | Bars from zero with a shared scale across concurrent requests within each phase. A missing rate leaves a gap. A measured generation zero gets a baseline tick and a prefill pause leaves the axis clear | generation, prefill |
 | A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick except during prefill pauses, which leave the axis clear. Missing samples have no bar | paging lanes, runtime disk lanes, queue and latency samples |
-| GPU history | Unfilled step trace with four vertical positions per cell and a gap for each missing poll | GPU load, per-device VRAM, temperature and power |
+| GPU history | Unfilled step trace with four vertical positions per cell in tall plots. A single-row plot staggers the dots for seven positions. Missing polls leave gaps. | GPU load, per-device VRAM, temperature and power |
 | One value per request | Bars with eighth-block tops, ordinal spacing | prompt load, first token |
 | A request's time, in a row of text | `phase_bar::phase_spans`: the sessions marks `·` waiting, `▂` prompt, `▄` answer in their colours, cells by largest remainder, one at least for a part that took time; 16 cells (8 on a narrower row), the length the request's time against the slowest on the page | Journal request rows |
 | Parts of a whole, in a row of text | `phase_bar::share_spans`: the same marks filling 12–36 cells, what is neither a `▁` track in `EDGE` | Session summary (`watched`, `requests`) |
@@ -570,8 +571,10 @@ The `--simulate-nvidia MODEL COUNT` demo opens Overview using the selected Linux
 
 In compact Overview lanes, plot changing per-device VRAM in bytes with a shared GiB range for the visible time window. Round bounds out to 256 MiB. Label both bounds. Keep threshold colors relative to each card's capacity. Use percent when the scale label cannot fit or there is no range. The expanded chart and device table retain capacity utilization. Missing samples leave gaps.
 
-With a runtime and multiple dedicated GPUs, reserve one quarter of the width (34–56 columns) at 120 columns and 18 combined chart rows. Keep load and VRAM on the same page of devices when sizing or dragging the divider. Put latency and the queue under those traces if the Sessions dashboard is enabled. Increase the queue space during a backlog when enough rows remain. A hot GPU or a busy card reporting a clock limit takes priority for sensors.
+With a runtime and multiple dedicated GPUs, reserve one quarter of the width (34–56 columns) at 120 columns and 18 combined chart rows. Keep load and VRAM on the same page of devices when sizing or dragging the divider. Put latency and the queue above those traces if the Sessions dashboard is enabled. Increase the queue space during a backlog when enough rows remain. A hot GPU or a busy card reporting a clock limit takes priority for sensors.
 
-In the default host row, pair RAM and VRAM, then show KV occupancy and prompt reuse. Show the runtime's disk reads and writes when observed. Give the space to paging during pressure, recent swap traffic or inspection of a swap event. On Windows only plot commitment above RAM when supplied. Leave unsupported traffic unavailable. Keep idle swap in the memory heading.
+When a runtime supplies latency readings, show TTFT and inter-token latency at the top of the sensor column wherever space permits. Compare the latest reported p50 with the median of the preceding 5–30 consecutive valid p50 readings. Reset on a runtime or model change. Hide the comparison when the baseline is zero or the data is stale. Use amber at a rise of 20% or more and green at a drop of 20% or more.
+
+In the default host row, pair RAM and VRAM meters, then show KV occupancy, prompt reuse and available eviction counters. Distinguish a change in evicted tokens from the SSD cache's lifetime block count. Restore the memory histories during inspection. Show the runtime's disk reads and writes when observed. Give the space to paging during pressure, recent swap traffic or inspection of a swap event. On Windows only plot commitment above RAM when supplied. Leave unsupported traffic unavailable. Keep idle swap in the memory heading.
 
 All time charts use the same poll window. `,` pauses and moves one poll back. `.` moves ahead and Space returns to live sampling. A highlighted column and historical summary follow the chosen poll. Request bars keep their request axis. Keep GPU traces unfilled even in one-row lanes. Missing samples leave gaps. Where space permits, the row above throughput bars shows minimum, arithmetic mean, nearest-rank p95 and maximum over visible measured polls, including zeroes. Service percentiles come directly from the runtime.

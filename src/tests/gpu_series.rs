@@ -164,3 +164,29 @@ fn compact_vram_tracks_sub_percent_changes_and_gaps_with_a_shared_scale() {
     assert_eq!(h.vram_bounds(&cards, 3), Some((5120 << 20, 5376 << 20)));
     assert_eq!(h.vram_bounds(&cards[1..], 3), None);
 }
+
+#[test]
+fn allocation_deltas_follow_card_identity_and_require_both_readings() {
+    let mut cards = gpu::parse("0, GPU-A, A, 91, 50, 100, 70\n1, GPU-B, B, 12, 20, 100, 40\n");
+    let mut h = History::default();
+    h.observe(&cards, 3);
+    assert!(h.allocation_change(&cards[0]).is_none());
+    cards.swap(0, 1);
+    cards[0].used = Some(25 << 20);
+    cards[1].used = Some(49 << 20);
+    h.observe(&cards, 3);
+    assert_eq!(h.allocation_change(&cards[0]), Some(5 << 20));
+    assert_eq!(h.allocation_change(&cards[1]), Some(-(1 << 20)));
+    assert_eq!(
+        h.fleet_note(&cards, Metric::Memory).as_deref(),
+        Some("25–49% used · +4.0 MiB total")
+    );
+    h.observe(&cards[1..], 3);
+    cards[0].used = Some(26 << 20);
+    h.observe(&cards, 3);
+    assert!(h.allocation_change(&cards[0]).is_none());
+    assert_eq!(
+        h.fleet_note(&cards, Metric::Memory).as_deref(),
+        Some("26–49% used")
+    );
+}

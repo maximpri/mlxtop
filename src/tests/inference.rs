@@ -418,3 +418,97 @@ fn expanded_device_dashboard_uses_the_overview_forms() {
         }
     }
 }
+
+#[test]
+fn overview_prioritizes_live_work_and_labels_the_basis_of_each_comparison() {
+    for platform in [Platform::Linux, Platform::Windows] {
+        let mut app = fleet_fixture(platform, 22, "4x5090,2x6000");
+        let screen = render_app(&app, 166, 42);
+        let y = |name: &str| screen.lines().position(|row| row.contains(name)).unwrap();
+        assert_eq!(y("╭ generation "), y("╭ latency "));
+        assert_eq!(y("╭ generation "), y("╭ prefill "));
+        assert!(y("╭ generation ") < y("╭ requests "));
+        assert!(y("╭ requests ") < y("╭ memory "));
+        assert!(y("╭ memory ") < y("╭ recent journal "));
+        assert!(y("╭ recent journal ") < y("╭ GPU devices "));
+        for label in [
+            "LOAD TREND",
+            "min 62% · 34 pp spread",
+            "5–17% used",
+            "last 2048.0 tok/s · 9s ago",
+            "p50 vs recent median",
+            "+33%",
+            "last prompt reuse",
+            "SSD evictions 0 total",
+            "50.0 GiB headroom",
+        ] {
+            assert!(screen.contains(label), "missing {label} on {platform:?}");
+        }
+        let attributed = platform == Platform::Linux;
+        assert_eq!(screen.contains("LLM 28.5 GiB · other 6.0 GiB"), attributed);
+        assert_eq!(screen.contains("per-process VRAM unavailable"), !attributed);
+        app.collector.current.llm_extras.kv_evicted_tokens_delta = Some(304);
+        assert!(render_app(&app, 166, 42).contains("evicted 304 tok"));
+        app.collector.current.llm_extras.kv_evicted_tokens_delta = None;
+        app.collector.current.ssd_cache = None;
+        assert!(render_app(&app, 166, 42).contains("evictions —"));
+        key(&mut app, ',');
+        assert!(!render_app(&app, 166, 42).contains("50.0 GiB headroom"));
+    }
+}
+
+#[test]
+fn latency_comparisons_need_five_contiguous_samples_from_the_same_runtime() {
+    let mut app = fixture(Platform::Linux, 6);
+    for (poll, v) in app
+        .collector
+        .inference
+        .iter_mut()
+        .zip([10., 20., 30., 100., 900., 45.])
+    {
+        poll.ttft = Some((v, None));
+    }
+    let delta = |app: &App| app.latency_delta(|p| p.ttft);
+    assert_eq!(delta(&app), Some(50.));
+    app.collector.inference[1].new_runtime = true;
+    assert_eq!(delta(&app), None);
+    app.collector.inference[1].new_runtime = false;
+    app.collector.inference[1].ttft = None;
+    assert_eq!(delta(&app), None);
+    app.collector.inference[1].ttft = Some((20., None));
+    app.collector.current.llm_status = "stale".into();
+    assert_eq!(delta(&app), None);
+    app.collector.current.llm_status = "processing".into();
+    for poll in app.collector.inference.iter_mut().take(5) {
+        poll.ttft = Some((0., None));
+    }
+    assert_eq!(delta(&app), None);
+}
+
+#[test]
+fn single_row_traces_preserve_seven_levels_and_match_the_inspector() {
+    use crate::chart_render::plot::Series;
+    use ratatui::{backend::TestBackend, Terminal};
+    let app = fixture(Platform::Linux, 1);
+    let points: Vec<_> = (0..=6)
+        .map(|v| RenderPoint {
+            value: Some(v),
+            tone: Tone::Blue,
+            split: None,
+            break_before: false,
+        })
+        .collect();
+    let mut term = Terminal::new(TestBackend::new(7, 1)).unwrap();
+    term.draw(|frame| {
+        app.chart_engine()
+            .draw(frame, frame.area(), &points, 6, Series::Level)
+    })
+    .unwrap();
+    let b = term.backend().buffer();
+    let mut glyphs = std::collections::HashSet::new();
+    for x in 0..7 {
+        let glyph = b[(x, 0)].symbol();
+        assert!(glyphs.insert(glyph));
+        assert_eq!(glyph, Series::Level.inline(u64::from(x), 6).to_string());
+    }
+}

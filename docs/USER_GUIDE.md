@@ -69,8 +69,22 @@ or, under a healthy verdict, the biggest [limit](#what-limits-this-server)
 the session has measured (`Biggest limit this session: … · b for all`). How
 the verdict decides is under [Slowdowns](#slowdowns); its rarer findings are
 under [Decode efficiency](#decode-efficiency) and
-[GPU findings](#gpu-findings). On Linux and Windows with GPU cards, a compact
-table of the cards sits under the verdict.
+[GPU findings](#gpu-findings).
+
+On a healthy server, the verdict can show live generation speed, active
+requests and queue depth. Read down the screen from generation and prefill
+to requests, memory and recent events. An idle prefill chart keeps the
+last measured rate and its age while the reading remains in view.
+
+On a wide screen the latency panel shows time to first token (TTFT) and
+inter-token latency (ITL) in milliseconds. A signed percentage compares the
+latest p50 with the median of the previous 5 to 30 consecutive p50 readings
+for this runtime and model. A rise of 20% or more appears in amber and a
+fall of 20% or more in green. Missing samples interrupt the comparison.
+
+The device table at the bottom shows each card's limits and, on wide screens,
+its load history and VRAM changes since the previous poll. A spread of 20 pp
+means the busiest GPU ran 20 percentage points above the least busy GPU.
 
 With no engine detected, `● Host monitoring only` means mlxtop can assess the
 machine but cannot judge inference speed. Host alerts still take priority.
@@ -366,7 +380,13 @@ the request number. A finished request keeps its history and loses its live
 reading.
 
 With an inference engine and several dedicated GPUs, Overview prioritizes
-per-card load and VRAM, latency and queue depth. The right column needs
+latency and queue depth above per-card load and VRAM. The memory panel
+separates host RAM from device memory. Where the driver reports process
+allocations, the VRAM meter distinguishes the runtime from other allocations.
+Press `,` to inspect their histories and Space to resume. The KV cache
+panel separates occupancy, prompt reuse and evictions. Evicted tokens
+refer to the last interval and SSD eviction totals count blocks over the
+cache's lifetime. The right column needs
 120 columns and 18 combined chart rows. Heat or a reported clock limit
 brings power and temperature back into view. Open `g` and press `t` to
 see those sensors at any time.
@@ -1664,22 +1684,19 @@ Mouse controls are on by default. If the footer says `m enable mouse`,
 press `m` to restore dragging. To start in text selection mode, turn off
 **Mouse capture** in Settings.
 
-Drag between the host, requests, throughput and recent Journal rows to
+Drag between the throughput, requests, host and recent Journal rows to
 change their heights. Memory and generation share a column, as do KV cache
 and prefill. When the GPU has its own column, prefill also uses the
-space under paging. Drag a column edge to resize the cards that share it. The divider inside **requests** moves independently. With
+space above paging. Drag a column edge to resize the cards that share it. The divider inside **requests** moves independently. With
 that card selected, `Ctrl` or `Alt` with `←` or `→` moves its divider one cell.
 You can also resize stacked pairs such as KV cache and runtime disk, paging
 and compression, or GPU load and GPU power.
 
 Grab a horizontal border by the lower panel edge above it (a panel's
 title row stays a click that selects it) and a vertical one by either edge.
-Where a row border meets a column border, dragging moves both. While the
-pointer is over a border, the line to grab is drawn heavy and white (`━`,
-`┃`), with arrows at the pointer for the way it moves: `◀▶` across a column
-border, `↕` on a row border. Only that line is marked: the selected chart's
-cyan border and `▸` marker step back until the pointer leaves, so the two
-are not confused.
+Where a row border meets a column border, dragging moves both. A short
+white handle marks the nearest free border stroke. Look for `◀▶` between
+columns and `↕` between rows. Chart captions stay readable as you drag.
 The footer says what a drag does there (`drag ◀▶ to resize columns ·
 double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
 corner). It stays marked while dragged. No panel
@@ -1695,7 +1712,7 @@ that implement OSC 22, such as kitty, Ghostty and foot, show it; others
 ignore the request. The pointer goes back to the terminal's own when it
 leaves the Overview, when an overlay opens and when mlxtop exits. If your
 terminal prints stray characters instead, turn **Pointer shapes** off in
-Settings (`pointer_shapes`); the heavy white line works either way.
+Settings (`pointer_shapes`). The resize handle works either way.
 
 The arrangement is saved when you release a border, as shares of the screen
 rather than cells, in `config.json`'s `layout` object, so it applies at any

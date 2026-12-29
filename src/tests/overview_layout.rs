@@ -32,13 +32,21 @@ fn a_border_moves_cells_between_its_neighbours_and_stops_at_their_minimums() {
         resize(&[10, 10, 10, 6], 0, 9, &ROW_MIN),
         Some(vec![17, 3, 10, 6])
     );
-    // And the first at its six.
+    // The throughput row needs four lines.
     assert_eq!(
         resize(&[10, 10, 10, 6], 0, -9, &ROW_MIN),
-        Some(vec![6, 14, 10, 6])
+        Some(vec![4, 16, 10, 6])
     );
     // No border after the last part.
     assert_eq!(resize(&[10, 10], 1, 1, &ROW_MIN), None);
+}
+
+#[test]
+fn stored_row_weights_follow_their_panels_when_inference_moves_up() {
+    let old = json!({"rows":[11.0,8.0,12.0,6.0]});
+    let layout = Arrangement::from_value(Some(&old));
+    assert_eq!(layout.rows, Some([12., 8., 11., 6.]));
+    assert_eq!(layout.to_value().unwrap()["rows"], old["rows"]);
 }
 
 #[test]

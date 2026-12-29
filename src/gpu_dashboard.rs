@@ -5,7 +5,8 @@ use crate::domain::ChartMetric;
 use crate::formatting::{bytes, compact_label};
 use crate::gpu;
 use crate::theme::{
-    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, MUTED, PANEL, SELECTED_ROW, YELLOW,
+    draw_canvas_panel, heading_span, stipple_meter, BLUE, CYAN, GREEN, MUTED, PANEL, SELECTED_ROW,
+    YELLOW,
 };
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
@@ -77,6 +78,7 @@ enum Column {
     Card,
     Name,
     Utilization,
+    History,
     State,
     MemoryLoad,
     Memory,
@@ -94,6 +96,9 @@ enum Column {
 fn plan(width: u16, devices: &[gpu::Device]) -> Vec<Column> {
     let reports = |reading: fn(&gpu::Device) -> bool| devices.iter().any(reading);
     let mut columns = vec![Column::Card, Column::Name, Column::Utilization];
+    if width >= 150 {
+        columns.push(Column::History);
+    }
     if width >= 100 {
         columns.push(Column::State);
     }
@@ -129,7 +134,9 @@ fn plan(width: u16, devices: &[gpu::Device]) -> Vec<Column> {
 
 fn constraint(column: Column, width: u16) -> Constraint {
     match column {
-        Column::Card => Constraint::Length(7),
+        Column::Card => Constraint::Length(if width >= 150 { 5 } else { 7 }),
+        Column::Name if width >= 150 => Constraint::Length(26),
+        Column::History => Constraint::Fill(3),
         Column::Name => Constraint::Fill(if width >= 120 { 3 } else { 2 }),
         Column::Utilization if width >= 100 => Constraint::Fill(2),
         Column::Utilization => Constraint::Length(17),
@@ -170,6 +177,7 @@ fn label(column: Column, held: Held) -> &'static str {
         Column::Card => "GPU",
         Column::Name => "DEVICE",
         Column::Utilization => "UTILIZATION",
+        Column::History => "LOAD TREND",
         Column::State => "STATE",
         Column::MemoryLoad if held == Held::Vram => "VRAM LOAD",
         Column::MemoryLoad => "RAM LOAD",
@@ -228,14 +236,11 @@ fn meter(frame: &mut Frame, area: Rect, percent: Option<u16>, color: Color) {
     );
 }
 
-pub(crate) fn draw(
-    frame: &mut Frame,
-    area: Rect,
-    devices: &[gpu::Device],
-    selected: usize,
-    thresholds: Thresholds,
-    unit: crate::temperature::Unit,
-) {
+pub(crate) fn draw(frame: &mut Frame, area: Rect, devices: &[gpu::Device], app: &crate::app::App) {
+    let selected = app.gpu_selected;
+    let thresholds = app.thresholds;
+    let unit = app.temperature_unit;
+    let history = &app.collector.gpu_series;
     if area.width < 4 || area.height < 4 || devices.is_empty() {
         return;
     }
@@ -352,6 +357,10 @@ pub(crate) fn draw(
                 Column::Utilization => {
                     meter(frame, cell, device.utilization.map(u16::from), load_color)
                 }
+                Column::History => {
+                    let plot = Rect::new(cell.x, cell.y, cell.width.saturating_sub(2), 1);
+                    app.draw_load_trend(frame, plot, device);
+                }
                 Column::State => {
                     let fault =
                         device.throttle().is_some_and(|cause| cause.is_fault()) && device.busy();
@@ -367,12 +376,28 @@ pub(crate) fn draw(
                     device.memory_percent(),
                     memory_color.unwrap_or(BLUE),
                 ),
-                Column::Memory => text(
-                    frame,
-                    cell,
-                    memory_label(device),
-                    memory_color.unwrap_or(Color::White),
-                ),
+                Column::Memory => {
+                    let label = memory_label(device);
+                    let len = label.chars().count() as u16;
+                    text(frame, cell, label, memory_color.unwrap_or(Color::White));
+                    if let Some(delta) = history.allocation_change(device) {
+                        let n = delta.unsigned_abs().div_ceil(1 << 20);
+                        let change = if n < 1024 {
+                            format!("{n}M")
+                        } else {
+                            format!("{:.1}G", n as f64 / 1024.)
+                        };
+                        let glyph = if delta > 0 { "+" } else { "−" };
+                        if len + change.len() as u16 + 3 <= cell.width {
+                            frame.buffer_mut().set_string(
+                                cell.x + len + 1,
+                                cell.y,
+                                format!("{glyph}{change}"),
+                                Style::default().fg(if delta > 0 { BLUE } else { GREEN }),
+                            );
+                        }
+                    }
+                }
                 Column::Power => text(
                     frame,
                     cell,

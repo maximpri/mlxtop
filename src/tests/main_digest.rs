@@ -650,7 +650,7 @@ fn from_forty_rows_the_host_row_keeps_both_stacked_charts() {
         "the fixture has runtime disk traffic"
     );
     for height in 40..=60 {
-        let [host, requests, throughput, journal] = drawn_rows(&app, height);
+        let [throughput, requests, host, journal] = drawn_rows(&app, height);
         assert!(host >= 11, "host {host} at {height} rows");
         assert!(throughput >= 8, "throughput {throughput} at {height} rows");
         assert!(
@@ -672,10 +672,10 @@ fn from_forty_rows_the_host_row_keeps_both_stacked_charts() {
         assert!(cache.height >= 5 && disk.height >= 5, "at {height} rows");
     }
     // The default height is fixed for a given terminal.
-    assert_eq!(drawn_rows(&app, 40), [11, 9, 9, 6]);
-    assert_eq!(drawn_rows(&app, 41), [11, 10, 9, 6]);
-    assert_eq!(drawn_rows(&app, 42), [11, 10, 10, 6]);
-    assert_eq!(drawn_rows(&app, 43), [12, 10, 10, 6]);
+    assert_eq!(drawn_rows(&app, 40), [9, 9, 11, 6]);
+    assert_eq!(drawn_rows(&app, 41), [9, 10, 11, 6]);
+    assert_eq!(drawn_rows(&app, 42), [10, 10, 11, 6]);
+    assert_eq!(drawn_rows(&app, 43), [10, 10, 12, 6]);
     assert_eq!(crate::ui::default_rows(34, false), [10, 7, 11, 6]);
     assert_eq!(crate::ui::default_rows(19, true), [7, 7, 5, 0]);
 }
@@ -687,10 +687,10 @@ fn a_saved_arrangement_still_wins_over_the_held_host_row() {
     app.charts
         .arrangement
         .set(crate::overview_layout::Arrangement {
-            rows: Some([9.0, 12.0, 10.0, 6.0]),
+            rows: Some([10.0, 12.0, 9.0, 6.0]),
             ..Default::default()
         });
-    assert_eq!(drawn_rows(&app, 42), [9, 12, 10, 6]);
+    assert_eq!(drawn_rows(&app, 42), [10, 12, 9, 6]);
 }
 
 #[test]

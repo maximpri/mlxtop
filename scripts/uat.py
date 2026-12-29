@@ -128,6 +128,15 @@ def overview(platform, size, text):
     if size == "80x24":
         return
     chart_styles(rows)
+    # Check the relative placement of actual panel headings. The same
+    # hierarchy must survive changes in platform and available sensors.
+    def panel_row(title):
+        return next((i for i, row in enumerate(rows) if "╭ " + title + " " in row), -1)
+
+    check(0 < panel_row("generation") == panel_row("prefill") == panel_row("latency")
+          < panel_row("requests") < panel_row("memory") < panel_row("recent journal"),
+          "inference panels out of order")
+    check("p50 vs recent median" in text, "latency comparison missing")
     if platform == "macos":
         for title in ("GPU load", "GPU power", "GPU temperature"):
             check_trace(chart_body(rows, title), title)
@@ -138,6 +147,14 @@ def overview(platform, size, text):
     for label in ["Host RSS 6.0 GiB", "Model 20.0 GiB", "RTX PRO 6000 Blackwell", "TTFT", "ITL",
                   "LLM VRAM —" if platform == "windows" else "LLM VRAM 35.5 GiB"]:
         check(label in text, "missing " + label)
+    check(panel_row("GPU devices") > panel_row("recent journal"), "device table is out of order")
+    check("LOAD TREND" in text and "prompt reuse" in text, "missing load trend or cache reuse")
+    check(("per-process VRAM unavailable" if platform == "windows" else "LLM 35.5 GiB · other 6.0 GiB")
+          in text, "incorrect VRAM attribution")
+    header = panel_row("GPU devices") + 1
+    left, right = rows[header].index("LOAD TREND"), rows[header].index("STATE")
+    for index, row in enumerate(rows[header + 1:header + 7]):
+        check_trace([row[left:right]], f"device {index} load history")
     # Inspect the actual plotted cells, independent of the card table.
     for metric in ("GPU load", "VRAM"):
         body = chart_body(rows, metric)

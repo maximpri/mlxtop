@@ -62,6 +62,51 @@ impl History {
             .any(|poll| poll.iter().any(|r| r.power.is_some()))
     }
 
+    /// Topology changes cannot manufacture an allocation on a new GPU.
+    pub(crate) fn allocation_change(&self, card: &Device) -> Option<i128> {
+        self.allocation_delta(card).filter(|&v| v != 0)
+    }
+
+    fn allocation_delta(&self, card: &Device) -> Option<i128> {
+        let mut samples = self.0.iter().rev();
+        let mut used = || samples.next()?.iter().find(|r| r.uuid == card.uuid)?.used;
+        Some(i128::from(used()?) - i128::from(used()?))
+    }
+
+    fn fleet_note(&self, cards: &[Device], metric: Metric) -> Option<String> {
+        // Only label the whole fleet when all its readings are present.
+        let mut range = None;
+        for card in cards {
+            let p = match metric {
+                Metric::Load => u16::from(card.utilization?),
+                Metric::Memory => card.memory_percent()?,
+                _ => return None,
+            };
+            let (lo, hi) = range.unwrap_or((p, p));
+            range = Some((p.min(lo), p.max(hi)));
+        }
+        let (lo, hi) = range?;
+        if metric == Metric::Load {
+            return Some(format!("min {lo}% · {} pp spread", hi - lo));
+        }
+        let mut label = if lo == hi {
+            format!("{lo}% used")
+        } else {
+            format!("{lo}–{hi}% used")
+        };
+        if let Some(delta) = cards
+            .iter()
+            .map(|card| self.allocation_delta(card))
+            .sum::<Option<i128>>()
+            .filter(|v| *v != 0)
+        {
+            let sign = if delta > 0 { "+" } else { "−" };
+            let amount = crate::formatting::bytes(u64::try_from(delta.unsigned_abs()).ok()?);
+            label += &format!(" · {sign}{amount} total");
+        }
+        Some(label)
+    }
+
     fn values(&self, device: &Device, metric: Metric, count: usize) -> Vec<Option<u64>> {
         self.series(device, count, |r| metric.value(r))
     }
@@ -139,6 +184,25 @@ impl Metric {
 impl App {
     pub(crate) fn multi_gpu(&self) -> bool {
         self.collector.current.gpus.len() > 1
+    }
+
+    pub(crate) fn draw_load_trend(&self, frame: &mut Frame, plot: Rect, card: &Device) {
+        use crate::chart_render::plot::Series;
+        let count = self.charts.visible_samples(Chart::Gpu, plot.width.into());
+        let points: Vec<_> = self
+            .collector
+            .gpu_series
+            .values(card, Metric::Load, count)
+            .into_iter()
+            .map(|value| RenderPoint {
+                value,
+                tone: Tone::Muted,
+                split: None,
+                break_before: false,
+            })
+            .collect();
+        self.chart_engine()
+            .draw(frame, plot, &points, 100, Series::Metric(ChartMetric::Gpu));
     }
 
     /// Every visible card gets the same time window and vertical scale.
@@ -237,6 +301,11 @@ impl App {
             };
             (Line::from(line.as_str()).width() + 4 <= usize::from(area.width))
                 .then(|| Line::from(Span::styled(line, Style::default().fg(MUTED))))
+        } else if area.height >= 5 && self.inference_active() && self.offset() == 0 {
+            history
+                .fleet_note(cards, metric)
+                .filter(|s| s.chars().count() + 4 <= usize::from(area.width))
+                .map(|s| Line::styled(s, Style::default().fg(MUTED)))
         } else {
             None
         };
@@ -376,6 +445,24 @@ impl App {
                 gutter.into(),
                 Style::default().fg(if selected { CYAN } else { MUTED }),
             );
+            if metric == Metric::Memory
+                && !named
+                && id.chars().count() + text.chars().count() + 3 < usize::from(gutter)
+            {
+                if let Some(delta) = history.allocation_change(g) {
+                    let (glyph, color) = if delta > 0 {
+                        ("↑", crate::theme::BLUE)
+                    } else {
+                        ("↓", crate::theme::GREEN)
+                    };
+                    b.set_string(
+                        inner.x + id.chars().count() as u16 + 1,
+                        y,
+                        glyph,
+                        Style::default().fg(color),
+                    );
+                }
+            }
             let len = text.chars().count() as u16;
             if len + id.chars().count() as u16 + 1 < gutter {
                 b.set_string(
