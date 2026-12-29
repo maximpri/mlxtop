@@ -134,6 +134,8 @@ pub(crate) struct CollectorView {
     /// Which host counters exist; Linux has no compressor counters to chart.
     pub(crate) platform: Platform,
     pub(crate) gpu_history: VecDeque<ChartPoint>,
+    pub(crate) gpu_prompt: VecDeque<ChartPoint>,
+    pub(crate) gpu_kv: VecDeque<ChartPoint>,
     pub(crate) gpu_series: crate::gpu_series::History,
     /// The Apple GPU's own power in mW, aligned with `gpu_history`: red
     /// where its clock was held back (`SocReading::held_clock`).
@@ -463,7 +465,9 @@ impl Collector {
             history_limit,
             config,
             host::system(),
-            Platform::current(),
+            crate::simulation::FLEET
+                .get()
+                .map_or_else(Platform::current, |(_, p)| *p),
             crate::config::home_dir(),
         );
         collector.config_ignored = crate::config::config_ignored();
@@ -489,6 +493,9 @@ impl Collector {
         home: Option<PathBuf>,
     ) -> Self {
         let (total_memory, page_size, metal) = match platform {
+            _ if crate::simulation::FLEET.get().is_some() => {
+                (128_u64 << 30, 4096, MetalTelemetry::default())
+            }
             Platform::MacOs => {
                 let total_memory = host
                     .command_u64("/usr/sbin/sysctl", &["-n", "hw.memsize"])
@@ -602,9 +609,9 @@ impl Collector {
 
     pub(crate) fn sample(&mut self) -> Sample {
         let sample_started = Instant::now();
-        if let Some(n) = crate::simulation::FLEET.get() {
+        if let Some((n, platform)) = crate::simulation::FLEET.get() {
             return self.conclude(
-                crate::simulation::sample(n, self.current.sequence + 1),
+                crate::simulation::sample(n, self.current.sequence + 1, *platform),
                 sample_started,
             );
         }
@@ -1226,6 +1233,8 @@ impl Collector {
                 .as_ref()
                 .is_some_and(|last| *last != identity)
             {
+                self.view.gpu_prompt.clear();
+                self.view.gpu_kv.clear();
                 self.view.generation_history.clear();
                 self.view.generation_requests.clear();
                 self.view.prefill_history.clear();
@@ -1488,6 +1497,20 @@ impl Collector {
         self.view
             .gpu_series
             .observe(&sample.gpus, self.history_limit);
+        if !sample.gpus.is_empty() || !self.view.gpu_prompt.is_empty() {
+            push_history_with_tone(
+                &mut self.view.gpu_prompt,
+                crate::gpu_workload::prompt(&sample),
+                Tone::Cyan,
+                self.history_limit,
+            );
+            push_history_with_tone(
+                &mut self.view.gpu_kv,
+                crate::gpu_workload::occupancy(&sample),
+                Tone::Blue,
+                self.history_limit,
+            );
+        }
         let temperature = sample.hottest_gpu_celsius();
         self.view.gpu_temperature_seen |= temperature.is_some();
         push_history_with_tone(

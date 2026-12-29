@@ -112,7 +112,11 @@ impl GpuIssue {
                 "Check the GPU driver; the runtime is not using the GPU."
             }
             Self::Offload { .. } => "Use a smaller quantization or context to fit VRAM.",
-            Self::VramFull { .. } if cfg!(target_os = "windows") => {
+            Self::VramFull { .. }
+                if crate::simulation::FLEET
+                    .get()
+                    .map_or(cfg!(windows), |(_, p)| *p == crate::host::Platform::Windows) =>
+            {
                 "Free VRAM; spill into shared memory is much slower."
             }
             Self::VramFull { .. } => "Free VRAM: unload models or reduce context.",

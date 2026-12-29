@@ -1003,7 +1003,10 @@ fn simulated_cards_keep_dedicated_memory_on_mac() {
         let cards = crate::simulation::parse(&mut vec!["--simulate-nvidia".into(), spec.into()])
             .unwrap()
             .unwrap();
-        json(&crate::simulation::sample(&cards, 8), Platform::MacOs)
+        json(
+            &crate::simulation::sample(&cards, 8, Platform::Linux),
+            Platform::MacOs,
+        )
     };
     let mixed = report("2x4090,1xh100");
     let memory = &mixed["host"]["memory"];

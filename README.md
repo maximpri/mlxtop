@@ -461,7 +461,7 @@ mlxtop is an independent project and isn't affiliated with Apple.
 
 ### NVIDIA demo on any platform
 
-Try `mlxtop --simulate-nvidia h100 4` for four H100s or `mlxtop --simulate-nvidia 2x4090,1xh100` for a mixed setup. List the profiles and their limits with `mlxtop --simulate-nvidia list`. Use `[` and `]` to inspect each card. This synthetic demo runs on macOS, Linux and Windows without an NVIDIA driver.
+Try `mlxtop --simulate-nvidia h100 4` for four H100s or `mlxtop --simulate-nvidia 2x4090,1xh100` for a mixed setup. List the profiles and their limits with `mlxtop --simulate-nvidia list`. Add `--simulate-platform linux` or `--simulate-platform windows` to preview that platform’s Overview. Press `g` for workload charts, `t` for sensors and `[` or `]` to select a card. This synthetic demo runs on macOS, Linux and Windows without an NVIDIA driver.
 
 ### Test a plan
 

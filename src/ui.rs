@@ -597,9 +597,16 @@ impl App {
         let divider_str = if tight_header { " " } else { " · " };
         let tabs_width = tab_labels.iter().map(Line::width).sum::<usize>()
             + tab_labels.len().saturating_sub(1) * divider_str.chars().count();
+        let demo = crate::simulation::FLEET.get().map(|(_, p)| {
+            if *p == Platform::Windows {
+                "WIN"
+            } else {
+                "LNX"
+            }
+        });
         let title = if tight_header {
             Line::from(Span::styled(
-                " mlxtop",
+                demo.map_or_else(|| " mlxtop".into(), |p| format!(" SIM {p}")),
                 Style::default()
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
@@ -612,7 +619,10 @@ impl App {
                         .fg(Color::White)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("v{VERSION}"), Style::default().fg(MUTED)),
+                Span::styled(
+                    demo.map_or_else(|| format!("v{VERSION}"), |p| format!("SIM {p}")),
+                    Style::default().fg(MUTED),
+                ),
             ])
         };
         let chunks = Layout::default()
@@ -892,7 +902,11 @@ impl App {
         let device_height = if devices {
             gpu_dashboard::height(
                 self.collector.current.gpus.len(),
-                if compact { 4 } else { 6 },
+                if compact {
+                    4
+                } else {
+                    area.height.saturating_sub(28).clamp(6, 11)
+                },
             )
         } else {
             0
@@ -1800,7 +1814,11 @@ impl App {
                 .arrangement
                 .get()
                 .gpu_split
-                .unwrap_or(if pair { 1.0 / 3.0 } else { 0.5 });
+                .unwrap_or(if pair && !self.multi_gpu() {
+                    1.0 / 3.0
+                } else {
+                    0.5
+                });
         let [top, rest] = crate::overview_layout::apportion(
             area.height,
             [share, 1.0 - share],

@@ -189,6 +189,7 @@ pub(crate) struct App {
     pub(crate) request_scroll: usize,
     pub(crate) charts: chart_navigation::Navigation,
     pub(crate) gpu_selected: usize,
+    pub(crate) gpu_sensors: bool,
     pub(crate) help: bool,
     /// The session summary overlay.
     pub(crate) summary_open: bool,
@@ -275,6 +276,7 @@ impl App {
                 charts
             },
             gpu_selected: 0,
+            gpu_sensors: false,
             help: false,
             summary_open: false,
             inspector: None,
@@ -784,6 +786,13 @@ impl App {
                         || !(self.charts.serving || self.serving_stats());
                     self.charts.serving = self.charts.expanded;
                     self.charts.focused = Chart::Prompt;
+                }
+                KeyCode::Char('t')
+                    if self.charts.expanded
+                        && self.charts.focused == Chart::Gpu
+                        && !self.collector.current.gpus.is_empty() =>
+                {
+                    self.gpu_sensors = !self.gpu_sensors;
                 }
                 KeyCode::Char('g')
                     if !self.collector.current.gpus.is_empty()
@@ -1558,6 +1567,7 @@ impl App {
         self.request_scroll = 0;
         self.charts = chart_navigation::Navigation::default();
         self.gpu_selected = 0;
+        self.gpu_sensors = false;
         self.journal_filter = JournalFilter::All;
         self.alert = None;
         self.critical_episode = false;

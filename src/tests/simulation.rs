@@ -2,6 +2,10 @@
 use super::*;
 use crate::advisor::HardwareBudget;
 
+fn sample(cards: &[&Board], t: u64) -> Sample {
+    super::sample(cards, t, Platform::Linux)
+}
+
 fn config(spec: &str) -> Fleet {
     let mut args = vec!["--simulate-nvidia".into()];
     args.extend(spec.split_whitespace().map(str::to_owned));
@@ -82,4 +86,55 @@ fn mixed_vram_and_speed_follow_the_limiting_card() {
         sample(&config("3x4090"), 8).llm_generation_tps
     );
     assert_eq!(sample(&config("5080 1"), 8).llm_model_size, Some(5 << 30));
+}
+
+#[test]
+fn previews_follow_the_target_collectors() {
+    for (name, target) in [("linux", Platform::Linux), ("windows", Platform::Windows)] {
+        let mut args = vec![
+            "--simulate-nvidia".into(),
+            "2x4090,1xh100".into(),
+            "--simulate-platform".into(),
+            name.into(),
+        ];
+        assert_eq!(platform(&mut args).unwrap(), target);
+        let cards = parse(&mut args).unwrap().unwrap();
+        assert!(args.is_empty());
+        let s = super::sample(&cards, 12, target);
+        let linux = target == Platform::Linux;
+        assert_eq!(s.linux_file_paging, linux);
+        assert_eq!(s.paging_unavailable, !linux);
+        assert_eq!(s.disk.read.is_some(), linux);
+        assert_eq!(s.gpus[2].limits.processes.is_empty(), !linux);
+        assert_eq!(s.llm_processes.len(), 3);
+        assert_eq!(s.llm_prefill_tps, Some(2048.));
+        assert_eq!(s.llm_cache_interval_efficiency, Some(50.));
+        assert_eq!(crate::gpu_workload::prompt(&s), Some(12288));
+        let mut app = crate::tests::test_app(0);
+        app.collector.platform = target;
+        app.collector.current = s;
+        for (w, h) in [(80, 24), (166, 42)] {
+            let screen = crate::tests::render_app(&app, w, h);
+            for label in [
+                "GPU devices",
+                "RTX 4090",
+                "H100",
+                "generation",
+                "prefill",
+                "KV cache",
+                "requests",
+            ] {
+                assert!(screen.contains(label), "{name} {label}\n{screen}");
+            }
+            assert!(!screen.contains("compression"), "{screen}");
+        }
+    }
+    assert!(platform(&mut vec!["--simulate-platform".into(), "windows".into()]).is_err());
+    assert!(platform(&mut vec![
+        "--simulate-platform".into(),
+        "bad".into(),
+        "--simulate-nvidia".into(),
+        "4".into()
+    ])
+    .is_err());
 }

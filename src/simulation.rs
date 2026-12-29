@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! A deterministic, isolated GPU dashboard demonstration.
+use crate::host::Platform;
 use crate::{
     domain::{RequestUsage, Sample, TelemetrySource},
     gpu::{Device, Limits, Vendor},
@@ -17,7 +18,27 @@ pub(crate) struct Board {
     fan: bool,
 }
 type Fleet = Vec<&'static Board>;
-pub(crate) static FLEET: OnceLock<Fleet> = OnceLock::new();
+pub(crate) static FLEET: OnceLock<(Fleet, Platform)> = OnceLock::new();
+
+pub(crate) fn platform(args: &mut Vec<String>) -> Result<Platform, String> {
+    let Some(i) = args.iter().position(|a| a == "--simulate-platform") else {
+        return Ok(if cfg!(windows) {
+            Platform::Windows
+        } else {
+            Platform::Linux
+        });
+    };
+    if !args.iter().any(|a| a == "--simulate-nvidia") {
+        return Err("--simulate-platform requires --simulate-nvidia".into());
+    }
+    let target = match args.get(i + 1).map(String::as_str) {
+        Some("linux") => Platform::Linux,
+        Some("windows") => Platform::Windows,
+        _ => return Err("use --simulate-platform linux or windows".into()),
+    };
+    args.drain(i..i + 2);
+    Ok(target)
+}
 
 // Nominal board limits. Clock traces are illustrative. See the linked specifications in the guide.
 const PROFILES: &[Board] = &[
@@ -227,7 +248,8 @@ pub(crate) fn parse(args: &mut Vec<String>) -> Result<Option<Fleet>, String> {
     Ok(Some(fleet))
 }
 
-pub(crate) fn sample(fleet: &[&Board], t: u64) -> Sample {
+pub(crate) fn sample(fleet: &[&Board], t: u64, platform: Platform) -> Sample {
+    let windows = platform == Platform::Windows;
     let gib = 1u64 << 30;
     let n = fleet.len();
     let min_bw = fleet.iter().map(|p| p.bandwidth).min().unwrap();
@@ -242,7 +264,7 @@ pub(crate) fn sample(fleet: &[&Board], t: u64) -> Sample {
     // Integrate at each previous concurrency level, so a new arrival
     // cannot reduce an existing request's generated-token count.
     let generated = |i: u64| {
-        (i * 12..phase)
+        (i * 12 + 2..phase)
             .map(|tick| rate(tick / 12))
             .sum::<f64>()
             .round() as u64
@@ -292,7 +314,11 @@ pub(crate) fn sample(fleet: &[&Board], t: u64) -> Sample {
                     link_width: Some(16),
                     link_gen_max: Some(p.gen),
                     link_width_max: Some(16),
-                    processes: vec![(8100 + i, held - gib), (9000, gib)],
+                    processes: if windows {
+                        Vec::new()
+                    } else {
+                        vec![(8100 + i, held - gib), (9000, gib)]
+                    },
                     ..Default::default()
                 },
             }
@@ -305,35 +331,119 @@ pub(crate) fn sample(fleet: &[&Board], t: u64) -> Sample {
     } else {
         "SIMULATED-32B"
     };
+    // New arrivals restore their prefix, then prefill 4096 tokens over two ticks.
+    let entering = running > 0 && phase % 12 < 2;
+    let decoding = running - u64::from(entering);
+    let done = (phase % 12 + 1) * 2048;
+    let cached = running.saturating_sub(1) * 4096;
     let requests = (0..running)
         .map(|i| RequestUsage {
             provider: provider.into(),
             model: model.into(),
             id: format!("sim-{}-{i}", t / 48),
             prompt: 4096 * (i + 1),
+            cached: Some(i * 4096),
+            prefilled: (entering && i + 1 == running).then_some(cached + done),
             output: Some(generated(i)),
+            output_tps: (i < decoding).then_some(speed),
             ..Default::default()
         })
         .collect();
+    let workers: Vec<_> = (0..n)
+        .map(|i| {
+            let name = if windows { "python.exe" } else { "vllm-worker" };
+            crate::domain::LlmProcess {
+                pid: 8100 + i as u32,
+                name: name.into(),
+                command: format!("{name} --rank {i}"),
+                rss: gib,
+                cpu: if running > 0 { 12. } else { 1. },
+                memory_percent: Some(100. / 128.),
+                state: "R".into(),
+                pageins: None,
+                pagein_rate: None,
+                footprint: None,
+                gpu_time_ns: None,
+                gpu_percent: None,
+            }
+        })
+        .collect();
+    let reuse = (running > 0).then(|| 100. * (running - 1) as f64 / (running + 1) as f64);
     Sample {
         sequence: t,
-        updated: "SIMULATION".into(),
+        rate_ready: t > 1,
+        vm_available: true,
+        swap_available: true,
+        swap_total: 8 * gib,
+        paging_unavailable: windows,
+        linux_file_paging: !windows && t > 1,
+        anonymous: if windows { 42 * gib } else { 34 * gib },
+        file_backed: if windows { 0 } else { 8 * gib },
+        llm_cpu: workers.iter().map(|p| p.cpu).sum(),
+        llm_rss: n as u64 * gib,
+        llm_pid: workers[0].pid,
+        llm_top: workers[0].name.clone(),
+        llm_processes: workers,
+        llm_prefix_hit_rate: reuse,
+        llm_latency: Some(crate::domain::Latency {
+            first_token: Some((310., Some(860.))),
+            inter_token: None,
+        }),
+        thermal: crate::platform::linux_thermal_label(
+            cards.iter().filter_map(|g| g.temperature).max(),
+        ),
+        updated: format!("{:02}:{:02}:{:02}", t / 3600 % 24, t / 60 % 60, t % 60),
         ts: crate::collector::epoch_millis(now),
         total_memory: 128 * gib,
         resident_memory: Some(42 * gib),
         availability: Some(67),
+        pressure_tone: crate::domain::Tone::Green,
         pressure: "GREEN".into(),
         pressure_meaning: "normal".into(),
         gpu_util: crate::gpu::peak_utilization(&cards),
         gpus: cards,
         llm_provider: provider.into(),
         llm_status: if running > 0 { "processing" } else { "idle" }.into(),
-        llm_count: 1,
+        llm_count: n as u32,
         llm_model: model.into(),
         llm_model_size: Some(weights * gib),
         llm_source: TelemetrySource::Live,
         llm_observed_at: Some(now),
-        llm_generation_tps: Some(speed * running as f64),
+        llm_generation_tps: Some(speed * decoding as f64),
+        llm_waiting_requests: Some(0),
+        llm_prefill_tps: Some(if entering { 2048. } else { 0. }),
+        llm_prefill_tps_live: running > 0,
+        llm_prefill_tokens_done: entering.then_some(done),
+        llm_prefill_tokens_expected: entering.then_some(4096),
+        llm_cache_interval_efficiency: entering
+            .then(|| 100. * cached as f64 / (running * 4096) as f64),
+        llm_cache_efficiency: reuse,
+        llm_extras: crate::domain::EngineExtras {
+            kv_occupancy_ratio: Some(if running > 0 {
+                (phase + 1) as f64 / 48.
+            } else {
+                0.
+            }),
+            ..Default::default()
+        },
+        ssd_cache: Some(crate::domain::SsdCache {
+            used: (8 + phase / 12) * gib,
+            capacity: 64 * gib,
+            ..Default::default()
+        }),
+        disk: crate::domain::DiskActivity {
+            read: (!windows).then_some(if entering {
+                (64 + cached / 32) << 20
+            } else {
+                0
+            }),
+            write: (!windows).then_some(if running > 0 && phase % 12 == 2 {
+                128 << 20
+            } else {
+                0
+            }),
+            ..Default::default()
+        },
         llm_generation_tps_live: running > 0,
         llm_active_requests: Some(running),
         llm_requests: requests,

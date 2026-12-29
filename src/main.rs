@@ -42,6 +42,7 @@ mod gpu_findings;
 mod gpu_plot;
 mod gpu_series;
 mod gpu_temperature;
+mod gpu_workload;
 mod history;
 mod host;
 mod http_client;

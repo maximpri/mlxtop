@@ -740,11 +740,28 @@ fn multiple_gpu_charts_keep_each_reading_when_one_sensor_is_missing() {
         assert!(overview.contains(reading), "{reading}\n{overview}");
     }
     assert!(!overview.contains("750/900 W"));
-    for chart in [Chart::Gpu, Chart::GpuPower] {
+    for chart in [Chart::GpuPower, Chart::Gpu] {
         app.charts.focused = chart;
         app.charts.expanded = true;
         for (w, h) in SIZES {
             let screen = text(&draw(&app, w, h)).join("\n");
+            if chart == Chart::Gpu {
+                for label in [
+                    "GPU load",
+                    "VRAM",
+                    "Prompt",
+                    "Decode",
+                    "Prefill",
+                    "KV cache",
+                    "Cache reuse",
+                    "Disk I/O",
+                    "97%",
+                    "62%",
+                ] {
+                    assert!(screen.contains(label), "{label}\n{screen}");
+                }
+                continue;
+            }
             for label in [
                 "GPU load",
                 "GPU power",
@@ -768,7 +785,7 @@ fn multiple_gpu_charts_keep_each_reading_when_one_sensor_is_missing() {
 fn multiple_gpu_selection_pages_the_charts_and_converts_temperatures() {
     use crate::chart_navigation::Chart;
     let mut app = linux_cards(12);
-    app.charts.focused = Chart::Gpu;
+    app.charts.focused = Chart::GpuPower;
     app.charts.expanded = true;
     app.temperature_unit = crate::temperature::Unit::Fahrenheit;
     for _ in 0..11 {

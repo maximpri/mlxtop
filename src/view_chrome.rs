@@ -245,6 +245,29 @@ impl App {
                 ],
             }
         };
+        if self.tab == 0
+            && self.charts.expanded
+            && self.charts.focused == crate::chart_navigation::Chart::Gpu
+            && !self.collector.current.gpus.is_empty()
+            && !self.diagnostics_open
+        {
+            if self.multi_gpu() {
+                hints.insert(0, ("[ ]", "GPU"));
+            }
+            if !self.collector.current.no_runtime() || self.shows_runtime_disk() {
+                hints.insert(
+                    0,
+                    (
+                        "t",
+                        if self.gpu_sensors {
+                            "workload"
+                        } else {
+                            "sensors"
+                        },
+                    ),
+                );
+            }
+        }
         // Even a narrow footer needs to show how to get border drags back.
         if !self.mouse_capture {
             hints.sort_by_key(|(key, _)| *key != "m");

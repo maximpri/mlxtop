@@ -546,4 +546,6 @@ A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then
   rate. A completion without timing must not promote a retained sample to AVG.
   Keep prompt panel allocation unchanged and preserve size labels on its bars.
 
-The `--simulate-nvidia MODEL COUNT` demo opens the expanded GPU panel. Each simulated device has a stable SIM ID, per-profile VRAM, bandwidth, power and clock limits, and an offset 48-sample cycle. Try `--simulate-nvidia 2x4090,1xh100` for unequal cards or `--simulate-nvidia N` for N RTX A6000s.
+With a runtime, expanded GPU load pairs per-device load and memory with engine-wide prompt, prefill, decode, KV occupancy, cache reuse and runtime I/O. These panels share the GPU zoom. Press `t` for sensors and compute allocations. Without runtime data the expanded GPU panel defaults to sensors.
+
+The `--simulate-nvidia MODEL COUNT` demo opens Overview using the selected Linux or Windows platform. Press `g` to expand GPU load. Each simulated device has a stable SIM ID, per-profile VRAM, bandwidth, power and clock limits, and an offset 48-sample cycle. Try `--simulate-nvidia 2x4090,1xh100` for unequal cards or `--simulate-nvidia N` for N RTX A6000s.

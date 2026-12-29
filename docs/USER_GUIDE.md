@@ -4324,12 +4324,19 @@ Choose 1–16 simulated cards. No NVIDIA driver is required.
 ```sh
 mlxtop --simulate-nvidia list                   # IDs and per-card limits
 mlxtop --simulate-nvidia h100 4                 # four H100s
-mlxtop --simulate-nvidia 2x4090,1xh100         # two RTX 4090s and one H100
+mlxtop --simulate-nvidia 2x4090,1xh100 --simulate-platform linux
+mlxtop --simulate-nvidia 2x4090,1xh100 --simulate-platform windows
 mlxtop --simulate-nvidia 4                      # four RTX A6000s
 mlxtop --simulate-nvidia 1x5080 --once --json  # one snapshot
 ```
 
-Use `[` and `]` to select a card, `Esc` to restore Overview and `4` to open Advisor. Simulation skips live sampling and saved speed baselines. Exit and launch normally for real readings.
+Simulation starts in the normal Overview. Choose `--simulate-platform linux` (default on macOS and Linux) or `--simulate-platform windows` (default on Windows). The header shows `SIM LNX` or `SIM WIN`. The simulated engine supplies example requests and SSD cache data. Actual engines vary in what they report. The Windows preview leaves process disk rates, GPU process allocations and paging rates unavailable, just as the Windows collector does. Both previews use the host terminal and your local settings. They cannot test drivers or native OS collection.
+
+Press `g` in Overview to open the GPU view. The load rows name each GPU and the matching VRAM rows show used and total memory. The VRAM header sums installed capacity. Use `[` and `]` to change the selected card, `t` to switch between workload and sensors, `Esc` to restore Overview and `4` to open Advisor.
+
+With a runtime connected, the charts below the cards show the whole engine. Prompt sums the input tokens of running requests when available. It falls back to the reported prompt count or a labeled server median. Prefill and decode show tokens per second. KV cache shows occupancy or available space. Cache reuse shows the share of prompt tokens served from cache. The I/O trace sums runtime reads and writes, with separate current rates and SSD cache usage when available. A dash marks a missing reading. Power, temperature, clocks and compute processes remain available with `t`.
+
+Simulation skips live sampling and saved speed baselines. Exit and launch normally for real readings.
 
 **How to read the estimates.** The demo treats nominal memory sizes as GiB. Advisor assumes equal shards. Two 24 GiB cards and one 80 GiB card have 128 GiB installed, but equal shards can use only 3 × 24 = 72 GiB. A single 16 GiB card runs a smaller 8B example with 5 GiB of weights. The other setups use a 32B example with 20 GiB of weights.
 

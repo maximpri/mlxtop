@@ -239,7 +239,8 @@ pub(crate) fn draw(
     if area.width < 4 || area.height < 4 || devices.is_empty() {
         return;
     }
-    let visible_rows = area.height.saturating_sub(3) as usize;
+    let dense = area.height == 4 && devices.len() > 1;
+    let visible_rows = area.height.saturating_sub(if dense { 1 } else { 3 }) as usize;
     let range = visible(devices.len(), visible_rows.max(1), selected);
     let footer = if range.len() < devices.len() {
         format!(
@@ -266,13 +267,18 @@ pub(crate) fn draw(
             Style::default().fg(MUTED),
         ),
     ]);
-    let inner = draw_canvas_panel(
-        frame,
-        area,
-        title,
-        None,
-        Some(Line::from(Span::styled(footer, Style::default().fg(MUTED)))),
-    );
+    let inner = if dense {
+        frame.render_widget(Block::default().style(Style::default().bg(PANEL)), area);
+        Rect::new(area.x + 1, area.y, area.width - 2, area.height)
+    } else {
+        draw_canvas_panel(
+            frame,
+            area,
+            title,
+            None,
+            Some(Line::from(Span::styled(footer, Style::default().fg(MUTED)))),
+        )
+    };
     if inner.height < 2 || inner.width < 2 {
         return;
     }
@@ -280,7 +286,18 @@ pub(crate) fn draw(
     let plan = plan(header.width, devices);
     let held = Held::of(devices);
     for (area, column) in columns(header, &plan).into_iter().zip(&plan) {
-        text(frame, area, label(*column, held), MUTED);
+        if dense && *column == Column::Name {
+            text(
+                frame,
+                area,
+                format!("GPU devices · {} · g", devices.len()),
+                CYAN,
+            );
+        } else if dense && *column == Column::Card {
+            text(frame, area, "[ / ]", MUTED);
+        } else {
+            text(frame, area, label(*column, held), MUTED);
+        }
     }
     for (row, i) in range.enumerate() {
         let device = &devices[i];

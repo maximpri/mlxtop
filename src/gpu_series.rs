@@ -136,7 +136,19 @@ impl App {
                 } else {
                     "VRAM"
                 },
-                None,
+                gpu::memory_totals(cards)
+                    .filter(|_| self.charts.expanded && cards.iter().all(|g| !g.unified))
+                    .map(|(_, v)| {
+                        format!(
+                            "{} · {:.0} GiB",
+                            if cards.len() == 1 {
+                                "1 GPU".into()
+                            } else {
+                                format!("{} GPUs", cards.len())
+                            },
+                            v as f64 / (1u64 << 30) as f64
+                        )
+                    }),
             ),
             Metric::Power => (
                 "GPU power",
@@ -202,7 +214,21 @@ impl App {
         }
         let range =
             crate::gpu_dashboard::visible(cards.len(), inner.height.into(), self.gpu_selected);
-        let gutter = if inner.width < 20 { 10 } else { 12 }.min(inner.width);
+        let named = self.charts.expanded
+            && inner.width >= 32
+            && matches!(metric, Metric::Load | Metric::Memory);
+        let gutter = if named {
+            if inner.width >= 54 {
+                30
+            } else {
+                21
+            }
+        } else if inner.width < 20 {
+            10
+        } else {
+            12
+        }
+        .min(inner.width);
         let width = inner.width - gutter;
         let focus = if matches!(metric, Metric::Power | Metric::Temperature) {
             Chart::GpuPower
@@ -239,7 +265,31 @@ impl App {
             let y = inner.y + row as u16 * inner.height / rows;
             let end = inner.y + (row as u16 + 1) * inner.height / rows;
             let selected = index == self.gpu_selected;
-            let id = format!("{}{}", if selected { "▸" } else { " " }, g.index);
+            let mut id = format!("{}{}", if selected { "▸" } else { " " }, g.index);
+            if named {
+                let name = if metric == Metric::Memory {
+                    let v = crate::gpu_dashboard::memory_label(g);
+                    if gutter == 21 {
+                        v.replace(".0 GiB", "G").replace(" GiB", "G")
+                    } else {
+                        v
+                    }
+                } else {
+                    g.name
+                        .trim_start_matches("SIM ")
+                        .trim_start_matches("NVIDIA ")
+                        .trim_start_matches("GeForce ")
+                        .split(" SXM ")
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                id.push(' ');
+                id.push_str(&crate::formatting::compact_label(
+                    &name,
+                    gutter as usize - 10,
+                ));
+            }
             let value = match metric {
                 Metric::Load => g.utilization.map(u64::from),
                 Metric::Memory => if g.unified {
@@ -301,8 +351,8 @@ impl App {
         let card = &s.gpus[self.gpu_selected.min(s.gpus.len() - 1)];
         let limits = &card.limits;
         let mut fields = Vec::new();
-        if let Some(p) = crate::simulation::simulated(card) {
-            fields.push(format!("{} GB/s peak", p.bandwidth));
+        if let Some(p) = crate::chip_facts::card(card) {
+            fields.push(format!("{:.0} GB/s peak", p.gb_s));
         }
         if let Some(n) = limits.clock_mhz {
             fields.push(format!("SM {n} MHz"));
@@ -379,6 +429,14 @@ impl App {
     }
 
     pub(crate) fn compare_gpus(&self, frame: &mut Frame, area: Rect) {
+        if !self.gpu_sensors
+            && self.charts.focused == Chart::Gpu
+            && area.width >= 68
+            && area.height >= 14
+            && (!self.collector.current.no_runtime() || self.shows_runtime_disk())
+        {
+            return self.gpu_workload(frame, area);
+        }
         let area = self.gpu_details(frame, area);
         let mut metrics = vec![Metric::Load, Metric::Memory];
         if self.shows_gpu_power() {

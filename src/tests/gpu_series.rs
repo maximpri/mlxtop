@@ -86,3 +86,58 @@ fn device_detail_links_the_selected_card_to_its_own_compute_processes() {
         "{page}"
     );
 }
+
+#[test]
+fn mixed_workload_keeps_card_identity_and_engine_metrics_separate() {
+    use crate::tests::{render_app, test_app};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = test_app(0);
+    let fleet = crate::simulation::parse(&mut vec![
+        "--simulate-nvidia".into(),
+        "2x4090,1xh100".into(),
+    ])
+    .unwrap()
+    .unwrap();
+    app.collector.current = crate::simulation::sample(&fleet, 12, crate::host::Platform::Linux);
+    let key = |a: &mut App, c| a.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    key(&mut app, 'g');
+    for (w, h) in [(80, 24), (132, 40), (166, 42)] {
+        let page = render_app(&app, w, h);
+        for label in [
+            "0 RTX 4090",
+            "1 RTX 4090",
+            "2 H100",
+            "128 GiB",
+            "Prompt",
+            "12,288 tok",
+            "Prefill",
+            "Decode",
+            "KV cache",
+            "Cache reuse",
+            "SSD I/O",
+            "SSD cache",
+            "t sensors",
+        ] {
+            assert!(page.contains(label), "{label}\n{page}");
+        }
+        assert!(!page.contains("GPU power"));
+    }
+    key(&mut app, ']');
+    key(&mut app, ']');
+    let page = render_app(&app, 132, 40);
+    assert!(
+        page.contains("GPU 2 · SIM NVIDIA H100") && page.contains("3350 GB/s"),
+        "{page}"
+    );
+    key(&mut app, 't');
+    let page = render_app(&app, 132, 40);
+    assert!(
+        page.contains("GPU power") && page.contains("COMPUTE PID") && page.contains("8102"),
+        "{page}"
+    );
+    key(&mut app, 't');
+    assert!(render_app(&app, 132, 40).contains("Prompt"));
+    app.collector.current.llm_status = "stale".into();
+    assert_eq!(crate::gpu_workload::prompt(&app.collector.current), None);
+    assert_eq!(crate::gpu_workload::occupancy(&app.collector.current), None);
+}
