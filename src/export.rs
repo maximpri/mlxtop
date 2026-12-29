@@ -782,7 +782,7 @@ pub(crate) struct Gpu {
 
 impl Gpu {
     fn all(sample: &Sample, platform: Platform) -> Vec<Self> {
-        if platform != Platform::MacOs {
+        if platform != Platform::MacOs || sample.has_discrete_gpus() {
             return sample.gpus.iter().map(Self::card).collect();
         }
         let clock = sample.soc.and_then(|soc| soc.gpu_clock());

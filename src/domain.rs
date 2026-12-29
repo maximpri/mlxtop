@@ -1444,7 +1444,12 @@ impl Sample {
     }
 
     pub(crate) fn has_discrete_gpus(&self) -> bool {
-        cfg!(any(target_os = "linux", target_os = "windows")) && !self.gpus.is_empty()
+        (cfg!(any(target_os = "linux", target_os = "windows"))
+            || self
+                .gpus
+                .first()
+                .is_some_and(|g| g.uuid.starts_with("SIM-NVIDIA-")))
+            && !self.gpus.is_empty()
     }
 
     /// Where this machine's GPU memory comes from: a pool of its own, or

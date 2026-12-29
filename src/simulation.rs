@@ -122,6 +122,7 @@ mod tests {
         assert_eq!(a, ["--once"]);
         let s = sample(4, 12);
         assert_eq!(s.gpus.len(), 4);
+        assert!(s.has_discrete_gpus());
         assert_ne!(s.gpus[0].utilization, s.gpus[1].utilization);
         assert_eq!(
             crate::advisor::HardwareBudget::from_sample(&s).budget_bytes,
