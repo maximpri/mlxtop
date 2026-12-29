@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.12.0-rc.5 — 2026-12-29
+
+Compare inference speed with per-card GPU load, VRAM and paging on the same timeline.
+
+### Highlights
+
+- **Check where memory went.** Overview previously called host memory `LLM`. It now separates host RSS, model size and GPU memory attributed to runtime processes.
+- **Step through a slowdown.** On multi-GPU Overview, press `,` to pause and move back one poll. Press `.` to move forward and Space to resume.
+- **Try `--simulate-nvidia 4x5090,2x6000 --simulate-at 29`.** The demo now shows memory pressure, swap and recovery. The `6000` alias selects the RTX PRO 6000 Blackwell.
+- **Review a recording on another machine.** Use `--simulate-recording run.jsonl --simulate-platform linux` for a Linux NVIDIA capture. Choose `windows` for a Windows capture.
+
 ## 3.12.0-rc.4 — 2026-12-29
 
 Preview the Linux or Windows Overview on a Mac and compare cards alongside the work the runtime is doing.
