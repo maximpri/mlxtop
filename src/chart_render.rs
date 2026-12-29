@@ -5,6 +5,9 @@ use crate::domain::{ChartMetric, ChartPoint, Sample, Tone};
 use crate::formatting::{compact_tokens, rate};
 use std::collections::VecDeque;
 use std::time::Duration;
+pub(crate) mod meter;
+pub(crate) mod plot;
+pub(crate) mod timeline;
 pub(crate) const CHART_VISUAL_DEADBAND_FRACTION: f64 = 0.25;
 
 #[derive(Clone, Copy)]
@@ -136,14 +139,13 @@ pub(crate) enum ChartForm {
 
 pub(crate) fn chart_form(metric: ChartMetric) -> ChartForm {
     match metric {
-        ChartMetric::Memory | ChartMetric::Gpu => ChartForm::Line,
+        ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::GpuPower => ChartForm::Line,
         ChartMetric::Generation
         | ChartMetric::Prefill
         | ChartMetric::Compression
         | ChartMetric::Swap
         | ChartMetric::FileIo
         | ChartMetric::Disk
-        | ChartMetric::GpuPower
         | ChartMetric::Cache => ChartForm::Bars,
     }
 }
@@ -358,7 +360,7 @@ pub(crate) fn stretch_chart_columns(points: &[RenderPoint], width: usize) -> Vec
         return Vec::new();
     }
     (0..width)
-        .map(|column| points[column * points.len() / width])
+        .map(|column| points[timeline::sample_index(column, points.len(), width)])
         .collect()
 }
 
@@ -458,9 +460,8 @@ pub(crate) fn big_digits(text: &str) -> [String; 3] {
 /// A bar's cells from the bottom up for a 0–100 display value: full cells,
 /// then the eighth-block that tops it. A measured rate above zero always shows.
 pub(crate) fn bar_cells(value: u64, height: usize) -> Vec<char> {
-    const BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    let eighths = (value.min(100) as usize * height * 8 + 50) / 100;
-    let eighths = if value > 0 { eighths.max(1) } else { 0 };
+    use plot::BLOCKS;
+    let eighths = plot::eighths(value, 100, height);
     (0..height)
         .map(|row| BLOCKS[eighths.saturating_sub(row * 8).min(8)])
         .take_while(|glyph| *glyph != ' ')

@@ -83,6 +83,40 @@ def readings(platform, poll, data, active, waiting, used, delta):
     return allocated
 
 
+def chart_body(rows, title):
+    marker = "╭ " + title + " "
+    start = next((i for i, row in enumerate(rows) if marker in row), None)
+    check(start is not None, "missing " + title + " chart")
+    x = rows[start].index(marker)
+    end = rows[start].find("╮", x)
+    check(end > x, "missing right edge on " + title)
+    body = []
+    for row in rows[start + 1:]:
+        if row[x] == "╰":
+            return body
+        body.append(row[x + 1:end])
+    raise ValueError("missing bottom edge on " + title)
+
+
+def check_trace(body, title):
+    dots = {c for row in body for c in row if "\u2801" <= c <= "\u28ff"}
+    check(len(dots) >= 2, title + " trace missing or flat")
+    check(not any(set(row) & set("▁▂▃▄▅▆▇█") for row in body), title + " switched to bars")
+
+
+def chart_styles(rows):
+    for title in ("generation", "prefill"):
+        body = chart_body(rows, title)
+        check("p95" in body[0] and "now" in body[-1], title + " statistics or time axis missing")
+        check(not any("\u2801" <= c <= "\u28ff" for row in body for c in row),
+              title + " switched to dots")
+        # Inspect the actual bottom of the plot. Prefill must go quiet
+        # between prompt bursts and decode must stay continuous at poll 25.
+        baseline = body[-2][6:]
+        check("██" in baseline, title + " bars missing")
+        check(("─" in baseline) == (title == "prefill"), title + " unexpected gaps")
+
+
 def overview(platform, size, text):
     rows = text.splitlines()
     width, height = map(int, size.split("x"))
@@ -93,7 +127,10 @@ def overview(platform, size, text):
         check(label in text, "missing " + label)
     if size == "80x24":
         return
+    chart_styles(rows)
     if platform == "macos":
+        for title in ("GPU load", "GPU power", "GPU temperature"):
+            check_trace(chart_body(rows, title), title)
         for label in ["Apple M4 Max", "compression", "runtime disk", "SSD", "swap activity"]:
             check(label in text, "missing " + label)
         check("VRAM" not in text, "discrete memory on Mac")
@@ -103,14 +140,11 @@ def overview(platform, size, text):
         check(label in text, "missing " + label)
     # Inspect the actual plotted cells, independent of the card table.
     for metric in ("GPU load", "VRAM"):
-        start = next((i for i, row in enumerate(rows) if "╭ " + metric + " " in row), None)
-        check(start is not None, "missing " + metric + " chart")
-        x = rows[start].index("╭ " + metric + " ")
-        for index in range(6):
-            lane = rows[start + index + 1][x + 1:]
+        body = chart_body(rows, metric)
+        check(len(body) >= 6, metric + " lanes missing")
+        for index, lane in enumerate(body[:6]):
             check(re.match(r"[▸ ]" + str(index) + " ", lane), f"{metric} missing GPU {index}")
-            levels = set(lane) & set("─▁▂▃▄▅▆▇█")
-            check(len(levels) >= 2, f"{metric} flat on GPU {index}")
+            check_trace([lane], f"{metric} on GPU {index}")
 
 
 def run(binary, captures, home, full):
@@ -156,6 +190,15 @@ def run(binary, captures, home, full):
         check("12:00:41" in recovered and "3s old" in recovered,
               f"{platform} last request did not use the simulated clock")
         print(f"PASS {platform}  {len(PHASES)} workload phases, 80x24 and 166x42 Overview")
+    for platform in ("linux", "windows"):
+        options = ["--simulate-nvidia", "1x5090", "--simulate-platform", platform,
+                   "--simulate-at", "25", "--simulate-screen", "166x42"]
+        rows = invoke(options, f"{platform}-single-25-166x42.txt").splitlines()
+        chart_styles(rows)
+        for title in ("GPU load", "GPU power", "GPU temperature"):
+            check_trace(chart_body(rows, title), f"{platform} single {title}")
+    print("PASS generation, prefill and GPU chart styles across single and mixed fleets")
+
     for bad in (["--simulate-mac", "m1", "128"], ["--simulate-mac", "--simulate-platform", "windows"],
                 ["--simulate-nvidia", "17"], ["--simulate-mac", "--simulate-at", "49"]):
         invoke(bad + ["--once", "--json"], "", reject=True)

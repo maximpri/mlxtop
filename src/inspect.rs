@@ -424,11 +424,19 @@ fn trace_peak(
 fn trace_point(point: &Moment, metric: Metric, slot: usize, peak: u64) -> (char, Color) {
     match point.values[slot] {
         None => (' ', DIM),
-        Some(0) => ('·', DIM),
         Some(value) => {
-            let levels = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-            let glyph =
-                levels[((value as f64 / peak as f64 * 8.0).round() as usize).clamp(1, 8) - 1];
+            use crate::{chart_render::plot::Series, domain::ChartMetric};
+            let series = match metric {
+                Gpu => Series::Metric(ChartMetric::Gpu),
+                Power => Series::Metric(ChartMetric::GpuPower),
+                Temperature => Series::Temperature,
+                GpuMemory | KvFill | Room | Resident | Compressed => Series::Level,
+                Cache => Series::Share,
+                Generation => Series::Metric(ChartMetric::Generation),
+                Prefill => Series::Metric(ChartMetric::Prefill),
+                _ => Series::Activity,
+            };
+            let glyph = series.inline(value, peak);
             (
                 glyph,
                 point.tones[slot].map_or_else(|| metric.color(), Tone::color),

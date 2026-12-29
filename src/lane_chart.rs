@@ -7,13 +7,12 @@
 //! Each disk lane is a bar chart on its own baseline, named at its left
 //! with its own scale, so neither has to be read upside down or against
 //! the other's axis. A lane with nothing in the window keeps one line.
+use crate::chart_render::plot::{bar, eighths, paint};
+use crate::chart_render::timeline::sample_index;
 use crate::chart_render::{chart_axis_label, chart_columns, stretch_chart_columns, TraceCell};
 use crate::domain::{ChartMetric, ChartPoint, Split, Tone};
 use crate::theme::{DIM, MUTED};
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::collections::VecDeque;
 
@@ -39,18 +38,6 @@ fn lane_parts(value: Option<u64>, split: Option<Split>) -> Option<[u64; 3]> {
     let (read, write) = parts(value, split)?;
     let table = split.map_or(0, |split| split.table.min(read));
     Some([table, read - table, write])
-}
-
-/// Eighths of `rows` cells that `value` fills against `top`; anything
-/// measured shows as at least one eighth.
-fn eighths(value: u64, top: u64, rows: usize) -> usize {
-    if value == 0 || rows == 0 {
-        return 0;
-    }
-    let total = rows as u128 * 8;
-    let filled =
-        (u128::from(value.min(top)) * total + u128::from(top.max(1)) / 2) / u128::from(top.max(1));
-    filled.clamp(1, total) as usize
 }
 
 /// Draws the lanes into `area`: names and scales in the first
@@ -132,7 +119,9 @@ pub(crate) fn draw(
             }
         }
         for (column, point) in columns.iter().enumerate() {
-            if gaps && (column + 1) * samples / width != column * samples / width {
+            if gaps
+                && sample_index(column + 1, samples, width) != sample_index(column, samples, width)
+            {
                 continue;
             }
             let Some(parts) = lane_parts(point.value, point.split) else {
@@ -154,63 +143,6 @@ pub(crate) fn draw(
         }
     }
     paint(frame, area, &cells, labels, label_width);
-}
-
-/// One bar in a lane whose lowest row is `bottom`, `filled` eighths tall.
-/// A measured zero marks the lane's baseline, so it is told from a sample
-/// that is missing.
-fn bar(
-    cells: &mut [Vec<TraceCell>],
-    column: usize,
-    bottom: usize,
-    rows: usize,
-    filled: usize,
-    tone: Tone,
-) {
-    if filled == 0 {
-        cells[bottom][column] = TraceCell { glyph: '▁', tone };
-        return;
-    }
-    for row in 0..rows {
-        let part = filled.saturating_sub(row * 8).min(8);
-        if part == 0 {
-            break;
-        }
-        let glyph = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][part];
-        cells[bottom - row][column] = TraceCell { glyph, tone };
-    }
-}
-
-/// The lanes' cells, each row after its label.
-fn paint(
-    frame: &mut Frame,
-    area: Rect,
-    cells: &[Vec<TraceCell>],
-    labels: Vec<(String, ratatui::style::Color)>,
-    label_width: usize,
-) {
-    let lines: Vec<Line> = cells
-        .iter()
-        .zip(labels)
-        .map(|(row_cells, (label, color))| {
-            let mut spans = vec![Span::styled(
-                format!("{label:>label_width$}"),
-                Style::default().fg(color),
-            )];
-            for &TraceCell { glyph, tone } in row_cells {
-                // Full cells are backgrounds: terminals leave gaps between
-                // rows of block glyphs.
-                let style = Style::default().fg(if glyph == '─' { DIM } else { tone.color() });
-                spans.push(if glyph == '█' {
-                    Span::styled(" ", style.bg(tone.color()))
-                } else {
-                    Span::styled(glyph.to_string(), style)
-                });
-            }
-            Line::from(spans)
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
 /// What a generation lane's key begins with when the lane is a
@@ -424,7 +356,7 @@ pub(crate) fn requests(
             });
         }
         for column in 0..width {
-            let Some((tone, rates)) = (column * columns / width)
+            let Some((tone, rates)) = sample_index(column, columns, width)
                 .checked_sub(padding)
                 .and_then(|index| samples.get(index))
             else {
@@ -442,7 +374,7 @@ pub(crate) fn requests(
                     column,
                     bottom,
                     rows,
-                    eighths(*speed, top, rows),
+                    crate::chart_render::plot::Series::Metric(metric).bar_height(*speed, top, rows),
                     *tone,
                 );
             }

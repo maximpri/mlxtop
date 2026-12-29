@@ -2196,6 +2196,7 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 fn memory_and_load_are_lines_and_rates_are_bars() {
     assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Line);
     assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
+    assert_eq!(chart_form(ChartMetric::GpuPower), ChartForm::Line);
     assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Bars);
     // Prefill arrives in bursts between answers, so standing bars read cleanly
     // without disconnected floating dashes or vertical step risers.
@@ -4605,9 +4606,13 @@ fn a_busy_gpu_below_its_top_clock_is_held_back_in_red() {
     assert!(
         buffer
             .content
-            .iter()
-            .any(|cell| cell.bg == RED || (cell.fg == RED && "▁▂▃▄▅▆▇█".contains(cell.symbol()))),
-        "the power bars red where it was held\n{text}"
+            .chunks(70)
+            .skip(7)
+            .take(4)
+            .flatten()
+            .any(|cell| cell.fg == RED
+                && matches!(cell.symbol().chars().next(), Some('\u{2801}'..='\u{28ff}'))),
+        "the power trace turns red where the clock was held\n{text}"
     );
     // A light load at a low clock is the GPU saving power, not held back.
     let light = apple_gpu_app(40, 3_000, Some(700));

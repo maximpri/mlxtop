@@ -616,10 +616,11 @@ impl App {
                     .zip(self.gpu_memory_columns(shown, width))
                     .enumerate()
                     .map(|(column, (sizes, gpu))| {
-                        let tone = (column * shown / width.max(1))
-                            .checked_sub(padding)
-                            .and_then(|offset| tones.get(start + offset))
-                            .map_or(Tone::Green, |point| point.tone);
+                        let tone =
+                            crate::chart_render::timeline::sample_index(column, shown, width)
+                                .checked_sub(padding)
+                                .and_then(|offset| tones.get(start + offset))
+                                .map_or(Tone::Green, |point| point.tone);
                         sizes.map(|sizes| crate::memory_headroom::Column { sizes, gpu, tone })
                     })
                     .collect()

@@ -162,13 +162,15 @@ pub(crate) fn draw_weights(
     let bar = width
         .saturating_sub(prefix.len() + Line::from(note.as_str()).width() + 1)
         .max(1);
-    let filled = ((share * bar as f64).round() as usize).min(bar);
-    let line = Line::from(vec![
-        Span::styled(prefix, Style::default().fg(MUTED)),
-        Span::styled("█".repeat(filled), Style::default().fg(BLUE)),
-        Span::styled("█".repeat(bar - filled), Style::default().fg(EDGE)),
-        Span::styled(format!(" {note}"), Style::default().fg(BLUE)),
-    ]);
+    let mut spans = vec![Span::styled(prefix, Style::default().fg(MUTED))];
+    spans.extend(crate::chart_render::meter::share(
+        share * 100.,
+        bar,
+        BLUE,
+        Some(EDGE),
+    ));
+    spans.push(Span::styled(format!(" {note}"), Style::default().fg(BLUE)));
+    let line = Line::from(spans);
     frame.render_widget(Paragraph::new(line).style(Style::default().bg(PANEL)), row);
 }
 

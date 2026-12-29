@@ -96,7 +96,7 @@ impl<'a> Plot<'a> {
             return;
         }
         if stacked && range.is_some() {
-            crate::gpu_plot::history(
+            crate::chart_render::plot::history(
                 frame,
                 inner,
                 self.history,
@@ -179,7 +179,7 @@ impl<'a> Plot<'a> {
                 );
             }
         }
-        crate::gpu_plot::trace(
+        crate::chart_render::plot::trace(
             frame,
             strip,
             &chart_columns(self.history, self.count),

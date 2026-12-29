@@ -1,8 +1,24 @@
 # Chart specification
 
 This is the shared contract for **all charts**, including compact, expanded,
-macOS and Linux layouts. New charts and redesigns must follow it. See
+macOS, Linux and Windows layouts. New charts and redesigns must follow it. See
 [UX design rules](UX_DESIGN.md) for the surrounding interface.
+
+## Shared rendering engine
+
+Use `src/chart_render.rs` and its submodules for every chart, including
+compact rows, expanded views, Inspector, replay and simulated data.
+Collectors supply available readings, units and device identity. A panel
+chooses the metric, labels and available rectangle. It may repeat a lane
+for each visible GPU. The rendering engine owns the visual rules.
+
+- `plot` draws time series and discrete counts. Use `Series::Metric` for
+  a known metric. Keep its form at every height, even in a single row.
+- `timeline` aligns samples, zoom buckets, cursor positions, elapsed time
+  and visible-window statistics. A wider panel stretches each bucket.
+- `meter` draws capacities, stacked shares, phases and percentile ranges.
+- Add a rendering test with identical inputs across layouts for any new
+  form. Run `python3 scripts/uat.py --full` to check simulated dashboards.
 
 ## Panels and consolidation
 
@@ -96,7 +112,7 @@ UUID. Do not merge PID memory across cards or infer missing host readings.
 | memory | `pressure` in the reading slot; one RAM bar of the GPU's part, wired, app, compressed and cache with used/total; under it the room models have before macOS pages or swaps (free plus file cache: `3.8 GiB for models before swapping`; or the room under the GPU limit where that is less: `2.0 GiB for models · GPU limit`; `over GPU limit by 1.0 GiB` in red past it), where RAM is the cap and a limit is known a muted `GPU limit allows 6.2 GiB` (growth past free and cache costs other apps compression and swap), and how much more context that room holds (`≈95k more tokens of context`, muted, the first row to drop); then that room over time on its own plain scale (`5.0 GiB` at the top, `0` at the bottom), an unfilled line coloured by memory pressure; the parts with their sizes, each with its unit (`GPU 26.1 GiB`), on the bottom edge (two inside rows, or names alone, when narrow). The GPU's share of its limit is the header's |
 | compression lane | In the paging panel (macOS): compress plus decompress traffic as bars with a scale covering the warning rate; orange only while compression is heavy (`compression_warn_rate` for 3 s, or 1 GiB in one spike; it stays heavy down to `compression_warn_exit`), never red; blue where pages were read back at the warning rate with no heavy compression: decompression alone is not a shortage; the lane's own green otherwise, blips included |
 | GPU load | Show utilization on 0–100% with a graded trace and percentage. When the readings vary, show low, average and peak in the title or on the column’s lower edge as space permits. Device limits and slowdown tags take priority. |
-| GPU power | Plot GPU watts on a zero-based axis with a round ceiling at or above the visible peak, at least 5 W. Show the newest reading in the title and the cards’ cap on the bottom edge. Use a trace in the wide GPU column and bars in compact or expanded panels. A held Apple clock turns the samples red and adds the clock speed to the edge. |
+| GPU power | Plot GPU watts on a zero-based axis with a round ceiling at or above the visible peak, at least 5 W. Show the newest reading in the title and the cards’ cap on the bottom edge. Use the same unfilled step trace in compact, wide and expanded panels. A held Apple clock turns the samples red and adds the clock speed to the edge. |
 | GPU temperature | Use a graded trace for the hottest GPU. The scale spans 0–100°C (32–212°F) and extends to the next 10°C when needed. Keep the warm and hot limits visible. With compact or expanded panels, show a thermometer above the trace beside power from 36 columns, or across the full width without power. AppleSMC sensor detection or the first observed reading reserves the panel. A dash means a missing sample and `No reading` means an empty window. Power and temperature share a time window, zoom and expansion. |
 | swap activity / paging | The swap-only panel shows the current state, recent traffic bars and a muted occupancy footer. The combined panel adds file paging when memory is tight and compression on short macOS layouts. Compression and file paging use recent ten-second peaks. Swap uses the latest poll. OS pressure takes priority. The processes a compressor spike moved, from two `top` readings (before and after it), go on the panel's bottom edge while the spike moves and for 30 s after: `Safari, Notes squeezed for splash`, `splash grew 553.8 MiB, 324.0 MiB of it compressed` (the process that grew is the one squeezed), or `WindowServer read back 140.0 MiB` in blue; nothing when none moved 16 MiB and a fifth of the spike, or with no readings to compare |
 | cache | Compact Overview panels (`inner.height <= 6`, not expanded): a horizontal share gauge labelled `avg` showing the unweighted mean of measured interval percentages in the visible window (green cached share against blue computed, or amber/red when follow-up prompts missed their cache) over a time-aligned `hits` strip with one mark per measured poll (`●` green hit, `◐` partial, `●` blue cold open, `●` red follow-up miss; blank when idle) and an optional legend row when height permits. Expanded (`Enter`) or tall (`inner.height >= 7`) panels draw interval hit % as full bars to 100%: hit share in green under computed share in blue, orange or red only where follow-up prompts missed their cache (first prompts of new conversations are not graded). Bottom edge: with an SSD tier, the hits' tiers, the prefill time saved, the SSD's activity and size, the most that fits; else reuse since start and prefix hit. With no sample in the window while a prompt is in hand: `a 261.9k prompt is being read · its cache hit is counted when it ends` (fewer words when narrow: `reading a 261.9k prompt · hit counted when it ends`, `a 261.9k prompt is being read`), never `No prompts read in this window` |
@@ -170,7 +186,7 @@ gaps must explain the missing samples, even if older off-screen data exists.
 
 ## Chart forms
 
-**Choose the form from the data, not the panel.**
+**Choose the form by metric.**
 
 | Data | Form | Panels |
 | --- | --- | --- |
@@ -178,8 +194,8 @@ gaps must explain the missing samples, even if older off-screen data exists.
 | A current composition | Horizontal segmented meter with a colour key and amounts | RAM |
 | A composition over time | Stacked columns with eighth-cell boundaries | KV cache shares in tall or expanded panels, compact queue counts |
 | A token rate | Bars from zero with a shared scale across concurrent requests within each phase. A missing rate leaves a gap. A measured generation zero gets a baseline tick and a prefill pause leaves the axis clear | generation, prefill |
-| A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick except during prefill pauses, which leave the axis clear. Missing samples have no bar | paging lanes, runtime disk lanes, compact GPU power |
-| GPU history | Unfilled step trace with four vertical positions per cell and a gap for each missing poll | GPU load, GPU temperature, wide GPU power |
+| A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick except during prefill pauses, which leave the axis clear. Missing samples have no bar | paging lanes, runtime disk lanes, queue and latency samples |
+| GPU history | Unfilled step trace with four vertical positions per cell and a gap for each missing poll | GPU load, per-device VRAM, temperature and power |
 | One value per request | Bars with eighth-block tops, ordinal spacing | prompt load, first token |
 | A request's time, in a row of text | `phase_bar::phase_spans`: the sessions marks `·` waiting, `▂` prompt, `▄` answer in their colours, cells by largest remainder, one at least for a part that took time; 16 cells (8 on a narrower row), the length the request's time against the slowest on the page | Journal request rows |
 | Parts of a whole, in a row of text | `phase_bar::share_spans`: the same marks filling 12–36 cells, what is neither a `▁` track in `EDGE` | Session summary (`watched`, `requests`) |
@@ -191,9 +207,9 @@ gaps must explain the missing samples, even if older off-screen data exists.
 | A session's work over time | One row a session, marks that never fill their cell: `·` waiting, `▂` prompt, `▄` answer | sessions |
 | A share of capacity | Meter of horizontal eighth blocks on a dim track | GPU memory, the `weights` row, process MEM% |
 
-Full cells are background fills, never `█` glyphs: many terminals draw block
-glyphs with a gap between rows, which stripes bars. Fills are solid; do not
-use `▓`/`░` textures to tell series apart, except for unread tokens and queued requests. Saturated colours are for small marks and lines; large areas
+Fill the background of every full bar cell to avoid seams between rows.
+Keep a matching `█` glyph in throughput bars so text captures preserve their shape.
+Avoid `▓`/`░` textures to tell series apart, except for unread tokens and queued requests. Saturated colours are for small marks and lines; large areas
 use softened colours, so no panel outshouts the rest.
 
 ## Units and automatic ranges
@@ -464,8 +480,8 @@ A narrow prefill card can shorten `650.2 tok/s` to `650.2/s` and then
   stays disconnected. Relative horizontal positions refer to the same sample.
   An enlarged chart names the common window, e.g. `window 34s · 1×`
   (sampling cadence times sample slots); Overview chart titles do not. This
-  is a rolling span, not elapsed runtime; it remains fixed while the chart
-  scrolls. The sessions panel keeps its own ten minutes.
+  is a rolling span. During startup it grows to the available width as
+  observations arrive, then stays fixed while the chart scrolls. The sessions panel keeps its own ten minutes.
   Expanded charts use the available width for a longer history. Prompt/latency
   bars remain ordinal, with independent zoom; sampling cadence is unchanged.
 - Selected prompt history identifies its provider/model when it differs from
@@ -558,4 +574,4 @@ With a runtime and multiple dedicated GPUs, reserve one quarter of the width (34
 
 In the default host row, pair RAM and VRAM, then show KV occupancy and prompt reuse. Show the runtime's disk reads and writes when observed. Give the space to paging during pressure, recent swap traffic or inspection of a swap event. On Windows only plot commitment above RAM when supplied. Leave unsupported traffic unavailable. Keep idle swap in the memory heading.
 
-All time charts use the same poll window. `,` pauses and moves one poll back. `.` moves ahead and Space returns to live sampling. A highlighted column and historical summary follow the chosen poll. Request bars keep their request axis. Use shaded traces, with eighth-block levels in lanes up to two rows high. Missing samples leave gaps. Throughput footers use minimum, arithmetic mean, nearest-rank p95 and maximum over visible measured polls, including zeroes. Service percentiles come directly from the runtime.
+All time charts use the same poll window. `,` pauses and moves one poll back. `.` moves ahead and Space returns to live sampling. A highlighted column and historical summary follow the chosen poll. Request bars keep their request axis. Keep GPU traces unfilled even in one-row lanes. Missing samples leave gaps. Where space permits, the row above throughput bars shows minimum, arithmetic mean, nearest-rank p95 and maximum over visible measured polls, including zeroes. Service percentiles come directly from the runtime.

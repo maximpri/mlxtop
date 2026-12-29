@@ -403,11 +403,15 @@ impl App {
                 })
                 .collect();
             let rect = Rect::new(inner.x + gutter, y, width, end - y);
-            if self.inference_active() {
-                self.linked_trace(frame, rect, &samples, high, true);
-            } else {
-                crate::gpu_plot::trace(frame, rect, &samples, high, None);
-            }
+            use crate::chart_render::plot::Series;
+            let series = match metric {
+                Metric::Load => Series::Metric(ChartMetric::Gpu),
+                Metric::Power => Series::Metric(ChartMetric::GpuPower),
+                Metric::Memory => Series::Level,
+                Metric::Temperature => Series::Temperature,
+            };
+            self.chart_engine()
+                .draw(frame, rect, &samples, high, series);
         }
     }
 

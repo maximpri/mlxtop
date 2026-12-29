@@ -39,7 +39,6 @@ mod gpu;
 mod gpu_amd;
 mod gpu_dashboard;
 mod gpu_findings;
-mod gpu_plot;
 mod gpu_series;
 mod gpu_temperature;
 mod gpu_workload;

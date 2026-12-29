@@ -3197,7 +3197,9 @@ fn prefill_bars_touch_between_measurements_but_leave_real_gaps() {
     let buffer = chart_buffer(&app, 44, 10, "prefill", &history, ChartMetric::Prefill);
     for x in 7..43 {
         let active = !(19..31).contains(&x);
-        assert_eq!(buffer[(x, 8)].bg == BLUE, active, "column {x}");
+        // The last row inside the panel is the shared time axis.
+        assert_eq!(buffer[(x, 7)].bg == BLUE, active, "column {x}");
+        assert_ne!(buffer[(x, 8)].bg, BLUE);
     }
 }
 

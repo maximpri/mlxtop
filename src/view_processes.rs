@@ -82,31 +82,21 @@ pub(crate) fn latency_cells(ranges: &[(f64, Option<f64>)], room: usize) -> Optio
 /// did not show. One scale for every range, so first token and inter-token
 /// compare.
 pub(crate) fn latency_line(name: &str, pair: (f64, Option<f64>), cells: usize) -> Line<'static> {
-    let cell = |ms: f64| {
-        let decades = ms.clamp(1.0, 10f64.powf(LATENCY_DECADES)).log10();
-        (decades / LATENCY_DECADES * (cells - 1) as f64).round() as usize
-    };
-    let from = cell(pair.0);
-    let to = pair.1.map_or(from, |p95| cell(p95).max(from));
-    let mut range = String::from("●");
-    if to > from {
-        range.push_str(&"━".repeat(to - from - 1));
-        range.push('┥');
-    }
-    let track = Style::default().fg(crate::theme::DIM);
-    Line::from(vec![
-        Span::styled(
-            format!(" {name:<LATENCY_NAME$}"),
-            Style::default().fg(MUTED),
-        ),
-        Span::styled("·".repeat(from), track),
-        Span::styled(range, Style::default().fg(CYAN)),
-        Span::styled("·".repeat(cells - 1 - to), track),
-        Span::styled(
-            format!("   {}", latency_words(pair)),
-            Style::default().fg(Color::White),
-        ),
-    ])
+    let mut spans = vec![Span::styled(
+        format!(" {name:<LATENCY_NAME$}"),
+        Style::default().fg(MUTED),
+    )];
+    spans.extend(crate::chart_render::meter::log_range(
+        pair,
+        cells,
+        LATENCY_DECADES,
+        CYAN,
+    ));
+    spans.push(Span::styled(
+        format!("   {}", latency_words(pair)),
+        Style::default().fg(Color::White),
+    ));
+    Line::from(spans)
 }
 
 /// `text`'s ` · `-separated readings without the reading `words`.

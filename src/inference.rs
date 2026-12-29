@@ -4,12 +4,9 @@
 use crate::{
     app::App,
     chart_navigation::Chart,
-    chart_render::RenderPoint,
-    domain::{Percentiles, Sample, Tone},
+    domain::{Percentiles, Sample},
     gpu::Device,
-    theme::{CYAN, MUTED, PANEL_RAISED, SELECTED_ROW},
 };
-use ratatui::{layout::Rect, style::Style, Frame};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Poll {
@@ -105,21 +102,6 @@ pub(crate) fn balance(cards: &[Device]) -> Option<String> {
     Some(text)
 }
 
-// Nearest rank over individual polls, including reported zeroes but never gaps.
-pub(crate) fn stats(points: &[RenderPoint]) -> Option<[f64; 4]> {
-    let mut rates: Vec<_> = points.iter().filter_map(|p| p.value).collect();
-    rates.sort_unstable();
-    let n = rates.len();
-    let min = *rates.first()?;
-    let sum = rates.iter().map(|v| *v as f64).sum::<f64>();
-    Some([
-        min as f64,
-        sum / n as f64,
-        rates[(95 * n).div_ceil(100) - 1] as f64,
-        rates[n - 1] as f64,
-    ])
-}
-
 impl App {
     pub(crate) fn inference_active(&self) -> bool {
         self.multi_gpu()
@@ -199,86 +181,6 @@ impl App {
         };
         format!(" {} · gen {} · prefill {} tok/s{swap} · GPU {} · KV {} · reuse {} · queue {queue} · TTFT {} · ITL {} · I/O {disk}",
             self.age_label(i),speed(point(&c.generation_history)),speed(point(&c.prefill_history)),pct(point(&c.gpu_history)),pct(point(&c.gpu_kv)),pct(point(&c.cache_history)),ms(poll.ttft),ms(poll.itl))
-    }
-
-    // Every plot uses the same sample buckets, even when widths differ.
-    pub(crate) fn linked_trace(
-        &self,
-        frame: &mut Frame,
-        plot: Rect,
-        points: &[RenderPoint],
-        high: u64,
-        fill: bool,
-    ) {
-        if plot.is_empty() || points.is_empty() {
-            return;
-        }
-        let high = high.max(1);
-        let count = points.len();
-        let width = usize::from(plot.width);
-        let offset = self.offset();
-        let selected =
-            (offset > 0 && offset < count).then(|| ((count - 1 - offset) * width).div_ceil(count));
-        // Very short lanes use eight levels per cell. Full panels keep
-        // the connected Braille trace with a shaded area underneath.
-        if plot.height > 2 {
-            crate::gpu_plot::trace(frame, plot, points, high, None);
-        }
-        let b = frame.buffer_mut();
-        for x in 0..width {
-            let point = points[x * count / width];
-            let height = point.value.map_or(0, |v| {
-                (u128::from(v.min(high)) * u128::from(plot.height) / u128::from(high)) as u16
-            });
-            if plot.height <= 2 {
-                if let Some(v) = point.value {
-                    let eighths = (u128::from(v.min(high)) * u128::from(plot.height) * 8)
-                        .div_ceil(u128::from(high)) as u16;
-                    if eighths == 0 {
-                        b[(plot.x + x as u16, plot.bottom() - 1)]
-                            .set_symbol("─")
-                            .set_fg(crate::theme::DIM);
-                    }
-                    for y in 0..eighths.div_ceil(8) {
-                        let level = usize::from((eighths - y * 8).min(8));
-                        b[(plot.x + x as u16, plot.bottom() - 1 - y)]
-                            .set_char([' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][level])
-                            .set_fg(point.tone.color());
-                    }
-                }
-            }
-            for y in 0..plot.height {
-                let cell = &mut b[(plot.x + x as u16, plot.bottom() - 1 - y)];
-                if Some(x) == selected {
-                    cell.set_bg(CYAN).set_fg(crate::theme::PANEL);
-                } else if point.value.is_some() && point.tone == Tone::Unusual {
-                    cell.set_bg(SELECTED_ROW);
-                } else if fill && y < height {
-                    cell.set_bg(PANEL_RAISED);
-                }
-            }
-        }
-    }
-    pub(crate) fn time_axis(&self, frame: &mut Frame, row: Rect, count: usize) {
-        if row.width < 13 || row.height == 0 || count < 2 {
-            return;
-        }
-        let b = frame.buffer_mut();
-        let style = Style::default().fg(MUTED);
-        let label = self.age_label(count - 1);
-        b.set_stringn(row.x, row.y, label, 10, style);
-        if row.width >= 29 {
-            let mid = (count - 1) / 2;
-            let t = self.age_label(mid);
-            b.set_stringn(
-                row.x + (row.width - t.chars().count() as u16) / 2,
-                row.y,
-                t,
-                10,
-                style,
-            );
-        }
-        b.set_string(row.right() - 3, row.y, "now", style);
     }
 }
 

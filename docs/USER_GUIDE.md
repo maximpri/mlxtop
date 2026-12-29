@@ -400,13 +400,13 @@ the cards' power against their caps.
 
 While the GPU has a power reading (the Apple GPU's own, read without sudo,
 or the cards' board power summed) and the column has eight rows, **GPU
-power** sits under the load: bars in one colour on a watts axis from zero to
+power** sits under the load. Its trace uses a watts axis from zero to
 a round number at or above the window's peak (5 W at least), the newest
 reading in the title (`45 W`). Power has no bands: its use is to line up with
 the speeds. While the Apple GPU is at least 90% busy below 90% of its highest
-clock, the bottom edge says `clock held 1204/1578 MHz` in red and those bars
-are red. Over a slowdown put on the GPU (heat, a held clock, a GPU left idle)
-the bars take the slowdown's colour.
+clock, the bottom edge says `clock held 1204/1578 MHz` in red. The trace
+turns red for those samples. During a slowdown attributed to the GPU the
+trace takes the slowdown's colour.
 
 ### Recent journal and footer
 
@@ -450,8 +450,8 @@ before the first timed chunk leaves a gap. A reported zero still counts.
 With overlapping prompts or no live rate, each prompt uses the change in
 its own processed tokens, excluding newly cached tokens.
 During decoding a measured pause leaves the baseline clear and the footer
-shows the last positive prefill rate still in view. Paging lanes, compact
-GPU power and the cache interval use bars with a coloured baseline tick for measured
+shows the last positive prefill rate still in view. Paging lanes and the
+cache interval use bars with a coloured baseline tick for measured
 zero. Missing samples leave the column empty. Rate panels too
 short for axes draw a sparkline of recent samples. Newest samples are at the
 right, and every Overview time series shares one trailing window of samples
@@ -1281,8 +1281,7 @@ History follows each device if the driver changes their order.
   current percentage use your busy and saturated thresholds.
 - **GPU power** shows the Apple GPU’s own watts or the combined board
   power of discrete cards. Its scale starts at zero and reaches at least
-  5 W. The wide column uses a trace. The compact and expanded views use
-  bars. The bottom edge shows the cards’ power cap when available.
+  5 W. Compact and expanded charts use the same stepped trace. The bottom edge shows the cards’ power cap when available.
 - **GPU temperature** tracks the hottest measured GPU on a scale of
   0–100°C (32–212°F). Higher readings or thresholds extend the scale to
   the next 10°C. The reading and trace turn amber at 75°C (167°F) and
@@ -3366,7 +3365,7 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
 | generation, prefill | cyan and blue bars from zero | live tok/s, or a labeled `last` reading |
 | GPU | graded trace and current percentage on 0–100% | utilization |
-| GPU power | trace in the wide column or bars on a zero-based watts axis (at least 5 W) | the newest watts; `clock held` in red while held |
+| GPU power | stepped trace on a zero-based watts axis (at least 5 W) | the newest watts; `clock held` in red while held |
 | first token | one bar per request | the latest reported time in the visible window |
 
 All time-series panels share a visible sample window and zoom in Overview;
@@ -4398,7 +4397,9 @@ With a runtime connected, the charts below the cards show the whole engine. Prom
 
 **Reading the Overview.** `Model` is the reported model size. `Host RSS` sums the resident sizes of runtime processes, which can include shared pages more than once. `LLM VRAM` sums allocations attributed to matching runtime PIDs on the cards. A dash means attribution is incomplete or unavailable. The memory panel and device table include other users of the cards. Model weights already count toward the runtime allocation when loaded on the GPU.
 
-On multi-GPU systems with an engine, press `,` to pause and go back one poll. Use `,` and `.` to compare samples, then Space to resume. Read the historical summary under the current status. The card table and chart headings keep the latest values. Use `+` and `-` to change the time window. The rate footers summarize visible polls, including measured zeroes and skipping missing samples. The per-request rate averages the reported rates of decoding requests when the roster is complete. Latency uses the engine's reported first-token and inter-token percentiles. The small traces follow the medians. Missing readings leave gaps.
+**Reading the charts.** On macOS, Linux and Windows, generation uses solid cyan bars and prefill uses blue bars. A small tick marks a measured pause in generation. Prefill stays clear between bursts. GPU load, power, temperature and per-card VRAM use stepped lines, including when each GPU gets just one row. Missing readings leave gaps. When there’s room, the row above the bars shows the minimum, average, 95th percentile and maximum of the visible samples. These include measured zeroes and skip missing samples.
+
+On multi-GPU systems with an engine, press `,` to pause and go back one poll. Use `,` and `.` to compare samples, then Space to resume. Read the historical summary under the current status. The card table and chart headings keep the latest values. Use `+` and `-` to change the time window. The per-request rate averages the reported rates of decoding requests when the roster is complete. Latency uses the engine's reported first-token and inter-token percentiles. The small traces follow the medians. Missing readings leave gaps.
 
 **Reproduce memory pressure.** `--simulate-at N` starts on a particular poll. With `--once` it reports just that poll. Without a starting poll, the demo advances through a repeating 48-poll cycle. One poll represents one simulated second. On Linux, polls 24–31 write 256 MiB per poll to swap. Polls 32–34 hold 2 GiB. Polls 35–42 read it back, then the system recovers. The Windows collector shows commit above physical RAM. Its paging I/O rates are unavailable. The simulation uses both platforms' memory accounting rules without allocating the memory on your computer.
 

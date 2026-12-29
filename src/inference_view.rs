@@ -4,12 +4,12 @@
 use crate::{
     app::App,
     chart_navigation::Chart,
-    chart_render::{chart_axis_label, chart_columns, chart_scale, RenderPoint},
-    domain::{ChartMetric, ChartPoint, Tone},
+    chart_render::{chart_columns, plot::Series, RenderPoint},
+    domain::Tone,
     formatting::{bytes, rate},
     gpu_series::Metric,
-    inference::{stats, Poll},
-    theme::{draw_canvas_panel, heading_span, BLUE, CYAN, DIM, GREEN, MUTED, UNUSUAL, YELLOW},
+    inference::Poll,
+    theme::{draw_canvas_panel, heading_span, BLUE, CYAN, GREEN, MUTED, YELLOW},
 };
 use ratatui::{
     layout::Rect,
@@ -17,7 +17,6 @@ use ratatui::{
     text::Line,
     Frame,
 };
-use std::collections::VecDeque;
 
 fn row(area: Rect, y: u16, h: u16) -> Rect {
     Rect::new(area.x, area.y + y, area.width, h)
@@ -96,6 +95,7 @@ impl App {
         read: impl Fn(&Poll) -> Option<u64>,
         tone: Tone,
         scale: Option<u64>,
+        series: Series,
     ) {
         if area.is_empty() {
             return;
@@ -116,7 +116,7 @@ impl App {
             })
             .collect();
         let top = scale.unwrap_or_else(|| points.iter().filter_map(|p| p.value).max().unwrap_or(1));
-        self.linked_trace(frame, area, &points, top, true);
+        self.chart_engine().draw(frame, area, &points, top, series);
     }
 
     pub(crate) fn service_panel(&self, frame: &mut Frame, area: Rect) {
@@ -191,6 +191,7 @@ impl App {
                     },
                     tone,
                     None,
+                    Series::Activity,
                 );
             }
         }
@@ -273,7 +274,13 @@ impl App {
                     split: None,
                 })
                 .collect();
-            self.linked_trace(frame, row(inner, 1, split - 1), &points, total, true);
+            self.chart_engine().draw(
+                frame,
+                row(inner, 1, split - 1),
+                &points,
+                total,
+                Series::Level,
+            );
         }
         self.poll_trace(
             frame,
@@ -281,6 +288,7 @@ impl App {
             |p| p.ram,
             s.pressure_tone,
             Some(s.total_memory),
+            Series::Metric(crate::domain::ChartMetric::Memory),
         );
         self.mark_if_linked(frame, area, Chart::Memory);
     }
@@ -328,12 +336,12 @@ impl App {
         }
         let split = inner.height / 2;
         let n = self.inference_count();
-        self.linked_trace(
+        self.chart_engine().draw(
             frame,
             row(inner, 0, split),
             &chart_columns(&c.gpu_kv, n),
             100,
-            true,
+            Series::Level,
         );
         let previous = c
             .cache_history
@@ -357,12 +365,12 @@ impl App {
                 p.tone = Tone::Green;
             }
         }
-        self.linked_trace(
+        self.chart_engine().draw(
             frame,
             row(inner, split + 1, inner.height - split - 1),
             &hits,
             100,
-            true,
+            Series::Share,
         );
         self.mark_if_linked(frame, area, Chart::Cache);
     }
@@ -401,6 +409,7 @@ impl App {
                     |p| p.swap_used,
                     Tone::Cyan,
                     Some(s.swap_total),
+                    Series::Level,
                 );
             }
             self.mark_if_linked(frame, area, chart);
@@ -467,161 +476,10 @@ impl App {
                 |p| values(p)[i],
                 tone,
                 high,
+                Series::Activity,
             );
         }
         self.mark_if_linked(frame, area, chart);
-    }
-
-    pub(crate) fn inference_rate(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        name: &str,
-        history: &VecDeque<ChartPoint>,
-        metric: ChartMetric,
-    ) {
-        let s = &self.collector.current;
-        let n = self.inference_count();
-        let mut points = chart_columns(history, n);
-        let generation = metric == ChartMetric::Generation;
-        let mut current = self.chart_reading(area, history, metric);
-        if !generation && history.back().and_then(|p| p.value) == Some(0) {
-            if let Some(ago) = points
-                .iter()
-                .rev()
-                .position(|p| p.value.is_some_and(|v| v > 0))
-            {
-                let v = points[n - 1 - ago].value.unwrap_or_default();
-                current = format!(
-                    "idle · last {} tok/s ({})",
-                    chart_axis_label(metric, v),
-                    self.age_label(ago)
-                );
-            }
-        }
-        if generation {
-            if let Some(v) = Poll::new(s)
-                .per_request
-                .filter(|_| crate::ui::generating_requests(s) > 1)
-            {
-                let text = format!("{current} · {v:.1}/req");
-                if text.len() + name.len() + 7 <= area.width as usize {
-                    current = text;
-                }
-            }
-        }
-        let insight = &s.correlation;
-        let guide = insight
-            .usual_speed
-            .filter(|_| insight.concerns(metric))
-            .map(|p| p.0)
-            .or_else(|| {
-                insight
-                    .episode
-                    .filter(|_| insight.concerns(metric))
-                    .map(|e| e.reference)
-            })
-            .filter(|v| v.is_finite() && *v > 0.);
-        let high = chart_scale(history, metric, n).1.max(guide.map_or(0, |v| {
-            crate::chart_scale::ceiling((v * 10.).round() as u64, 10)
-        }));
-        let series = if generation { Tone::Cyan } else { Tone::Blue };
-        let footer = stats(&points).map_or_else(String::new, |[min, avg, p95, max]| {
-            let f = |n: f64| chart_axis_label(metric, n.round() as u64);
-            format!(
-                "min {} · avg {} · p95 {} · max {}",
-                f(min),
-                f(avg),
-                f(p95),
-                f(max)
-            )
-        });
-        let slow = points.iter().any(|p| p.tone == Tone::Unusual);
-        let inner = panel(
-            frame,
-            area,
-            name,
-            current,
-            if slow && points.last().is_some_and(|p| p.tone == Tone::Unusual) {
-                UNUSUAL
-            } else {
-                series.color()
-            },
-            footer,
-        );
-        if inner.width < 12 || inner.height < 2 {
-            return;
-        }
-        let legend = match (guide, slow) {
-            (Some(v), true) => Some(format!("┄ usual {v:.1} tok/s · slowdown")),
-            (Some(v), false) => Some(format!("┄ usual {v:.1} tok/s")),
-            (None, true) => Some("slowdown".to_string()),
-            _ => None,
-        };
-        let mut inner = inner;
-        if let Some(text) = legend.filter(|_| inner.height >= 5) {
-            write(
-                frame,
-                row(inner, 0, 1),
-                &text,
-                if slow { UNUSUAL } else { MUTED },
-            );
-            inner = row(inner, 1, inner.height - 1);
-        }
-        let axis = u16::from(inner.height >= 4);
-        let plot = Rect::new(inner.x + 6, inner.y, inner.width - 6, inner.height - axis);
-        if axis > 0 {
-            self.time_axis(
-                frame,
-                row(
-                    Rect::new(plot.x, plot.y, plot.width, inner.height),
-                    plot.height,
-                    1,
-                ),
-                n,
-            );
-        }
-        write(
-            frame,
-            Rect::new(inner.x, inner.y, 6, 1),
-            &chart_axis_label(metric, high),
-            MUTED,
-        );
-        write(frame, Rect::new(inner.x, plot.bottom() - 1, 6, 1), "0", DIM);
-        for p in &mut points {
-            if p.tone != Tone::Unusual {
-                p.tone = series;
-            }
-        }
-        if let Some(v) = guide {
-            let y = plot.bottom()
-                - 1
-                - ((v * 10. / high.max(1) as f64).min(1.) * f64::from(plot.height - 1)).round()
-                    as u16;
-            write(
-                frame,
-                Rect::new(plot.x, y, plot.width, 1),
-                &"┄".repeat(plot.width.into()),
-                MUTED,
-            );
-            if y > inner.y && y < plot.bottom() - 1 {
-                write(
-                    frame,
-                    Rect::new(inner.x, y, 6, 1),
-                    &chart_axis_label(metric, (v * 10.) as u64),
-                    MUTED,
-                );
-            }
-        }
-        self.linked_trace(frame, plot, &points, high, true);
-        if points.iter().all(|p| p.value.is_none()) {
-            write(
-                frame,
-                row(plot, plot.height / 2, 1),
-                "No live samples",
-                MUTED,
-            );
-        }
     }
 }
 

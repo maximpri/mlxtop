@@ -3,9 +3,9 @@
 use crate::app::App;
 use crate::chart_navigation::Chart;
 use crate::chart_render::{
-    bar_cells, chart_axis_label, chart_columns, chart_columns_for_plot, chart_display_value,
-    chart_form, chart_scale, chart_stat_label, chart_stats_for_width, chart_window_label,
-    draw_trace, normalize_chart_value, stretch_chart_columns, trace_point, ChartForm, TraceCell,
+    chart_columns, chart_scale, chart_stat_label, chart_stats_for_width, chart_window_label,
+    normalize_chart_value,
+    plot::{Engine, Indicator, Series},
 };
 use crate::cli::VERSION;
 use crate::domain::{ChartMetric, ChartPoint, Tone};
@@ -18,7 +18,7 @@ use crate::theme::{
 use crate::{drop_marks, gpu_dashboard, model_dashboard, operator_charts, request_dashboard};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span, Text};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
@@ -67,40 +67,8 @@ pub(crate) fn close_cell(area: Rect) -> Option<(u16, u16)> {
         .filter(|(x, _)| *x >= area.x)
 }
 
-/// The last `visible` samples of a per-sample history spread over `width`
-/// plot columns, right-aligned, as every Overview chart's window is.
-fn window_columns<T: Copy>(
-    history: &VecDeque<Option<T>>,
-    visible: usize,
-    width: usize,
-) -> Vec<Option<T>> {
-    if visible == 0 || width == 0 {
-        return Vec::new();
-    }
-    let start = history.len().saturating_sub(visible);
-    let padding = visible - (history.len() - start);
-    (0..width)
-        .map(|column| {
-            (column * visible / width)
-                .checked_sub(padding)
-                .and_then(|offset| history.get(start + offset).copied().flatten())
-        })
-        .collect()
-}
-
-/// `text` with trailing ` · ` fields dropped until it fits `room`: a field
-/// goes whole, never cut mid-word. A single field longer than the room is
-/// left for the frame to clip.
-pub(crate) fn whole_fields(text: &str, room: usize) -> String {
-    let mut kept = text;
-    while kept.chars().count() > room {
-        match kept.rsplit_once(" · ") {
-            Some((rest, _)) => kept = rest,
-            None => break,
-        }
-    }
-    kept.to_owned()
-}
+pub(crate) use crate::chart_render::timeline::whole_fields;
+use crate::chart_render::timeline::window_columns;
 
 /// What a chart's bars are made of, where the chart does not say: the
 /// engine's weight reads among its disk traffic.
@@ -188,54 +156,6 @@ fn past_slowdown(
         ));
     }
     Some(line)
-}
-
-/// A bar that always stands on the baseline: a measured zero is the thinnest
-/// sliver in its grade (a missing sample draws nothing), and any rate at all
-/// is taller than that. Zero and a trickle then sit on one line instead of
-/// at two heights.
-fn baseline_bar(mut glyphs: Vec<char>, value: u64) -> Vec<char> {
-    match (glyphs.as_slice(), value) {
-        ([], 0) => glyphs.push('▁'),
-        ([], _) => glyphs.push('▂'),
-        (['▁'], rate) if rate > 0 => glyphs[0] = '▂',
-        _ => {}
-    }
-    glyphs
-}
-
-/// `points` as bars across `area`, the newest at the right, `ceiling`
-/// filling its height: each column in its sample's grade, `scale` mapping a
-/// stored value to the one plotted (a percent metric's normalisation).
-pub(crate) fn draw_bars(
-    frame: &mut Frame,
-    area: Rect,
-    points: &[crate::chart_render::RenderPoint],
-    ceiling: u64,
-    scale: impl Fn(u64) -> u64,
-) {
-    if area.is_empty() {
-        return;
-    }
-    let ceiling = ceiling.max(1);
-    for (column, point) in points.iter().enumerate() {
-        let Some(value) = point.value else {
-            continue;
-        };
-        let value = scale(value);
-        let display = (u128::from(value) * 100 / u128::from(ceiling)).min(100) as u64;
-        let glyphs = baseline_bar(bar_cells(display, usize::from(area.height)), value);
-        let color = point.tone.color();
-        for (height, glyph) in glyphs.into_iter().enumerate() {
-            let cell = &mut frame.buffer_mut()
-                [(area.x + column as u16, area.bottom() - 1 - height as u16)];
-            if glyph == '█' {
-                cell.set_symbol(" ").set_bg(color);
-            } else {
-                cell.set_symbol(&glyph.to_string()).set_fg(color);
-            }
-        }
-    }
 }
 
 /// How far back "now" reaches for the paging panel's title: what moved in
@@ -1037,8 +957,8 @@ impl App {
             samples
         };
         // Do not paint a blank pre-history while the machine warms up.
-        let samples = if inference && !self.collector.inference.is_empty() {
-            usize::from(samples).min(self.collector.inference.len())
+        let samples = if !self.collector.generation_history.is_empty() {
+            usize::from(samples).min(self.collector.generation_history.len())
         } else {
             usize::from(samples)
         };
@@ -2044,8 +1964,15 @@ impl App {
         )))
     }
 
-    /// Recent history without axes. Keep lines where there are at least
-    /// three rows, and use eighth-block sparklines in shorter plots.
+    /// Snapshot shared chart state once per plot.
+    pub(crate) fn chart_engine(&self) -> Engine<'_> {
+        Engine {
+            thresholds: self.thresholds,
+            caps: &self.terminal_caps,
+            offset: self.offset(),
+        }
+    }
+
     pub(crate) fn draw_sparkline(
         &self,
         frame: &mut Frame,
@@ -2059,19 +1986,6 @@ impl App {
         let width = usize::from(area.width);
         let visible = self.charts.visible_samples(Chart::from(metric), width);
         let mut samples = chart_columns(history, visible);
-        if metric == ChartMetric::Gpu {
-            crate::gpu_plot::trace(
-                frame,
-                area,
-                &samples,
-                100,
-                Some((
-                    self.thresholds.gpu_warn_load,
-                    self.thresholds.gpu_critical_load,
-                )),
-            );
-            return;
-        }
         if metric == ChartMetric::Swap {
             // Grade before stretching. A wide bar at high zoom is still one poll.
             // Retain slowdown attribution even for a single interval.
@@ -2090,53 +2004,23 @@ impl App {
                 previous_high = above;
             }
         }
-        if matches!(metric, ChartMetric::Prefill | ChartMetric::Swap) {
-            for point in &mut samples {
-                point.value = point.value.filter(|value| *value > 0);
+        let mut ceiling = chart_scale(history, metric, visible).1;
+        match metric {
+            ChartMetric::Swap | ChartMetric::FileIo => {
+                ceiling = ceiling.max(self.thresholds.swap_warn_rate);
+                if metric == ChartMetric::Swap {
+                    for point in &mut samples {
+                        point.value = point.value.filter(|&v| v > 0);
+                    }
+                }
             }
-        }
-        let points = stretch_chart_columns(&samples, width);
-        if area.height >= 3 && chart_form(metric) == ChartForm::Line {
-            let mut cells = vec![vec![TraceCell::EMPTY; width]; usize::from(area.height)];
-            draw_trace(
-                &mut cells,
-                &points,
-                metric,
-                chart_scale(history, metric, visible),
-                self.thresholds,
-            );
-            crate::chart_render::paint_trace(frame, area, &cells);
-            return;
-        }
-        let percent = matches!(
-            metric,
-            ChartMetric::Memory | ChartMetric::Gpu | ChartMetric::Cache
-        );
-        // Paging and compression are judged against their warning rates, as
-        // on the full chart: a trickle stays a small bar, not a full one.
-        let floor = match metric {
-            ChartMetric::Swap | ChartMetric::FileIo => self.thresholds.swap_warn_rate,
-            ChartMetric::Compression => self.thresholds.compression_warn_rate,
-            _ => 1,
-        };
-        let ceiling = if percent {
-            100
-        } else {
-            points
-                .iter()
-                .filter_map(|point| point.value)
-                .max()
-                .unwrap_or(0)
-                .max(floor)
-                .max(1)
-        };
-        draw_bars(frame, area, &points, ceiling, |value| {
-            if percent {
-                normalize_chart_value(metric, value)
-            } else {
-                value
+            ChartMetric::Compression => {
+                ceiling = ceiling.max(self.thresholds.compression_warn_rate)
             }
-        });
+            _ => {}
+        }
+        self.chart_engine()
+            .draw(frame, area, &samples, ceiling, Series::Metric(metric));
     }
 
     /// The composition samples behind each memory chart column, aligned with
@@ -2195,15 +2079,6 @@ impl App {
             self.mark_if_linked(frame, area, Chart::from(metric));
             return;
         }
-        if self.inference_active()
-            && !self.charts.expanded
-            && area.width >= 34
-            && area.height >= 5
-            && matches!(metric, ChartMetric::Generation | ChartMetric::Prefill)
-            && !self.collector.inference.is_empty()
-        {
-            return self.inference_rate(frame, area, name, history, metric);
-        }
         let zoom = usize::from(self.charts.zoom(Chart::from(metric)));
         let sample = &self.collector.current;
         let current = history.back().and_then(|point| point.value);
@@ -2225,10 +2100,7 @@ impl App {
             14
         } else if metric.is_byte_rate() {
             12
-        } else if rate_chart
-            || metric == ChartMetric::Gpu
-            || (metric == ChartMetric::GpuPower && self.charts.geometry.get().gpu_column)
-        {
+        } else if rate_chart || metric == ChartMetric::Gpu || metric == ChartMetric::GpuPower {
             6
         } else {
             5
@@ -2283,7 +2155,6 @@ impl App {
             ),
             None => scale,
         };
-        let top_axis = chart_axis_label(metric, scale.1);
         let (average, peak) = chart_stats_for_width(history, metric, visible_count);
         let window = format!(
             "{} · {zoom}×",
@@ -2300,6 +2171,16 @@ impl App {
         let room = usize::from(area.width.saturating_sub(padding));
         let fits = |name: &str, label: &str| {
             heading_span(name).width() + Line::from(label).width() <= room
+        };
+        let current_label = if metric == ChartMetric::Generation && generating_requests(sample) > 1
+        {
+            crate::inference::Poll::new(sample)
+                .per_request
+                .map(|v| format!("{current_label} · {v:.1}/req"))
+                .filter(|label| fits(name, label))
+                .unwrap_or(current_label)
+        } else {
+            current_label
         };
         // Narrow rate charts keep their precision and the per-second unit.
         let current_label = if (metric == ChartMetric::Prefill && !fits(name, &current_label))
@@ -2619,8 +2500,7 @@ impl App {
         if self.draw_panel_rows(frame, area, &mut inner, history, metric, current_tone) {
             return;
         }
-        let compact_percent =
-            inner.height < 3 && matches!(metric, ChartMetric::Memory | ChartMetric::Gpu);
+        let compact_percent = inner.height < 3 && metric == ChartMetric::Memory;
         if compact_percent {
             let measured = current.map(|value| (value as f64, format!("{value}%"), current_tone));
             if let Some((value, label, tone)) = measured {
@@ -2766,21 +2646,6 @@ impl App {
             }
         }
 
-        if (gpu_column || metric == ChartMetric::Gpu) && inner.height >= 2 {
-            crate::gpu_plot::history(
-                frame,
-                inner,
-                history,
-                visible_count,
-                scale.1,
-                |v| chart_axis_label(metric, v),
-                (metric == ChartMetric::Gpu).then_some((
-                    self.thresholds.gpu_warn_load,
-                    self.thresholds.gpu_critical_load,
-                )),
-            );
-            return;
-        }
         // Disk traffic: what was read and what was written, a lane each.
         if crate::lane_chart::lanes(metric) {
             // Paging is judged against its warning rate; the engine's own
@@ -2863,161 +2728,23 @@ impl App {
                 }
             }
         }
-        let plot_height = inner.height as usize;
-        // Render the newest sample at the right edge and let older samples
-        // leave from the left. Every displayed column maps to one captured
-        // sample: smoothing uses only the causal prefix and the current chart
-        // resolution. Auto-scaling changes coordinates, never captured values,
-        // ordering or colors; there is no future-sample smoothing.
-        let form = chart_form(metric);
-        let bars = form == ChartForm::Bars;
-        // Bars retain raw samples, including brief dips in load.
-        let points = if bars || rate_chart {
-            chart_columns(history, visible_count)
-        } else {
-            chart_columns_for_plot(history, visible_count, metric, plot_height, scale)
-        };
-        let visible_points = stretch_chart_columns(&points, plot_width);
-        let axis_rows = plot_height;
-        let mut cells = vec![vec![TraceCell::EMPTY; plot_width]; plot_height];
-        // The reference line: a rate chart's warning threshold where it has
-        // one, otherwise the middle of the axis.
-        let guide_row = match warning {
-            Some(rate) => trace_point(chart_display_value(metric, rate, scale), plot_height)
-                .map(|(row, _)| row)
-                .filter(|row| row + 1 < plot_height),
-            None => (!paging_idle).then_some(axis_rows.saturating_sub(1) / 2),
-        };
-        for (row, row_cells) in cells.iter_mut().enumerate() {
-            let guide = if row + 1 == axis_rows {
-                // Thin quiet baseline beneath both trend bars and stepped lines.
-                Some(('─', Tone::Muted))
-            } else if Some(row) == guide_row {
-                Some((
-                    if normal.is_some() { '━' } else { '┄' },
-                    if warning.is_some() {
-                        guide_tone
-                    } else {
-                        Tone::Muted
-                    },
-                ))
-            } else {
-                None
-            };
-            if let Some((glyph, tone)) = guide {
-                row_cells.fill(TraceCell { glyph, tone });
-            }
-        }
-
-        if bars {
-            // With two or more columns per sample, the last one of each stays
-            // empty for discrete bursts. Both token charts keep adjoining
-            // columns so consecutive measurements appear as one run.
-            let samples = points.len().max(1);
-            let gaps = !rate_chart
-                && plot_width >= 2 * samples
-                && !matches!(metric, ChartMetric::Gpu | ChartMetric::GpuPower);
-            for (column, point) in visible_points.iter().enumerate() {
-                let Some(value) = point.value else {
-                    continue;
-                };
-                // A measured pause between prompt bursts belongs on the
-                // quiet axis. A blue tick would look like continuing work.
-                if metric == ChartMetric::Prefill && value == 0 {
-                    continue;
-                }
-                if gaps && (column + 1) * samples / plot_width != column * samples / plot_width {
-                    continue;
-                }
-                // A cache interval is a full bar, split into hit and computed.
-                let value = if metric == ChartMetric::Cache && point.split.is_some() {
-                    100
-                } else {
-                    value
-                };
-                let display_value = chart_display_value(metric, value, scale);
-                let glyphs = baseline_bar(bar_cells(display_value, plot_height), value);
-                // A partial cached cell shares its background with the
-                // computed part. Rounding up to a full row turns 95% into 100%.
-                let lower = point.split.map(|split| {
-                    bar_cells(chart_display_value(metric, split.lower, scale), plot_height)
-                });
-                for (height, glyph) in glyphs.into_iter().enumerate() {
-                    let (glyph, tone) = match (
-                        point.split,
-                        lower.as_ref().and_then(|cells| cells.get(height)),
-                    ) {
-                        (Some(split), Some(&part)) if metric == ChartMetric::Cache => {
-                            (part, split.lower_tone)
-                        }
-                        (Some(split), Some(_)) => (glyph, split.lower_tone),
-                        (Some(split), None) => (glyph, split.upper_tone),
-                        _ => (glyph, point.tone),
-                    };
-                    cells[plot_height - 1 - height][column] = TraceCell { glyph, tone };
-                }
-            }
-        } else {
-            draw_trace(&mut cells, &visible_points, metric, scale, self.thresholds);
-        }
-
-        let mut lines = Vec::with_capacity(plot_height);
-        for (row, row_cells) in cells.iter().enumerate() {
-            let label = if row == 0 && !paging_idle {
-                format!("{top_axis} ")
-            } else if row + 1 == axis_rows {
-                format!("{} ", chart_axis_label(metric, scale.0))
-            } else if Some(row) == guide_row && scale.1.saturating_sub(scale.0) > 1 {
-                format!(
-                    "{} ",
-                    chart_axis_label(metric, warning.unwrap_or(scale.0 + (scale.1 - scale.0) / 2))
-                )
-            } else {
-                String::new()
-            };
-            let mut spans = vec![Span::styled(
-                format!("{label:>label_width$}"),
-                Style::default().fg(DIM),
-            )];
-            let mut run = String::new();
-            let mut run_style = None;
-            for (column, cell) in row_cells.iter().enumerate() {
-                let quiet_guide = cell.tone == Tone::Muted && matches!(cell.glyph, '─' | '┄');
-                let color = if quiet_guide {
-                    DIM
-                } else if bars && self.terminal_caps.enhanced() {
-                    self.terminal_caps
-                        .gradient_bar_color(cell.tone.color(), row, plot_height)
-                } else {
-                    cell.tone.color()
-                };
-                let mut style = Style::default().fg(color);
-                let mut glyph = cell.glyph;
-                if glyph == '█' {
-                    // Filled backgrounds avoid seams between terminal rows.
-                    style = style.bg(color);
-                    glyph = ' ';
-                } else if metric == ChartMetric::Cache
-                    && matches!(glyph, '▁' | '▂' | '▃' | '▄' | '▅' | '▆' | '▇')
-                {
-                    if let Some(split) = visible_points[column].split {
-                        style = style.bg(split.upper_tone.color());
-                    }
-                }
-                if run_style != Some(style) {
-                    if let Some(old) = run_style {
-                        spans.push(Span::styled(std::mem::take(&mut run), old));
-                    }
-                    run_style = Some(style);
-                }
-                run.push(glyph);
-            }
-            if let Some(style) = run_style {
-                spans.push(Span::styled(run, style));
-            }
-            lines.push(Line::from(spans));
-        }
-        frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+        self.chart_engine().indicator(
+            frame,
+            inner,
+            history,
+            Indicator {
+                metric,
+                count: visible_count,
+                gutter: label_width,
+                scale,
+                warning,
+                guide_tone,
+                slowdown: normal.is_some(),
+                idle: paging_idle,
+                overview: self.charts.overview_samples.get().is_some() && !self.charts.expanded,
+            },
+            |back| self.age_label(back),
+        );
         // An idle disk panel keeps its baseline: the rows above it say what
         // the cache holds, and a sentence would cover them.
         // An idle paging panel keeps its baseline too: "no paging" is
@@ -3123,29 +2850,8 @@ impl App {
             format!(" avg {avg_hit}%")
         };
         let bar_w = usize::from(inner.width).saturating_sub(tail.len());
-        let mut bar_spans = Vec::new();
-        if bar_w > 0 {
-            let eighths = ((avg_hit as f64 / 100.0) * (bar_w * 8) as f64).round() as usize;
-            let full = (eighths / 8).min(bar_w);
-            let remainder = if full < bar_w { eighths % 8 } else { 0 };
-            if full > 0 {
-                bar_spans.push(Span::styled("█".repeat(full), Style::default().fg(GREEN)));
-            }
-            if remainder > 0 {
-                const PARTIALS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
-                bar_spans.push(Span::styled(
-                    PARTIALS[remainder].to_string(),
-                    Style::default().fg(GREEN).bg(computed_color),
-                ));
-            }
-            let rest = bar_w.saturating_sub(full + usize::from(remainder > 0));
-            if rest > 0 {
-                bar_spans.push(Span::styled(
-                    "█".repeat(rest),
-                    Style::default().fg(computed_color),
-                ));
-            }
-        }
+        let mut bar_spans =
+            crate::chart_render::meter::share(avg_hit as f64, bar_w, GREEN, Some(computed_color));
         bar_spans.push(Span::styled(
             tail,
             Style::default()

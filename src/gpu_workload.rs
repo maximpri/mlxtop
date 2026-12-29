@@ -3,7 +3,8 @@
 use crate::{
     app::App,
     chart_navigation::Chart,
-    domain::{ChartPoint, Sample},
+    chart_render::{chart_scale, plot::Series},
+    domain::{ChartMetric, ChartPoint, Sample},
     formatting::{bytes, compact_label, rate, token_count},
     gpu_series::Metric,
     theme::{draw_canvas_panel, heading_span, CYAN, MUTED},
@@ -33,7 +34,7 @@ struct Panel<'a> {
     title: &'static str,
     reading: String,
     history: &'a VecDeque<ChartPoint>,
-    percent: bool,
+    series: Series,
 }
 impl App {
     pub(crate) fn gpu_workload(&self, frame: &mut Frame, area: Rect) {
@@ -165,7 +166,7 @@ impl App {
                 title: "Prompt",
                 reading: input.unwrap_or_else(|| "—".into()),
                 history: &c.gpu_prompt,
-                percent: false,
+                series: Series::Activity,
             },
             Panel {
                 title: "Prefill",
@@ -175,7 +176,7 @@ impl App {
                     s.llm_prefill_tps_live,
                 ),
                 history: &c.prefill_history,
-                percent: false,
+                series: Series::Metric(ChartMetric::Prefill),
             },
             Panel {
                 title: "Decode",
@@ -185,19 +186,19 @@ impl App {
                     s.llm_generation_tps_live,
                 ),
                 history: &c.generation_history,
-                percent: false,
+                series: Series::Metric(ChartMetric::Generation),
             },
             Panel {
                 title: "KV cache",
                 reading: kv.unwrap_or_else(|| "—".into()),
                 history: &c.gpu_kv,
-                percent: true,
+                series: Series::Level,
             },
             Panel {
                 title: "Cache reuse",
                 reading: reuse.unwrap_or_else(|| "—".into()),
                 history: &c.cache_history,
-                percent: true,
+                series: Series::Share,
             },
             Panel {
                 title: if s.ssd_cache.is_some() {
@@ -207,7 +208,7 @@ impl App {
                 },
                 reading: disk,
                 history: &c.disk_history,
-                percent: false,
+                series: Series::Metric(ChartMetric::Disk),
             },
         ];
         for (i, p) in panels.into_iter().enumerate() {
@@ -240,14 +241,19 @@ impl App {
             let samples = crate::chart_render::chart_columns(p.history, count);
             let peak = samples.iter().filter_map(|p| p.value).max();
             if let Some(high) = peak {
-                let scale = if p.percent { 100 } else { high.max(1) };
+                let scale = match p.series {
+                    Series::Metric(metric) => chart_scale(p.history, metric, count).1,
+                    Series::Level => 100,
+                    _ => high.max(1),
+                };
                 let plot = Rect::new(
                     inner.x + gutter,
                     inner.y,
                     inner.width.saturating_sub(gutter),
                     inner.height,
                 );
-                self.linked_trace(frame, plot, &samples, scale, true);
+                self.chart_engine()
+                    .draw(frame, plot, &samples, scale, p.series);
                 let label = match i {
                     0 => format!("max {}", token_count(high)),
                     1 | 2 => format!("max {:.1}", high as f64 / 10.),

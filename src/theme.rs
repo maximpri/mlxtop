@@ -137,31 +137,7 @@ pub(crate) fn heading_span(title: impl Into<String>) -> Span<'static> {
     )
 }
 
-/// A horizontal meter with filled blocks in `color` and a stippled `░` empty
-/// track in `DIM`, matching the borderless canvas share bars.
-pub(crate) fn stipple_meter(percent: f64, width: usize, color: Color) -> Vec<Span<'static>> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let eighths = ((percent.clamp(0.0, 100.0) / 100.0) * (width * 8) as f64).round() as usize;
-    let full = eighths / 8;
-    let remainder = eighths % 8;
-    let mut filled = "█".repeat(full);
-    if full < width && remainder > 0 {
-        const PARTIALS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
-        filled.push(PARTIALS[remainder]);
-    }
-    let filled_cells = full + usize::from(full < width && remainder > 0);
-    let empty = width.saturating_sub(filled_cells);
-    let mut spans = Vec::new();
-    if !filled.is_empty() {
-        spans.push(Span::styled(filled, Style::default().fg(color)));
-    }
-    if empty > 0 {
-        spans.push(Span::styled("░".repeat(empty), Style::default().fg(DIM)));
-    }
-    spans
-}
+pub(crate) use crate::chart_render::meter::stipple_meter;
 
 /// Whether a borderless panel at `area` keeps its bottom row (`area.bottom() - 1`)
 /// blank as a vertical gutter separating it from the panel below.

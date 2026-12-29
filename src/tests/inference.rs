@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::chart_render::{timeline::stats, RenderPoint};
+use crate::domain::Tone;
 use crate::{
     collector::Collector,
     host::Platform,
@@ -7,6 +9,7 @@ use crate::{
     tests::{render_app, test_app},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 
 fn fixture(target: Platform, end: u64) -> App {
     fleet_fixture(target, end, "2x5090,1xh100")
@@ -256,4 +259,162 @@ fn swap_out_hold_in_and_recovery_are_inspectable() {
         assert!(page.contains(text), "{text}\n{page}");
     }
     assert!(!page.contains("256.0 MiB/s"));
+}
+
+/// Hold the workload, window and dimensions fixed. Changing device count
+/// or the host must leave *every* throughput cell and style unchanged.
+#[test]
+fn rate_panels_are_identical_across_platforms_and_fleet_sizes() {
+    use crate::{
+        domain::ChartMetric,
+        theme::{BLUE, CYAN},
+    };
+    use ratatui::{backend::TestBackend, Terminal};
+    for (metric, name, color) in [
+        (ChartMetric::Generation, "generation", CYAN),
+        (ChartMetric::Prefill, "prefill", BLUE),
+    ] {
+        for (width, height) in [(52, 4), (52, 9), (80, 12)] {
+            let mut baseline = None;
+            for (platform, n) in [
+                (Platform::MacOs, 0),
+                (Platform::Linux, 1),
+                (Platform::Linux, 3),
+                (Platform::Windows, 3),
+            ] {
+                let mut app = fixture(Platform::Linux, 25);
+                app.collector.platform = platform;
+                app.collector.current.gpus.truncate(n);
+                assert_eq!(app.inference_active(), n > 1);
+                app.charts.overview_samples.set(Some(25));
+                let history = match metric {
+                    ChartMetric::Generation => &app.collector.generation_history,
+                    _ => &app.collector.prefill_history,
+                };
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal
+                    .draw(|frame| {
+                        app.render_indicator_chart(frame, frame.area(), name, history, metric)
+                    })
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                assert!(
+                    buffer
+                        .content
+                        .iter()
+                        .any(|c| c.fg == color && "▁▂▃▄▅▆▇█".contains(c.symbol())),
+                    "{name} {width}×{height}"
+                );
+                assert!(!buffer
+                    .content
+                    .iter()
+                    .any(|c| matches!(c.symbol().chars().next(), Some('\u{2801}'..='\u{28ff}'))));
+                let first = baseline.get_or_insert_with(|| buffer.clone());
+                assert_eq!(buffer, first, "{name} {platform:?} {n} devices");
+            }
+        }
+    }
+}
+
+#[test]
+fn sensor_traces_and_rate_bars_share_gaps_and_cursor_at_every_height() {
+    use crate::{
+        chart_render::plot::Series,
+        domain::ChartMetric,
+        theme::{CYAN, PANEL},
+    };
+    use ratatui::{backend::TestBackend, Terminal};
+    let mut app = fixture(Platform::Linux, 25);
+    render_app(&app, 166, 42);
+    key(&mut app, ',');
+    let points = [Some(75), None, Some(90), Some(0)].map(|value| RenderPoint {
+        value,
+        tone: Tone::Blue,
+        split: None,
+        break_before: false,
+    });
+    for height in [1, 2, 3, 8] {
+        for (series, line) in [
+            (Series::Metric(ChartMetric::Gpu), true),
+            (Series::Metric(ChartMetric::GpuPower), true),
+            (Series::Temperature, true),
+            (Series::Level, true),
+            (Series::Metric(ChartMetric::Generation), false),
+            (Series::Metric(ChartMetric::Prefill), false),
+            (Series::Activity, false),
+        ] {
+            let mut term = Terminal::new(TestBackend::new(15, height)).unwrap();
+            term.draw(|frame| {
+                app.chart_engine()
+                    .draw(frame, frame.area(), &points, 100, series)
+            })
+            .unwrap();
+            let b = term.backend().buffer();
+            // At width 15, the second bucket starts at 4 and the cursor
+            // (one poll behind live) is on the first cell of bucket 3.
+            for y in 0..height {
+                assert!((4..8).all(|x| b[(x, y)].symbol() == " "));
+                assert_eq!((b[(8, y)].fg, b[(8, y)].bg), (PANEL, CYAN));
+            }
+            let marks: String = (0..height).map(|y| b[(0, y)].symbol()).collect();
+            assert!(marks.trim().chars().any(|c| if line {
+                ('\u{2801}'..='\u{28ff}').contains(&c)
+            } else {
+                "▁▂▃▄▅▆▇█".contains(c)
+            }));
+            if line {
+                assert!(!marks.contains(['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']));
+            }
+        }
+    }
+}
+
+#[test]
+fn expanded_device_dashboard_uses_the_overview_forms() {
+    for platform in [Platform::Linux, Platform::Windows] {
+        let app = fleet_fixture(platform, 25, "4x5090,2x6000");
+        let screen =
+            crate::tests::render_view(166, 42, |frame| app.gpu_workload(frame, frame.area()));
+        let rows: Vec<_> = screen.lines().collect();
+        for (name, line) in [
+            ("GPU load", true),
+            ("VRAM", true),
+            ("KV cache", true),
+            ("Prefill", false),
+            ("Decode", false),
+            ("Cache reuse", false),
+        ] {
+            let (y, heading) = rows
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.contains(&format!("╭ {name} ")))
+                .unwrap();
+            let x = if heading
+                .chars()
+                .take(83)
+                .collect::<String>()
+                .contains(&format!("╭ {name} "))
+            {
+                0
+            } else {
+                83
+            };
+            let body: String = rows
+                .iter()
+                .skip(y + 1)
+                .take_while(|s| s.chars().nth(x) != Some('╰'))
+                .flat_map(|s| s.chars().skip(x + 1).take(81))
+                .collect();
+            assert_eq!(
+                body.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+                line,
+                "{name}: {body}"
+            );
+            assert_eq!(
+                body.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
+                !line,
+                "{name}: {body}"
+            );
+        }
+    }
 }

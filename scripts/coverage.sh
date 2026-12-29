@@ -51,7 +51,7 @@ cd "$PROJECT_ROOT"
 
 check_denominator() {
   local status=0 file
-  for file in src/*.rs; do
+  for file in src/*.rs src/chart_render/*.rs; do
     if grep -nE 'cfg\((not\()?coverage|coverage\(off\)|cfg\(not\(test\)\)' "$file"; then
       echo "error: $file disables code under coverage or outside tests" >&2
       status=1

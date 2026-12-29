@@ -221,23 +221,22 @@ fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
             let kv_cells = ((eval.kv_bytes as f64 / total_budget as f64) * bar_cells as f64)
                 .round()
                 .max(if eval.kv_bytes > 0 { 1.0 } else { 0.0 }) as usize;
-            let w_clamped = w_cells.min(bar_cells);
-            let s_clamped = s_cells.min(bar_cells.saturating_sub(w_clamped));
-            let kv_clamped = kv_cells.min(bar_cells.saturating_sub(w_clamped + s_clamped));
-            let free_cells = bar_cells.saturating_sub(w_clamped + s_clamped + kv_clamped);
-
-            let mut spans = vec![
-                Span::styled("█".repeat(w_clamped), Style::default().fg(weights_color)),
-                Span::styled("█".repeat(s_clamped), Style::default().fg(YELLOW)),
-                Span::styled("█".repeat(kv_clamped), Style::default().fg(BLUE)),
-                Span::styled("░".repeat(free_cells), Style::default().fg(DIM)),
+            let mut spans = crate::chart_render::meter::stacked(
+                bar_cells,
+                &[
+                    (w_cells, weights_color),
+                    (s_cells, YELLOW),
+                    (kv_cells, BLUE),
+                ],
+            );
+            spans.extend([
                 Span::raw("  "),
                 Span::styled("▪ ", Style::default().fg(weights_color)),
                 Span::styled(
                     format!("weights {}", bytes(eval.weights_bytes)),
                     Style::default().fg(Color::White),
                 ),
-            ];
+            ]);
             if eval.state_bytes > 0 {
                 spans.push(sep());
                 spans.push(Span::styled("▪ ", Style::default().fg(YELLOW)));
