@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.12.0-rc.9 — 2026-12-29
+
+Overview puts generation and prefill first. On wide screens, latency sits beside them so you can see when a fast model still keeps requests waiting.
+
+### Highlights
+
+- **Spot slowdowns.** Compare first-token and inter-token latency with recent readings. When prefill goes idle, check the last rate and how long ago it was measured.
+- **Follow memory use.** See how much VRAM the runtime holds when the driver reports it. Check KV cache occupancy, prompt reuse and evictions separately.
+- **Compare GPUs.** Read each card’s load history and VRAM changes in the device table. Drag a resize handle without obscuring chart captions.
+
 ## 3.12.0-rc.8 — 2026-12-29
 
 Charts now use the same visual rules on macOS, Linux and Windows. Changing the number of GPUs keeps the same chart style.
