@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.12.0-rc.8 — 2026-12-29
+
+Charts now use the same visual rules on macOS, Linux and Windows. Changing the number of GPUs keeps the same chart style.
+
+### Highlights
+
+- **Compare token rates.** Generation uses cyan bars and prefill uses blue bars, including on multi-GPU systems. Wider dashboards show the minimum, average, 95th percentile and maximum above the bars.
+- **Follow each GPU.** Load, VRAM, power and temperature keep their stepped lines even in a single row. Missing samples leave gaps.
+- **Check a dashboard in CI.** Run `python3 scripts/uat.py --full` to verify chart shapes on simulated Macs and single or mixed NVIDIA systems.
+
 ## 3.12.0-rc.7 — 2026-12-29
 
 Repeat a simulation and get the same request times and chart ages.
