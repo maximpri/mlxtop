@@ -104,10 +104,11 @@ fn throttle_query_falls_back_to_the_newer_field_name_and_skips_without_cards() {
     let cards = collect(&host, &[]);
     assert_eq!(cards[1].throttle(), Some(Throttle::Thermal));
     assert_eq!(cards[0].throttle_reasons, None);
-    // The core counters, both names of the reasons field, and the limits;
-    // neither card is nearly full, so no process query.
-    let calls = host.calls();
-    assert_eq!(calls, [CORE, OLD_REASONS, NEW_REASONS, LIMITS], "{calls:?}");
+    let mut expected = vec![CORE, OLD_REASONS, NEW_REASONS, LIMITS, LEGACY];
+    if cfg!(target_os = "linux") {
+        expected.push(PROCESSES);
+    }
+    assert_eq!(host.calls(), expected);
     let empty = FakeHost::default();
     assert!(collect(&empty, &[]).is_empty());
     assert_eq!(empty.calls().len(), 1);
@@ -118,7 +119,8 @@ const OLD_REASONS: &str =
     "nvidia-smi --query-gpu=uuid,clocks_throttle_reasons.active --format=csv,noheader";
 const NEW_REASONS: &str =
     "nvidia-smi --query-gpu=uuid,clocks_event_reasons.active --format=csv,noheader";
-const LIMITS: &str = "nvidia-smi --query-gpu=uuid,power.draw,enforced.power.limit,clocks.sm,clocks.max.sm,utilization.memory,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max --format=csv,noheader,nounits";
+const LEGACY: &str = "nvidia-smi --query-gpu=uuid,power.draw,enforced.power.limit,clocks.sm,clocks.max.sm,utilization.memory,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max --format=csv,noheader,nounits";
+const LIMITS: &str = "nvidia-smi --query-gpu=uuid,power.draw,enforced.power.limit,clocks.sm,clocks.max.sm,utilization.memory,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,clocks.mem,fan.speed --format=csv,noheader,nounits";
 const PROCESSES: &str =
     "nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader,nounits";
 
@@ -234,14 +236,8 @@ fn a_bad_field_in_the_limits_query_leaves_the_core_readings_intact() {
         let host = host_with(TWO, limits).command(NEW_REASONS, "GPU-b, 0x0000000000000040\n");
         let now = Instant::now();
         let cards = nvidia(&host, &[], true, now);
-        // A query that failed outright is retried a minute later, so its
-        // warning does not fill the log; a complaint is read as rows were.
-        let next = now
-            + if limits.is_none() {
-                LIMITS_RETRY
-            } else {
-                LIMITS_INTERVAL
-            };
+        // A failed query also tries the simpler driver fields, then backs off.
+        let next = now + LIMITS_RETRY;
         let core = parse(TWO);
         assert_eq!(cards.len(), 2);
         for (card, core) in cards.iter().zip(&core) {
@@ -280,12 +276,15 @@ fn a_bad_field_in_the_limits_query_leaves_the_core_readings_intact() {
         );
         assert_eq!(board_power_mw(&cards), None);
         // Each query ran on its own; the failed one took nothing with it.
-        assert_eq!(host.calls(), [CORE, OLD_REASONS, NEW_REASONS, LIMITS]);
+        assert_eq!(
+            host.calls(),
+            [CORE, OLD_REASONS, NEW_REASONS, LIMITS, LEGACY, PROCESSES]
+        );
         let limit_reads = || host.calls().iter().filter(|call| *call == LIMITS).count();
         nvidia(&host, &cards, true, now + LIMITS_INTERVAL);
-        assert_eq!(limit_reads(), if limits.is_none() { 1 } else { 2 });
+        assert_eq!(limit_reads(), 1);
         nvidia(&host, &cards, true, now + LIMITS_RETRY);
-        assert_eq!(limit_reads(), if limits.is_none() { 2 } else { 3 });
+        assert_eq!(limit_reads(), 2);
     }
 }
 
@@ -331,7 +330,7 @@ fn limits_are_read_every_few_seconds_and_carried_between() {
 }
 
 #[test]
-fn process_memory_is_read_where_it_answers_a_question() {
+fn linux_reads_compute_memory_even_before_a_card_fills() {
     let now = Instant::now();
     // DGX Spark: what its processes hold is the RAM the GPU holds.
     let spark = host_with(GB10, None).command(PROCESSES, "GPU-s, 4242, 61440\nGPU-s, 777, 2048\n");
@@ -356,12 +355,11 @@ fn process_memory_is_read_where_it_answers_a_question() {
     let windows = host_with(GB10, None).command(PROCESSES, "GPU-s, 4242, 61440\n");
     assert_eq!(nvidia(&windows, &[], false, now)[0].limits.ram_used, None);
     assert!(!windows.calls().iter().any(|call| call == PROCESSES));
-    // A card with room to spare: not asked.
+    // A card with room to spare can still have competing processes.
     let roomy = host_with(TWO, None).command(PROCESSES, "GPU-b, 1, 1024\n");
-    nvidia(&roomy, &[], true, now);
-    assert!(!roomy.calls().iter().any(|call| call == PROCESSES));
+    let cards = nvidia(&roomy, &[], true, now);
+    assert_eq!(cards[1].limits.processes, vec![(1, 1024 * MIB)]);
     // A card nearly full: who holds it, largest first. Its RAM stays unknown.
-    // The card beside it with room to spare keeps no list of its own.
     let full = host_with(
         "0, GPU-f, NVIDIA RTX 4090, 97, 23900, 24564, 70\n1, GPU-g, NVIDIA RTX 4090, 50, 12000, 24564, 60\n",
         None,
@@ -376,7 +374,7 @@ fn process_memory_is_read_where_it_answers_a_question() {
         vec![(77, 18_432 * MIB), (912, 4096 * MIB)]
     );
     assert_eq!(cards[0].limits.ram_used, None);
-    assert!(cards[1].limits.processes.is_empty());
+    assert_eq!(cards[1].limits.processes, vec![(77, 11000 * MIB)]);
     assert_eq!(shared_in_use(&cards), None);
 }
 
@@ -592,4 +590,18 @@ fn memory_is_laid_out_as_the_hardware_has_it() {
         "{TWO}2, GPU-c, NVIDIA test, 5, [N/A], [N/A], 40\n"
     ));
     assert_eq!(memory(&mixed), Memory::Unknown);
+}
+
+#[test]
+fn memory_clock_and_fan_target_are_optional_and_preserve_legacy_driver_readings() {
+    let host = host_with(TWO, None).command(LEGACY, TWO_LIMITS);
+    let now = Instant::now();
+    let mut cards = nvidia(&host, &[], true, now);
+    assert_eq!(cards[1].limits.clock_mhz, Some(2520));
+    assert_eq!(cards[1].limits.fan_target_percent, None);
+    apply_limits(&mut cards, "GPU-a, 16, 300, 210, 1800, 0, 1, 4, 16, 16, 405, 0\nGPU-b, 200, 300, 1700, 1900, 89, 4, 4, 16, 16, [N/A], 102\n",now);
+    assert_eq!(cards[0].limits.memory_clock_mhz, Some(405));
+    assert_eq!(cards[0].limits.fan_target_percent, Some(0));
+    assert_eq!(cards[1].limits.memory_clock_mhz, None);
+    assert_eq!(cards[1].limits.fan_target_percent, Some(102));
 }

@@ -46,6 +46,11 @@ pub(crate) struct Limits {
     /// Graphics (SM) clock and its maximum, in MHz.
     pub clock_mhz: Option<u32>,
     pub clock_max_mhz: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_clock_mhz: Option<u32>,
+    /// Intended fan speed relative to the board's acoustic limit, not RPM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fan_target_percent: Option<u32>,
     /// The share of time the card's memory was read or written, in percent:
     /// near 100 while decoding means memory bandwidth is the limit.
     pub memory_busy: Option<u8>,
@@ -61,8 +66,7 @@ pub(crate) struct Limits {
     pub ram_used: Option<u64>,
     pub ram_limit: Option<u64>,
     /// GPU memory held by each process, as (PID, bytes), largest first. Read
-    /// on Linux only where it answers a question: an integrated GPU, whose
-    /// device memory is not reported, or a card nearly full.
+    /// on Linux for every NVIDIA card, even with ample room left.
     pub processes: Vec<(u32, u64)>,
     /// When `nvidia-smi` is next asked for these: every few seconds, carried
     /// between reads, or a minute after a query that failed outright.
@@ -223,7 +227,7 @@ const CORE_FIELDS: &str =
 /// Power, clocks, memory traffic and the PCIe link, in a query of their own:
 /// one field a driver does not know fails the whole query, and the core
 /// counters must survive that.
-const LIMIT_FIELDS: &str = "--query-gpu=uuid,power.draw,enforced.power.limit,clocks.sm,clocks.max.sm,utilization.memory,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max";
+const LIMIT_FIELDS: &str = "--query-gpu=uuid,power.draw,enforced.power.limit,clocks.sm,clocks.max.sm,utilization.memory,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,clocks.mem,fan.speed";
 
 /// GPU memory per process. On an integrated GPU `used_memory` is the system
 /// RAM the process holds; the device total is not reported there.
@@ -317,27 +321,24 @@ pub(crate) fn nvidia(
         }
         return devices;
     }
-    let limits = host.command("nvidia-smi", &[LIMIT_FIELDS, CSV]);
+    let limits = host
+        .command("nvidia-smi", &[LIMIT_FIELDS, CSV])
+        .filter(|text| !text.trim_start().starts_with("Field "))
+        .or_else(|| {
+            let legacy = LIMIT_FIELDS.trim_end_matches(",clocks.mem,fan.speed");
+            host.command("nvidia-smi", &[legacy, CSV])
+        });
     apply_limits(&mut devices, limits.as_deref().unwrap_or_default(), now);
     if limits.is_none() {
         for device in &mut devices {
             device.limits.next_read = Some(now + LIMITS_RETRY);
         }
     }
-    let wanted = |gpu: &Device| {
-        gpu.unified
-            || gpu
-                .memory_percent()
-                .is_some_and(|percent| percent >= crate::gpu_findings::VRAM_FULL_EXIT)
-    };
-    if per_process && devices.iter().any(wanted) {
+    // A card can have plenty of free memory while a second process
+    // competes with the model. One query covers all cards at this cadence.
+    if per_process {
         if let Some(text) = host.command("nvidia-smi", &[PROCESS_FIELDS, CSV]) {
             apply_processes(&mut devices, &text);
-            // One query lists every card; each keeps the list only where it
-            // answers a question.
-            for device in devices.iter_mut().filter(|gpu| !wanted(gpu)) {
-                device.limits.processes.clear();
-            }
         }
     }
     devices
@@ -376,7 +377,7 @@ pub(crate) fn apply_limits(devices: &mut [Device], text: &str, now: Instant) {
     }
     for line in text.lines() {
         let fields: Vec<&str> = line.split(',').map(str::trim).collect();
-        let [uuid, power, cap, clock, clock_max, busy, generation, generation_max, width, width_max] =
+        let [uuid, power, cap, clock, clock_max, busy, generation, generation_max, width, width_max, extra @ ..] =
             fields.as_slice()
         else {
             continue;
@@ -385,6 +386,12 @@ pub(crate) fn apply_limits(devices: &mut [Device], text: &str, now: Instant) {
             continue;
         };
         let limits = &mut device.limits;
+        if let [memory_clock, fan] = extra {
+            limits.memory_clock_mhz = within(memory_clock, 1, 100_000);
+            limits.fan_target_percent = within(fan, 0, 1000);
+        } else if !extra.is_empty() {
+            continue;
+        }
         limits.power_mw = watts(power);
         limits.power_cap_mw = watts(cap);
         limits.clock_mhz = within(clock, 1, 20_000);

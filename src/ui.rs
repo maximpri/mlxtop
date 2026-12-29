@@ -793,7 +793,9 @@ impl App {
             self.charts.register(Chart::Memory, area);
             return;
         }
-        if self.multi_gpu() && matches!(self.charts.focused, Chart::Gpu | Chart::GpuPower) {
+        if (!self.collector.current.gpus.is_empty() && self.charts.focused == Chart::Gpu)
+            || (self.multi_gpu() && self.charts.focused == Chart::GpuPower)
+        {
             self.charts.register(self.charts.focused, area);
             return self.compare_gpus(frame, area);
         }

@@ -255,6 +255,7 @@ pub(crate) fn draw(
     };
     let title = Line::from(vec![
         heading_span("GPU devices"),
+        Span::styled("  g details", Style::default().fg(CYAN)),
         Span::styled(
             format!(
                 "  {} · {} {}",
@@ -435,6 +436,12 @@ pub(crate) fn static_lines(
                     "clock {}",
                     gpu::clock_label(limits.clock_mhz, limits.clock_max_mhz)
                 ));
+            }
+            if let Some(n) = limits.memory_clock_mhz {
+                fields.push(format!("memory clock {n} MHz"));
+            }
+            if let Some(n) = limits.fan_target_percent {
+                fields.push(format!("fan target {n}%"));
             }
             if let Some(busy) = limits.memory_busy {
                 fields.push(format!("memory busy {busy}%"));

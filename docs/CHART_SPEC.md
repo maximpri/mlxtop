@@ -83,6 +83,10 @@ panels. Use the existing critical banner and semantic colors to emphasize pressu
 In Overview the banner replaces the assessment rows, keeping the runtime strip's
 model, state and data age visible during the incident.
 NVIDIA identity and per-device readings retain a selectable table budget.
+On a detected card `g` opens aligned load and memory plots plus optional
+power and temperature plots. Put the selected card's readings and largest
+compute allocations above the plots when space allows. Track cards by
+UUID. Do not merge PID memory across cards or infer missing host readings.
 
 | Panel | Contents |
 | --- | --- |

@@ -65,8 +65,9 @@ reports progress, you can see how much of each prompt it has read.
 
 **Whether the GPU is the limit.** mlxtop shows GPU load on every platform.
 Where sensors are available, you can compare load with power and temperature.
-On multi-GPU hosts, each chart labels its traces by GPU number. Press
-`Enter` on a GPU chart to compare load, memory usage, power and temperature.
+Press `g` on a detected NVIDIA or AMD card to compare load, memory usage,
+power and temperature. On Linux, see the largest NVIDIA compute allocations
+by PID. On multi-GPU hosts, each chart labels its traces by GPU number.
 Expand Memory to see host RAM and each card’s memory history together.
 Use `[` and `]` to select a card and bring it into view across the charts.
 A dash means that sensor has no reading. The power total appears only when
@@ -188,6 +189,7 @@ dashboard. Both list what your engine reports and how to turn on the rest.
 | `L` | Reset the whole layout to the default |
 | `Space` / `p` | Pause or resume sampling |
 | `{` `}` | Change the refresh interval |
+| `g` | Compare device charts and compute allocations where available |
 | `[` `]` | Select a GPU across the table and charts |
 | `i` | Inspect recent readings, jump to issues and compare two moments |
 | `d` | Diagnostics and setup help for the current engine |

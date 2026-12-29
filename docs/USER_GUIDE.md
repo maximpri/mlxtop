@@ -1342,6 +1342,13 @@ bottom edge adds a lone card's memory activity, and what the cards draw
 together against their caps where the column has no GPU power chart, while
 the edge has room.
 
+Press `g` on Overview for the device charts, including on a single card.
+Use `[` and `]` to change the selected device. Compare its load and memory
+with power and temperature when available. A selected NVIDIA card also
+shows the current PCIe link, memory clock and fan target where supported.
+The fan target is the intended percentage, which can exceed 100%. It
+does not measure rotation. Press `g` or `Esc` to restore Overview.
+
 Power, clocks, memory activity and the link come from an `nvidia-smi
 --query-gpu` call of their own, apart from the core counters and the
 clock-limit reasons (`power.draw`,
@@ -1352,9 +1359,13 @@ go with it. It runs every five seconds and its readings are kept between,
 like a Mac's power reading; a query that fails outright is tried again a
 minute later. `[N/A]`, `[Not Supported]` and anything else that is not a
 number read as unknown, field by field. On Linux, `nvidia-smi
---query-compute-apps` lists the GPU memory each process holds, but only
-where that answers a question: on an integrated GPU, and on a card at 94% of
-its VRAM or more, where Diagnostics names who holds it.
+--query-compute-apps` lists compute allocations for every NVIDIA card on
+the same schedule. The device view ranks up to eight PIDs by memory held
+on that card, even below the VRAM warning threshold. Host RSS, CPU and
+name appear only for PIDs matched to the runtime list. These observations
+can be several seconds old. A missing process list gives no evidence of
+zero usage. On older drivers mlxtop retries the limits query without
+`clocks.mem` and `fan.speed` if the extended request fails.
 
 AMD cards are read on Linux from the amdgpu driver's sysfs files under
 `/sys/class/drm/card*/device`, with no ROCm install or extra tool:
@@ -1407,8 +1418,7 @@ the per-card fields; the current Overview layout is described above.
 VRAM is shown separately for each card; any **VRAM sum** in the summary is an
 inventory total, not a shared allocation pool. `--once` lists all cards and
 their UUIDs without pagination, with every reading each card gives. These
-are physical-device readings; per-process memory is read only where it
-answers a question (above), and MIG instances are not broken down. Renderer/tiler splits
+are physical-device readings. MIG instances are not broken down. Renderer/tiler splits
 and core counts are Apple-only and stay unavailable. Thermals come from
 `/sys/class/thermal` (plus the NVIDIA or AMD card temperature when available).
 

@@ -31,3 +31,58 @@ fn history_follows_uuid_through_reorder_removal_and_replacement() {
         [None, Some(91), Some(91), Some(91)]
     );
 }
+
+#[test]
+fn device_detail_links_the_selected_card_to_its_own_compute_processes() {
+    use crate::tests::{render_app, test_app};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = test_app(0);
+    let mut cards =
+        gpu::parse("0, GPU-A, RTX A6000, 0, 26276, 49140, 27\n1, GPU-B, B, 90, 20, 100, 60\n");
+    gpu::apply_limits(
+        &mut cards,
+        "GPU-A, 16, 300, 210, 1800, 0, 1, 4, 16, 16, 405, 30\n",
+        std::time::Instant::now(),
+    );
+    gpu::apply_processes(
+        &mut cards,
+        "GPU-A, 88, 50\nGPU-A, 1868716, 26276\nGPU-B, 42322, 13",
+    );
+    app.collector.gpu_series.observe(&cards, 100);
+    app.collector.current.gpus = cards;
+    let key =
+        |app: &mut App, c| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    key(&mut app, 'g');
+    for (w, h) in [(80, 24), (144, 42)] {
+        let page = render_app(&app, w, h);
+        for item in [
+            "GPU load",
+            "VRAM",
+            "RTX A6000",
+            "405 MHz",
+            "fan target 30%",
+            "Gen1 x16",
+            "1868716",
+            "25.7 GiB",
+        ] {
+            assert!(page.contains(item), "{item}\n{page}");
+        }
+        assert!(!page.contains("42322"));
+    }
+    key(&mut app, ']');
+    let page = render_app(&app, 108, 32);
+    assert!(
+        page.contains("42322") && !page.contains("1868716"),
+        "{page}"
+    );
+    key(&mut app, 'п');
+    assert!(!app.charts.expanded);
+    app.collector.current.gpus.truncate(1);
+    app.gpu_selected = 0;
+    key(&mut app, 'g');
+    let page = render_app(&app, 100, 28);
+    assert!(
+        page.contains("GPU load") && page.contains("VRAM") && page.contains("fan target"),
+        "{page}"
+    );
+}

@@ -290,7 +290,93 @@ impl App {
         }
     }
 
+    /// Put card limits and compute allocations next to the same time
+    /// window, including on single-card systems. PID names come from the
+    /// existing runtime list. A driver can also report unrelated processes.
+    fn gpu_details(&self, frame: &mut Frame, area: Rect) -> Rect {
+        let s = &self.collector.current;
+        if area.width < 48 || area.height < 15 || s.gpus.is_empty() {
+            return area;
+        }
+        let card = &s.gpus[self.gpu_selected.min(s.gpus.len() - 1)];
+        let limits = &card.limits;
+        let mut fields = Vec::new();
+        if let Some(n) = limits.clock_mhz {
+            fields.push(format!("SM {n} MHz"));
+        }
+        if let Some(n) = limits.memory_clock_mhz {
+            fields.push(format!("memory {n} MHz"));
+        }
+        if let Some(n) = limits.fan_target_percent {
+            fields.push(format!("fan target {n}%"));
+        }
+        if !card.unified && (limits.link_gen.is_some() || limits.link_width.is_some()) {
+            fields.push(format!(
+                "PCIe {}",
+                gpu::link_label(limits.link_gen, limits.link_width)
+            ));
+        }
+        if let Some(n) = limits.memory_busy {
+            fields.push(format!("memory busy {n}%"));
+        }
+        let mut readings = vec![format!(
+            " GPU {} · {} · {} · {}",
+            card.index,
+            card.name,
+            crate::gpu_dashboard::memory_label(card),
+            gpu::power_label(limits.power_mw, limits.power_cap_mw)
+        )];
+        if !fields.is_empty() {
+            readings.push(format!(" {}", fields.join(" · ")));
+        }
+        if let Some(reason) = card.throttle().filter(|_| card.busy()) {
+            readings.push(format!(" Clock limit · {}", reason.label()));
+        }
+        let mut lines: Vec<_> = readings
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                Line::styled(
+                    crate::formatting::compact_label(t, usize::from(area.width)),
+                    Style::default().fg(if i == 0 {
+                        CYAN
+                    } else {
+                        ratatui::style::Color::White
+                    }),
+                )
+            })
+            .collect();
+        let show = (area.height as usize)
+            .saturating_sub(lines.len() + 11)
+            .min(limits.processes.len())
+            .min(8);
+        if show > 0 {
+            lines.push(Line::styled(format!(" COMPUTE PID   GPU MEMORY    HOST RSS     CPU   RUNTIME     · largest {show} of {}",limits.processes.len()),Style::default().fg(MUTED)));
+            for &(pid, held) in limits.processes.iter().take(show) {
+                let process = s.llm_processes.iter().find(|p| p.pid == pid);
+                let rss = process
+                    .map(|p| crate::formatting::bytes(p.rss))
+                    .unwrap_or_else(|| "—".into());
+                let cpu = process
+                    .map(|p| format!("{:.1}%", p.cpu))
+                    .unwrap_or_else(|| "—".into());
+                let name = process.map(|p| p.name.as_str()).unwrap_or("—");
+                lines.push(Line::from(format!(
+                    " {pid:>11}   {:>10}  {rss:>10}  {cpu:>6}   {name}",
+                    crate::formatting::bytes(held)
+                )));
+            }
+        }
+        let top = lines.len() as u16;
+        frame.render_widget(
+            ratatui::widgets::Paragraph::new(lines),
+            Rect::new(area.x, area.y, area.width, top),
+        );
+        Rect::new(area.x, area.y + top, area.width, area.height - top)
+    }
+
     pub(crate) fn compare_gpus(&self, frame: &mut Frame, area: Rect) {
+        let area = self.gpu_details(frame, area);
         let mut metrics = vec![Metric::Load, Metric::Memory];
         if self.shows_gpu_power() {
             metrics.push(Metric::Power);

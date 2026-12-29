@@ -760,6 +760,14 @@ impl App {
         if self.tab == 0 {
             let last = self.collector.request_history.len().saturating_sub(1);
             match key.code {
+                KeyCode::Char('g')
+                    if !self.collector.current.gpus.is_empty()
+                        && self.visible_panels().shown(crate::panels::Dashboard::Gpu) =>
+                {
+                    self.charts.expanded =
+                        !self.charts.expanded || self.charts.focused != Chart::Gpu;
+                    self.charts.focused = Chart::Gpu;
+                }
                 KeyCode::Char(key @ ('[' | ']')) => self.select_gpu(key),
                 KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
                     if !self
