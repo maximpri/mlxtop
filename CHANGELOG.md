@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.12.0-rc.10 — 2026-12-29
+
+The GPU devices table is back at the top of Overview, just below the status lines. Load, VRAM, power, clocks and temperature stay together. Requests and memory use the full width. Press `g` for detailed load and VRAM histories.
+
 ## 3.12.0-rc.9 — 2026-12-29
 
 Overview puts generation and prefill first. On wide screens, latency sits beside them so you can see when a fast model still keeps requests waiting.
