@@ -83,11 +83,23 @@ def readings(platform, poll, data, active, waiting, used, delta):
     return allocated
 
 
+def panel_position(rows, title):
+    # Enhanced terminals prefix some headings with a single geometric icon.
+    marker = re.compile(r"╭ (?:[^\w\s] )?" + re.escape(title) + " ")
+    for i, row in enumerate(rows):
+        match = marker.search(row)
+        if match:
+            return i, match.start()
+    raise ValueError("missing " + title + " chart")
+
+
+def chart_header(rows, title):
+    y, x = panel_position(rows, title)
+    return rows[y][x:].split("╮", 1)[0]
+
+
 def chart_body(rows, title):
-    marker = "╭ " + title + " "
-    start = next((i for i, row in enumerate(rows) if marker in row), None)
-    check(start is not None, "missing " + title + " chart")
-    x = rows[start].index(marker)
+    start, x = panel_position(rows, title)
     end = rows[start].find("╮", x)
     check(end > x, "missing right edge on " + title)
     body = []
@@ -122,16 +134,24 @@ def overview(platform, size, text):
     width, height = map(int, size.split("x"))
     check(len(rows) == height and all(len(row) == width for row in rows), "frame dimensions")
     badge = {"macos": "SIM MAC", "linux": "SIM LNX", "windows": "SIM WIN"}[platform]
-    for label in [badge, "sim #25", "MEMORY BOTTLENECK", "KV cache", "requests", "3 active", "generation",
-                  "prefill", "2048.0 tok/s", "GPU load", "12,288 tokens"]:
+    for label in [badge, "sim #25", "MEMORY BOTTLENECK", "KV cache", "requests", "3 active",
+                  "prefill", "GPU load", "12,288 tokens"]:
         check(label in text, "missing " + label)
     if size == "80x24":
+        check("generation" in text or "╭ gen " in text, "missing compact generation")
+        check("2048.0 tok/s" in text or "2048.0/s" in text, "missing compact rate")
+        if platform == "macos":
+            check("critical" in chart_header(rows, "paging"), "clipped pressure state")
+        elif platform == "linux":
+            check("swap 512.0 MiB" in chart_header(rows, "memory"), "clipped swap reading")
         return
+    check("2048.0 tok/s" in text, "missing prefill speed")
+    check("☰" not in text, "ambiguous-width journal icon")
     chart_styles(rows)
     # Check the relative placement of actual panel headings. The same
     # hierarchy must survive changes in platform and available sensors.
     def panel_row(title):
-        return next((i for i, row in enumerate(rows) if "╭ " + title + " " in row), -1)
+        return panel_position(rows, title)[0]
 
     check(0 < panel_row("generation") == panel_row("prefill") == panel_row("latency")
           < panel_row("requests") < panel_row("memory") < panel_row("recent journal"),
@@ -169,8 +189,12 @@ def run(binary, captures, home, full):
     env.update(HOME=home, USERPROFILE=home, XDG_CONFIG_HOME=home, XDG_STATE_HOME=home,
                APPDATA=home, LOCALAPPDATA=home)
 
-    def invoke(args, capture, reject=False):
-        result = subprocess.run([str(binary)] + args, env=env, cwd=home, capture_output=True,
+    env["MLXTOP_GRAPHICS"] = "standard"
+    enhanced = dict(env, MLXTOP_GRAPHICS="enhanced")
+    enhanced.pop("NO_COLOR", None)
+
+    def invoke(args, capture, reject=False, environment=env):
+        result = subprocess.run([str(binary)] + args, env=environment, cwd=home, capture_output=True,
                                 encoding="utf-8", timeout=20)
         if reject:
             check(result.returncode > 0 and "mlxtop:" in result.stderr, "accepted invalid input")
@@ -197,6 +221,9 @@ def run(binary, captures, home, full):
             frame = invoke(options, name)
             try:
                 overview(platform, size, frame)
+                rich = invoke(options, "enhanced-" + name, environment=enhanced)
+                check("◉ requests" in rich, "enhanced graphics missing")
+                overview(platform, size, rich)
                 check(frame == invoke(options, ""), "frame changed on repeat")
             except ValueError as error:
                 raise ValueError(f"{name} {error}") from error

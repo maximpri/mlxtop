@@ -1571,7 +1571,24 @@ impl App {
             "swap"
         };
         let header_left = Line::from(heading_span(heading));
-        let pad = if title_text.chars().count() + heading.len() + 8 <= width {
+        let room = width.saturating_sub(
+            header_left.width()
+                + if crate::theme::has_panel_border(area) {
+                    7
+                } else {
+                    3
+                },
+        );
+        let title_text = if title_text.chars().count() <= room {
+            title_text
+        } else if let Some(level) = verdict.level {
+            level.trim_start_matches("pressure ").to_owned()
+        } else {
+            title_text
+                .split_once(' ')
+                .map_or(title_text.clone(), |(state, _)| state.to_owned())
+        };
+        let pad = if title_text.chars().count() + header_left.width() + 8 <= width {
             "  "
         } else {
             ""

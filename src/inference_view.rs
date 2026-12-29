@@ -30,22 +30,27 @@ fn panel(
     tone: Color,
     footer: String,
 ) -> Rect {
-    let fits = |name: &str, s: &str| {
-        name.chars().count() + s.chars().count() + 7 <= usize::from(area.width)
-    };
-    let label = if fits(title, &reading) {
-        reading
-    } else {
-        crate::ui::whole_fields(
-            &reading,
-            usize::from(area.width).saturating_sub(title.len() + 7),
-        )
-    };
+    let room = usize::from(
+        area.width
+            .saturating_sub(if crate::theme::has_panel_border(area) {
+                7
+            } else {
+                3
+            }),
+    );
+    let mut heading = heading_span(title);
+    let label = crate::ui::whole_fields(&reading, room.saturating_sub(title.len()));
+    // Lose a decorative glyph before losing the unit of a measurement.
+    let width = Line::from(label.as_str()).width();
+    if heading.width() + width > room {
+        heading.content = title.into();
+    }
+    let show_label = heading.width() + width <= room;
     draw_canvas_panel(
         frame,
         area,
-        Line::from(heading_span(title)),
-        fits(title, &label).then(|| Line::styled(label, Style::default().fg(tone))),
+        Line::from(heading),
+        show_label.then(|| Line::styled(label, Style::default().fg(tone))),
         (area.height >= 5 && !footer.is_empty()).then(|| {
             let room = usize::from(area.width.saturating_sub(5));
             let label = crate::ui::whole_fields(&footer, room);
