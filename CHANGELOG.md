@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.12.0-rc.1 — 2026-12-29
+
+Advisor now compares plans as soon as you open it. You can also check whether a delay coincided with a queue, a cache shortage or a busy GPU.
+
+### Highlights
+
+- **Press `4` for the best options.** Advisor compares context, slots and KV settings against recent work. See how many finished requests fit and how often the plan covered simultaneous demand. Press `f` for the first miss and `t` to preview an alternative.
+- **Press `v` to see where requests spend time.** Compare the latest averages with server percentiles and aligned history. This works with vLLM, SGLang, TensorFold, Strata, Basalt, mlx-serve and sushi where metrics are available. You previously saw a prompt placeholder on servers that report only totals.
+- **Press `g` to inspect a GPU.** Compare memory, load, power and temperature even on one card. Linux now shows the largest NVIDIA compute allocations before the card fills up. Supported NVIDIA cards also show memory clock and fan target.
+- **See more of Ollama without a proxy.** On builds with `/metrics`, mlxtop reads the queue, cache reuse and server timings. Older builds keep their existing model inventory.
+- **Measure native LM Studio chat.** The proxy now counts `/api/v1/chat` responses and separates streamed reasoning from visible text. It previously passed these requests through without measuring them.
+
+### Fixed
+
+- A rejected request could disable usage collection for later streams. An idle proxy could also hide an unavailable engine.
+- Advisor could carry a Basalt cache format into another engine or show a comfortable fit above the trained context limit.
+
+
 ## 3.11.0 — 2026-12-27
 
 You can now trace a slowdown back to a specific moment, even after the run ends. Advisor shows which settings would have covered your recent requests and how much memory they would leave.
