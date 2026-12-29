@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.12.0-rc.4 — 2026-12-29
+
+Preview the Linux or Windows Overview on a Mac and compare cards alongside the work the runtime is doing.
+
+### Highlights
+
+- **Try `mlxtop --simulate-nvidia 2x4090,1xh100 --simulate-platform windows`.** Select `linux` for the Linux preview. The simulator previously opened a single expanded chart. It now starts on Overview with the selected platform's memory, paging and process readings.
+- **Press `g` to see the workload.** Each GPU has a named row. Prompt, prefill, decode, KV cache, reuse and runtime disk activity share the same time window. Press `t` for sensors and compute processes.
+
 ## 3.12.0-rc.3 — 2026-12-29
 
 Choose a GPU model and count, mix cards and see how the smallest memory and slowest bandwidth affect a simulated workload.
