@@ -418,14 +418,14 @@ With multiple GPUs, press `g` to compare load and memory by card.
 Press `t` for power and temperature. Use `[` and `]` to see more cards.
 History follows each device if the driver changes their order.
 
-**GPU load** shows a stepped trace on a fixed 0–100% scale. Each sample and
-the current percentage follow the same limits in **Settings → Thresholds**.
-The single-row **LOAD TREND** uses four heights. The line stays level
-through small fluctuations near a step. Color follows the exact reading,
-so 74% and 75% have different colors at the default warning limit even
-when their dots line up. The larger chart adds low, average and peak
-readings when load varies and space permits. Use a terminal font with
-Unicode Braille glyphs for the fine steps.
+**GPU load** uses a fixed 0–100% scale. In **LOAD TREND**, the cyan
+sparkline shows recent activity from left to right. The newest block
+matches the utilization meter’s color at the limits in **Settings → Thresholds**.
+A low tick marks zero. A blank means the reading is missing. The top
+eighth of each row stays clear so you can follow adjacent cards separately.
+Taller charts show stepped lines and add low, average and peak readings
+when load varies and space permits.
+
 On Apple Silicon it is the share of the poll the GPU spent working, from the
 same counters as its power: macOS's `Device Utilization %` is a moment's
 reading that swings from 0 to 100% several times a second, so one read a poll
@@ -1320,7 +1320,7 @@ History follows each device if the driver changes their order.
   current percentage use your busy and saturated thresholds.
 - **GPU power** shows the Apple GPU’s own watts or the combined board
   power of discrete cards. Its scale starts at zero and reaches at least
-  5 W. Compact and expanded charts use the same stepped trace. The bottom edge shows the cards’ power cap when available.
+  5 W. One-row charts use solid sparklines. Taller charts use stepped lines. The bottom edge shows the cards’ power cap when available.
 - **GPU temperature** tracks the hottest measured GPU on a scale of
   0–100°C (32–212°F). Higher readings or thresholds extend the scale to
   the next 10°C. The reading and trace turn amber at 75°C (167°F) and
@@ -4432,7 +4432,7 @@ With a runtime connected, the charts below the cards show the whole engine. Prom
 
 **Reading the Overview.** `Model` is the reported model size. `Host RSS` sums the resident sizes of runtime processes, which can include shared pages more than once. `LLM VRAM` sums allocations attributed to matching runtime PIDs on the cards. A dash means attribution is incomplete or unavailable. The memory panel and device table include other users of the cards. Model weights already count toward the runtime allocation when loaded on the GPU.
 
-**Reading the charts.** On macOS, Linux and Windows, generation uses solid cyan bars and prefill uses blue bars. A small tick marks a measured pause in generation. Prefill stays clear between bursts. GPU load, power, temperature and per-card VRAM use stepped lines, including when each GPU gets just one row. Missing readings leave gaps. When there’s room, the row above the bars shows the minimum, average, 95th percentile and maximum of the visible samples. These include measured zeroes and skip missing samples.
+**Reading the charts.** On macOS, Linux and Windows, generation uses solid cyan bars and prefill uses blue bars. A small tick marks a measured pause in generation. Prefill stays clear between bursts. GPU load, power, temperature and per-card VRAM use solid sparklines in one row and stepped lines in taller charts. Missing readings leave gaps. When there’s room, the row above the bars shows the minimum, average, 95th percentile and maximum of the visible samples. These include measured zeroes and skip missing samples.
 
 On the Mac and NVIDIA inference dashboards, press `,` to pause and go back one poll. Use `,` and `.` to compare samples, then Space to resume. Read the historical summary under the current status. The card table and chart headings keep the latest values. Use `+` and `-` to change the time window. The per-request rate averages the reported rates of decoding requests when the roster is complete. Latency uses the engine's reported first-token and inter-token percentiles. The small traces follow the medians. Missing readings leave gaps.
 

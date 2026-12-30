@@ -130,7 +130,7 @@ pub(crate) fn axis_percent(value: u64, (low, high): (u64, u64)) -> u64 {
 /// How a chart draws its samples, by what the data is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChartForm {
-    /// A reading followed over time, drawn without shading beneath it.
+    /// A level over time. One-row plots use solid sparklines and taller plots use steps.
     Line,
     /// Raw measurements from zero, one column per poll. Missing polls
     /// leave gaps and measured zeroes can carry a baseline tick.

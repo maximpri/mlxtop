@@ -111,16 +111,12 @@ def chart_body(rows, title):
 
 
 def check_trace(body, title, *, changing=False):
-    dots = {c for row in body for c in row if "\u2801" <= c <= "\u28ff"}
-    check(dots, title + " trace missing")
+    # A single row leaves the top eighth clear between stacked cards.
+    # Some common fallback fonts draw a visible grid for every Braille cell.
+    marks = {c for row in body for c in row if c != " "}
+    check(marks and marks <= set("▁▂▃▄▅▆▇"), title + " expected a solid sparkline")
     if changing:
-        check(len(dots) >= 2, title + " missed load change")
-    # A steady reading must align both dots. A diagonal joins two levels
-    # once, never across a whole run of samples at the same height.
-    sloped = dots.difference("⣀⠤⠒⠉")
-    check(not any(c * 2 in row for c in sloped for row in body),
-          title + " repeated diagonal on level history")
-    check(not any(set(row) & set("▁▂▃▄▅▆▇█") for row in body), title + " switched to bars")
+        check(len(marks) >= 2, title + " missed load change")
 
 
 def chart_styles(rows):

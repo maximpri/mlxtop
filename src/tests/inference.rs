@@ -410,6 +410,7 @@ fn sensor_traces_and_rate_bars_share_gaps_and_cursor_at_every_height() {
                 assert!((4..8).all(|x| b[(x, y)].symbol() == " "));
                 assert_eq!((b[(8, y)].fg, b[(8, y)].bg), (PANEL, CYAN));
             }
+            let line = line && height > 1;
             let marks: String = (0..height).map(|y| b[(0, y)].symbol()).collect();
             assert!(marks.trim().chars().any(|c| if line {
                 ('\u{2801}'..='\u{28ff}').contains(&c)
@@ -552,7 +553,7 @@ fn latency_comparisons_need_five_contiguous_samples_from_the_same_runtime() {
 }
 
 #[test]
-fn single_row_traces_draw_flat_runs_and_slope_only_at_changes() {
+fn single_row_sparklines_match_inspector_and_leave_space_between_devices() {
     use crate::chart_render::plot::{InlineTrace, Series};
     use ratatui::{backend::TestBackend, Terminal};
     let app = fixture(Platform::Linux, 1);
@@ -570,35 +571,21 @@ fn single_row_traces_draw_flat_runs_and_slope_only_at_changes() {
                 .draw(frame, frame.area(), &points, 100, Series::Level)
         })
         .unwrap();
-        let mut previous = None;
         let mut line = InlineTrace::default();
+        let expected = "▁▁▃▃▅▅▇▇▅▃▁▇▁".chars().collect::<Vec<_>>();
         for (x, cell) in term.backend().buffer().content.iter().enumerate() {
             let value = values[x / scale];
             let glyph = Series::Level.inline(value, 100, &mut line);
             assert_eq!(cell.symbol(), glyph.to_string());
-            let flat = matches!(glyph, '⣀' | '⠤' | '⠒' | '⠉');
-            assert_eq!(
-                flat,
-                previous.is_none_or(|v| v == value),
-                "cell {x} at {scale}x"
-            );
-            previous = Some(value);
+            assert_eq!(glyph, expected[x / scale], "cell {x} at {scale}x");
         }
-    }
-    for v in 0..=100 {
-        let mut line = InlineTrace::default();
-        Series::Level.inline(v, 100, &mut line);
-        assert!(matches!(
-            Series::Level.inline(v, 100, &mut line),
-            '⣀' | '⠤' | '⠒' | '⠉'
-        ));
     }
     let mut line = InlineTrace::default();
     let history: String = [52, 48, 52, 48, 30, 48, 52, 100, 0]
         .into_iter()
         .map(|value| Series::Level.inline(value, 100, &mut line))
         .collect();
-    assert_eq!(history, "⠒⠒⠒⠒⠢⠤⠤⠊⢄");
+    assert_eq!(history, "▄▄▄▄▃▄▄▇▁");
 }
 
 #[test]
@@ -637,7 +624,7 @@ fn load_trend_resets_at_gaps_and_colours_exact_thresholds() {
     let cells = &term.backend().buffer().content;
     assert_eq!(
         cells.iter().map(|cell| cell.symbol()).collect::<String>(),
-        "⠒⠒ ⣀⠉⠉⠉⠉"
+        "▅▅ ▁▆▆▆▇"
     );
     for (x, tone) in [
         (0, Tone::Green),

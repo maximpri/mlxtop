@@ -186,28 +186,25 @@ fn dot_mask(dot: u64, level: u64) -> usize {
     (if level == dot { 3 } else { 1 }) << (2 * (3 - level % 4))
 }
 
-/// A single-row line has four physical heights. Keep the last height
-/// within 1/8 of a dot of a rounding boundary, so a small fluctuation
-/// (e.g. 48–52%) does not flip the line back and forth each poll.
+/// A solid sparkline for one-row plots and Inspector text. Leave one
+/// eighth clear above the peak so adjacent devices never merge. The
+/// bottom eighth marks a measured zero. Missing readings stay blank.
 #[derive(Default)]
 pub(crate) struct InlineTrace {
-    previous: Option<u64>,
+    previous: Option<usize>,
 }
 
 impl InlineTrace {
     fn point(&mut self, value: u64, high: u64) -> char {
-        let position = value.min(high) as f64 * 3.0 / high.max(1) as f64;
-        let right = match self.previous {
-            Some(row) if (position - row as f64).abs() <= 0.625 => row,
-            _ => position.round() as u64,
+        let position = value.min(high) as f64 * 6.0 / high.max(1) as f64;
+        // A quarter-step of hysteresis keeps small fluctuations around a
+        // rounding boundary level. The displayed numbers use raw samples.
+        let row = match self.previous {
+            Some(row) if (position - row as f64).abs() <= 0.75 => row,
+            _ => position.round() as usize,
         };
-        // Only the first cell of a new step slopes toward the reading.
-        let left = self
-            .previous
-            .replace(right)
-            .unwrap_or(right)
-            .clamp(right.saturating_sub(1), right + 1);
-        BRAILLE[(1 << (2 * (3 - left))) | (2 << (2 * (3 - right)))]
+        self.previous = Some(row);
+        BLOCKS[1 + row]
     }
 }
 
@@ -233,11 +230,7 @@ pub(crate) fn trace(
                 let tone = bands.map_or(p.tone, |(warn, hot)| load_tone(value, warn, hot));
                 b[(plot.x + x as u16, plot.y)]
                     .set_char(line.point(value, high))
-                    .set_style(
-                        Style::default()
-                            .fg(tone.color())
-                            .add_modifier(Modifier::BOLD),
-                    );
+                    .set_fg(tone.color());
             }
         }
         return;

@@ -189,7 +189,7 @@ impl App {
     pub(crate) fn draw_load_trend(&self, frame: &mut Frame, plot: Rect, card: &Device) {
         use crate::chart_render::plot::Series;
         let count = self.charts.visible_samples(Chart::Gpu, plot.width.into());
-        let points = if card.vendor == gpu::Vendor::Apple {
+        let mut points = if card.vendor == gpu::Vendor::Apple {
             crate::chart_render::chart_columns(&self.collector.gpu_history, count)
         } else {
             self.collector
@@ -204,8 +204,18 @@ impl App {
                 })
                 .collect()
         };
+        // Keep the history visually continuous when the load repeatedly
+        // crosses a threshold. The newest sample matches the utilization meter.
+        if let Some((latest, history)) = points.split_last_mut() {
+            for point in history {
+                point.tone = Tone::Cyan;
+            }
+            if let Some(value) = latest.value {
+                latest.tone = Metric::Load.tone(self, value);
+            }
+        }
         self.chart_engine()
-            .draw(frame, plot, &points, 100, Series::Metric(ChartMetric::Gpu));
+            .draw(frame, plot, &points, 100, Series::Level);
     }
 
     /// Every visible card gets the same time window and vertical scale.

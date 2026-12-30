@@ -2,6 +2,40 @@
 use super::*;
 
 #[test]
+fn table_trends_use_one_history_colour_and_grade_only_the_newest_sample() {
+    use crate::{domain::ChartPoint, tests::test_app, theme::RED};
+    use ratatui::{backend::TestBackend, Terminal};
+    let mut app = test_app(0);
+    let mut card = gpu::parse("0, GPU-A, A, 91, 50, 100, 70\n").remove(0);
+    for load in [Some(100), Some(80), None, Some(0), Some(90)] {
+        card.utilization = load;
+        app.collector
+            .gpu_series
+            .observe(std::slice::from_ref(&card), 5);
+        app.collector.gpu_history.push_back(ChartPoint {
+            value: load.map(u64::from),
+            tone: Tone::Red,
+            observed_at: std::time::SystemTime::UNIX_EPOCH,
+            slowdown: None,
+            split: None,
+        });
+    }
+    for vendor in [gpu::Vendor::Nvidia, gpu::Vendor::Apple] {
+        card.vendor = vendor;
+        let mut term = Terminal::new(TestBackend::new(5, 1)).unwrap();
+        term.draw(|frame| app.draw_load_trend(frame, frame.area(), &card))
+            .unwrap();
+        let cells = &term.backend().buffer().content;
+        assert_eq!(
+            cells.iter().map(|c| c.symbol()).collect::<String>(),
+            "▇▆ ▁▆"
+        );
+        assert!([0, 1, 3].iter().all(|&x| cells[x].fg == CYAN));
+        assert_eq!(cells[4].fg, RED);
+    }
+}
+
+#[test]
 fn history_follows_uuid_through_reorder_removal_and_replacement() {
     let mut cards = gpu::parse("0, GPU-A, A, 91, 50, 100, 70\n1, GPU-B, B, 12, 20, 100, 40\n");
     let mut h = History::default();
