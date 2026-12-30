@@ -388,14 +388,14 @@ fn sensor_traces_and_rate_bars_share_gaps_and_cursor_at_every_height() {
         break_before: false,
     });
     for height in [1, 2, 3, 8] {
-        for (series, line) in [
-            (Series::Metric(ChartMetric::Gpu), true),
-            (Series::Metric(ChartMetric::GpuPower), true),
-            (Series::Temperature, true),
-            (Series::Level, true),
-            (Series::Metric(ChartMetric::Generation), false),
-            (Series::Metric(ChartMetric::Prefill), false),
-            (Series::Activity, false),
+        for series in [
+            Series::Metric(ChartMetric::Gpu),
+            Series::Metric(ChartMetric::GpuPower),
+            Series::Temperature,
+            Series::Level,
+            Series::Metric(ChartMetric::Generation),
+            Series::Metric(ChartMetric::Prefill),
+            Series::Activity,
         ] {
             let mut term = Terminal::new(TestBackend::new(15, height)).unwrap();
             term.draw(|frame| {
@@ -410,16 +410,13 @@ fn sensor_traces_and_rate_bars_share_gaps_and_cursor_at_every_height() {
                 assert!((4..8).all(|x| b[(x, y)].symbol() == " "));
                 assert_eq!((b[(8, y)].fg, b[(8, y)].bg), (PANEL, CYAN));
             }
-            let line = line && height > 1;
             let marks: String = (0..height).map(|y| b[(0, y)].symbol()).collect();
-            assert!(marks.trim().chars().any(|c| if line {
-                ('\u{2801}'..='\u{28ff}').contains(&c)
-            } else {
-                "▁▂▃▄▅▆▇█".contains(c)
-            }));
-            if line {
-                assert!(!marks.contains(['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']));
-            }
+            assert!(marks.trim().chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)));
+            assert!(marks.ends_with(['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']));
+            assert!(!b.content.iter().any(|cell| cell
+                .symbol()
+                .chars()
+                .any(|c| ('\u{2800}'..='\u{28ff}').contains(&c))));
         }
     }
 }
@@ -431,13 +428,13 @@ fn expanded_device_dashboard_uses_the_overview_forms() {
         let screen =
             crate::tests::render_view(166, 42, |frame| app.gpu_workload(frame, frame.area()));
         let rows: Vec<_> = screen.lines().collect();
-        for (name, line) in [
-            ("GPU load", true),
-            ("VRAM", true),
-            ("KV cache", true),
-            ("Prefill", false),
-            ("Decode", false),
-            ("Cache reuse", false),
+        for name in [
+            "GPU load",
+            "VRAM",
+            "KV cache",
+            "Prefill",
+            "Decode",
+            "Cache reuse",
         ] {
             let (y, heading) = rows
                 .iter()
@@ -460,14 +457,12 @@ fn expanded_device_dashboard_uses_the_overview_forms() {
                 .take_while(|s| s.chars().nth(x) != Some('╰'))
                 .flat_map(|s| s.chars().skip(x + 1).take(81))
                 .collect();
-            assert_eq!(
-                body.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
-                line,
+            assert!(
+                !body.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
                 "{name}: {body}"
             );
-            assert_eq!(
+            assert!(
                 body.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
-                !line,
                 "{name}: {body}"
             );
         }

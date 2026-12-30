@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Temperature beside GPU power, with the same poll window and its own axis.
+use crate::chart_render::plot::{Engine, Series};
 use crate::chart_render::{axis_percent, chart_columns};
-use crate::config::Thresholds;
 use crate::domain::{ChartPoint, Tone};
 use crate::temperature::Unit;
 use crate::theme::{draw_canvas_panel, heading_span, DIM, MUTED, RED, YELLOW};
@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 pub(crate) struct Plot<'a> {
     history: &'a VecDeque<ChartPoint>,
     count: usize,
-    thresholds: Thresholds,
+    engine: Engine<'a>,
     unit: Unit,
 }
 
@@ -25,13 +25,13 @@ impl<'a> Plot<'a> {
         history: &'a VecDeque<ChartPoint>,
         count: usize,
         unit: Unit,
-        thresholds: Thresholds,
+        engine: Engine<'a>,
     ) -> Self {
         Self {
             history,
             count,
             unit,
-            thresholds,
+            engine,
         }
     }
 
@@ -49,7 +49,7 @@ impl<'a> Plot<'a> {
             .back()
             .and_then(|p| {
                 p.value
-                    .map(|v| (self.unit.format(v), self.thresholds.gpu_temp_tone(v)))
+                    .map(|v| (self.unit.format(v), self.engine.thresholds.gpu_temp_tone(v)))
             })
             .unwrap_or_else(|| ("—".into(), Tone::Muted));
         let reading = Span::styled(
@@ -66,8 +66,8 @@ impl<'a> Plot<'a> {
             "temp"
         };
         let (min, max) = range.unwrap_or_default();
-        let warm = self.thresholds.gpu_temp_warm_c;
-        let hot = self.thresholds.gpu_temp_hot_c;
+        let warm = self.engine.thresholds.gpu_temp_warm_c;
+        let hot = self.engine.thresholds.gpu_temp_hot_c;
         let warm_label = self.unit.threshold(warm);
         let hot_label = self.unit.threshold(hot);
         let warm = warm.ceil() as u64;
@@ -96,14 +96,13 @@ impl<'a> Plot<'a> {
             return;
         }
         if stacked && range.is_some() {
-            crate::chart_render::plot::history(
+            self.engine.history(
                 frame,
                 inner,
-                self.history,
-                self.count,
+                &chart_columns(self.history, self.count),
                 high,
                 |v| self.unit.format(v),
-                Some((warm, hot)),
+                Series::Temperature,
             );
             return;
         }
@@ -179,12 +178,12 @@ impl<'a> Plot<'a> {
                 );
             }
         }
-        crate::chart_render::plot::trace(
+        self.engine.draw(
             frame,
             strip,
             &chart_columns(self.history, self.count),
             high,
-            Some((warm, hot)),
+            Series::Temperature,
         );
     }
 
@@ -206,9 +205,9 @@ impl<'a> Plot<'a> {
         for x in start..=end {
             let (glyph, color) = if x == marker {
                 ("◆", tone.color())
-            } else if x == position(self.thresholds.gpu_temp_hot_c.ceil() as u64) {
+            } else if x == position(self.engine.thresholds.gpu_temp_hot_c.ceil() as u64) {
                 ("│", RED)
-            } else if x == position(self.thresholds.gpu_temp_warm_c.ceil() as u64) {
+            } else if x == position(self.engine.thresholds.gpu_temp_warm_c.ceil() as u64) {
                 ("│", YELLOW)
             } else {
                 ("─", DIM)

@@ -960,7 +960,7 @@ fn unidentified_gpu_keeps_three_aligned_plots_and_the_saved_requests_height() {
                 .unwrap()
                 .chars()
                 .skip(usize::from(load.x))
-                .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))),
+                .any(|ch| "▁▂▃▄▅▆▇█".contains(ch))),
             "{screen}"
         );
     }

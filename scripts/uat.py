@@ -120,11 +120,13 @@ def check_trace(body, title, *, changing=False):
 
 
 def chart_styles(rows):
+    cache = chart_body(rows, "KV cache")
+    occupancy = next((i for i, row in enumerate(cache) if "prompt reuse" in row), 0)
+    check(any(c in "▁▂▃▄▅▆▇█" for row in cache[:occupancy] for c in row),
+          "missing KV occupancy area")
     for title in ("generation", "prefill"):
         body = chart_body(rows, title)
         check("p95" in body[0] and "now" in body[-1], title + " statistics or time axis missing")
-        check(not any("\u2801" <= c <= "\u28ff" for row in body for c in row),
-              title + " switched to dots")
         # Inspect the actual bottom of the plot. Prefill must go quiet
         # between prompt bursts and decode must stay continuous at poll 25.
         baseline = body[-2][6:]
@@ -234,6 +236,10 @@ def run(binary, captures, home, full):
             check(result.returncode > 0 and "mlxtop:" in result.stderr, "accepted invalid input")
             return
         check(result.returncode == 0, result.stderr.strip() or f"exit {result.returncode}")
+        if "--simulate-screen" in args:
+            # Only the header uses Braille, for the polling indicator.
+            check(not re.search(r"[\u2800-\u28ff]", result.stdout.partition("\n")[2]),
+                  "dotted chart in " + " ".join(args))
         if captures and capture:
             (captures / capture).write_text(result.stdout, encoding="utf-8")
         return result.stdout
@@ -279,7 +285,7 @@ def run(binary, captures, home, full):
         rows = invoke(options, f"{platform}-single-25-166x42.txt").splitlines()
         chart_styles(rows)
         device_table(rows, 1, changing=True)
-    print("PASS generation, prefill and GPU chart styles across single and mixed fleets")
+    print("PASS generation, prefill, KV and GPU chart styles across single and mixed fleets")
 
     for bad in (["--simulate-mac", "m1", "128"], ["--simulate-mac", "--simulate-platform", "windows"],
                 ["--simulate-nvidia", "17"], ["--simulate-mac", "--simulate-at", "49"]):

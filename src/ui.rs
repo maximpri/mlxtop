@@ -1908,7 +1908,7 @@ impl App {
                 &self.collector.gpu_temperature_history,
                 count,
                 self.collector.current.temperature_unit,
-                self.thresholds,
+                self.chart_engine(),
             )
             .draw(frame, temperature, true);
         }
@@ -1984,7 +1984,7 @@ impl App {
                 &self.collector.gpu_temperature_history,
                 count,
                 self.collector.current.temperature_unit,
-                self.thresholds,
+                self.chart_engine(),
             )
             .draw(frame, temperature, false);
         }

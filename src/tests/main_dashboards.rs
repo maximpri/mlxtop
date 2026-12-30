@@ -111,14 +111,13 @@ fn memory_chart_colors_follow_pressure_even_with_high_cache_occupancy() {
             "{reading}"
         );
         assert!(!footer.contains("Includes file cache"), "no filler footer");
-        let sample_cells: Vec<_> = buffer
-            .content
-            .iter()
-            .filter(|cell| cell.symbol() == "●")
-            .collect();
-        assert!(!sample_cells.is_empty());
-        // The occupancy trace is graded by the captured pressure state.
-        assert!(sample_cells.iter().all(|cell| cell.fg == tone.color()));
+        // The newest area edge reflects the captured pressure, even
+        // when the occupancy alone would suggest a different grade.
+        let edge = (2..12)
+            .map(|y| &buffer[(49, y)])
+            .find(|cell| cell.symbol().chars().any(is_block))
+            .unwrap_or_else(|| panic!("{}", buffer_text(buffer)));
+        assert_eq!(edge.fg, tone.color());
         let mut compact = Terminal::new(ratatui::backend::TestBackend::new(40, 4)).unwrap();
         compact
             .draw(|frame| {
@@ -153,57 +152,56 @@ fn memory_history_preserves_pressure_changes_and_missing_samples() {
         history.iter().map(|point| point.tone).collect::<Vec<_>>(),
         [Tone::Green, Tone::Red, Tone::Muted, Tone::Green]
     );
-    for resident in [0, 70, 85, 100] {
-        assert_eq!(
-            chart_transition_tone(
-                ChartMetric::Memory,
-                resident,
-                Tone::Green,
-                Tone::Green,
-                defaults()
-            ),
-            Tone::Green
-        );
-        assert_eq!(
-            chart_transition_tone(
-                ChartMetric::Memory,
-                resident,
-                Tone::Green,
-                Tone::Red,
-                defaults()
-            ),
-            Tone::Red
-        );
-        assert_eq!(
-            chart_transition_tone(
-                ChartMetric::Memory,
-                resident,
-                Tone::Red,
-                Tone::Muted,
-                defaults()
-            ),
-            Tone::Muted
-        );
-    }
+    let app = test_app(0);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(4, 10)).unwrap();
+    let points = chart_columns(&history, 4);
+    terminal
+        .draw(|f| {
+            app.chart_engine().draw(
+                f,
+                f.area(),
+                &points,
+                100,
+                crate::chart_render::plot::Series::Metric(ChartMetric::Memory),
+            )
+        })
+        .unwrap();
+    let b = terminal.backend().buffer();
+    assert_eq!(b[(0, 1)].fg, GREEN);
+    assert_eq!(b[(1, 1)].fg, RED);
+    assert!((0..10).all(|y| b[(2, y)].symbol() == " "));
+    assert_eq!(b[(3, 1)].fg, GREEN);
+    assert_ne!(b[(0, 9)].bg, b[(1, 9)].bg);
 }
 
 #[test]
-fn paging_connectors_never_outrank_the_points_they_join() {
-    let heavy = 900 * 1024 * 1024;
-    let tone = |previous, current| {
-        chart_transition_tone(ChartMetric::Swap, heavy, previous, current, defaults())
-    };
-    // A model load on a roomy machine: two green points, so no red edge.
-    assert_eq!(tone(Tone::Green, Tone::Green), Tone::Green);
-    // Real heavy paging keeps its red, whichever side it is on.
-    assert_eq!(tone(Tone::Green, Tone::Red), Tone::Red);
-    assert_eq!(tone(Tone::Red, Tone::Green), Tone::Red);
-    assert_eq!(tone(Tone::Yellow, Tone::Green), Tone::Yellow);
-    // Below the warning rate the value still grades a connector down.
-    assert_eq!(
-        chart_transition_tone(ChartMetric::Swap, 0, Tone::Red, Tone::Red, defaults()),
-        Tone::Green
-    );
+fn paging_bars_keep_captured_severity_at_any_height() {
+    let app = test_app(0);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(4, 5)).unwrap();
+    let points = [Tone::Green, Tone::Red, Tone::Green, Tone::Yellow].map(|tone| RenderPoint {
+        value: Some(900),
+        tone,
+        split: None,
+        break_before: false,
+    });
+    terminal
+        .draw(|f| {
+            app.chart_engine().draw(
+                f,
+                f.area(),
+                &points,
+                900,
+                crate::chart_render::plot::Series::Metric(ChartMetric::Swap),
+            )
+        })
+        .unwrap();
+    for x in 0..4 {
+        for y in 0..5 {
+            let cell = &terminal.backend().buffer()[(x, y)];
+            assert_eq!(cell.symbol(), "█");
+            assert_eq!(cell.fg, points[usize::from(x)].tone.color());
+        }
+    }
 }
 
 #[test]
@@ -976,9 +974,11 @@ fn overview_renders_gpu_range_and_load_trace() {
         rendered.contains("low 10%") && rendered.contains("peak 100%"),
         "{rendered}"
     );
-    assert!(rendered
-        .chars()
-        .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch)));
+    assert!(rendered.contains("█"));
+    assert!(!rendered
+        .lines()
+        .skip(1)
+        .any(|row| row.chars().any(is_braille)));
 }
 
 #[test]
@@ -1312,26 +1312,32 @@ fn inactive_rate_chart_identifies_the_other_active_phase() {
 }
 
 #[test]
-fn stepped_chart_uses_thin_trace_bars() {
-    assert_eq!(trace_point(0, 4), Some((3, '━')));
-    assert_eq!(trace_point(1, 4), Some((3, '━')));
-    assert_eq!(trace_point(50, 4), Some((1, '━')));
-    assert_eq!(trace_point(7, 9), Some((7, '━')));
-    assert_eq!(trace_point(100, 4), Some((0, '━')));
-    assert_eq!(trace_point(100, 0), None);
+fn guide_rows_are_clamped_to_the_panel() {
+    assert_eq!(guide_row(0, 4), Some(3));
+    assert_eq!(guide_row(1, 4), Some(3));
+    assert_eq!(guide_row(50, 4), Some(1));
+    assert_eq!(guide_row(7, 9), Some(7));
+    assert_eq!(guide_row(100, 4), Some(0));
+    assert_eq!(guide_row(120, 4), Some(0));
+    assert_eq!(guide_row(100, 0), None);
 }
 
-// Each measured point ends in the right dot column. Connecting strokes
-// use the left column only, even on a jump through all three grades.
+fn is_braille(c: char) -> bool {
+    ('\u{2800}'..='\u{28ff}').contains(&c)
+}
+
+fn is_block(c: char) -> bool {
+    "▁▂▃▄▅▆▇█".contains(c)
+}
+
+// Locate the top edge of a filled bar, in eighths below the plot ceiling.
 fn gpu_sample(b: &ratatui::buffer::Buffer, x: u16) -> Option<(u16, ratatui::style::Color)> {
     (1..b.area.height - 1).find_map(|y| {
         let cell = &b[(x, y)];
-        let dots = ratatui::symbols::braille::BRAILLE
-            .iter()
-            .position(|c| cell.symbol().starts_with(*c))?;
-        (0..4)
-            .find(|r| dots & (2 << (2 * r)) != 0)
-            .map(|r| (4 * (y - 1) + r, cell.fg))
+        let n = "▁▂▃▄▅▆▇█"
+            .chars()
+            .position(|c| cell.symbol().starts_with(c))?;
+        Some((8 * (y - 1) + 7 - n as u16, cell.fg))
     })
 }
 
@@ -1349,7 +1355,7 @@ fn gpu_half_load_is_centred_at_even_and_odd_heights() {
         let buffer = terminal.backend().buffer();
         assert_eq!(
             gpu_sample(buffer, 38),
-            Some(((height - 2) * 2 - 1, GREEN)),
+            Some(((height - 2) * 4, GREEN)),
             "{}",
             buffer_text(buffer)
         );
@@ -1358,95 +1364,24 @@ fn gpu_half_load_is_centred_at_even_and_odd_heights() {
 }
 
 #[test]
-fn stepped_chart_connectors_follow_the_level_being_crossed() {
-    let blank = || {
-        vec![
-            vec![
-                TraceCell {
-                    glyph: ' ',
-                    tone: Tone::Muted,
-                };
-                3
-            ];
-            7
-        ]
-    };
-    // Compression is graded by its rate: a connector from a warning down to
-    // a quiet sample is orange above the warning rate and green below it.
-    let mut cells = blank();
-    trace_connector(
-        &mut cells,
-        1,
-        0,
-        6,
-        TraceStyle {
-            metric: ChartMetric::Compression,
-            previous_tone: Tone::Yellow,
-            tone: Tone::Green,
-            thresholds: Thresholds {
-                compression_warn_rate: 50,
-                ..defaults()
-            },
-            scale: (0, 100),
-        },
-    );
-    assert_eq!(cells[0][1].glyph, '┓');
-    assert_eq!(cells[1][1].glyph, '┃');
-    assert_eq!(cells[1][1].tone, Tone::Yellow);
-    assert_eq!(cells[5][1].tone, Tone::Green);
-    assert_eq!(cells[6][1].glyph, '┗');
-    assert_eq!(cells[6][1].tone, Tone::Green);
-
-    // A GPU step is graded by the height of each cell: a rise from idle to
-    // saturated passes green, orange, then red, whatever colour its ends.
-    let mut cells = blank();
-    trace_connector(
-        &mut cells,
-        2,
-        6,
-        0,
-        TraceStyle {
-            metric: ChartMetric::Gpu,
-            previous_tone: Tone::Green,
-            tone: Tone::Red,
-            thresholds: defaults(),
-            scale: (0, 100),
-        },
-    );
-    let tones: Vec<Tone> = (0..7).map(|row| cells[row][2].tone).collect();
-    for (row, tone) in tones.iter().enumerate().take(6).skip(1) {
-        let height = chart_row_value(row, 7);
-        assert_eq!(
-            *tone,
-            ChartMetric::Gpu.tone(height, defaults()),
-            "row {row}"
-        );
+fn sensor_bars_keep_their_threshold_bands_and_leave_gaps_blank() {
+    let history = [Some(100), Some(89), None, Some(100), Some(0)]
+        .into_iter()
+        .map(|value| ChartPoint::new(value, Tone::Cyan))
+        .collect();
+    let b = render_chart(ChartMetric::Gpu, &history, 50);
+    // The two peaks have identical fills regardless of their neighbours.
+    for y in 1..11 {
+        assert_eq!(b[(44, y)], b[(47, y)]);
+        assert_eq!(b[(44, y)].symbol(), "█");
+        assert_eq!(b[(44, y)].fg, b[(44, y)].bg);
+        assert!(!b[(46, y)].symbol().chars().any(is_block));
     }
-    // The corners keep their samples' grades: red on top, green below.
-    assert_eq!(tones[0], Tone::Red, "{tones:?}");
-    assert_eq!(tones[1], Tone::Yellow, "{tones:?}");
-    assert_eq!(tones[6], Tone::Green, "{tones:?}");
-
-    // A step into a slowdown's mark keeps the mark's colour all the way.
-    let mut cells = blank();
-    trace_connector(
-        &mut cells,
-        2,
-        6,
-        0,
-        TraceStyle {
-            metric: ChartMetric::Gpu,
-            previous_tone: Tone::Blue,
-            tone: Tone::Unusual,
-            thresholds: defaults(),
-            scale: (0, 100),
-        },
-    );
-    assert_eq!(cells[0][2].glyph, '┏');
-    for (row, cell) in cells.iter().enumerate().take(6).skip(1) {
-        assert_eq!(cell[2].tone, Tone::Unusual, "row {row}");
-    }
-    assert_eq!(cells[6][2].glyph, '┛');
+    assert_eq!(b[(44, 1)].fg, RED);
+    assert_ne!(b[(44, 2)].fg, b[(44, 9)].fg);
+    assert_eq!(gpu_sample(&b, 45).unwrap().1, YELLOW);
+    assert_eq!(b[(48, 10)].symbol(), "▁");
+    assert_eq!(b[(48, 10)].fg, GREEN);
 }
 
 #[test]
@@ -2198,10 +2133,10 @@ fn throughput_and_cache_charts_grade_against_their_thresholds() {
 }
 
 #[test]
-fn memory_and_load_are_lines_and_rates_are_bars() {
-    assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Line);
-    assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Line);
-    assert_eq!(chart_form(ChartMetric::GpuPower), ChartForm::Line);
+fn memory_is_an_area_and_sensors_and_rates_use_bars() {
+    assert_eq!(chart_form(ChartMetric::Memory), ChartForm::Area);
+    assert_eq!(chart_form(ChartMetric::Gpu), ChartForm::Bars);
+    assert_eq!(chart_form(ChartMetric::GpuPower), ChartForm::Bars);
     assert_eq!(chart_form(ChartMetric::Generation), ChartForm::Bars);
     // Prefill arrives in bursts between answers, so standing bars read cleanly
     // without disconnected floating dashes or vertical step risers.
@@ -2432,12 +2367,11 @@ fn gpu_load_reproduces_both_dips_and_breaks_at_a_missing_poll() {
     assert!(low > higher);
     assert_eq!((colour, other), (GREEN, YELLOW));
     assert_eq!(gpu_sample(&b, 46).unwrap().1, RED);
-    // The high section of the step back up is red, its middle is amber.
     assert_eq!(b[(46, 1)].fg, RED);
-    assert_eq!(b[(46, 2)].fg, YELLOW);
+    assert_eq!(b[(46, 2)].symbol(), "█");
     assert_eq!(
-        b[(45, 2)].fg,
-        b[(46, 2)].fg,
+        b[(45, 5)].fg,
+        b[(46, 5)].fg,
         "same band in either direction"
     );
     assert_eq!(gpu_sample(&b, 47), None);
@@ -2654,18 +2588,21 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
     // The GPU's share of its limit is the header's; the panel says what
     // is left.
     assert!(!text.contains("GPU at "), "{text}");
-    // The pressure line leaves the panel background unchanged.
-    let edge = |x: u16| (3..19).find(|y| buffer[(x, *y)].symbol() == "━").unwrap();
+    // The pressure edge keeps the exact sample colour above a subdued fill.
+    let edge = |x: u16| {
+        (3..19)
+            .find(|y| buffer[(x, *y)].symbol().chars().any(is_block))
+            .unwrap()
+    };
     assert!(edge(57) > edge(30) + 2, "{text}");
     assert_eq!(buffer[(30, edge(30))].fg, GREEN);
     assert_eq!(buffer[(57, edge(57))].fg, YELLOW);
     for x in [30, 57] {
-        for y in edge(x)..=18 {
-            assert_eq!(
-                buffer[(x, y)].bg,
-                crate::theme::PANEL,
-                "background at {x},{y}"
-            );
+        for y in (edge(x) + 1)..=18 {
+            let cell = &buffer[(x, y)];
+            assert_eq!(cell.symbol(), "█", "{x},{y}");
+            assert_ne!(cell.bg, crate::theme::PANEL);
+            assert_ne!(cell.fg, buffer[(x, edge(x))].fg);
         }
     }
 
@@ -2805,12 +2742,12 @@ fn memory_shows_headroom_against_the_gpu_limit_and_what_ram_has_left() {
         .collect();
     assert!(text.contains("RAM") && !text.contains("GPU"), "{text}");
 
-    // Without composition counters, the occupancy line also stays unfilled.
+    // Without composition counters, occupancy also uses a filled area.
     app.collector.current.vm_available = false;
     app.collector.composition_history = std::iter::repeat_n(None, 40).collect();
     let buffer = draw(&app, 60, 20);
-    assert!((0..20).any(|y| buffer[(57, y)].symbol() == "━"));
-    assert!((1..19).all(|y| buffer[(57, y)].bg == crate::theme::PANEL));
+    assert!(buffer[(57, 18)].symbol().chars().any(is_block));
+    assert_ne!(buffer[(57, 18)].bg, crate::theme::PANEL);
 }
 
 #[test]
@@ -4580,7 +4517,11 @@ fn the_gpu_column_stacks_its_load_over_what_it_draws() {
     // No dots, no key, no clock: the power is a chart of its own.
     assert!(!text.contains('•') && !text.contains("busy ·"), "{text}");
     assert!(!text.contains("clock"), "{text}");
-    assert!((1..6).all(|y| (1..58).all(|x| buffer[(x, y)].bg != RED)));
+    // Full cells fill their backgrounds to avoid seams between rows.
+    assert!((1..6).any(|y| (1..59).any(|x| {
+        let cell = &buffer[(x, y)];
+        cell.symbol() == "█" && cell.fg == RED && cell.bg == RED
+    })));
     // The load keeps its grade: a saturated GPU is red on its own chart.
     assert_eq!(ChartMetric::Gpu.tone(100, defaults()), Tone::Red);
     // The header gives no watts.
@@ -4615,8 +4556,7 @@ fn a_busy_gpu_below_its_top_clock_is_held_back_in_red() {
             .skip(7)
             .take(4)
             .flatten()
-            .any(|cell| cell.fg == RED
-                && matches!(cell.symbol().chars().next(), Some('\u{2801}'..='\u{28ff}'))),
+            .any(|cell| cell.fg == RED && cell.symbol().chars().any(is_block)),
         "the power trace turns red where the clock was held\n{text}"
     );
     // A light load at a low clock is the GPU saving power, not held back.
@@ -5978,13 +5918,7 @@ fn gpu_power_pairs_watts_with_real_gpu_temperature() {
         gaps.lines().any(|row| {
             let dots: String = row
                 .chars()
-                .map(|ch| {
-                    if ('\u{2801}'..='\u{28ff}').contains(&ch) {
-                        '*'
-                    } else {
-                        ch
-                    }
-                })
+                .map(|ch| if is_block(ch) { '*' } else { ch })
                 .collect();
             dots.contains("**** ***")
         }),
@@ -6122,7 +6056,9 @@ fn small_temperature_moves_do_not_change_grade_or_jump_a_row() {
     assert!(text.contains("low 59°C · peak 61°C"), "{text}");
     let first = gpu_sample(buffer, 61).unwrap();
     assert_eq!(first.1, GREEN);
-    assert_eq!(gpu_sample(buffer, 62), Some(first));
+    let second = gpu_sample(buffer, 62).unwrap();
+    assert_eq!(second.1, first.1);
+    assert!(second.0.abs_diff(first.0) <= 1);
     for c in [75, 85] {
         assert_eq!(
             Thresholds::default().gpu_temp_tone(c),
@@ -6197,11 +6133,7 @@ fn gpu_temperature_without_watts_regrades_the_marker_reading_and_history() {
         after
             .content
             .iter()
-            .filter(|c| c
-                .symbol()
-                .chars()
-                .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
-                && c.fg == YELLOW)
+            .filter(|c| c.symbol().chars().any(is_block) && c.fg == YELLOW)
             .count(),
         3
     );

@@ -3,9 +3,9 @@
 //! its resolution. No target OS, device count or simulator flag is needed.
 use super::{
     chart_axis_label, chart_columns, chart_columns_for_plot, chart_display_value, chart_form,
-    memory_trace, stretch_chart_columns,
+    guide_row,
     timeline::{self, sample_index},
-    trace_point, ChartForm, RenderPoint, TraceCell,
+    ChartForm, RenderPoint, TraceCell,
 };
 use crate::config::{load_tone, Thresholds};
 use crate::domain::{ChartMetric, ChartPoint, Tone};
@@ -13,8 +13,7 @@ use crate::terminal_caps::TerminalCaps;
 use crate::theme::{CYAN, DIM, PANEL};
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
-    symbols::braille::BRAILLE,
+    style::{Color, Style},
     text::{Line, Span, Text},
     widgets::Paragraph,
     Frame,
@@ -140,52 +139,6 @@ pub(crate) fn count_trace(
     }
 }
 
-pub(crate) fn history(
-    frame: &mut Frame,
-    inner: Rect,
-    samples: &VecDeque<ChartPoint>,
-    count: usize,
-    high: u64,
-    label: impl Fn(u64) -> String,
-    bands: Option<(u64, u64)>,
-) {
-    if inner.width <= 6 || inner.height < 3 {
-        trace(frame, inner, &chart_columns(samples, count), high, bands);
-        return;
-    }
-    let plot = Rect::new(inner.x + 6, inner.y, inner.width - 6, inner.height);
-    let b = frame.buffer_mut();
-    for (row, value) in [(plot.y, high), (plot.bottom() - 1, 0)] {
-        let text = label(value);
-        if text.chars().count() <= 5 {
-            b.set_string(inner.x, row, format!("{text:>5}"), Style::default().fg(DIM));
-        }
-    }
-    if plot.height >= 3 && high.is_multiple_of(2) {
-        let y = plot.y + (plot.height - 1) / 2;
-        let middle = label(high / 2);
-        if middle.chars().count() <= 5 {
-            b.set_string(inner.x, y, format!("{middle:>5}"), Style::default().fg(DIM));
-            b.set_string(
-                plot.x,
-                y,
-                "┄".repeat(plot.width.into()),
-                Style::default().fg(DIM),
-            );
-        }
-    }
-    trace(frame, plot, &chart_columns(samples, count), high, bands);
-}
-
-fn level(value: u64, high: u64, last: u64) -> u64 {
-    ((value.min(high) as f64 / high.max(1) as f64) * last as f64).round() as u64
-}
-
-// Both dots mark the reading, only the left dot connects the steps.
-fn dot_mask(dot: u64, level: u64) -> usize {
-    (if level == dot { 3 } else { 1 }) << (2 * (3 - level % 4))
-}
-
 /// A solid sparkline for one-row plots and Inspector text. Leave one
 /// eighth clear above the peak so adjacent devices never merge. The
 /// bottom eighth marks a measured zero. Missing readings stay blank.
@@ -208,91 +161,101 @@ impl InlineTrace {
     }
 }
 
-pub(crate) fn trace(
+/// Reserve at least one eighth of a cell for each nonempty sensor band.
+/// A sample just below a limit stays visibly below one just above it,
+/// even for adjacent user-defined limits on a two-row chart.
+struct Bands {
+    warn: u64,
+    hot: u64,
+    warm_edge: usize,
+    hot_edge: usize,
+}
+
+impl Bands {
+    fn new((warn, hot): (u64, u64), high: u64, rows: usize) -> Self {
+        let distinct = usize::from(hot > warn);
+        let warm_edge =
+            eighths(warn, high, rows).clamp(1 + usize::from(warn > 0), rows * 8 - distinct);
+        let hot_edge = eighths(hot, high, rows).max(warm_edge + distinct);
+        Self {
+            warn,
+            hot,
+            warm_edge,
+            hot_edge,
+        }
+    }
+
+    fn height(&self, value: u64, filled: usize) -> usize {
+        if value >= self.hot {
+            filled.max(self.hot_edge)
+        } else if value >= self.warn {
+            filled.clamp(self.warm_edge, self.hot_edge - 1)
+        } else {
+            filled.min(self.warm_edge - 1)
+        }
+    }
+}
+
+fn shade(color: Color, percent: u16) -> Color {
+    let scale = |v| (u16::from(v) * percent / 100) as u8;
+    match color {
+        Color::Rgb(r, g, b) => Color::Rgb(scale(r), scale(g), scale(b)),
+        other => other,
+    }
+}
+
+/// One rasterizer for sensor bars and filled areas. The edge is graded
+/// from the measurement. The body stays quiet beneath it, with stable
+/// bands for load and temperature even if the grade changes every poll.
+pub(super) fn levels(
     frame: &mut Frame,
     plot: Rect,
     samples: &[RenderPoint],
     high: u64,
-    bands: Option<(u64, u64)>,
+    form: ChartForm,
+    limits: Option<(u64, u64)>,
 ) {
-    if plot.is_empty() || high == 0 {
+    if plot.is_empty() || samples.is_empty() || high == 0 {
         return;
     }
-    let columns = stretch_chart_columns(samples, plot.width.into());
+    let rows = usize::from(plot.height);
+    let bands = limits.map(|pair| Bands::new(pair, high, rows));
+    let mut inline = InlineTrace::default();
     let b = frame.buffer_mut();
-    if plot.height == 1 {
-        let mut line = InlineTrace::default();
-        for (x, p) in columns.into_iter().enumerate() {
-            if p.break_before || p.value.is_none() {
-                line = InlineTrace::default();
-            }
-            if let Some(value) = p.value {
-                let tone = bands.map_or(p.tone, |(warn, hot)| load_tone(value, warn, hot));
-                b[(plot.x + x as u16, plot.y)]
-                    .set_char(line.point(value, high))
-                    .set_fg(tone.color());
-            }
+    for column in 0..plot.width {
+        let p = samples[sample_index(column.into(), samples.len(), plot.width.into())];
+        if p.break_before || p.value.is_none() {
+            inline = InlineTrace::default();
         }
-        return;
-    }
-    let last = u64::from(plot.height) * 4 - 1;
-    let level = |v| level(v, high, last);
-    // Rounding alone can map 74% and 75% onto the same dot. Give each
-    // nonempty band at least one position even for adjacent custom limits.
-    let limits = bands.map(|(warn, hot)| {
-        let w = level(warn).clamp(u64::from(warn > 0), last - u64::from(hot > warn));
-        let h = level(hot).max(w + u64::from(hot > warn));
-        (warn, hot, w, h)
-    });
-    let mut previous = None;
-    for (x, p) in columns.into_iter().enumerate() {
-        let Some(value) = p.value else {
-            previous = None;
+        let Some(value) = p.value else { continue };
+        let x = plot.x + column;
+        let tone = limits.map_or(p.tone, |(warn, hot)| load_tone(value, warn, hot));
+        if rows == 1 {
+            b[(x, plot.y)]
+                .set_char(inline.point(value, high))
+                .set_fg(tone.color());
             continue;
-        };
-        if p.break_before {
-            previous = None;
         }
-        let mut dot = level(value);
-        if let Some((warn, hot, w, h)) = limits {
-            dot = if value >= hot {
-                dot.max(h)
-            } else if value >= warn {
-                dot.clamp(w, h - 1)
+        let raw = eighths(value, high, rows).max(if value == 0 { 1 } else { 2 });
+        let filled = bands.as_ref().map_or(raw, |band| band.height(value, raw));
+        for (row, part) in bar_rows(filled) {
+            let color = if (row + 1) * 8 >= filled {
+                tone.color()
             } else {
-                dot.min(w - 1)
+                let body = bands.as_ref().map_or(tone, |band| {
+                    load_tone(
+                        (row * 8 + 4) as u64,
+                        band.warm_edge as u64,
+                        band.hot_edge as u64,
+                    )
+                });
+                let strength = if form == ChartForm::Area { 28 } else { 52 };
+                shade(body.color(), strength + (row * 16 / rows) as u16)
             };
-        }
-        // Exclude the previous endpoint. Its colour belongs to the last
-        // cell, including when a change crosses a limit by just one dot.
-        let start = match previous {
-            Some(prev) if prev > dot => prev - 1,
-            Some(prev) if prev < dot => prev + 1,
-            _ => dot,
-        };
-        previous = Some(dot);
-        let lo = start.min(dot);
-        let hi = start.max(dot);
-        for row in lo / 4..=hi / 4 {
-            let mut mask = 0;
-            let base = 4 * row;
-            let from = lo.max(base);
-            let to = hi.min(base + 3);
-            for d in from..=to {
-                mask |= dot_mask(dot, d);
-            }
-            // A terminal cell has only one foreground. The measured point
-            // takes priority. For a crossing use the middle of the inked
-            // span so rising and falling through the same band agree.
-            let ink_level = if dot / 4 == row { dot } else { (from + to) / 2 };
-            let tone = match limits {
-                Some((_, _, w, h)) => load_tone(ink_level, w, h),
-                _ => p.tone,
-            };
-            let cell = &mut b[(plot.x + x as u16, plot.bottom() - 1 - row as u16)];
-            cell.set_char(BRAILLE[mask]).set_fg(tone.color());
-            if plot.height <= 2 || p.tone == Tone::Unusual {
-                cell.set_style(Style::default().add_modifier(Modifier::BOLD));
+            let cell = &mut b[(x, plot.bottom() - 1 - row as u16)];
+            cell.set_char(BLOCKS[part]).set_fg(color);
+            if part == 8 {
+                cell.set_bg(color);
             }
         }
     }
@@ -314,16 +277,25 @@ impl Series {
     fn form(self) -> ChartForm {
         match self {
             Self::Metric(m) => chart_form(m),
-            Self::Temperature | Self::Level => ChartForm::Line,
-            Self::Activity | Self::Share => ChartForm::Bars,
+            Self::Level => ChartForm::Area,
+            Self::Temperature | Self::Activity | Self::Share => ChartForm::Bars,
         }
+    }
+
+    fn is_level(self) -> bool {
+        self.form() == ChartForm::Area
+            || matches!(
+                self,
+                Self::Temperature | Self::Metric(ChartMetric::Gpu | ChartMetric::GpuPower)
+            )
     }
 
     /// A single reading in the Inspector or a text row.
     pub(crate) fn inline(self, value: u64, high: u64, line: &mut InlineTrace) -> char {
-        match self.form() {
-            ChartForm::Line => line.point(value, high),
-            ChartForm::Bars => BLOCKS[self.bar_height(value, high, 1)],
+        if self.is_level() {
+            line.point(value, high)
+        } else {
+            BLOCKS[self.bar_height(value, high, 1)]
         }
     }
 
@@ -368,6 +340,43 @@ pub(crate) struct Indicator {
 }
 
 impl Engine<'_> {
+    pub(crate) fn history(
+        &self,
+        frame: &mut Frame,
+        inner: Rect,
+        points: &[RenderPoint],
+        high: u64,
+        label: impl Fn(u64) -> String,
+        series: Series,
+    ) {
+        if inner.width <= 6 || inner.height < 3 {
+            self.draw(frame, inner, points, high, series);
+            return;
+        }
+        let plot = Rect::new(inner.x + 6, inner.y, inner.width - 6, inner.height);
+        let b = frame.buffer_mut();
+        for (row, value) in [(plot.y, high), (plot.bottom() - 1, 0)] {
+            let text = label(value);
+            if text.chars().count() <= 5 {
+                b.set_string(inner.x, row, format!("{text:>5}"), Style::default().fg(DIM));
+            }
+        }
+        if plot.height >= 3 && high.is_multiple_of(2) {
+            let y = plot.y + (plot.height - 1) / 2;
+            let middle = label(high / 2);
+            if middle.chars().count() <= 5 {
+                b.set_string(inner.x, y, format!("{middle:>5}"), Style::default().fg(DIM));
+                b.set_string(
+                    plot.x,
+                    y,
+                    "┄".repeat(plot.width.into()),
+                    Style::default().fg(DIM),
+                );
+            }
+        }
+        self.draw(frame, plot, points, high, series);
+    }
+
     pub(crate) fn draw(
         &self,
         frame: &mut Frame,
@@ -384,24 +393,17 @@ impl Engine<'_> {
         } else {
             high
         };
-        match series.form() {
-            ChartForm::Line if matches!(series, Series::Metric(ChartMetric::Memory)) => {
-                let stretched = stretch_chart_columns(points, plot.width.into());
-                memory_trace(
-                    frame,
-                    plot,
-                    stretched.iter().map(|p| p.value.map(|v| (v, p.tone))),
-                    (0, high),
-                );
-            }
-            ChartForm::Line => trace(
+        if series.is_level() {
+            levels(
                 frame,
                 plot,
                 points,
                 high.max(1),
+                series.form(),
                 series.bands(self.thresholds),
-            ),
-            ChartForm::Bars => self.bars(frame, plot, points, high.max(1), series),
+            );
+        } else {
+            self.bars(frame, plot, points, high.max(1), series);
         }
         self.cursor(frame, plot, points.len());
     }
@@ -512,14 +514,13 @@ impl Engine<'_> {
         let mut inner = inner;
         let series = Series::Metric(metric);
         if matches!(metric, ChartMetric::Gpu | ChartMetric::GpuPower) {
-            history(
+            self.history(
                 frame,
                 inner,
-                samples,
-                count,
+                &chart_columns(samples, count),
                 scale.1,
                 |v| chart_axis_label(metric, v),
-                series.bands(self.thresholds),
+                series,
             );
             return;
         }
@@ -542,8 +543,7 @@ impl Engine<'_> {
         );
         let height = usize::from(inner.height);
         let guide_row = match warning {
-            Some(rate) => trace_point(chart_display_value(metric, rate, scale), height)
-                .map(|(row, _)| row)
+            Some(rate) => guide_row(chart_display_value(metric, rate, scale), height)
                 .filter(|row| row + 1 < height),
             None => (!idle).then_some((height - 1) / 2),
         };
