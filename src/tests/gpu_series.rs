@@ -2,16 +2,18 @@
 use super::*;
 
 #[test]
-fn table_trends_use_one_history_colour_and_grade_only_the_newest_sample() {
-    use crate::{domain::ChartPoint, tests::test_app, theme::RED};
+fn table_trends_grade_every_poll_as_it_moves_into_history() {
+    use crate::{
+        domain::ChartPoint,
+        tests::test_app,
+        theme::{GREEN, RED, YELLOW},
+    };
     use ratatui::{backend::TestBackend, Terminal};
-    let mut app = test_app(0);
-    let mut card = gpu::parse("0, GPU-A, A, 91, 50, 100, 70\n").remove(0);
-    for load in [Some(100), Some(80), None, Some(0), Some(90)] {
+    let observe = |app: &mut App, card: &mut Device, load| {
         card.utilization = load;
         app.collector
             .gpu_series
-            .observe(std::slice::from_ref(&card), 5);
+            .observe(std::slice::from_ref(card), 5);
         app.collector.gpu_history.push_back(ChartPoint {
             value: load.map(u64::from),
             tone: Tone::Red,
@@ -19,19 +21,43 @@ fn table_trends_use_one_history_colour_and_grade_only_the_newest_sample() {
             slowdown: None,
             split: None,
         });
-    }
-    for vendor in [gpu::Vendor::Nvidia, gpu::Vendor::Apple] {
-        card.vendor = vendor;
+    };
+    let render = |app: &App, card: &Device| {
         let mut term = Terminal::new(TestBackend::new(5, 1)).unwrap();
-        term.draw(|frame| app.draw_load_trend(frame, frame.area(), &card))
+        term.draw(|frame| app.draw_load_trend(frame, frame.area(), card))
             .unwrap();
-        let cells = &term.backend().buffer().content;
+        term.backend().buffer().content.clone()
+    };
+    for vendor in [gpu::Vendor::Nvidia, gpu::Vendor::Apple] {
+        let mut app = test_app(0);
+        let mut card = gpu::parse("0, GPU-A, A, 91, 50, 100, 70\n").remove(0);
+        card.vendor = vendor;
+        for load in [Some(100), Some(80), None, Some(0), Some(90)] {
+            observe(&mut app, &mut card, load);
+        }
+        let cells = render(&app, &card);
         assert_eq!(
             cells.iter().map(|c| c.symbol()).collect::<String>(),
             "▇▆ ▁▆"
         );
-        assert!([0, 1, 3].iter().all(|&x| cells[x].fg == CYAN));
-        assert_eq!(cells[4].fg, RED);
+        // 80% and 90% share a height but cross the critical threshold.
+        assert_eq!([0, 1, 3, 4].map(|x| cells[x].fg), [RED, YELLOW, GREEN, RED]);
+
+        observe(&mut app, &mut card, Some(74));
+        let cells = render(&app, &card);
+        assert_eq!(cells[1].symbol(), " ");
+        assert_eq!(
+            [0, 2, 3, 4].map(|x| cells[x].fg),
+            [YELLOW, GREEN, RED, GREEN]
+        );
+
+        app.thresholds.gpu_warn_load = 81;
+        app.thresholds.gpu_critical_load = 91;
+        let cells = render(&app, &card);
+        assert_eq!(
+            [0, 2, 3, 4].map(|x| cells[x].fg),
+            [GREEN, GREEN, YELLOW, GREEN]
+        );
     }
 }
 

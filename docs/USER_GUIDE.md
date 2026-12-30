@@ -418,9 +418,10 @@ With multiple GPUs, press `g` to compare load and memory by card.
 Press `t` for power and temperature. Use `[` and `]` to see more cards.
 History follows each device if the driver changes their order.
 
-**GPU load** uses a fixed 0–100% scale. In **LOAD TREND**, the cyan
-sparkline shows recent activity from left to right. The newest block
-matches the utilization meter’s color at the limits in **Settings → Thresholds**.
+**GPU load** uses a fixed 0–100% scale. In **LOAD TREND**, the newest
+reading is on the right. Every block uses the same thresholds as the utilization
+meter. By default, green means below 75%, amber means 75–89%, and red means
+90% or higher. Changing **Settings → Thresholds** recolors the whole history.
 A low tick marks zero. A blank means the reading is missing. The top
 eighth of each row stays clear so you can follow adjacent cards separately.
 Taller charts show solid bars and add low, average and peak readings
