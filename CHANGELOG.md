@@ -1,130 +1,31 @@
 # Changelog
 
-## 3.12.0-rc.15 — 2026-12-29
+## 3.12.0 — 2026-12-29
 
-Every block in the GPU table’s `LOAD TREND` now shows the load at that poll. The same green, amber and red thresholds apply to the full history and the live utilization meter.
-
-## 3.12.0-rc.14 — 2026-12-29
-
-GPU load, power and temperature now use solid bars on macOS, Linux and Windows. RAM, VRAM and KV cache history use shaded areas with a bright edge. Press `g` for GPU details and `t` for sensors.
-
-## 3.12.0-rc.13 — 2026-12-29
-
-Single-row GPU trends now use solid sparklines that stay readable in fonts that draw a grid around Braille dots. In the device table, cyan shows the history and the newest block matches the utilization meter.
-
-## 3.12.0-rc.12 — 2026-12-29
-
-Steady GPU load now draws a level line in the device table and Inspector. The Overview header shows the time covered by the charts, such as `Last 21s`. Press `,` or `.` to step through readings and `i` to open the Inspector.
-
-## 3.12.0-rc.11 — 2026-12-29
-
-Mac and NVIDIA users now see the same Overview layout. Memory, KV cache and disk activity sit directly under GPU devices. Press `g` to inspect the workload and `t` for sensors.
+You can now follow a slow request from the GPU dashboard to Advisor and compare settings against the work you actually run. Try it on a simulated Mac or a mix of NVIDIA cards, even without a model server.
 
 ### Highlights
 
-- **Check GPU memory.** The Mac table shows how much unified RAM the GPU uses and its limit when available. Dedicated cards show VRAM per device.
-- **Read latency.** Wide charts spell out the wait for the first token and the gap between tokens. Simulated runs label the timing estimates.
+- **See each GPU alongside the workload.** Overview puts load history, memory, clocks, power and temperature in one table. The charts below line up memory pressure, cache reuse and disk activity with token rates and latency. Press `g` for GPU details and `t` for sensors.
+- **Find where an agent waited.** After a proxy request, press `4` to compare prompt growth, uncached tokens, reasoning and time to first visible output. Advisor also shows reported tool time and the local hardware readings that overlapped the request.
+- **Compare plans as soon as Advisor opens.** See how context length, parallel slots and KV precision affect memory and coverage of recent work. Press `f` to examine missed requests and peak demand.
+- **Check whether a change helped.** Run `mlxtop compare --help` to test two to four configured local endpoints with synthetic requests. With `--learn-plan`, the proxy can use comparable first-output timings from later sessions to break ties between equally safe plans.
+- **Try a four-GPU server on your laptop.** Run `mlxtop --simulate-nvidia 2x5090,1x6000,1xh100 --simulate-platform linux --simulate-at 12`. Watch the queue grow, the host start swapping and the workload recover. Use `--simulate-mac list` for Apple silicon profiles.
 
-## 3.12.0-rc.10 — 2026-12-29
+### Also improved
 
-The GPU devices table is back at the top of Overview, just below the status lines. Load, VRAM, power, clocks and temperature stay together. Requests and memory use the full width. Press `g` for detailed load and VRAM histories.
-
-## 3.12.0-rc.9 — 2026-12-29
-
-Overview puts generation and prefill first. On wide screens, latency sits beside them so you can see when a fast model still keeps requests waiting.
-
-### Highlights
-
-- **Spot slowdowns.** Compare first-token and inter-token latency with recent readings. When prefill goes idle, check the last rate and how long ago it was measured.
-- **Follow memory use.** See how much VRAM the runtime holds when the driver reports it. Check KV cache occupancy, prompt reuse and evictions separately.
-- **Compare GPUs.** Read each card’s load history and VRAM changes in the device table. Drag a resize handle without obscuring chart captions.
-
-## 3.12.0-rc.8 — 2026-12-29
-
-Charts now use the same visual rules on macOS, Linux and Windows. Changing the number of GPUs keeps the same chart style.
-
-### Highlights
-
-- **Compare token rates.** Generation uses cyan bars and prefill uses blue bars, including on multi-GPU systems. Wider dashboards show the minimum, average, 95th percentile and maximum above the bars.
-- **Follow each GPU.** Load, VRAM, power and temperature keep their stepped lines even in a single row. Missing samples leave gaps.
-- **Check a dashboard in CI.** Run `python3 scripts/uat.py --full` to verify chart shapes on simulated Macs and single or mixed NVIDIA systems.
-
-## 3.12.0-rc.7 — 2026-12-29
-
-Repeat a simulation and get the same request times and chart ages.
-
-### Highlights
-
-- **Check the last request after recovery.** At poll 44, the last active request now reads three seconds old. The previous preview used your computer's clock and could show zero seconds.
-- **Compare every poll.** Run `python3 scripts/uat.py --full` from a checkout to repeat the whole workload. Earlier checks covered selected polls only.
-
-## 3.12.0-rc.6 — 2026-12-29
-
-Preview Apple silicon and reproduce a workload at the same point on any test machine.
-
-### Highlights
-
-- **Choose a Mac.** Try `--simulate-mac m4max 64` or use `--simulate-mac list` to see the supported chips and unified memory sizes. Earlier previews required NVIDIA profiles.
-- **Watch VRAM change.** The previous demo kept allocations flat. Overview now shows temporary buffers growing during prefill and shrinking after it finishes, even on large cards.
-- **Reproduce a dashboard in CI.** Add `--simulate-at 25 --simulate-screen 166x42` to print Overview with chart history. Previously, jumping to a poll started with empty charts.
-
-## 3.12.0-rc.5 — 2026-12-29
-
-Compare inference speed with per-card GPU load, VRAM and paging on the same timeline.
-
-### Highlights
-
-- **Check where memory went.** Overview previously called host memory `LLM`. It now separates host RSS, model size and GPU memory attributed to runtime processes.
-- **Step through a slowdown.** On multi-GPU Overview, press `,` to pause and move back one poll. Press `.` to move forward and Space to resume.
-- **Try `--simulate-nvidia 4x5090,2x6000 --simulate-at 29`.** The demo now shows memory pressure, swap and recovery. The `6000` alias selects the RTX PRO 6000 Blackwell.
-- **Review a recording on another machine.** Use `--simulate-recording run.jsonl --simulate-platform linux` for a Linux NVIDIA capture. Choose `windows` for a Windows capture.
-
-## 3.12.0-rc.4 — 2026-12-29
-
-Preview the Linux or Windows Overview on a Mac and compare cards alongside the work the runtime is doing.
-
-### Highlights
-
-- **Try `mlxtop --simulate-nvidia 2x4090,1xh100 --simulate-platform windows`.** Select `linux` for the Linux preview. The simulator previously opened a single expanded chart. It now starts on Overview with the selected platform's memory, paging and process readings.
-- **Press `g` to see the workload.** Each GPU has a named row. Prompt, prefill, decode, KV cache, reuse and runtime disk activity share the same time window. Press `t` for sensors and compute processes.
-
-## 3.12.0-rc.3 — 2026-12-29
-
-Choose a GPU model and count, mix cards and see how the smallest memory and slowest bandwidth affect a simulated workload.
-
-### Highlights
-
-- **Run `mlxtop --simulate-nvidia list`** to see 11 profiles with individual memory, bandwidth and power limits. Try `--simulate-nvidia h100 4` for four H100s. The original count alone still selects RTX A6000s.
-- **Try `--simulate-nvidia 2x4090,1xh100` and press `4`.** Advisor now separates installed memory from what fits when each card holds an equal share. Simulated speeds are illustrative estimates.
-
-## 3.12.0-rc.2 — 2026-12-29
-
-Try the NVIDIA dashboard on a Mac, investigate the last proxy turn and test which plan completed the same work faster.
-
-### Highlights
-
-- **Try `mlxtop --simulate-nvidia 4`.** The dashboard opens on four simulated RTX A6000 cards. You previously needed a machine with supported GPUs to explore the charts.
-- **Press `4` after a proxy request.** Advisor puts prompt growth, cache misses, reasoning, tool timing and overlapping host measurements together. Previously you had to piece the evidence together across views.
-- **Run `mlxtop compare --help` to test plans.** Compare two to four local endpoints on checked synthetic answers. Use `--workload FILE` to exercise prompt sizes and overlap from a recording. Advisor previously relied on capacity estimates alone.
-- **Opt in with `mlxtop proxy ENGINE --learn-plan CONTEXTxSLOTS/KV`.** Comparable first-output times from subsequent sessions can now break ties between plans with equal coverage and memory safety.
-
-## 3.12.0-rc.1 — 2026-12-29
-
-Advisor now compares plans as soon as you open it. You can also check whether a delay coincided with a queue, a cache shortage or a busy GPU.
-
-### Highlights
-
-- **Press `4` for the best options.** Advisor compares context, slots and KV settings against recent work. See how many finished requests fit and how often the plan covered simultaneous demand. Press `f` for the first miss and `t` to preview an alternative.
-- **Press `v` to see where requests spend time.** Compare the latest averages with server percentiles and aligned history. This works with vLLM, SGLang, TensorFold, Strata, Basalt, mlx-serve and sushi where metrics are available. You previously saw a prompt placeholder on servers that report only totals.
-- **Press `g` to inspect a GPU.** Compare memory, load, power and temperature even on one card. Linux now shows the largest NVIDIA compute allocations before the card fills up. Supported NVIDIA cards also show memory clock and fan target.
-- **See more of Ollama without a proxy.** On builds with `/metrics`, mlxtop reads the queue, cache reuse and server timings. Older builds keep their existing model inventory.
-- **Measure native LM Studio chat.** The proxy now counts `/api/v1/chat` responses and separates streamed reasoning from visible text. It previously passed these requests through without measuring them.
+- Press `v` to compare server timings and recent samples on engines that report them. Ollama builds with `/metrics` expose additional queue, cache and latency readings.
+- The proxy measures native LM Studio chat and separates streamed reasoning from visible output.
+- On Linux, check per-process NVIDIA allocations when the driver reports them. Runtime VRAM and host memory have separate labels.
+- On Overview, press `,` to pause and step back, `.` to advance and Space to resume. GPU history keeps the color of each load reading.
+- Open a capture with `--simulate-recording FILE --simulate-platform windows` to review its dashboard on another machine.
 
 ### Fixed
 
-- A rejected request could disable usage collection for later streams. An idle proxy could also hide an unavailable engine.
-- Advisor could carry a Basalt cache format into another engine or show a comfortable fit above the trained context limit.
+- A rejected request could stop usage collection for later streams. An idle proxy could also hide an unavailable engine.
+- Advisor could suggest a context beyond the trained limit or carry a Basalt cache format into another engine.
 
+Update with `mlxtop update` or, for Homebrew installations, `brew upgrade maximpri/tap/mlxtop`.
 
 ## 3.11.0 — 2026-12-27
 
