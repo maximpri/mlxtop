@@ -1803,3 +1803,44 @@ fn mouse_capture_defaults_on_for_resizing_and_m_toggles_live() {
     assert!(app.mouse_capture);
     assert_eq!(app.mouse_capture_update(), Some(true));
 }
+
+#[test]
+fn interactive_loop_skips_idle_frames_and_paints_the_next_sample() {
+    let (mut app, views) = test_app_with_sender(0);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut polls = 0;
+    run_app(&mut terminal, &mut app, &mut |_| {
+        polls += 1;
+        if polls == 5 {
+            views.send(empty_view()).unwrap();
+        }
+        Ok((polls == 10).then(|| Event::Key(key(KeyCode::Char('q')))))
+    })
+    .unwrap();
+    // Initial draw, the new sample and the quit key.
+    assert_eq!(terminal.get_frame().count(), 3);
+}
+
+#[test]
+fn interactive_loop_keeps_spinner_frames_and_clears_progress() {
+    let (mut app, _views) = test_app_with_sender(0);
+    let progress = app.sampler.progress.clone();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut polls = 0;
+    run_app(&mut terminal, &mut app, &mut |_| {
+        polls += 1;
+        if polls == 1 {
+            progress.swap(Some((
+                "loading".into(),
+                Instant::now() - Duration::from_secs(1),
+            )));
+        }
+        if polls == 3 {
+            progress.swap(None);
+        }
+        Ok((polls == 6).then(|| Event::Key(key(KeyCode::Char('q')))))
+    })
+    .unwrap();
+    // Initial draw, two spinner frames, its removal and the quit key.
+    assert_eq!(terminal.get_frame().count(), 5);
+}

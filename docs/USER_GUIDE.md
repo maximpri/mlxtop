@@ -34,6 +34,10 @@ that keeps turning and its seconds: `trying port 8080, 2 of 3 0.8s`,
 sample; this says why the numbers have not moved yet. Past three intervals the
 step follows `NO SAMPLE`.
 
+The dashboard redraws on input and new samples. Between samples it updates
+the age labels once a second and animates the spinner during slow reads.
+Changing the refresh interval affects sampling only.
+
 The **runtime strip**, one row with no box, names the provider, engine and
 model with their state, for example `● idle · live`: a dot in the state's
 colour, the spinner while work is under way, and where the reading comes
@@ -88,8 +92,14 @@ fall of 20% or more in green. Missing samples interrupt the comparison.
 counts requests still waiting for a slot. TTFT measures the initial wait
 and ITL measures the gap between output tokens. A positive ITL change
 means a longer pause between tokens. Each plot uses its own vertical scale.
-The time plots track p50, the median. The p95 value describes the slower
-end of the distribution.
+The bars show how the median (p50) moves above its lowest visible value.
+Read the milliseconds beside the label to compare TTFT with ITL. The p95
+value describes the slower end of the distribution.
+
+A thin line marked **p50 steady · 30s** means the server reported the same
+median for the 30 seconds in view. New requests can finish without moving
+that median. Gaps mean a reading was unavailable. Engines that report only
+an average get a **mean** trace and no p50 comparison.
 
 In a generated simulation the timings are synthetic. The simulator models
 the median from the workload and sets p95 to 1.10 times the first-token
@@ -256,9 +266,10 @@ no state is raised, and the title says `decompressing 64.5 MiB/s`, in blue.
 A spike that is worth telling (heavy compression, or decompression at the
 warning rate) is **put on the processes whose memory it moved**. macOS
 counts compressor traffic for the whole machine only, so mlxtop reads each
-process's compressed memory and footprint from `top` every five seconds,
-and about once a second while the compressor moves, and compares the last
-reading from before the spike with one from after it:
+process's compressed memory and footprint from `top` about every five seconds.
+If pressure is normal, swap is idle and the compressor counters stay the
+same, it reuses the reading for up to 30 seconds. During a spike it checks
+about once a second and compares the readings before and after the spike.
 
 - **decompression:** the processes whose compressed memory fell are the ones
   that read it back: `WindowServer read back 140.0 MiB`;
@@ -1263,9 +1274,11 @@ set, maximum buffer size, process footprint and effective Metal limit. The
 current model-memory and runtime-cache figures remain separate from allocator
 memory so the dashboard does not double-count them.
 
-On Apple Silicon, Metal telemetry is collected locally without sudo from
-`ioreg`: device name, GPU core count, device/renderer/tiler utilization and
-Metal system-memory allocation. `hw.machine` and `iogpu.wired_limit_mb` add
+On Apple silicon, mlxtop uses `ioreg` at startup to identify the GPU and
+count its cores. It reads utilization, Metal memory, per-process GPU time,
+system power and Neural Engine activity directly from the I/O Registry
+where available. It falls back to `ioreg` when a direct read fails.
+Neither path needs sudo. `hw.machine` and `iogpu.wired_limit_mb` add
 the architecture and explicit wired limit when the operating system exposes
 them. The dashboard shows only allocator counters actually reported by the
 provider; when none are available, it omits the allocator summary. The static
@@ -3190,7 +3203,7 @@ you leave out keeps its built-in default.
 | `swap_warn_exit` | integer | 2 MiB/s | Swap churn below which "PAGING ACTIVE" clears |
 | `compression_warn_rate` | integer | 64 MiB/s | Compression (pages being compressed) that is heavy, and raises "COMPRESSION ACTIVE", once it has held for three seconds (or a spike has compressed 1 GiB); decompression that reaches it is told in the paging title and the Journal |
 | `compression_warn_exit` | integer | 32 MiB/s | Compression below which it clears |
-| `compressed_processes` | boolean | true | macOS: read each process's compressed memory from `top` (every 5 s, and about once a second while the compressor moves) to [name the processes a compressor spike moved](#paging) and fill Processes' COMPRESSED column; `false` never runs `top`, and a spike is told with its size alone |
+| `compressed_processes` | boolean | true | On macOS, use `top` for the COMPRESSED column and [identify processes during compression spikes](#paging). Check every 5 s, every 30 s at idle and about once a second during a spike. Set to `false` to skip `top` and report spike sizes only. |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
 | `mouse` | boolean | true | Capture clicks, scrolling and border drags. Set to `false` for native text selection at startup |
 | `pointer_shapes` | boolean | true | Ask the terminal to change the mouse pointer's shape over the Overview's borders and charts (OSC 22); `false` never asks. See [Arrange the Overview](#arrange-the-overview) |
@@ -4282,9 +4295,15 @@ script. Resident memory (RSS) is the median of one reading per second for
 the dashboard process alone. Helper memory is excluded.
 
 Results depend on the OS, process count, available sensors and workload.
-On macOS the dashboard also runs `top` to identify processes during
-compression spikes. The normal interval is five seconds, with backoff for
-slow reads. Turn off `compressed_processes` in [Settings](#settings) to skip
+On macOS, mlxtop reads CPU, RSS and page-ins on every poll. It looks up
+commands for new processes and when a process's start time or short name
+changes. At the default interval it rechecks all commands every ten seconds.
+An app that replaces itself under the same name and PID may take that
+long to appear.
+
+The dashboard checks macOS compressor counters on every poll and runs
+`top` less often to [identify processes during compression spikes](#paging).
+It waits longer after slow reads. Turn off `compressed_processes` in [Settings](#settings) to skip
 that work. `stream`, `serve` and `--once` skip it automatically.
 
 ## Platform workarounds
@@ -4315,7 +4334,7 @@ that work. `stream`, `serve` and `--once` skip it automatically.
 
 ## Data sources and privacy
 
-mlxtop reads macOS counters from `sysctl`, `memory_pressure`, `vm_stat`,
+mlxtop reads macOS counters from IOKit, `sysctl`, `memory_pressure`, `vm_stat`,
 `ioreg`, `notifyutil`, `pmset` and `ps`, and each process's compressed
 memory and footprint from `top` (`top -l 1 -stats pid,command,cmprs,mem`,
 unless `compressed_processes` is off). On Linux it reads `/proc/meminfo`, `/proc/vmstat`,

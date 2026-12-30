@@ -144,7 +144,72 @@ impl App {
                     .iter()
                     .rev()
                     .take(self.inference_count())
-                    .any(|p| p.ttft.is_some() || p.itl.is_some()))
+                    .any(|p| {
+                        p.ttft.is_some()
+                            || p.itl.is_some()
+                            || p.mean_ttft.is_some()
+                            || p.mean_itl.is_some()
+                    }))
+    }
+
+    // Servers may repeat the same summary for many polls between requests.
+    // Keep the time axis, but distinguish a held median from new activity.
+    fn latency_trace(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        tone: Tone,
+        first_token: bool,
+        mean: bool,
+    ) {
+        let n = self.inference_count().min(usize::from(area.width));
+        let mut same_runtime = true;
+        let mut points: Vec<_> = self
+            .collector
+            .inference
+            .iter()
+            .rev()
+            .take(n)
+            .map(|p| {
+                let (percentiles, average) = if first_token {
+                    (p.ttft, p.mean_ttft)
+                } else {
+                    (p.itl, p.mean_itl)
+                };
+                let ms = if mean {
+                    average
+                } else {
+                    percentiles.map(|(v, _)| v)
+                };
+                let value = ms
+                    .filter(|_| same_runtime)
+                    .map(|v| (v * 10.).round() as u64);
+                same_runtime &= !p.new_runtime;
+                RenderPoint {
+                    value,
+                    tone,
+                    break_before: value.is_none(),
+                    split: None,
+                }
+            })
+            .collect();
+        let steady = points.len() > 1
+            && points[0].value.is_some()
+            && points.iter().all(|p| p.value == points[0].value);
+        points.reverse();
+        self.chart_engine().draw_trend(frame, area, &mut points);
+        if steady && self.offset() == 0 {
+            let kind = if mean { "mean" } else { "p50" };
+            let label = format!(" {kind} steady · {} ", self.history_span(points.len() - 1));
+            if label.chars().count() + 4 <= usize::from(area.width) {
+                write(
+                    frame,
+                    Rect::new(area.x + 2, area.bottom() - 1, area.width - 2, 1),
+                    &label,
+                    MUTED,
+                );
+            }
+        }
     }
 
     pub(crate) fn service_panel(&self, frame: &mut Frame, area: Rect) {
@@ -174,22 +239,12 @@ impl App {
             match v {
                 Some((p, Some(hi))) => format!("p50 {} · p95 {} ms", fmt(p), fmt(hi)),
                 Some((p, None)) => format!("p50 {} ms", fmt(p)),
-                None => mean
-                    .filter(|v| s.llm_fresh() && v.is_finite() && *v >= 0.)
-                    .map_or_else(|| "—".into(), |v| format!("mean {} ms", fmt(v))),
+                None => mean.map_or_else(|| "—".into(), |v| format!("mean {} ms", fmt(v))),
             }
         };
         let mut labels = [
-            (
-                "TTFT",
-                millis(latest.ttft, s.llm_extras.mean_ttft_ms),
-                Tone::Cyan,
-            ),
-            (
-                "ITL",
-                millis(latest.itl, s.llm_extras.mean_itl_ms),
-                Tone::Blue,
-            ),
+            ("TTFT", millis(latest.ttft, latest.mean_ttft), Tone::Cyan),
+            ("ITL", millis(latest.itl, latest.mean_itl), Tone::Blue),
             (
                 "queue",
                 format!("{queued} waiting"),
@@ -201,11 +256,10 @@ impl App {
         let mut changes = [None, None];
         for (i, (name, reading, _)) in labels.iter_mut().take(2).enumerate() {
             let Some(delta) = deltas[i] else { continue };
-            let change = if delta.abs() < 0.5 {
-                "0%".to_owned()
-            } else {
-                format!("{delta:+.0}%")
-            };
+            if delta.abs() < 0.5 {
+                continue;
+            }
+            let change = format!("{delta:+.0}%");
             let fixed = name.len() + change.len() + 2;
             if fixed + reading.chars().count() > room {
                 *reading = reading.replace(" · ", " ").replace(" ms", "ms");
@@ -277,18 +331,24 @@ impl App {
                 };
             pair(frame, label, caption, &reading, tone.color());
             if h > 1 {
-                self.poll_trace(
-                    frame,
-                    row(inner, y + 1, h - 1),
-                    |p| match i {
-                        0 => p.ttft.map(|v| (v.0 * 10.).round() as u64),
-                        1 => p.itl.map(|v| (v.0 * 10.).round() as u64),
-                        _ => p.waiting,
-                    },
-                    tone,
-                    None,
-                    Series::Activity,
-                );
+                let plot = row(inner, y + 1, h - 1);
+                match i {
+                    0 => self.latency_trace(
+                        frame,
+                        plot,
+                        tone,
+                        true,
+                        latest.ttft.is_none() && latest.mean_ttft.is_some(),
+                    ),
+                    1 => self.latency_trace(
+                        frame,
+                        plot,
+                        tone,
+                        false,
+                        latest.itl.is_none() && latest.mean_itl.is_some(),
+                    ),
+                    _ => self.poll_trace(frame, plot, |p| p.waiting, tone, None, Series::Activity),
+                }
             }
         }
     }

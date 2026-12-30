@@ -9,7 +9,8 @@ const TOP_KEY: &str = "/usr/bin/top -l 1 -stats pid,command,cmprs,mem";
 const GIB: u64 = 1 << 30;
 
 fn read(host: &dyn Host, listing: Option<&str>) -> Option<Vec<Holder>> {
-    let names = listing.map(|text| crate::processes::parse_processes_with_names(text).1);
+    let names =
+        listing.map(|text| crate::processes::parse_processes_with_names(text, Platform::MacOs).1);
     read_with_names(host, names.as_ref())
 }
 
@@ -19,8 +20,9 @@ trait TrackerReadExt {
 
 impl TrackerReadExt for Tracker {
     fn read(&mut self, host: &dyn Host, now: Instant, moving: bool, listing: Option<&str>) {
-        let names = listing.map(|text| crate::processes::parse_processes_with_names(text).1);
-        self.read_with_names(host, now, moving, names.as_ref());
+        let names = listing
+            .map(|text| crate::processes::parse_processes_with_names(text, Platform::MacOs).1);
+        self.read_with_names(host, now, moving, None, names.as_ref());
     }
 }
 
@@ -51,11 +53,11 @@ fn top(rows: &[(u32, &str, &str, &str)]) -> String {
 
 /// A `ps` listing as the collector reads it: the names `top` cuts, in full.
 const PS: &str = "\
-  443 757760 2.0 1.5 S 9 /System/Library/ /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon\n\
-  670 78848 0.0 0.2 S 3 /Applications/Sa /Applications/Safari.app/Contents/MacOS/Safari\n\
-  669 96256 0.0 0.2 S 3 /System/Applicat /System/Applications/Notes.app/Contents/MacOS/Notes\n\
-  884 114688 0.0 0.3 S 3 /System/Library/ /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter\n\
-61295 28311552 85.0 75.0 R 120 /opt/homebrew/Ce /opt/homebrew/Cellar/splash/1.7.6/libexec/engine/splash serve-native /models/m\n";
+  443 757760 2.0 1.5 S 9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon\n\
+  670 78848 0.0 0.2 S 3 /Applications/Safari.app/Contents/MacOS/Safari\n\
+  669 96256 0.0 0.2 S 3 /System/Applications/Notes.app/Contents/MacOS/Notes\n\
+  884 114688 0.0 0.3 S 3 /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter\n\
+61295 28311552 85.0 75.0 R 120 /opt/homebrew/Cellar/splash/1.7.6/libexec/engine/splash serve-native /models/m\n";
 
 fn holder(pid: u32, name: &str, compressed_mib: u64, footprint_mib: u64) -> Holder {
     Holder {
@@ -946,7 +948,7 @@ fn a_compression_spike_is_one_row_when_it_ends_not_a_state_row_at_each_edge() {
 
 #[test]
 fn only_a_mac_reads_top_and_only_while_it_is_switched_on() {
-    let listing = "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,comm=,args=";
+    let listing = "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,args=";
     let host = window_server_host().command(listing, PS);
     let mut mac = Collector::with_host(
         60,
@@ -1323,4 +1325,34 @@ fn processes_shows_who_holds_compressed_memory_and_sorts_by_it() {
             "{row}"
         );
     }
+}
+
+#[test]
+fn identical_compressor_counters_allow_reuse_but_never_hide_activity() {
+    let host = FakeHost::default().command(TOP_KEY, &top(&[(1, "launchd", "0B", "18M")]));
+    let mut tracker = Tracker::default();
+    let stamp = CompressorStamp {
+        compressions: 100,
+        decompressions: 40,
+        logical_bytes: 60 * MIB,
+    };
+    let moved = CompressorStamp {
+        compressions: 101,
+        decompressions: 41,
+        ..stamp
+    };
+    let at = |seconds| base() + Duration::from_secs(seconds);
+    for t in [0, 5, 10, 29] {
+        tracker.read_with_names(&host, at(t), false, Some(stamp), None);
+    }
+    assert_eq!(reads(&host), 1);
+    tracker.read_with_names(&host, at(30), false, Some(stamp), None);
+    assert_eq!(reads(&host), 2, "refresh the footprint even at idle");
+    tracker.read_with_names(&host, at(35), false, Some(moved), None);
+    assert_eq!(reads(&host), 3, "same total, but different pages");
+    tracker.read_with_names(&host, at(40), false, None, None);
+    assert_eq!(reads(&host), 4, "missing counters or memory pressure");
+    tracker.read_with_names(&host, at(45), false, Some(stamp), None);
+    tracker.read_with_names(&host, at(46), true, Some(stamp), None);
+    assert_eq!(reads(&host), 6, "a spike bypasses reuse");
 }

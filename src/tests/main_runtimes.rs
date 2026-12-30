@@ -16,6 +16,12 @@ fn parses_vm_stat_punctuation_and_rates() {
          Pages stored in compressor: 4.\nPageins: 900.\nPageouts: 12.\nSwapins: 7.\nSwapouts: 3.",
         16_384,
     );
+    assert!(!counters.compressor_complete);
+    let complete = parse_vm_stat(
+        "Pages stored in compressor: 0.\nCompressions: 0.\nDecompressions: 0.",
+        16_384,
+    );
+    assert!(complete.compressor_complete);
     assert_eq!(counters.pageins, 900);
     assert_eq!(counters.pageouts, 12);
     assert_eq!(counters.wired, 10 * 16_384);
@@ -1143,4 +1149,25 @@ fn omlx_model_and_status_carry_no_control_characters() {
     let telemetry = parse_omlx_telemetry(&health, None);
     assert_eq!(telemetry.model.as_deref(), Some("evil]0;TITLEmodel"));
     assert_eq!(telemetry.status.as_deref(), Some("ok[5m"));
+}
+
+#[test]
+fn darwin_args_preserve_launcher_identity_arguments_and_app_names() {
+    let text = "111 2048 7.5 0.1 S 3 /opt/bin/python3 -m mlx_lm.server --port 8080\n\
+        222 3072 0.0 0.2 S 4 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --type=renderer\n\
+        333 1024 1.2 0.1 S 0 tail -f ollama.log\n";
+    let (snapshot, names) =
+        crate::processes::parse_processes_with_names(text, crate::host::Platform::MacOs);
+    assert_eq!(snapshot.llm_count, 1);
+    assert_eq!(snapshot.provider.as_deref(), Some("mlx-lm"));
+    assert_eq!(names[&222], "Google Chrome");
+    assert_eq!(names[&333], "tail");
+    let process = snapshot.top_llm.unwrap();
+    assert_eq!(process.name, "python3");
+    assert_eq!(
+        process.command,
+        "/opt/bin/python3 -m mlx_lm.server --port 8080"
+    );
+    assert_eq!(process.rss, 2048 * 1024);
+    assert_eq!(process.pageins, Some(3));
 }

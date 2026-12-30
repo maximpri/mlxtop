@@ -1667,6 +1667,8 @@ pub(crate) struct VmCounters {
     pub(crate) pageins: u64,
     pub(crate) pageouts: u64,
     pub(crate) linux_io_kib: Option<(u64, u64)>,
+    /// A partial vm_stat reading cannot establish that the compressor is idle.
+    pub(crate) compressor_complete: bool,
     pub(crate) compressions: u64,
     pub(crate) decompressions: u64,
     pub(crate) reactivations: u64,

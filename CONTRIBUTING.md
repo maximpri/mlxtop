@@ -8,8 +8,8 @@ fixtures and focused implementation changes are all useful contributions.
 Run the local checks:
 
 macOS builds require Xcode Command Line Tools (including the macOS SDK and
-libclang) for the safe `libproc` wrapper's generated bindings. The application
-continues to forbid unsafe Rust in its own source.
+libclang) for the safe `libproc` wrapper's generated bindings. The crate
+denies unsafe Rust outside the IOKit bindings in `ioreport::native`.
 
 ~~~sh
 cargo fmt --all -- --check

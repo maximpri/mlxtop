@@ -146,6 +146,10 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub(crate) struct FakeHost {
     pub(crate) temperatures: crate::host::AppleTemperatures,
+    pub(crate) gpu_stats: Option<crate::host::AppleGpu>,
+    pub(crate) gpu_times: Option<HashMap<u32, u64>>,
+    pub(crate) power_mw: Option<u64>,
+    pub(crate) ane_active: Option<bool>,
     state: Arc<Mutex<FakeState>>,
 }
 
@@ -331,6 +335,22 @@ impl Host for FakeHost {
         }
     }
 
+    fn apple_gpu(&self) -> Option<crate::host::AppleGpu> {
+        self.gpu_stats
+    }
+
+    fn apple_gpu_times(&self) -> Option<HashMap<u32, u64>> {
+        self.gpu_times.clone()
+    }
+
+    fn apple_system_power_mw(&self) -> Option<u64> {
+        self.power_mw
+    }
+
+    fn apple_ane_active(&self) -> Option<bool> {
+        self.ane_active
+    }
+
     fn apple_temperatures(&self) -> crate::host::AppleTemperatures {
         self.temperatures
     }
@@ -488,8 +508,8 @@ pub(crate) const IOREG_GPU: &str = r#"+-o AGXAcceleratorG14X  <class AGXAccelera
 "#;
 
 pub(crate) const MACOS_PS: &str = "\
-  101 15728640 85.5 40.0 R 120 omlx-server /opt/omlx/bin/omlx-server --port 8080\n\
-  202 204800 1.0 0.5 S 3 Safari /Applications/Safari.app/Contents/MacOS/Safari\n";
+  101 15728640 85.5 40.0 R 120 /opt/omlx/bin/omlx-server --port 8080\n\
+  202 204800 1.0 0.5 S 3 /Applications/Safari.app/Contents/MacOS/Safari\n";
 
 /// What an Apple Silicon Mac (an M4 and an M4 Max, macOS 27.0.1) printed:
 /// the thermal pressure level, and a `pmset` that reports no CPU limit.
@@ -534,7 +554,7 @@ pub(crate) fn macos_host() -> FakeHost {
         )
         .command("/usr/bin/pmset -g therm", PMSET_APPLE_SILICON)
         .command(
-            "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,comm=,args=",
+            "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,args=",
             MACOS_PS,
         )
         .command("/bin/date +%H:%M:%S %z", "12:00:01 -0500\n")

@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.12.1 — 2026-12-30
+
+The latency chart now distinguishes steady readings from missing data. The dashboard uses less CPU at the same refresh interval, especially on macOS.
+
+### Highlights
+
+- **See when latency holds steady.** Unchanged readings used to fill the chart. A thin line marked `p50 steady · 30s` shows how long the median has held steady. Gaps mark missing readings.
+- **Follow average latency.** If your engine reports only averages, you can now see the trend alongside the latest value.
+- **Keep the dashboard open with less CPU use.** mlxtop skips redraws between samples unless you interact with it or a timer or spinner changes.
+- **Lighter monitoring on macOS.** mlxtop reads GPU activity and power with fewer helper processes on Apple silicon. It also skips repeated command lookups and checks compressed memory less often when idle. CPU, resident memory and page-ins still update every poll.
+
+Update with `mlxtop update` or, for Homebrew installations, `brew upgrade maximpri/tap/mlxtop`.
+
 ## 3.12.0 — 2026-12-29
 
 You can now follow a slow request from the GPU dashboard to Advisor and compare settings against the work you actually run. Try it on a simulated Mac or a mix of NVIDIA cards, even without a model server.

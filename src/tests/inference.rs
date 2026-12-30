@@ -665,3 +665,86 @@ fn a_single_gpu_gets_the_same_poll_cursor_and_latency_panel() {
     key(&mut app, ' ');
     assert!(!app.paused);
 }
+
+fn service_rows(app: &App, width: u16) -> Vec<String> {
+    use ratatui::{backend::TestBackend, Terminal};
+    let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
+    terminal
+        .draw(|frame| app.service_panel(frame, frame.area()))
+        .unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(width as usize)
+        .map(|row| row.iter().map(|c| c.symbol()).collect())
+        .collect()
+}
+
+#[test]
+fn unchanged_splash_percentiles_stay_thin_and_changes_are_visible() {
+    let mut app = fixture(Platform::Linux, 31);
+    app.charts.overview_samples.set(Some(31));
+    let s = &mut app.collector.current;
+    s.llm_provider = "Splash".into();
+    s.llm_status = "idle".into();
+    s.llm_active_requests = Some(0);
+    s.llm_waiting_requests = Some(0);
+    let latency = s.llm_latency.as_mut().unwrap();
+    latency.first_token = Some((2913., Some(22159.)));
+    latency.inter_token = Some((22., Some(67.)));
+    for (i, p) in app.collector.inference.iter_mut().enumerate() {
+        *p = Poll::new(s);
+        p.stamp = Some(i as u64 * 1000);
+    }
+    for platform in [Platform::MacOs, Platform::Linux, Platform::Windows] {
+        app.collector.platform = platform;
+        let rows = service_rows(&app, 52);
+        assert!(rows[1].contains("p50 2913 · p95 22159 ms"), "{rows:?}");
+        assert!(rows[3].contains("p50 22 · p95 67 ms"));
+        for i in [2, 4] {
+            assert!(rows[i].contains("p50 steady · 30s"), "{rows:?}");
+            assert!(rows[i].contains('▁') && !rows[i].contains('█'));
+            assert!(!rows[i - 1].contains("0%"));
+        }
+    }
+    // A small real change used to round both endpoints up to a full block.
+    for p in app.collector.inference.iter_mut().take(15) {
+        p.ttft = Some((2880., Some(22159.)));
+    }
+    let rows = service_rows(&app, 52);
+    assert!(!rows[2].contains("steady"));
+    assert!(rows[2].contains('▁') && rows[2].contains('▂'), "{rows:?}");
+    assert!(rows[4].contains("steady"));
+    // A different model has its own history. A missing reading is a gap.
+    app.collector.inference[15].new_runtime = true;
+    app.collector.inference[22].itl = None;
+    let rows = service_rows(&app, 33);
+    assert!(
+        rows[2].contains(&format!("{}{}", " ".repeat(15), "▁".repeat(16))),
+        "{rows:?}"
+    );
+    assert!(rows[4].contains("▁▁ ▁▁") && !rows[4].contains("steady"));
+}
+
+#[test]
+fn mean_only_latency_has_a_trace_and_no_percentile_comparison() {
+    let mut app = fixture(Platform::Linux, 8);
+    let s = &mut app.collector.current;
+    s.llm_latency = None;
+    s.llm_extras.mean_ttft_ms = Some(420.);
+    s.llm_extras.mean_itl_ms = Some(11.);
+    for (i, p) in app.collector.inference.iter_mut().enumerate() {
+        *p = Poll::new(s);
+        p.stamp = Some(i as u64 * 1000);
+    }
+    app.collector.inference[4].mean_ttft = Some(900.);
+    let rows = service_rows(&app, 52);
+    assert!(rows[1].contains("mean 420 ms"));
+    assert!(rows[2].contains('▁') && rows[2].contains('▇'), "{rows:?}");
+    assert!(rows[4].contains("mean steady · 7s"));
+    assert!(!rows.join("").contains("p50"));
+    app.collector.current.llm_status = "stale".into();
+    let stale = Poll::new(&app.collector.current);
+    assert!(stale.mean_ttft.is_none() && stale.mean_itl.is_none());
+}

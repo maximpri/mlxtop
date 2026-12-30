@@ -52,7 +52,7 @@ pub(crate) struct PreviousCounters {
 }
 
 /// How often readings that change over seconds (thermal state, power) are
-/// taken; each costs a process.
+/// taken.
 const SLOW_READ_INTERVAL: Duration = Duration::from_secs(5);
 /// Samples within which a host state or paging change already told is not
 /// told again: a state flapping in and out is one story, not a row a poll.
@@ -383,6 +383,7 @@ pub(crate) struct Collector {
     pub(crate) previous_soc: Option<crate::ioreport::Snapshot>,
     /// The last process listing read, and how many reads have failed since.
     pub(crate) last_processes: Option<(crate::domain::ProcessSnapshot, u32)>,
+    mac_processes: crate::processes::MacProcessCache,
     /// The ports the runtime's processes listen on, read from the OS.
     pub(crate) listening: crate::listening::Listening,
     /// Each process's compressed memory from reading to reading, and the
@@ -558,6 +559,7 @@ impl Collector {
             reading_stretch: ReadingStretch::default(),
             cached_at_start: None,
             last_processes: None,
+            mac_processes: Default::default(),
             listening: Default::default(),
             compressed: crate::compressed_memory::Tracker::from_config(&config),
             variants: crate::model_variant::Variants::default(),
@@ -743,6 +745,23 @@ impl Collector {
             sample.swap_growth = signed_rate_bytes(sample.swap_used, previous.swap_used, elapsed);
             sample.rate_ready = true;
         }
+        // Reuse a quiet reading only when both compressor counters and the
+        // total are known. Pressure or paging restores the usual cadence.
+        let compressor_stamp = counters
+            .as_ref()
+            .filter(|vm| {
+                vm.compressor_complete
+                    && sample.pressure == "GREEN"
+                    && !sample.memory_tight()
+                    && sample.swap_available
+                    && sample.swap_in == 0
+                    && sample.swap_out == 0
+            })
+            .map(|vm| crate::compressed_memory::CompressorStamp {
+                compressions: vm.compressions,
+                decompressions: vm.decompressions,
+                logical_bytes: vm.compressed_logical,
+            });
         self.previous = counters.map(|counters| PreviousCounters {
             at: now,
             swapins: counters.swapins,
@@ -796,23 +815,22 @@ impl Collector {
             Platform::Windows => sample_windows_gpu_thermal(host, &mut sample, &self.current.gpus),
         }
 
+        let full_listing = |program: &str, fields: &str| {
+            host.command(program, &["-axo", fields])
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| parse_processes_with_names(&text, self.platform))
+        };
         let listing = match self.platform {
-            Platform::MacOs => host.command(
-                "/bin/ps",
-                &["-axo", "pid=,rss=,%cpu=,%mem=,state=,pagein=,comm=,args="],
-            ),
-            // Linux `ps` has no `pagein` column; `maj_flt` (major faults)
-            // keeps the same positional layout for the shared parser.
-            Platform::Linux => host.command(
-                "ps",
-                &["-axo", "pid=,rss=,%cpu=,%mem=,stat=,maj_flt=,comm=,args="],
-            ),
+            Platform::MacOs => self
+                .mac_processes
+                .read(host, now)
+                .or_else(|| full_listing("/bin/ps", "pid=,rss=,%cpu=,%mem=,state=,pagein=,args=")),
+            // Linux uses major faults in place of Darwin's pagein column.
+            Platform::Linux => {
+                full_listing("ps", "pid=,rss=,%cpu=,%mem=,stat=,maj_flt=,comm=,args=")
+            }
             Platform::Windows => None,
-        }
-        // `ps` always lists itself: empty output is a failed read too.
-        .filter(|text| !text.trim().is_empty());
-        // Parse `ps` once so both process detection and `compressed_memory`
-        // share the same PID -> executable name map.
+        };
         let (process_snapshot, pid_names) = match (self.platform, listing) {
             (Platform::Windows, _) => (
                 snapshot(
@@ -823,8 +841,7 @@ impl Collector {
                 ),
                 None,
             ),
-            (_, Some(text)) => {
-                let (fresh, names) = parse_processes_with_names(&text);
+            (_, Some((fresh, names))) => {
                 self.last_processes = Some((fresh.clone(), 0));
                 (fresh, Some(names))
             }
@@ -848,8 +865,13 @@ impl Collector {
             let trigger = crate::compressed_memory::trigger(self.thresholds);
             let moving =
                 sample.rate_ready && (sample.compress >= trigger || sample.decompress >= trigger);
-            self.compressed
-                .read_with_names(host, now, moving, pid_names.as_ref());
+            self.compressed.read_with_names(
+                host,
+                now,
+                moving,
+                compressor_stamp,
+                pid_names.as_ref(),
+            );
         }
         sample.llm_count = process_snapshot.llm_count;
         sample.llm_rss = process_snapshot.llm_rss;
@@ -893,10 +915,10 @@ impl Collector {
             annotate_process_pagein_rates(&mut llm_processes, &self.current.llm_processes, elapsed);
         }
         if self.platform == Platform::MacOs && !llm_processes.is_empty() {
-            if let Some(text) =
+            if let Some(times) = host.apple_gpu_times().or_else(|| {
                 host.command("/usr/sbin/ioreg", &["-r", "-c", "AGXDeviceUserClient"])
-            {
-                let times = crate::platform::parse_agx_gpu_times(&text);
+                    .map(|text| crate::platform::parse_agx_gpu_times(&text))
+            }) {
                 annotate_process_gpu_rates(
                     &mut llm_processes,
                     &self.current.llm_processes,
