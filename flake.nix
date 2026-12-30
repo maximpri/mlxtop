@@ -14,6 +14,10 @@
             version = manifest.package.version;
             src = self;
             cargoLock.lockFile = ./Cargo.lock;
+            postPatch = ''
+              substituteInPlace src/tests/host.rs \
+                --replace-fail /usr/bin/printf "${pkgs.coreutils}/bin/printf"
+            '';
             postInstall = ''
               install -Dm644 scripts/record_usage.py "$out/share/mlxtop/record_usage.py"
             '';

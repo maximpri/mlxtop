@@ -15,6 +15,10 @@ done
 sha() { sha256sum "mlxtop-$VERSION-$1-unknown-linux-musl.tar.gz" | cut -d' ' -f1; }
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@X86@/$(sha x86_64)/" -e "s/@ARM@/$(sha aarch64)/" \
     /config/PKGBUILD.in > /out/aur/PKGBUILD
-cd /out/aur
-chmod 755 /out
-runuser -u nobody -- makepkg --printsrcinfo > .SRCINFO
+# makepkg checks write access even for --printsrcinfo. Keep the signed
+# repository root-owned and give the unprivileged process a scratch copy.
+scratch=$(mktemp -d)
+cp /out/aur/PKGBUILD "$scratch/"
+chown nobody "$scratch"
+cd "$scratch"
+runuser -u nobody -- makepkg --printsrcinfo > /out/aur/.SRCINFO
