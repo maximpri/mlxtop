@@ -261,10 +261,9 @@ only in the affected series when a sensor misses a poll. The expanded
 view compares cards and includes memory. Use `[` and `]` to page.
 
 Grade every GPU load and temperature sample and the current reading with
-the same settings. Each nonempty band gets at least one distinct dot level,
-including when thresholds are adjacent. A step crossing several rows changes
-colour through the bands. In a cell shared with a measured point, the point
-wins. Keep the load grade during slowdowns and emphasise affected samples
+the same settings. In multi-row charts, each nonempty band gets a distinct height
+even when thresholds are adjacent. Tall bars change colour through the bands.
+The top cell always uses the measured load or temperature. Keep the load grade during slowdowns and emphasise affected samples
 in bold. The panel edge carries the slowdown tag.
 
 Settings groups temperature, load, cache and paging thresholds by section.
@@ -441,7 +440,7 @@ of the observation selected with the cursor.
 Keep the timestamp and value columns aligned. At 68 columns, draw a shared
 one-cell-per-sample axis. Center the selected poll where possible. Use `▼`
 for selection, `◆` for reference and `▲` for actionable warnings, in that
-priority order. A gap is blank and zero is a dot. Scale percentages to 100
+priority order. Missing values leave gaps. A low tick marks zero except for prefill pauses. Scale percentages to 100
 and other traces to the maximum in the visible window. Display changes in
 percentage points for percentages and degrees of difference for temperature.
 Hide differences across engine or model boundaries.

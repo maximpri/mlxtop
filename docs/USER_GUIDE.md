@@ -1541,8 +1541,8 @@ percentage points. A dash is missing data.
 
 Each column in the traces represents one poll. The triangles mark the
 selection (`▼`) and warnings (`▲`). A diamond marks the reference when in
-view. A dot is a measured zero and a blank is missing. Widen the terminal
-to see more samples. Extra rows reveal changes in status and verdict.
+view. A low tick marks a measured zero. Missing samples and pauses
+in prefill leave gaps. Widen the terminal to see more samples. Extra rows reveal changes in status and verdict.
 
 ### Diagnostics and runtime setup
 

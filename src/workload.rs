@@ -549,10 +549,9 @@ impl Review {
                     reason.push(format!("{} tokens over", d.context - chosen.pick.ctx));
                 }
                 if d.slots > u64::from(chosen.pick.slots) {
-                    reason.push(format!(
-                        "{} running for {} slots",
-                        d.slots, chosen.pick.slots
-                    ));
+                    let slots = chosen.pick.slots;
+                    let unit = if slots == 1 { "slot" } else { "slots" };
+                    reason.push(format!("{} running for {slots} {unit}", d.slots));
                 }
                 lines.push(line(&reason.join(" · "), Color::White));
                 if self.size == 0 {

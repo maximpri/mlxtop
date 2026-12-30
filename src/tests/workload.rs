@@ -96,6 +96,11 @@ fn review_chooses_a_fitting_plan_and_never_changes_the_server() {
     assert!(render_app(&app, 115, 32).contains("f workload fit"));
     press(&mut app, fit);
     let page = render_app(&app, 92, 24);
+    assert!(
+        page.lines()
+            .any(|row| row.trim_end().ends_with("2 running for 1 slot")),
+        "{page}"
+    );
     for text in [
         "Workload fit",
         "8300 tokens",
