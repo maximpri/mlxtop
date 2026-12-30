@@ -36,6 +36,11 @@ load, memory pressure and paging. For per-request readings in **Ollama** or
 If you see `Host monitoring only`, press `d` or run `mlxtop doctor`.
 Press `?` for [controls](docs/USER_GUIDE.md#controls) or `q` to quit.
 
+## What's new in [3.12.1](https://github.com/maximpri/mlxtop/releases/tag/v3.12.1)
+
+- **Latency is easier to read.** `p50 steady · 30s` means the median held steady for 30 seconds. A gap means the engine supplied no reading.
+- **Lower CPU use.** The dashboard skips redundant redraws. On macOS, mlxtop also does less work between samples while keeping the same refresh interval.
+
 ## Why did generation slow down?
 
 In the [four-GPU demo](#run-the-demo), generation drops from **186.7 to 73.7 tok/s**.

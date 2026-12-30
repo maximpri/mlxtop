@@ -1,27 +1,17 @@
 # Changelog
 
-## 3.12.1-rc.2 — 2026-12-30
+## 3.12.1 — 2026-12-30
 
-The dashboard uses less CPU between samples. On macOS, mlxtop also spends less time checking processes and compressed memory at the same refresh interval.
-
-### Highlights
-
-- **Fewer redraws.** The dashboard used to redraw ten times a second while waiting for data. It now updates on input, new readings, timer changes and spinner frames.
-- **Lighter process checks on macOS.** CPU, memory and page-ins still update every poll. mlxtop looks up new processes immediately and periodically rechecks familiar ones instead of reading every command line each second.
-- **Fewer calls to `top`.** When memory pressure is normal, swap is idle and the compressor counters stay unchanged, mlxtop can reuse process readings for 30 seconds. Compression spikes still trigger faster checks.
-
-## 3.12.1-rc.1 — 2026-12-30
-
-Overview makes small changes in latency easier to see. On macOS, mlxtop uses less CPU at the same refresh interval.
+The latency chart now distinguishes steady readings from missing data. The dashboard uses less CPU at the same refresh interval, especially on macOS.
 
 ### Highlights
 
-- **See when latency holds steady.** Unchanged readings used to fill the chart. A thin line marked `p50 steady · 30s` now shows how long the median stayed the same.
-- **Follow average latency.** On engines that report only averages, you can now see a trend alongside the latest value. Gaps mark missing readings.
+- **See when latency holds steady.** Unchanged readings used to fill the chart. A thin line marked `p50 steady · 30s` shows how long the median has held steady. Gaps mark missing readings.
+- **Follow average latency.** If your engine reports only averages, you can now see the trend alongside the latest value.
+- **Keep the dashboard open with less CPU use.** mlxtop skips redraws between samples unless you interact with it or a timer or spinner changes.
+- **Lighter monitoring on macOS.** mlxtop reads GPU activity and power with fewer helper processes on Apple silicon. It also skips repeated command lookups and checks compressed memory less often when idle. CPU, resident memory and page-ins still update every poll.
 
-### Also improved
-
-- On macOS, mlxtop spends less CPU time checking processes. On Apple silicon, it also reads GPU activity and power with fewer helper processes.
+Update with `mlxtop update` or, for Homebrew installations, `brew upgrade maximpri/tap/mlxtop`.
 
 ## 3.12.0 — 2026-12-29
 
