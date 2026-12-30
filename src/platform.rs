@@ -504,6 +504,7 @@ pub(crate) fn sample_windows_gpu_thermal(
 
 pub(crate) fn parse_vm_stat(text: &str, page_size: u64) -> VmCounters {
     let mut c = VmCounters::default();
+    let (mut stored, mut compressed, mut decompressed) = (false, false, false);
     for line in text.lines() {
         let Some(value) = line
             .split(':')
@@ -532,6 +533,7 @@ pub(crate) fn parse_vm_stat(text: &str, page_size: u64) -> VmCounters {
             || line.starts_with("Uncompressed pages")
         {
             c.compressed_logical = bytes;
+            stored = true;
         } else if line.starts_with("Anonymous pages") {
             c.anonymous = bytes;
         } else if line.starts_with("File-backed pages") {
@@ -546,12 +548,15 @@ pub(crate) fn parse_vm_stat(text: &str, page_size: u64) -> VmCounters {
             c.swapouts = value;
         } else if line.starts_with("Compressions") || line.starts_with("Pages compressed") {
             c.compressions = value;
+            compressed = true;
         } else if line.starts_with("Decompressions") || line.starts_with("Pages decompressed") {
             c.decompressions = value;
+            decompressed = true;
         } else if line.starts_with("Pages reactivated") {
             c.reactivations = value;
         }
     }
+    c.compressor_complete = stored && compressed && decompressed;
     c
 }
 

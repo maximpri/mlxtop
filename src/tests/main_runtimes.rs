@@ -16,6 +16,12 @@ fn parses_vm_stat_punctuation_and_rates() {
          Pages stored in compressor: 4.\nPageins: 900.\nPageouts: 12.\nSwapins: 7.\nSwapouts: 3.",
         16_384,
     );
+    assert!(!counters.compressor_complete);
+    let complete = parse_vm_stat(
+        "Pages stored in compressor: 0.\nCompressions: 0.\nDecompressions: 0.",
+        16_384,
+    );
+    assert!(complete.compressor_complete);
     assert_eq!(counters.pageins, 900);
     assert_eq!(counters.pageouts, 12);
     assert_eq!(counters.wired, 10 * 16_384);

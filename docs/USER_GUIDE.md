@@ -266,9 +266,10 @@ no state is raised, and the title says `decompressing 64.5 MiB/s`, in blue.
 A spike that is worth telling (heavy compression, or decompression at the
 warning rate) is **put on the processes whose memory it moved**. macOS
 counts compressor traffic for the whole machine only, so mlxtop reads each
-process's compressed memory and footprint from `top` every five seconds,
-and about once a second while the compressor moves, and compares the last
-reading from before the spike with one from after it:
+process's compressed memory and footprint from `top` about every five seconds.
+If pressure is normal, swap is idle and the compressor counters stay the
+same, it reuses the reading for up to 30 seconds. During a spike it checks
+about once a second and compares the readings before and after the spike.
 
 - **decompression:** the processes whose compressed memory fell are the ones
   that read it back: `WindowServer read back 140.0 MiB`;
@@ -3202,7 +3203,7 @@ you leave out keeps its built-in default.
 | `swap_warn_exit` | integer | 2 MiB/s | Swap churn below which "PAGING ACTIVE" clears |
 | `compression_warn_rate` | integer | 64 MiB/s | Compression (pages being compressed) that is heavy, and raises "COMPRESSION ACTIVE", once it has held for three seconds (or a spike has compressed 1 GiB); decompression that reaches it is told in the paging title and the Journal |
 | `compression_warn_exit` | integer | 32 MiB/s | Compression below which it clears |
-| `compressed_processes` | boolean | true | macOS: read each process's compressed memory from `top` (every 5 s, and about once a second while the compressor moves) to [name the processes a compressor spike moved](#paging) and fill Processes' COMPRESSED column; `false` never runs `top`, and a spike is told with its size alone |
+| `compressed_processes` | boolean | true | On macOS, use `top` for the COMPRESSED column and [identify processes during compression spikes](#paging). Check every 5 s, every 30 s at idle and about once a second during a spike. Set to `false` to skip `top` and report spike sizes only. |
 | `alarms` | boolean | true | `false` turns off the critical-condition bell and banner; charts, the assessment and the Journal still show the condition |
 | `mouse` | boolean | true | Capture clicks, scrolling and border drags. Set to `false` for native text selection at startup |
 | `pointer_shapes` | boolean | true | Ask the terminal to change the mouse pointer's shape over the Overview's borders and charts (OSC 22); `false` never asks. See [Arrange the Overview](#arrange-the-overview) |
@@ -4300,9 +4301,9 @@ changes. At the default interval it rechecks all commands every ten seconds.
 An app that replaces itself under the same name and PID may take that
 long to appear.
 
-On macOS the dashboard also runs `top` to identify processes during
-compression spikes. The normal interval is five seconds, with backoff for
-slow reads. Turn off `compressed_processes` in [Settings](#settings) to skip
+The dashboard checks macOS compressor counters on every poll and runs
+`top` less often to [identify processes during compression spikes](#paging).
+It waits longer after slow reads. Turn off `compressed_processes` in [Settings](#settings) to skip
 that work. `stream`, `serve` and `--once` skip it automatically.
 
 ## Platform workarounds

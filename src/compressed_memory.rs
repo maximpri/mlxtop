@@ -42,6 +42,16 @@ pub(crate) const TOP_ARGS: [&str; 4] = ["-l", "1", "-stats", "pid,command,cmprs,
 
 /// How often a reading is taken while the compressor is quiet.
 const CADENCE: Duration = Duration::from_secs(5);
+/// Even with identical compressor counters, refresh footprints periodically.
+const IDLE_CADENCE: Duration = Duration::from_secs(30);
+
+/// Both directions matter. A flat total can hide pages moving between apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CompressorStamp {
+    pub compressions: u64,
+    pub decompressions: u64,
+    pub logical_bytes: u64,
+}
 /// The least time between two readings while it moves.
 const SPIKE_SPACING: Duration = Duration::from_secs(1);
 /// A reading is never taken sooner than this many times what the last one
@@ -533,6 +543,7 @@ pub(crate) struct Tracker {
     /// that was slow or failed, when the next may be tried.
     read_at: Option<Instant>,
     read_took: Duration,
+    read_stamp: Option<CompressorStamp>,
     slow_reads: u32,
     slow_until: Option<Instant>,
     /// The newest reading, and the sample it belongs to; the newest taken
@@ -564,6 +575,7 @@ impl Default for Tracker {
             shown: true,
             read_at: None,
             read_took: Duration::ZERO,
+            read_stamp: None,
             slow_reads: 0,
             slow_until: None,
             latest: None,
@@ -598,6 +610,7 @@ impl Tracker {
             self.calm = None;
             self.largest = Arc::default();
             self.read_at = None;
+            self.read_stamp = None;
             self.slow_reads = 0;
             self.slow_until = None;
         }
@@ -646,6 +659,7 @@ impl Tracker {
         host: &dyn Host,
         now: Instant,
         moving: bool,
+        stamp: Option<CompressorStamp>,
         names: Option<&std::collections::HashMap<u32, String>>,
     ) {
         if !self.enabled || !self.shown {
@@ -657,6 +671,8 @@ impl Tracker {
         let busy = moving || self.spike.is_some();
         let spacing = if busy {
             SPIKE_SPACING.max(self.read_took.saturating_mul(SPIKE_COST_FACTOR))
+        } else if stamp.is_some() && stamp == self.read_stamp {
+            IDLE_CADENCE
         } else {
             CADENCE.max(self.read_took.saturating_mul(CALM_COST_FACTOR))
         };
@@ -670,6 +686,7 @@ impl Tracker {
         let reading = read_with_names(host, names);
         let took = started.elapsed();
         self.read_at = Some(now);
+        self.read_stamp = stamp.filter(|_| reading.is_some() && !busy);
         self.read_took = took;
         if reading.is_none() || took >= SLOW_READ {
             // Too dear, or failing: try again much later, and say so once.

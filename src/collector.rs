@@ -745,6 +745,23 @@ impl Collector {
             sample.swap_growth = signed_rate_bytes(sample.swap_used, previous.swap_used, elapsed);
             sample.rate_ready = true;
         }
+        // Reuse a quiet reading only when both compressor counters and the
+        // total are known. Pressure or paging restores the usual cadence.
+        let compressor_stamp = counters
+            .as_ref()
+            .filter(|vm| {
+                vm.compressor_complete
+                    && sample.pressure == "GREEN"
+                    && !sample.memory_tight()
+                    && sample.swap_available
+                    && sample.swap_in == 0
+                    && sample.swap_out == 0
+            })
+            .map(|vm| crate::compressed_memory::CompressorStamp {
+                compressions: vm.compressions,
+                decompressions: vm.decompressions,
+                logical_bytes: vm.compressed_logical,
+            });
         self.previous = counters.map(|counters| PreviousCounters {
             at: now,
             swapins: counters.swapins,
@@ -848,8 +865,13 @@ impl Collector {
             let trigger = crate::compressed_memory::trigger(self.thresholds);
             let moving =
                 sample.rate_ready && (sample.compress >= trigger || sample.decompress >= trigger);
-            self.compressed
-                .read_with_names(host, now, moving, pid_names.as_ref());
+            self.compressed.read_with_names(
+                host,
+                now,
+                moving,
+                compressor_stamp,
+                pid_names.as_ref(),
+            );
         }
         sample.llm_count = process_snapshot.llm_count;
         sample.llm_rss = process_snapshot.llm_rss;

@@ -22,7 +22,7 @@ impl TrackerReadExt for Tracker {
     fn read(&mut self, host: &dyn Host, now: Instant, moving: bool, listing: Option<&str>) {
         let names = listing
             .map(|text| crate::processes::parse_processes_with_names(text, Platform::MacOs).1);
-        self.read_with_names(host, now, moving, names.as_ref());
+        self.read_with_names(host, now, moving, None, names.as_ref());
     }
 }
 
@@ -1325,4 +1325,34 @@ fn processes_shows_who_holds_compressed_memory_and_sorts_by_it() {
             "{row}"
         );
     }
+}
+
+#[test]
+fn identical_compressor_counters_allow_reuse_but_never_hide_activity() {
+    let host = FakeHost::default().command(TOP_KEY, &top(&[(1, "launchd", "0B", "18M")]));
+    let mut tracker = Tracker::default();
+    let stamp = CompressorStamp {
+        compressions: 100,
+        decompressions: 40,
+        logical_bytes: 60 * MIB,
+    };
+    let moved = CompressorStamp {
+        compressions: 101,
+        decompressions: 41,
+        ..stamp
+    };
+    let at = |seconds| base() + Duration::from_secs(seconds);
+    for t in [0, 5, 10, 29] {
+        tracker.read_with_names(&host, at(t), false, Some(stamp), None);
+    }
+    assert_eq!(reads(&host), 1);
+    tracker.read_with_names(&host, at(30), false, Some(stamp), None);
+    assert_eq!(reads(&host), 2, "refresh the footprint even at idle");
+    tracker.read_with_names(&host, at(35), false, Some(moved), None);
+    assert_eq!(reads(&host), 3, "same total, but different pages");
+    tracker.read_with_names(&host, at(40), false, None, None);
+    assert_eq!(reads(&host), 4, "missing counters or memory pressure");
+    tracker.read_with_names(&host, at(45), false, Some(stamp), None);
+    tracker.read_with_names(&host, at(46), true, Some(stamp), None);
+    assert_eq!(reads(&host), 6, "a spike bypasses reuse");
 }
