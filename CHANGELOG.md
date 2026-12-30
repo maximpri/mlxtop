@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.12.1-rc.1 — 2026-12-30
+
+Overview makes small changes in latency easier to see. On macOS, mlxtop uses less CPU at the same refresh interval.
+
+### Highlights
+
+- **See when latency holds steady.** Unchanged readings used to fill the chart. A thin line marked `p50 steady · 30s` now shows how long the median stayed the same.
+- **Follow average latency.** On engines that report only averages, you can now see a trend alongside the latest value. Gaps mark missing readings.
+
+### Also improved
+
+- On macOS, mlxtop spends less CPU time checking processes. On Apple silicon, it also reads GPU activity and power with fewer helper processes.
+
 ## 3.12.0 — 2026-12-29
 
 You can now follow a slow request from the GPU dashboard to Advisor and compare settings against the work you actually run. Try it on a simulated Mac or a mix of NVIDIA cards, even without a model server.
