@@ -96,7 +96,7 @@ pub(crate) enum CliAction {
 
 pub(crate) fn help_text(platform: Platform) -> String {
     format!(
-        "Usage: mlxtop [refresh-seconds] [options]\n       mlxtop stream [--interval N] [--schema 1]\n       mlxtop serve [--listen ADDR] [--interval N]\n       mlxtop doctor [--interval N]\n       mlxtop proxy ENGINE [--to URL] [--listen ADDR]\n       mlxtop update [--rc]\n       mlxtop replay FILE [--inspect] [--baselines KEPT]\n\n\
+        "Usage: mlxtop [refresh-seconds] [options]\n       mlxtop stream [--interval N] [--schema 1]\n       mlxtop serve [--listen ADDR] [--interval N]\n       mlxtop doctor [--interval N]\n       mlxtop proxy ENGINE [--to URL] [--listen ADDR] [--learn-plan CONTEXTxSLOTS/KV]\n       mlxtop compare [--workload FILE] ENGINE MODEL PORT@CONTEXTxSLOTS/KV PORT@CONTEXTxSLOTS/KV\n       mlxtop update [--rc]\n       mlxtop replay FILE [--inspect] [--baselines KEPT]\n\n\
          stream writes the --json snapshot of every sample, a line each, until stopped\n\
          serve answers /metrics (Prometheus), /snapshot and /health on loopback only;\n\
          \x20 another machine reaches it with ssh -L {port}:127.0.0.1:{port} HOST\n\
@@ -110,6 +110,12 @@ pub(crate) fn help_text(platform: Platform) -> String {
          Options:\n\
          \x20 -i, --interval N  refresh interval in seconds, 1–60 (default 1)\n\
          \x20 -n, --history N   chart and journal history, 20–3600 samples\n\
+         \x20 --simulate-mac [CHIP [GiB]]  e.g. m4max 64. Use list for profiles\n\
+         \x20 --simulate-nvidia MODEL COUNT  e.g. h100 4 or 2x4090,1xh100. Use list for profiles\n\
+         \x20 --simulate-platform macos|linux|windows  target for simulation and replay\n\
+         \x20 --simulate-recording FILE  play --record samples with --simulate-platform\n\
+         \x20 --simulate-screen WxH  print one dashboard frame for UAT (e.g. 166x42)\n\
+         \x20 --simulate-at POLL   start on a specific poll (1–48 for synthetic data)\n\
          \x20 -1, --once        static report\n\
          \x20 --json            static report as one line of JSON (schema {}, experimental)\n\
          \x20 --schema N        with --json or stream: stop unless the schema written is N\n\
@@ -413,8 +419,13 @@ pub(crate) fn run_once(
     json: bool,
     out: &mut dyn Write,
 ) -> io::Result<()> {
-    collector.sample();
-    thread::sleep(interval);
+    if !crate::simulation::PREVIEW
+        .get()
+        .is_some_and(|p| p.immediate())
+    {
+        collector.sample();
+        thread::sleep(interval);
+    }
     let sample = collector.sample();
     if json {
         let snapshot = crate::export::snapshot(&sample, collector.platform, interval.as_secs());
@@ -433,6 +444,12 @@ pub(crate) fn run_once(
         collector.thresholds,
         collector.platform,
     )?;
+    for line in &sample.trials.evidence {
+        writeln!(out, "ADVISOR      {line}")?;
+    }
+    for line in crate::agent_turn::lines(&sample, &collector.timeline) {
+        writeln!(out, "TURN         {line}")?;
+    }
     // What limits this server, as far as one pass can know it.
     crate::report::write_limits(out, &crate::limits::of(collector))
 }
@@ -446,12 +463,64 @@ fn note_config_ignored(collector: &Collector) {
 }
 
 pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let config = if args.first().is_some_and(|arg| arg == "doctor") {
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "compare") {
+        return crate::compare::run(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "proxy") {
+        if let Some(i) = args.iter().position(|a| a == "--learn-plan") {
+            let plan = args
+                .get(i + 1)
+                .and_then(|s| crate::compare::plan(s))
+                .ok_or("expected --learn-plan CONTEXTxSLOTS/KV")?;
+            args.drain(i..=i + 1);
+            crate::compare::LEARN
+                .set(plan)
+                .map_err(|_| "duplicate plan")?;
+        }
+    }
+    if args == ["--simulate-mac", "list"] {
+        print!("{}", crate::simulation_mac::list());
+        return Ok(());
+    }
+    if args == ["--simulate-nvidia", "list"] {
+        println!("{}", crate::simulation::list());
+        return Ok(());
+    }
+    let screen = if let Some(i) = args.iter().position(|a| a == "--simulate-screen") {
+        args.remove(i);
+        if i >= args.len() {
+            return Err("expected --simulate-screen WIDTHxHEIGHT".into());
+        }
+        Some(args.remove(i))
+    } else {
+        None
+    };
+    let simulated = crate::simulation::Preview::parse(&mut args)?;
+    if screen.is_some() && (simulated.is_none() || !args.is_empty()) {
+        return Err(
+            "use --simulate-screen with a simulation and without other output modes".into(),
+        );
+    }
+    let mut config = if simulated.is_some()
+        && (screen.is_some() || args.iter().any(|a| matches!(a.as_str(), "--once" | "-1")))
+    {
+        Config::default()
+    } else if args.first().is_some_and(|arg| arg == "doctor") {
         load_doctor_config(&config_path())?
     } else {
         load_config()
     };
+    if let Some(preview) = simulated {
+        crate::simulation::PREVIEW
+            .set(preview)
+            .map_err(|_| "simulation already started")?;
+        config.baselines = Some(false);
+        if let Some(size) = screen {
+            crate::simulation::screen(&size, &mut stdout().lock())?;
+            return Ok(());
+        }
+    }
     let (interval, history, once, json) = match parse_args(&args, &config)? {
         CliAction::Print(text) => {
             println!("{text}");

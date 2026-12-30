@@ -57,7 +57,10 @@ pub(crate) fn read_counted(reader: impl BufRead) -> io::Result<(Vec<Sample>, usi
 }
 
 /// Interactive replay needs only one full sample at a time.
-fn for_each_sample(reader: impl BufRead, mut visit: impl FnMut(Sample)) -> io::Result<usize> {
+pub(crate) fn for_each_sample(
+    reader: impl BufRead,
+    mut visit: impl FnMut(Sample),
+) -> io::Result<usize> {
     let mut skipped = 0;
     for line in reader.split(b'\n') {
         let line = line?;

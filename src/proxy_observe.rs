@@ -49,6 +49,11 @@ impl Format {
 /// The engine's counts for one request, as far as its response gave them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Counts {
+    pub(crate) tool_call: bool,
+    pub(crate) tool_span_ms: Option<u64>,
+    pub(crate) tool_started: Option<std::time::Instant>,
+    pub(crate) tool_depth: u32,
+    pub(crate) tool_failed: bool,
     /// Every prompt token, cached ones included.
     pub(crate) prompt: Option<u64>,
     pub(crate) cached: Option<u64>,
@@ -59,6 +64,8 @@ pub(crate) struct Counts {
     pub(crate) prompt_tps: Option<f64>,
     /// Milliseconds the request waited for the model to load.
     pub(crate) load_ms: Option<u64>,
+    /// Server-reported first token when a non-streaming response gives it.
+    pub(crate) first_token_ms: Option<u64>,
     /// Reasoning/thinking tokens inside `output`, when reported by the engine.
     pub(crate) reasoning_tokens: Option<u64>,
     /// Monotonic latch: true once any visible (non-reasoning) output chunk has
@@ -96,14 +103,38 @@ impl Counts {
     /// it carried output (a token, or a few) to the client.
     pub(crate) fn note(&mut self, value: &Value) -> bool {
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "tool_call.start" => {
+                if self.tool_depth == 0 {
+                    self.tool_started = Some(std::time::Instant::now());
+                }
+                self.tool_depth = self.tool_depth.saturating_add(1);
+            }
+            "tool_call.success" | "tool_call.failure" => {
+                self.tool_failed |= kind.ends_with("failure");
+                self.tool_depth = self.tool_depth.saturating_sub(1);
+                if self.tool_depth == 0 {
+                    if let Some(start) = self.tool_started.take() {
+                        self.tool_span_ms = Some(
+                            self.tool_span_ms
+                                .unwrap_or_default()
+                                .saturating_add(start.elapsed().as_millis() as u64),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
         // Anthropic's and the Responses API's events wrap their subject.
         let subject = value
             .get("message")
             .filter(|_| kind == "message_start")
             .or_else(|| value.get("response").filter(|inner| inner.is_object()))
+            .or_else(|| value.get("result").filter(|_| kind == "chat.end"))
             .unwrap_or(value);
         if let Some(model) = subject
             .get("model")
+            .or_else(|| subject.get("model_instance_id"))
             .or_else(|| value.get("model"))
             .and_then(Value::as_str)
         {
@@ -122,6 +153,27 @@ impl Counts {
             .filter(|usage| usage.is_object())
         {
             self.usage(usage);
+        }
+        // LM Studio returns the same result as a document and inside
+        // chat.end. Do not count this replay of all output as another delta.
+        if let Some(stats) = subject
+            .get("stats")
+            .filter(|_| subject.get("model_instance_id").is_some())
+        {
+            let ms = |key: &str| {
+                let n = stats.get(key)?.as_f64()? * 1000.0;
+                (n.is_finite() && n >= 0.0 && n < u64::MAX as f64).then_some(n.round() as u64)
+            };
+            self.prompt = count(stats, &["input_tokens"]).or(self.prompt);
+            self.output = count(stats, &["total_output_tokens"]).or(self.output);
+            self.reasoning_tokens =
+                count(stats, &["reasoning_output_tokens"]).or(self.reasoning_tokens);
+            self.output_tps = rate(stats, "tokens_per_second").or(self.output_tps);
+            self.first_token_ms = ms("time_to_first_token_seconds");
+            self.load_ms = ms("model_load_time_seconds").or(self.load_ms);
+        }
+        if kind == "model_load.end" {
+            self.load_ms = rate(value, "load_time_seconds").map(|n| (n * 1000.0).round() as u64);
         }
         if let Some(timings) = value.get("timings").filter(|timings| timings.is_object()) {
             self.cached = self.cached.or_else(|| count(timings, &["cache_n"]));
@@ -148,6 +200,12 @@ impl Counts {
                     .collect(),
             );
         }
+        self.tool_call |= delta.is_some_and(|d| d["tool_calls"].is_array())
+            || value["message"]["tool_calls"].is_array()
+            || value["content_block"]["type"] == "tool_use"
+            || kind.contains("function_call")
+            || kind.starts_with("tool_call.")
+            || finish == Some("tool_calls");
         let openai_visible = ["content", "tool_calls"]
             .iter()
             .any(|key| has_text(delta.and_then(|delta| delta.get(key))))
@@ -173,8 +231,13 @@ impl Counts {
                 .and_then(Value::as_str)
                 .is_some_and(|t| t == "thinking_delta")
             && !kind.contains("reasoning");
-        self.seen_visible |= openai_visible || ollama_visible || event_visible;
-        openai || ollama || event
+        let lm_delta =
+            matches!(kind, "message.delta" | "reasoning.delta") && has_text(value.get("content"));
+        self.seen_visible |= openai_visible
+            || ollama_visible
+            || event_visible
+            || (lm_delta && kind == "message.delta");
+        openai || ollama || event || lm_delta
     }
 
     fn usage(&mut self, usage: &Value) {
@@ -391,8 +454,7 @@ pub(crate) fn with_usage(path: &str, body: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The model a request body names.
-pub(crate) fn request_model(body: &[u8]) -> Option<String> {
-    let value = serde_json::from_slice::<Value>(body).ok()?;
+pub(crate) fn model_of(value: &Value) -> Option<String> {
     let model: String = value
         .get("model")?
         .as_str()?
@@ -414,6 +476,7 @@ pub(crate) fn measured(method: &str, path: &str) -> bool {
             "/responses",
             "/messages",
             "/api/chat",
+            "/api/v1/chat",
             "/api/generate",
         ]
         .iter()

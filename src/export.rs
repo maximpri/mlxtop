@@ -62,10 +62,18 @@ pub(crate) enum Source {
     Estimate,
 }
 
+#[derive(Serialize)]
+struct Simulation {
+    mode: &'static str,
+    poll: u64,
+}
+
 /// One sample, as `--once --json` prints it and `stream` writes it.
 #[derive(Serialize)]
 pub(crate) struct Snapshot {
     pub(crate) schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simulation: Option<Simulation>,
     pub(crate) mlxtop_version: String,
     /// When the sample was taken, in milliseconds since the Unix epoch.
     pub(crate) ts_ms: Option<u64>,
@@ -163,6 +171,14 @@ fn build(
     let decode = run.map(|run| &run.decode);
     Snapshot {
         schema_version: SCHEMA_VERSION,
+        simulation: crate::simulation::PREVIEW.get().map(|p| Simulation {
+            mode: if p.recorded() {
+                "recording"
+            } else {
+                "synthetic"
+            },
+            poll: sample.sequence,
+        }),
         mlxtop_version: crate::cli::VERSION.into(),
         ts_ms: sample.ts,
         interval_s,
@@ -492,7 +508,7 @@ impl Host {
 /// names it, decided by the platform the sample was taken on.
 fn published_bandwidth(sample: &Sample, platform: Platform) -> Option<u64> {
     let bandwidth = match platform {
-        Platform::MacOs => crate::chip_facts::lookup(
+        Platform::MacOs if !sample.has_discrete_gpus() => crate::chip_facts::lookup(
             sample.metal.device_name.as_deref()?,
             sample.metal.gpu_cores,
             Some(sample.total_memory),
@@ -782,7 +798,7 @@ pub(crate) struct Gpu {
 
 impl Gpu {
     fn all(sample: &Sample, platform: Platform) -> Vec<Self> {
-        if platform != Platform::MacOs {
+        if platform != Platform::MacOs || sample.has_discrete_gpus() {
             return sample.gpus.iter().map(Self::card).collect();
         }
         let clock = sample.soc.and_then(|soc| soc.gpu_clock());
@@ -816,6 +832,7 @@ impl Gpu {
             vendor: match card.vendor {
                 crate::gpu::Vendor::Nvidia => "nvidia",
                 crate::gpu::Vendor::Amd => "amd",
+                crate::gpu::Vendor::Apple => "apple",
             },
             name: Some(card.name.clone()),
             busy_ratio: card.utilization.map(percent_ratio),
@@ -1735,7 +1752,7 @@ pub(crate) fn cause_name(cause: CorrelationCause) -> &'static str {
 /// platform it runs on.
 fn gpu_memory(sample: &Sample, platform: Platform) -> crate::gpu::Memory {
     match platform {
-        Platform::MacOs => crate::gpu::Memory::Shared,
+        Platform::MacOs if !sample.has_discrete_gpus() => crate::gpu::Memory::Shared,
         _ => crate::gpu::memory(&sample.gpus),
     }
 }

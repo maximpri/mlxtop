@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::chart_render::meter::split;
+use crate::theme::DIM;
 
 fn text(spans: &[Span]) -> String {
     spans.iter().map(|span| span.content.as_ref()).collect()

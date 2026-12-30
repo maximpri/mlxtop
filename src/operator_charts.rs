@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
-use crate::chart_render::{bar_cells, chart_window_label};
+use crate::chart_render::plot::count_trace as trace;
+use crate::chart_render::{
+    chart_window_label,
+    plot::{bar_rows, eighths, BLOCKS},
+    timeline::sample_index,
+};
 use crate::chart_scale;
 use crate::domain::Tone;
 use crate::formatting::{compact_tokens, count, progress_percent, telemetry_age};
@@ -13,57 +18,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::time::Duration;
-// At 1×, one column per sample; no connections across missing readings
-// or changed process/provider identity. Callers fit the scale to visible samples.
-fn trace(
-    frame: &mut Frame,
-    area: Rect,
-    values: &[Option<u64>],
-    breaks: &[bool],
-    ceiling: u64,
-    color: Color,
-    zoom: u16,
-) {
-    if area.is_empty() || ceiling == 0 {
-        return;
-    }
-    let mut previous: Option<u16> = None;
-    let mut previous_index = None;
-    for column in 0..area.width {
-        let from_right = usize::from((area.width - 1 - column) / zoom.max(1));
-        let Some(i) = values.len().checked_sub(from_right + 1) else {
-            continue;
-        };
-        let value = &values[i];
-        if previous_index != Some(i) && breaks.get(i).copied().unwrap_or(false) {
-            previous = None;
-        }
-        previous_index = Some(i);
-        let Some(value) = value else {
-            previous = None;
-            continue;
-        };
-        let x = area.x + column;
-        let scaled = ((u128::from((*value).min(ceiling)) * u128::from(area.height - 1)
-            + u128::from(ceiling) / 2)
-            / u128::from(ceiling)) as u16;
-        let y = area.bottom() - 1 - scaled;
-        let mut glyph = "━";
-        if let Some(old_y) = previous.filter(|old_y| *old_y != y) {
-            for row in old_y.min(y) + 1..old_y.max(y) {
-                frame.buffer_mut()[(x, row)].set_symbol("┃").set_fg(color);
-            }
-            frame.buffer_mut()[(x, old_y)]
-                .set_symbol(if y > old_y { "┓" } else { "┛" })
-                .set_fg(color);
-            glyph = if y > old_y { "┗" } else { "┏" };
-        }
-        frame.buffer_mut()[(x, y)]
-            .set_symbol(if *value > ceiling { "↑" } else { glyph })
-            .set_fg(color);
-        previous = Some(y);
-    }
-}
 
 fn panel_area(
     frame: &mut Frame,
@@ -1220,7 +1174,7 @@ fn queue_history(
     // Expand the shared ordinal sample window across this graph, retaining gaps.
     let indices: Vec<_> = (0..usize::from(graph.width))
         .map(|column| {
-            let offset = column * visible / usize::from(graph.width);
+            let offset = sample_index(column, visible, graph.width.into());
             history.points.len().checked_sub(visible - offset)
         })
         .collect();
@@ -1360,18 +1314,12 @@ pub(super) fn latency(frame: &mut Frame, area: Rect, history: &History, zoom: u1
             .and_then(|index| history.timings[index].1)
         {
             let x = plot.right() - 1 - column;
-            // Eighth-block tops and filled cells, as on the prompt bars.
-            let percent = (value.min(ceiling) as u128 * 100 / ceiling.max(1) as u128) as u64;
-            let mut glyphs = bar_cells(percent, usize::from(plot.height));
-            if glyphs.is_empty() {
-                glyphs.push('▁');
-            }
-            for (height, glyph) in glyphs.into_iter().enumerate() {
-                let cell = &mut frame.buffer_mut()[(x, plot.bottom() - 1 - height as u16)];
-                if glyph == '█' {
-                    cell.set_symbol(" ").set_bg(BLUE);
-                } else {
-                    cell.set_symbol(&glyph.to_string()).set_fg(BLUE);
+            let filled = eighths(value, ceiling, plot.height.into()).max(1);
+            for (row, part) in bar_rows(filled) {
+                let cell = &mut frame.buffer_mut()[(x, plot.bottom() - 1 - row as u16)];
+                cell.set_char(BLOCKS[part]).set_fg(BLUE);
+                if part == 8 {
+                    cell.set_bg(BLUE);
                 }
             }
             if value > ceiling {
@@ -1396,7 +1344,6 @@ fn stacked_counts(frame: &mut Frame, area: Rect, history: &History, visible: usi
     if area.is_empty() {
         return;
     }
-    const BLOCKS: [&str; 8] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇"];
     let width = usize::from(area.width);
     let rows = usize::from(area.height);
     let visible = visible.clamp(1, width);
@@ -1416,7 +1363,7 @@ fn stacked_counts(frame: &mut Frame, area: Rect, history: &History, visible: usi
     let cells_for = |n: u128| (n * rows as u128 * 8).div_ceil(most) as usize;
     let buffer = frame.buffer_mut();
     for column in 0..width {
-        let back = visible - column * visible / width;
+        let back = visible - sample_index(column, visible, width);
         let Some(index) = history.points.len().checked_sub(back) else {
             continue;
         };
@@ -1434,12 +1381,8 @@ fn stacked_counts(frame: &mut Frame, area: Rect, history: &History, visible: usi
         } else {
             CYAN
         };
-        for row in 0..rows {
+        for (row, filled) in bar_rows(high) {
             let from = row * 8;
-            let filled = high.saturating_sub(from).min(8);
-            if filled == 0 {
-                break;
-            }
             let cell = &mut buffer[(x, area.bottom() - 1 - row as u16)];
             let lower = low.saturating_sub(from).min(8);
             // In a full mixed cell the lower block is active and the
@@ -1447,11 +1390,9 @@ fn stacked_counts(frame: &mut Frame, area: Rect, history: &History, visible: usi
             // empty space, so the waiting colour takes priority.
             let color = if lower < filled { YELLOW } else { running };
             if filled < 8 {
-                cell.set_symbol(BLOCKS[filled]).set_fg(color);
+                cell.set_char(BLOCKS[filled]).set_fg(color);
             } else if (1..8).contains(&lower) {
-                cell.set_symbol(BLOCKS[lower])
-                    .set_fg(running)
-                    .set_bg(YELLOW);
+                cell.set_char(BLOCKS[lower]).set_fg(running).set_bg(YELLOW);
             } else {
                 cell.set_symbol(" ").set_fg(color).set_bg(color);
             }

@@ -22,6 +22,7 @@ struct Reading {
     uuid: String,
     load: Option<u8>,
     memory: Option<u16>,
+    used: Option<u64>,
     power: Option<u64>,
     temperature: Option<u64>,
 }
@@ -36,6 +37,7 @@ impl From<&Device> for Reading {
             } else {
                 g.memory_percent()
             },
+            used: g.used.filter(|_| !g.unified),
             power: g.limits.power_mw,
             temperature: g.temperature,
         }
@@ -60,16 +62,83 @@ impl History {
             .any(|poll| poll.iter().any(|r| r.power.is_some()))
     }
 
+    /// Topology changes cannot manufacture an allocation on a new GPU.
+    pub(crate) fn allocation_change(&self, card: &Device) -> Option<i128> {
+        self.allocation_delta(card).filter(|&v| v != 0)
+    }
+
+    fn allocation_delta(&self, card: &Device) -> Option<i128> {
+        let mut samples = self.0.iter().rev();
+        let mut used = || samples.next()?.iter().find(|r| r.uuid == card.uuid)?.used;
+        Some(i128::from(used()?) - i128::from(used()?))
+    }
+
+    fn fleet_note(&self, cards: &[Device], metric: Metric) -> Option<String> {
+        // Only label the whole fleet when all its readings are present.
+        let mut range = None;
+        for card in cards {
+            let p = match metric {
+                Metric::Load => u16::from(card.utilization?),
+                Metric::Memory => card.memory_percent()?,
+                _ => return None,
+            };
+            let (lo, hi) = range.unwrap_or((p, p));
+            range = Some((p.min(lo), p.max(hi)));
+        }
+        let (lo, hi) = range?;
+        if metric == Metric::Load {
+            return Some(format!("min {lo}% · {} pp spread", hi - lo));
+        }
+        let mut label = if lo == hi {
+            format!("{lo}% used")
+        } else {
+            format!("{lo}–{hi}% used")
+        };
+        if let Some(delta) = cards
+            .iter()
+            .map(|card| self.allocation_delta(card))
+            .sum::<Option<i128>>()
+            .filter(|v| *v != 0)
+        {
+            let sign = if delta > 0 { "+" } else { "−" };
+            let amount = crate::formatting::bytes(u64::try_from(delta.unsigned_abs()).ok()?);
+            label += &format!(" · {sign}{amount} total");
+        }
+        Some(label)
+    }
+
     fn values(&self, device: &Device, metric: Metric, count: usize) -> Vec<Option<u64>> {
+        self.series(device, count, |r| metric.value(r))
+    }
+
+    fn series(
+        &self,
+        device: &Device,
+        count: usize,
+        read: impl Fn(&Reading) -> Option<u64>,
+    ) -> Vec<Option<u64>> {
         let mut values = vec![None; count.saturating_sub(self.0.len())];
         for poll in self.0.iter().skip(self.0.len().saturating_sub(count)) {
-            values.push(
-                poll.iter()
-                    .find(|r| r.uuid == device.uuid)
-                    .and_then(|r| metric.value(r)),
-            );
+            values.push(poll.iter().find(|r| r.uuid == device.uuid).and_then(&read));
         }
         values
+    }
+
+    // A small allocation on a large card disappears even at whole-percent
+    // resolution. Keep the same byte axis across all GPUs and pages, and
+    // round outwards to quarter GiB boundaries to keep the scale stable.
+    fn vram_bounds(&self, cards: &[Device], count: usize) -> Option<(u64, u64)> {
+        let values = self
+            .0
+            .iter()
+            .rev()
+            .take(count)
+            .flat_map(|poll| poll.iter())
+            .filter(|r| cards.iter().any(|g| g.uuid == r.uuid))
+            .filter_map(|r| r.used);
+        let (min, max) = values.fold((u64::MAX, 0), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let step = 256 << 20;
+        (min < max).then(|| (min / step * step, max.div_ceil(step).saturating_mul(step)))
     }
 }
 
@@ -117,6 +186,29 @@ impl App {
         self.collector.current.gpus.len() > 1
     }
 
+    pub(crate) fn draw_load_trend(&self, frame: &mut Frame, plot: Rect, card: &Device) {
+        use crate::chart_render::plot::Series;
+        let count = self.charts.visible_samples(Chart::Gpu, plot.width.into());
+        let points = if card.vendor == gpu::Vendor::Apple {
+            crate::chart_render::chart_columns(&self.collector.gpu_history, count)
+        } else {
+            self.collector
+                .gpu_series
+                .values(card, Metric::Load, count)
+                .into_iter()
+                .map(|value| RenderPoint {
+                    value,
+                    tone: Tone::Muted,
+                    split: None,
+                    break_before: false,
+                })
+                .collect()
+        };
+        // Use the same raw load thresholds as the meter and expanded chart.
+        self.chart_engine()
+            .draw(frame, plot, &points, 100, Series::Metric(ChartMetric::Gpu));
+    }
+
     /// Every visible card gets the same time window and vertical scale.
     pub(crate) fn gpu_lanes(&self, frame: &mut Frame, area: Rect, metric: Metric) {
         if area.width < 5 || area.height < 2 {
@@ -136,7 +228,19 @@ impl App {
                 } else {
                     "VRAM"
                 },
-                None,
+                gpu::memory_totals(cards)
+                    .filter(|_| self.charts.expanded && cards.iter().all(|g| !g.unified))
+                    .map(|(_, v)| {
+                        format!(
+                            "{} · {:.0} GiB",
+                            if cards.len() == 1 {
+                                "1 GPU".into()
+                            } else {
+                                format!("{} GPUs", cards.len())
+                            },
+                            v as f64 / (1u64 << 30) as f64
+                        )
+                    }),
             ),
             Metric::Power => (
                 "GPU power",
@@ -152,7 +256,30 @@ impl App {
                     .map(|v| format!("max {}", self.temperature_unit.format(v))),
             ),
         };
-        let summary = summary
+        const GIB: f64 = (1u64 << 30) as f64;
+        let history = &self.collector.gpu_series;
+        let axis = if metric == Metric::Memory
+            && self.inference_active()
+            && !self.charts.expanded
+            && area.width >= 30
+            && cards.iter().all(|g| !g.unified)
+        {
+            // Two panel margins and the compact 12-cell gutter.
+            let count = self
+                .charts
+                .visible_samples(Chart::Gpu, usize::from(area.width - 14));
+            history.vram_bounds(cards, count).and_then(|(lo, hi)| {
+                let label = format!("{:.2}–{:.2} GiB", lo as f64 / GIB, hi as f64 / GIB);
+                (label.chars().count() + title.len() + 7 <= usize::from(area.width))
+                    .then_some((lo, hi, label))
+            })
+        } else {
+            None
+        };
+        let summary = axis
+            .as_ref()
+            .map(|a| a.2.clone())
+            .or(summary)
             .filter(|s| s.chars().count() + title.len() + 7 <= area.width as usize)
             .map(|s| Line::from(Span::styled(s, Style::default().fg(MUTED))));
         let selected = &cards[self.gpu_selected.min(cards.len() - 1)];
@@ -178,6 +305,11 @@ impl App {
             };
             (Line::from(line.as_str()).width() + 4 <= usize::from(area.width))
                 .then(|| Line::from(Span::styled(line, Style::default().fg(MUTED))))
+        } else if area.height >= 5 && self.inference_active() && self.offset() == 0 {
+            history
+                .fleet_note(cards, metric)
+                .filter(|s| s.chars().count() + 4 <= usize::from(area.width))
+                .map(|s| Line::styled(s, Style::default().fg(MUTED)))
         } else {
             None
         };
@@ -200,9 +332,29 @@ impl App {
         {
             inner.height -= 1;
         }
-        let range =
-            crate::gpu_dashboard::visible(cards.len(), inner.height.into(), self.gpu_selected);
-        let gutter = if inner.width < 20 { 10 } else { 12 }.min(inner.width);
+        // Load and VRAM should page together, even after dragging a divider.
+        let mut capacity = inner.height;
+        if !self.charts.expanded && self.inference_active() && !self.charts.gpu_power_split.get() {
+            if let Some([a, b]) = self.charts.geometry.get().gpu {
+                capacity = capacity.min(a.height.min(b.height).saturating_sub(2).max(1));
+            }
+        }
+        let range = crate::gpu_dashboard::visible(cards.len(), capacity.into(), self.gpu_selected);
+        let named = self.charts.expanded
+            && inner.width >= 32
+            && matches!(metric, Metric::Load | Metric::Memory);
+        let gutter = if named {
+            if inner.width >= 54 {
+                30
+            } else {
+                21
+            }
+        } else if inner.width < 20 {
+            10
+        } else {
+            12
+        }
+        .min(inner.width);
         let width = inner.width - gutter;
         let focus = if matches!(metric, Metric::Power | Metric::Temperature) {
             Chart::GpuPower
@@ -210,10 +362,15 @@ impl App {
             Chart::Gpu
         };
         let count = self.charts.visible_samples(focus, width.into());
-        let history = &self.collector.gpu_series;
         let series: Vec<_> = cards[range.clone()]
             .iter()
-            .map(|g| history.values(g, metric, count))
+            .map(|g| {
+                if axis.is_some() {
+                    history.series(g, count, |r| r.used)
+                } else {
+                    history.values(g, metric, count)
+                }
+            })
             .collect();
         let high = match metric {
             Metric::Load | Metric::Memory => 100,
@@ -233,13 +390,40 @@ impl App {
                 .max()
                 .unwrap_or(1),
         );
+        let (low, high) = axis
+            .as_ref()
+            .map_or((0, high), |(lo, hi, _)| (*lo, hi - lo));
         let rows = range.len() as u16;
         for (row, (index, values)) in range.zip(series).enumerate() {
             let g = &cards[index];
             let y = inner.y + row as u16 * inner.height / rows;
             let end = inner.y + (row as u16 + 1) * inner.height / rows;
             let selected = index == self.gpu_selected;
-            let id = format!("{}{}", if selected { "▸" } else { " " }, g.index);
+            let mut id = format!("{}{}", if selected { "▸" } else { " " }, g.index);
+            if named {
+                let name = if metric == Metric::Memory {
+                    let v = crate::gpu_dashboard::memory_label(g);
+                    if gutter == 21 {
+                        v.replace(".0 GiB", "G").replace(" GiB", "G")
+                    } else {
+                        v
+                    }
+                } else {
+                    g.name
+                        .trim_start_matches("SIM ")
+                        .trim_start_matches("NVIDIA ")
+                        .trim_start_matches("GeForce ")
+                        .split(" SXM ")
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                id.push(' ');
+                id.push_str(&crate::formatting::compact_label(
+                    &name,
+                    gutter as usize - 10,
+                ));
+            }
             let value = match metric {
                 Metric::Load => g.utilization.map(u64::from),
                 Metric::Memory => if g.unified {
@@ -251,9 +435,12 @@ impl App {
                 Metric::Power => g.limits.power_mw,
                 Metric::Temperature => g.temperature,
             };
-            let text = value
-                .map(|v| metric.label(self, v))
-                .unwrap_or_else(|| "—".into());
+            let text = if axis.is_some() {
+                g.used.map(|bytes| format!("{:.2}G", bytes as f64 / GIB))
+            } else {
+                value.map(|v| metric.label(self, v))
+            }
+            .unwrap_or_else(|| "—".into());
             let b = frame.buffer_mut();
             b.set_stringn(
                 inner.x,
@@ -262,6 +449,24 @@ impl App {
                 gutter.into(),
                 Style::default().fg(if selected { CYAN } else { MUTED }),
             );
+            if metric == Metric::Memory
+                && !named
+                && id.chars().count() + text.chars().count() + 3 < usize::from(gutter)
+            {
+                if let Some(delta) = history.allocation_change(g) {
+                    let (glyph, color) = if delta > 0 {
+                        ("↑", crate::theme::BLUE)
+                    } else {
+                        ("↓", crate::theme::GREEN)
+                    };
+                    b.set_string(
+                        inner.x + id.chars().count() as u16 + 1,
+                        y,
+                        glyph,
+                        Style::default().fg(color),
+                    );
+                }
+            }
             let len = text.chars().count() as u16;
             if len + id.chars().count() as u16 + 1 < gutter {
                 b.set_string(
@@ -274,23 +479,140 @@ impl App {
             let samples: Vec<_> = values
                 .into_iter()
                 .map(|value| RenderPoint {
-                    value,
-                    tone: value.map_or(Tone::Muted, |v| metric.tone(self, v)),
+                    value: value.map(|v| v.saturating_sub(low)),
+                    tone: value.map_or(Tone::Muted, |v| {
+                        if axis.is_some() {
+                            g.total.filter(|&n| n > 0).map_or(Tone::Blue, |n| {
+                                metric.tone(self, (v as f64 * 100. / n as f64) as u64)
+                            })
+                        } else {
+                            metric.tone(self, v)
+                        }
+                    }),
                     break_before: false,
                     split: None,
                 })
                 .collect();
-            crate::gpu_plot::trace(
-                frame,
-                Rect::new(inner.x + gutter, y, width, end - y),
-                &samples,
-                high,
-                None,
-            );
+            let rect = Rect::new(inner.x + gutter, y, width, end - y);
+            use crate::chart_render::plot::Series;
+            let series = match metric {
+                Metric::Load => Series::Metric(ChartMetric::Gpu),
+                Metric::Power => Series::Metric(ChartMetric::GpuPower),
+                Metric::Memory => Series::Level,
+                Metric::Temperature => Series::Temperature,
+            };
+            self.chart_engine()
+                .draw(frame, rect, &samples, high, series);
         }
     }
 
+    /// Put card limits and compute allocations next to the same time
+    /// window, including on single-card systems. PID names come from the
+    /// existing runtime list. A driver can also report unrelated processes.
+    fn gpu_details(&self, frame: &mut Frame, area: Rect) -> Rect {
+        let s = &self.collector.current;
+        if area.width < 48 || area.height < 15 || s.gpus.is_empty() {
+            return area;
+        }
+        let card = &s.gpus[self.gpu_selected.min(s.gpus.len() - 1)];
+        let limits = &card.limits;
+        let mut fields = Vec::new();
+        if let Some(p) = crate::chip_facts::card(card) {
+            fields.push(format!("{:.0} GB/s peak", p.gb_s));
+        }
+        if let Some(n) = limits.clock_mhz {
+            fields.push(format!("SM {n} MHz"));
+        }
+        if let Some(n) = limits.memory_clock_mhz {
+            fields.push(format!("memory {n} MHz"));
+        }
+        if let Some(n) = limits.fan_target_percent {
+            fields.push(format!("fan target {n}%"));
+        }
+        if !card.unified && (limits.link_gen.is_some() || limits.link_width.is_some()) {
+            fields.push(format!(
+                "PCIe {}",
+                gpu::link_label(limits.link_gen, limits.link_width)
+            ));
+        }
+        if let Some(n) = limits.memory_busy {
+            fields.push(format!("memory busy {n}%"));
+        }
+        let mut readings = vec![format!(
+            " GPU {} · {} · {} · {}",
+            card.index,
+            card.name,
+            crate::gpu_dashboard::memory_label(card),
+            gpu::power_label(limits.power_mw, limits.power_cap_mw)
+        )];
+        if !fields.is_empty() {
+            readings.push(format!(" {}", fields.join(" · ")));
+        }
+        if let Some(reason) = card.throttle().filter(|_| card.busy()) {
+            readings.push(format!(" Clock limit · {}", reason.label()));
+        }
+        let mut lines: Vec<_> = readings
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                Line::styled(
+                    crate::formatting::compact_label(t, usize::from(area.width)),
+                    Style::default().fg(if i == 0 {
+                        CYAN
+                    } else {
+                        ratatui::style::Color::White
+                    }),
+                )
+            })
+            .collect();
+        let show = (area.height as usize)
+            .saturating_sub(lines.len() + 11)
+            .min(limits.processes.len())
+            .min(8);
+        if show > 0 {
+            lines.push(Line::styled(format!(" COMPUTE PID   GPU MEMORY    HOST RSS     CPU   RUNTIME     · largest {show} of {}",limits.processes.len()),Style::default().fg(MUTED)));
+            for &(pid, held) in limits.processes.iter().take(show) {
+                let process = s.llm_processes.iter().find(|p| p.pid == pid);
+                let rss = process
+                    .map(|p| crate::formatting::bytes(p.rss))
+                    .unwrap_or_else(|| "—".into());
+                let cpu = process
+                    .map(|p| format!("{:.1}%", p.cpu))
+                    .unwrap_or_else(|| "—".into());
+                let name = process.map(|p| p.name.as_str()).unwrap_or("—");
+                lines.push(Line::from(format!(
+                    " {pid:>11}   {:>10}  {rss:>10}  {cpu:>6}   {name}",
+                    crate::formatting::bytes(held)
+                )));
+            }
+        }
+        let top = lines.len() as u16;
+        frame.render_widget(
+            ratatui::widgets::Paragraph::new(lines),
+            Rect::new(area.x, area.y, area.width, top),
+        );
+        Rect::new(area.x, area.y + top, area.width, area.height - top)
+    }
+
     pub(crate) fn compare_gpus(&self, frame: &mut Frame, area: Rect) {
+        if !self.gpu_sensors
+            && self.charts.focused == Chart::Gpu
+            && area.width >= 68
+            && area.height >= 14
+            && (!self.collector.current.no_runtime() || self.shows_runtime_disk())
+        {
+            return self.gpu_workload(frame, area);
+        }
+        if self.collector.current.gpus.is_empty() {
+            if self.shows_gpu_sensors() && area.height >= 12 {
+                self.draw_gpu_stack(frame, area);
+            } else {
+                self.draw_gpu_chart(frame, area);
+            }
+            self.charts.register(Chart::Gpu, area);
+            return;
+        }
+        let area = self.gpu_details(frame, area);
         let mut metrics = vec![Metric::Load, Metric::Memory];
         if self.shows_gpu_power() {
             metrics.push(Metric::Power);

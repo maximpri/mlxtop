@@ -112,6 +112,12 @@ impl App {
         let mut line = Line::from(Span::styled(
             if self.diagnostics_open {
                 " diagnostics".into()
+            } else if self.tab == 0
+                && (self.serving_stats()
+                    || (self.charts.expanded && self.charts.serving && self.has_serving_metrics()))
+                && self.charts.focused == crate::chart_navigation::Chart::Prompt
+            {
+                format!(" {} serving", self.collector.current.llm_provider)
             } else if self.tab == 0 && self.shows_conversations() {
                 // Live requests and queue strip share this panel while the
                 // runtime lists individual requests.
@@ -191,8 +197,8 @@ impl App {
                     ("L", "reset layout"),
                     ("↑↓←→", "chart"),
                     ("+/−", "zoom"),
-                    ("Tab", "view"),
                     ("Space", if self.paused { "resume" } else { "pause" }),
+                    ("Tab", "view"),
                     mouse_hint,
                     ("Shift+↑↓", "requests"),
                     ("{ / }", "interval"),
@@ -239,6 +245,36 @@ impl App {
                 ],
             }
         };
+        if self.tab == 0
+            && self.charts.expanded
+            && self.charts.focused == crate::chart_navigation::Chart::Gpu
+            && self.collector.current.has_gpu_details()
+            && !self.diagnostics_open
+        {
+            if self.multi_gpu() {
+                hints.insert(0, ("[ ]", "GPU"));
+            }
+            if !self.collector.current.no_runtime() || self.shows_runtime_disk() {
+                hints.insert(
+                    0,
+                    (
+                        "t",
+                        if self.gpu_sensors {
+                            "workload"
+                        } else {
+                            "sensors"
+                        },
+                    ),
+                );
+            }
+        }
+        if self.tab == 0 && self.inference_cursor_enabled() && !self.diagnostics_open {
+            hints.insert(0, ("[,] [.]", "history"));
+            if self.paused {
+                hints.retain(|h| h.0 != "Space");
+                hints.insert(0, ("Space", "resume"));
+            }
+        }
         // Even a narrow footer needs to show how to get border drags back.
         if !self.mouse_capture {
             hints.sort_by_key(|(key, _)| *key != "m");
@@ -542,7 +578,9 @@ impl App {
                 Line::from("Home / End      newest / oldest prompt"),
                 Line::from("PgUp / PgDn     move by ten requests"),
                 Line::from(if self.collector.current.has_discrete_gpus() {
-                    "[ / ] GPUs      select previous / next GPU card"
+                    "g GPU details   [ / ] select previous / next GPU card"
+                } else if self.collector.current.apple_gpu() {
+                    "g GPU details   t switches workload and sensor histories"
                 } else {
                     ""
                 }),

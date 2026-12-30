@@ -2,6 +2,7 @@
 //! A fixed window onto the run. Keep one small, immutable row per poll,
 //! not a copy of the dashboard, the process list or every request.
 use crate::app::App;
+use crate::chart_render::plot::InlineTrace;
 use crate::collector::CollectorView;
 use crate::diagnosis::{Finding, Verdict};
 use crate::domain::Tone;
@@ -112,6 +113,7 @@ impl Metric {
 }
 
 pub(crate) struct Moment {
+    stamp: Option<u64>,
     time: String,
     runtime: String,
     model: String,
@@ -120,12 +122,49 @@ pub(crate) struct Moment {
     pressure: &'static str,
     finding: Finding,
     demand: Option<crate::workload::Demand>,
+    // Only the local history number and final context. The proxy repeats
+    // recent completions, often reporting sizes for the first time at EOF.
+    finished: Vec<(u64, u64)>,
     capacity: Option<Box<crate::workload::Capacity>>,
     can_compare: bool,
     baseline: String,
     unusual: String,
     values: [Option<u64>; METRICS.len()],
     tones: [Option<Tone>; METRICS.len()],
+}
+
+pub(crate) fn turn_host(history: &Timeline, t: &crate::agent_turn::Turn) -> String {
+    let start = t.end.saturating_sub(t.duration);
+    let samples: Vec<_> = history
+        .iter()
+        .filter(|p| !p.remote && p.stamp.is_some_and(|x| x >= start && x <= t.end))
+        .collect();
+    if samples.is_empty() {
+        return "No host poll during this turn".into();
+    }
+    let peak = |metric: Metric| {
+        let i = METRICS.iter().position(|m| *m == metric)?;
+        samples.iter().filter_map(|p| p.values[i]).max()
+    };
+    let gpu = peak(Gpu).map_or_else(|| "—".into(), |v| format!("{v}%"));
+    let paging = peak(Paging).map_or_else(
+        || "—".into(),
+        |v| format!("{}/s", crate::formatting::bytes(v)),
+    );
+    let pressure = samples
+        .iter()
+        .map(|p| p.pressure)
+        .max_by_key(|p| match *p {
+            "critical" => 3,
+            "watch" => 2,
+            "normal" => 1,
+            _ => 0,
+        })
+        .unwrap_or("unavailable");
+    format!(
+        "{} polls · GPU peak {gpu} · paging peak {paging} · pressure {pressure}",
+        samples.len()
+    )
 }
 
 impl Moment {
@@ -163,7 +202,28 @@ impl Moment {
             }
         }
         let demand = crate::workload::Demand::of(s);
+        let finished = s
+            .llm_requests
+            .iter()
+            .filter(|r| {
+                !s.llm_remote
+                    && s.llm_status != "stale"
+                    && r.completed
+                    && !r.queued
+                    && !r.id.is_empty()
+                    && r.prompt > 0
+                    && r.provider == s.llm_provider
+                    && r.model == s.llm_model
+            })
+            .filter_map(|r| {
+                Some((
+                    view.request_history.entry_for(r)?.number,
+                    r.prompt.saturating_add(r.output?),
+                ))
+            })
+            .collect();
         Arc::new(Self {
+            stamp: s.ts,
             time: compact_label(&clean(&s.updated), 8),
             runtime: if s.no_runtime() {
                 String::new()
@@ -176,6 +236,7 @@ impl Moment {
             pressure: pressure_state_label(s),
             finding,
             demand,
+            finished,
             capacity: crate::workload::Capacity::of(s),
             can_compare: (s.no_runtime() || fresh) && !insight.slow && !insight.is_material_drop(),
             baseline,
@@ -241,6 +302,157 @@ impl Moment {
 
     fn same_runtime(&self, other: &Self) -> bool {
         self.runtime == other.runtime && self.model == other.model && self.remote == other.remote
+    }
+}
+
+/// The same contiguous run feeds the live comparison and frozen inspector.
+/// Deduplicate by request number independently of repeated sample times.
+pub(crate) fn workload_window(
+    points: &Timeline,
+    cursor: usize,
+) -> Vec<(usize, crate::workload::Demand)> {
+    let Some(point) = points.get(cursor) else {
+        return Vec::new();
+    };
+    let start = (0..cursor)
+        .rev()
+        .find(|&i| !point.same_runtime(&points[i]))
+        .map_or(0, |i| i + 1);
+    let mut demand = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut last = None;
+    for (i, p) in points
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take_while(|(_, p)| point.same_runtime(p))
+    {
+        if let Some(d) = p.demand {
+            if d.observed.is_none() || d.observed != last {
+                last = d.observed;
+                demand.push((i, d));
+            }
+        }
+        for &(number, size) in &p.finished {
+            if seen.insert(number) {
+                demand.push((i, crate::workload::Demand::finished(size)));
+            }
+        }
+    }
+    demand
+}
+
+/// Draw one column per poll for the current server, keeping gaps. Exclude
+/// local GPU readings altogether when watching a remote engine.
+pub(crate) fn serving_history(points: &Timeline, width: usize, unit: Unit) -> Vec<Line<'static>> {
+    let Some(current) = points.back() else {
+        return Vec::new();
+    };
+    let count = points
+        .iter()
+        .rev()
+        .take(width.saturating_sub(31))
+        .take_while(|p| current.same_runtime(p))
+        .count();
+    if count == 0 {
+        return Vec::new();
+    }
+    let start = points.len() - count;
+    let source = if current.remote {
+        "remote engine only"
+    } else {
+        "engine + host"
+    };
+    let mut lines = vec![Line::from(text(
+        format!(" {count} polls · {source} · newest at right · i inspect"),
+        MUTED,
+    ))
+    .style(Style::default().bg(SELECTED_ROW))];
+    for metric in [
+        Generation,
+        Queued,
+        KvFill,
+        Gpu,
+        GpuMemory,
+        Power,
+        Temperature,
+        Paging,
+        Room,
+        Active,
+        Cache,
+        Disk,
+    ] {
+        if current.remote && !matches!(metric, Generation | Queued | KvFill | Active | Cache) {
+            continue;
+        }
+        let slot = METRICS.iter().position(|m| *m == metric).unwrap();
+        if !(start..points.len()).any(|i| points[i].values[slot].is_some()) {
+            continue;
+        }
+        let now =
+            current.values[slot].map_or_else(|| "—".into(), |v| metric.format(v, unit, false));
+        let mut spans = vec![text(
+            format!(" {:<14}{:>13}  ", metric.label(), now),
+            metric.color(),
+        )];
+        let peak = trace_peak(points, metric, slot, start..points.len());
+        let mut line = InlineTrace::default();
+        for p in points.iter().skip(start) {
+            let (glyph, color) = trace_point(p, metric, slot, peak, &mut line);
+            spans.push(text(glyph.to_string(), color));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
+}
+
+fn trace_peak(
+    points: &Timeline,
+    metric: Metric,
+    slot: usize,
+    mut indices: std::ops::Range<usize>,
+) -> u64 {
+    match metric {
+        Gpu | Cache | KvFill => 100,
+        _ => indices
+            .by_ref()
+            .filter_map(|i| points[i].values[slot])
+            .max()
+            .unwrap_or(1)
+            .max(1),
+    }
+}
+
+fn trace_point(
+    point: &Moment,
+    metric: Metric,
+    slot: usize,
+    peak: u64,
+    line: &mut InlineTrace,
+) -> (char, Color) {
+    match point.values[slot] {
+        None => {
+            *line = InlineTrace::default();
+            (' ', DIM)
+        }
+        Some(value) => {
+            use crate::{chart_render::plot::Series, domain::ChartMetric};
+            let series = match metric {
+                Gpu => Series::Metric(ChartMetric::Gpu),
+                Power => Series::Metric(ChartMetric::GpuPower),
+                Temperature => Series::Temperature,
+                GpuMemory | KvFill | Room | Resident | Compressed => Series::Level,
+                Cache => Series::Share,
+                Generation => Series::Metric(ChartMetric::Generation),
+                Prefill => Series::Metric(ChartMetric::Prefill),
+                _ => Series::Activity,
+            };
+            let glyph = series.inline(value, peak, line);
+            (
+                glyph,
+                point.tones[slot].map_or_else(|| metric.color(), Tone::color),
+            )
+        }
     }
 }
 
@@ -321,31 +533,9 @@ impl Inspector {
         let Some(point) = self.points.get(self.cursor) else {
             return;
         };
-        // Restrict sizing to the uninterrupted run around the selection.
-        let start = (0..self.cursor)
-            .rev()
-            .find(|&i| !point.same_runtime(&self.points[i]))
-            .map_or(0, |i| i + 1);
-        let mut last = None;
-        let mut demand = Vec::new();
-        for (i, p) in self
-            .points
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take_while(|(_, p)| point.same_runtime(p))
-        {
-            if let Some(d) = p.demand {
-                if d.observed.is_some() && d.observed == last {
-                    continue;
-                }
-                last = d.observed;
-                demand.push((i, d));
-            }
-        }
         self.review = Some(crate::workload::Review::new(
             point.capacity.as_deref(),
-            &demand,
+            &workload_window(&self.points, self.cursor),
             plan,
         ));
     }
@@ -874,31 +1064,10 @@ impl Inspector {
         indices: std::ops::Range<usize>,
         reference: Option<usize>,
     ) {
-        let peak = match metric {
-            Gpu | Cache | KvFill => 100,
-            _ => indices
-                .clone()
-                .filter_map(|i| self.points[i].values[slot])
-                .max()
-                .unwrap_or(1)
-                .max(1),
-        };
+        let peak = trace_peak(&self.points, metric, slot, indices.clone());
+        let mut line = InlineTrace::default();
         for i in indices {
-            let point = &self.points[i];
-            let v = point.values[slot];
-            let glyph = match v {
-                None => ' ',
-                Some(0) => '·',
-                Some(value) => {
-                    let levels = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-                    levels[((value as f64 / peak as f64 * 8.0).round() as usize).clamp(1, 8) - 1]
-                }
-            };
-            let color = if v.is_none() || v == Some(0) {
-                DIM
-            } else {
-                point.tones[slot].map_or_else(|| metric.color(), Tone::color)
-            };
+            let (glyph, color) = trace_point(&self.points[i], metric, slot, peak, &mut line);
             let style = if i == self.cursor {
                 Style::default().bg(CYAN).fg(PANEL)
             } else if Some(i) == reference {

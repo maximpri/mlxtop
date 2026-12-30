@@ -22,8 +22,8 @@ pub(crate) const BLUE: Color = Color::Rgb(116, 178, 255);
 /// Reserved for impact: no grade or series uses it. A clear yellow; the
 /// warning grade is amber beside it.
 pub(crate) const UNUSUAL: Color = Color::Rgb(250, 224, 96);
-pub(crate) const MUTED: Color = Color::Rgb(138, 146, 158);
-pub(crate) const DIM: Color = Color::Rgb(72, 78, 90);
+pub(crate) const MUTED: Color = Color::Rgb(157, 168, 182);
+pub(crate) const DIM: Color = Color::Rgb(99, 110, 126);
 /// Flat true-black canvas: panels share the background and separate with whitespace.
 pub(crate) const PANEL: Color = Color::Rgb(0, 0, 0);
 /// Subtle near-black surface for selected rows and floating overlays.
@@ -137,31 +137,7 @@ pub(crate) fn heading_span(title: impl Into<String>) -> Span<'static> {
     )
 }
 
-/// A horizontal meter with filled blocks in `color` and a stippled `░` empty
-/// track in `DIM`, matching the borderless canvas share bars.
-pub(crate) fn stipple_meter(percent: f64, width: usize, color: Color) -> Vec<Span<'static>> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let eighths = ((percent.clamp(0.0, 100.0) / 100.0) * (width * 8) as f64).round() as usize;
-    let full = eighths / 8;
-    let remainder = eighths % 8;
-    let mut filled = "█".repeat(full);
-    if full < width && remainder > 0 {
-        const PARTIALS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
-        filled.push(PARTIALS[remainder]);
-    }
-    let filled_cells = full + usize::from(full < width && remainder > 0);
-    let empty = width.saturating_sub(filled_cells);
-    let mut spans = Vec::new();
-    if !filled.is_empty() {
-        spans.push(Span::styled(filled, Style::default().fg(color)));
-    }
-    if empty > 0 {
-        spans.push(Span::styled("░".repeat(empty), Style::default().fg(DIM)));
-    }
-    spans
-}
+pub(crate) use crate::chart_render::meter::stipple_meter;
 
 /// Whether a borderless panel at `area` keeps its bottom row (`area.bottom() - 1`)
 /// blank as a vertical gutter separating it from the panel below.
@@ -243,7 +219,7 @@ pub(crate) fn draw_bordered_panel(
         if !ends_space {
             spans.push(Span::styled(" ", Style::default().bg(PANEL)));
         }
-        Line::from(spans)
+        Line::from(spans).style(line.style)
     }
     let left_line = pad_line(title, edge_w);
     if let Some(reading) = reading {
@@ -508,7 +484,7 @@ const LIGHT: [(Color, Color); 18] = [
     (BACKGROUND, Color::Rgb(255, 255, 255)),
     (PANEL_RAISED, Color::Rgb(242, 244, 248)),
     (EDGE, Color::Rgb(210, 216, 226)),
-    (DIM, Color::Rgb(165, 174, 188)),
+    (DIM, Color::Rgb(117, 128, 144)),
     (MUTED, Color::Rgb(92, 102, 118)),
     (Color::White, Color::Rgb(18, 22, 30)),
     (Color::Black, Color::Rgb(255, 255, 255)),

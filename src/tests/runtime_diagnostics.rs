@@ -100,7 +100,16 @@ fn capabilities_preserve_sources_and_missing_or_stale_observations() {
     sample.llm_observed_at = Some(SystemTime::now() - std::time::Duration::from_secs(60));
     assert!(!capabilities("oMLX")[1].observed(&sample).contains("stale"));
     sample.llm_source = TelemetrySource::Report;
-    assert_eq!(capabilities("Ollama")[1].source, "client recorder");
+    assert!(capabilities("Ollama")[1].source.contains("proxy live"));
+    assert!(capabilities("Basalt")[4].source.contains("native finished"));
+    for driver in crate::provider_registry::PROVIDERS
+        .iter()
+        .filter(|p| p.proxy_eligible)
+    {
+        assert!(capabilities(driver.canonical)[3]
+            .source
+            .contains("proxy in flight"));
+    }
     assert!(capabilities("Ollama")[1]
         .observed(&sample)
         .contains("last result"));

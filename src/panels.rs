@@ -142,10 +142,10 @@ impl Dashboard {
             Self::KvCache => &[Chart::Cache, Chart::RuntimeDisk],
             Self::Paging => &[Chart::Paging, Chart::Compression, Chart::FileIo],
             Self::PromptLoad => &[Chart::Prompt],
-            Self::Sessions => &[Chart::Queue],
+            Self::Sessions => &[Chart::Queue, Chart::Service],
             Self::Generation => &[Chart::Generation],
             Self::Prefill => &[Chart::Prefill],
-            Self::Gpu => &[Chart::Gpu, Chart::GpuPower],
+            Self::Gpu => &[Chart::Gpu, Chart::GpuPower, Chart::GpuMemory],
             Self::Journal => &[Chart::Latency],
         }
     }

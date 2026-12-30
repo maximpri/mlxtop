@@ -138,6 +138,8 @@ pub(crate) struct Active {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(crate) struct State {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn: Option<crate::agent_turn::Turn>,
     pub(crate) provider: String,
     pub(crate) listen: String,
     pub(crate) to: String,
@@ -255,6 +257,8 @@ impl State {
 }
 
 struct Flight {
+    turn: Option<crate::agent_turn::Turn>,
+    scope: Option<u64>,
     id: String,
     model: Option<String>,
     began: Instant,
@@ -271,7 +275,7 @@ struct Flight {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Outcome {
     /// Upstream answered 2xx and the full response streamed to the client.
-    Completed(Counts),
+    Completed(Box<Counts>),
     /// Upstream answered with HTTP 4xx.
     Http4xx,
     /// Upstream answered with HTTP 5xx, failed to connect, or cut the body short.
@@ -284,6 +288,9 @@ pub(crate) enum Outcome {
 
 /// The requests passing through, and the last that finished.
 pub(crate) struct Ledger {
+    trials: Vec<crate::compare::ResultRow>,
+    latest: Option<crate::agent_turn::Turn>,
+    prior: VecDeque<(u64, u64)>,
     provider: &'static str,
     session: u64,
     next: u64,
@@ -304,6 +311,9 @@ impl Ledger {
         Self {
             provider,
             session,
+            trials: Vec::new(),
+            latest: None,
+            prior: VecDeque::new(),
             next: 0,
             flights: BTreeMap::new(),
             finished: VecDeque::new(),
@@ -322,6 +332,8 @@ impl Ledger {
         self.flights.insert(
             self.next,
             Flight {
+                turn: None,
+                scope: None,
                 id: format!("proxy-{}-{}", self.session, self.next),
                 model,
                 began: now,
@@ -378,7 +390,7 @@ impl Ledger {
         };
         self.changed = true;
         let counts = match outcome {
-            Outcome::Completed(ref counts) => Some(counts),
+            Outcome::Completed(ref counts) => Some(counts.as_ref()),
             Outcome::Http4xx => {
                 self.http_4xx_total = self.http_4xx_total.saturating_add(1);
                 self.errors_total = self.errors_total.saturating_add(1);
@@ -404,6 +416,57 @@ impl Ledger {
         {
             let (prompts, cacheds) = self.cache_totals.unwrap_or((0, 0));
             self.cache_totals = Some((prompts + prompt, cacheds + cached));
+        }
+        if let (Some(mut t), Some(c)) = (flight.turn.clone(), counts) {
+            t.end = unix_ms(at);
+            t.duration = flight.began.elapsed().as_millis() as u64;
+            t.input = c.prompt;
+            t.output = c.output;
+            t.reasoning = c.reasoning_tokens;
+            t.tool_call = c.tool_call;
+            t.tool_failed = c.tool_failed;
+            t.native_span = c.tool_span_ms.is_some();
+            t.tool_ms = c.tool_span_ms.or(t.tool_ms);
+            t.uncached = c.prompt.zip(c.cached).and_then(|(p, k)| p.checked_sub(k));
+            let elapsed = |x: Instant| x.saturating_duration_since(flight.began).as_millis() as u64;
+            t.first = flight.first.map(elapsed).or(c.first_token_ms);
+            t.visible = flight.first_visible.map(elapsed);
+            t.completed = self
+                .latest
+                .as_ref()
+                .map_or(0, |p| p.completed)
+                .saturating_add(1);
+            t.missing = self
+                .latest
+                .as_ref()
+                .map_or(0, |p| p.missing)
+                .saturating_add(u64::from(c.prompt.is_none() || c.output.is_none()));
+            if let Some((key, p)) = flight.scope.zip(c.prompt) {
+                t.growth = self
+                    .prior
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, last)| {
+                        (i128::from(p) - i128::from(*last)).clamp(i64::MIN.into(), i64::MAX.into())
+                            as i64
+                    });
+                self.prior.push_back((key, p));
+                if self.prior.len() > KEPT {
+                    self.prior.pop_front();
+                }
+            }
+            if let Some(model) = flight.model.as_deref().or(c.model.as_deref()) {
+                if let Some(row) = crate::compare::observation(
+                    self.provider,
+                    model,
+                    self.session.saturating_mul(1000),
+                    &t,
+                ) {
+                    self.trials.push(row);
+                }
+            }
+            self.latest = Some(t);
         }
         if let Some(record) = counts.and_then(|counts| record(self.provider, &flight, counts, at)) {
             self.finished.push_back(record);
@@ -458,6 +521,7 @@ impl Ledger {
     pub(crate) fn state(&mut self, listen: &str, to: &str, now: Instant, at: SystemTime) -> State {
         self.changed = false;
         State {
+            turn: self.latest.clone(),
             provider: self.provider.into(),
             listen: listen.into(),
             to: to.into(),
@@ -530,6 +594,8 @@ fn record(provider: &str, flight: &Flight, counts: &Counts, at: SystemTime) -> O
     if let Some(first) = flight.first {
         timings["time_to_first_token_ms"] =
             json!(first.saturating_duration_since(flight.began).as_millis() as u64);
+    } else if let Some(ms) = counts.first_token_ms {
+        timings["time_to_first_token_ms"] = json!(ms);
     }
     let mut record = json!({
         "provider": provider,
@@ -590,7 +656,9 @@ impl Head {
 
     /// The headers to send on: all but the ones that belong to one hop.
     fn forwarded(&self, also_without: &[&str]) -> String {
-        const HOP: [&str; 7] = [
+        const HOP: [&str; 9] = [
+            "x-mlxtop-session",
+            "x-mlxtop-tool-ms",
             "host",
             "connection",
             "proxy-connection",
@@ -821,7 +889,11 @@ pub(crate) fn run(
         let due = !ledger.flights.is_empty() && quiet >= PUBLISH;
         if stopped || ledger.changed || due {
             let mut written = ledger.state(&listen, &to, now, SystemTime::now());
+            let rows = std::mem::take(&mut ledger.trials);
             drop(ledger);
+            if let Err(e) = crate::compare::append(rows) {
+                eprintln!("mlxtop: unable to save Advisor observations: {e}");
+            }
             written.stopped = stopped;
             published = now;
             let _ = written.write(path);
@@ -973,11 +1045,49 @@ fn handle(mut client: TcpStream, shared: &Shared) {
         }
     }
     let measured = observe::measured(method, path);
-    let model = measured.then(|| observe::request_model(&body)).flatten();
+    let parsed = measured
+        .then(|| serde_json::from_slice::<Value>(&body).ok())
+        .flatten();
+    let model = parsed.as_ref().and_then(observe::model_of);
+    let turn = parsed.as_ref().map(|v| {
+        use std::hash::{Hash, Hasher};
+        let tool = head.get("x-mlxtop-tool-ms").and_then(|n| n.parse().ok());
+        let local = shared.target.host == "localhost"
+            || shared
+                .target
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        let scope = head
+            .get("x-mlxtop-session")
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                v["messages"]
+                    .as_array()?
+                    .iter()
+                    .find(|m| m["role"] == "user")?["content"]
+                    .as_str()
+            })
+            .map(|session| {
+                let mut h = std::hash::DefaultHasher::new();
+                (model.as_deref(), session).hash(&mut h);
+                h.finish()
+            });
+        (crate::agent_turn::Turn::read(v, tool, local), scope)
+    });
+    drop(parsed);
     let asking = (measured && shared.inject.load(Ordering::SeqCst))
         .then(|| observe::with_usage(path, &body))
         .flatten();
-    let flight = measured.then(|| shared.ledger().begin(model, Instant::now()));
+    let flight = measured.then(|| {
+        let mut ledger = shared.ledger();
+        let n = ledger.begin(model, Instant::now());
+        if let (Some((t, scope)), Some(f)) = (turn, ledger.flights.get_mut(&n)) {
+            f.turn = Some(t);
+            f.scope = scope;
+        }
+        n
+    });
     let request = Request {
         head: &head,
         method,
@@ -1071,14 +1181,16 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Outcome 
         Err(error) => return unreachable(client, error),
     };
     if asked && matches!(answered.2.status(), Some(400 | 422)) {
-        // The engine refuses the added field: ask as the client asked, and
-        // add nothing from here on.
-        shared.inject.store(false, Ordering::SeqCst);
+        // A validation error may be unrelated to the added field. Only
+        // stop asking for usage if the original body actually succeeds.
         asked = false;
         answered = match exchange(client, shared, request, request.body) {
             Ok(answered) => answered,
             Err(error) => return unreachable(client, error),
         };
+        if matches!(answered.2.status(), Some(200..=299)) {
+            shared.inject.store(false, Ordering::SeqCst);
+        }
     }
     let (upstream, held, answer) = answered;
     let status = answer.status().unwrap_or(0);
@@ -1200,7 +1312,7 @@ fn relay(client: &mut TcpStream, shared: &Shared, request: &Request) -> Outcome 
         return Outcome::Http5xx;
     }
     if request.flight.is_some() {
-        Outcome::Completed(observer.counts)
+        Outcome::Completed(Box::new(observer.counts))
     } else {
         Outcome::Other
     }

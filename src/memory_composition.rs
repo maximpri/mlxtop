@@ -4,7 +4,7 @@
 //! headroom. A marker shows the GPU working-set limit when a runtime reports it;
 //! it turns yellow, with a legend reason, once wired memory exceeds the limit.
 use crate::domain::Sample;
-use crate::theme::{BLUE, CACHED, COMPRESSED, CYAN, DIM, EDGE, PANEL, YELLOW};
+use crate::theme::{BLUE, CACHED, COMPRESSED, CYAN, EDGE, YELLOW};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::Frame;
@@ -79,30 +79,9 @@ pub(crate) fn draw_composition(
     }
     let width = u64::from(area.width);
     let total = sample.total_memory;
-    // Largest-remainder rounding keeps every column assigned exactly once.
-    let mut columns = sizes.map(|size| u128::from(size) * u128::from(width) / u128::from(total));
-    let assigned: u128 = columns.iter().sum();
-    let mut order: Vec<usize> = (0..sizes.len()).collect();
-    order.sort_by_key(|&i| {
-        std::cmp::Reverse(u128::from(sizes[i]) * u128::from(width) % u128::from(total))
-    });
-    for &i in order.iter().take((u128::from(width) - assigned) as usize) {
-        columns[i] += 1;
-    }
-    let mut x = area.x;
-    for (index, (kind, count)) in kinds().iter().zip(columns).enumerate() {
-        for _ in 0..count {
-            let cell = &mut frame.buffer_mut()[(x, area.y)];
-            if index == 4 {
-                // Free headroom as a light stippled track, matching the
-                // borderless canvas share bars.
-                cell.set_symbol("░").set_fg(DIM).set_bg(PANEL);
-            } else {
-                cell.set_symbol(" ").set_bg(kind.color);
-            }
-            x += 1;
-        }
-    }
+    use crate::chart_render::meter::{capacity, partition};
+    let columns = partition(sizes, width, total);
+    capacity(frame, area, columns.into_iter().zip(kind_colors()).take(4));
     // GPU working-set limit: wired model memory beyond it slows generation.
     if let Some(limit) = gpu_limit(sample).filter(|_| marker) {
         let column = (u128::from(limit.min(total)) * u128::from(width) / u128::from(total))

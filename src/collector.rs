@@ -134,6 +134,9 @@ pub(crate) struct CollectorView {
     /// Which host counters exist; Linux has no compressor counters to chart.
     pub(crate) platform: Platform,
     pub(crate) gpu_history: VecDeque<ChartPoint>,
+    pub(crate) inference: VecDeque<crate::inference::Poll>,
+    pub(crate) gpu_prompt: VecDeque<ChartPoint>,
+    pub(crate) gpu_kv: VecDeque<ChartPoint>,
     pub(crate) gpu_series: crate::gpu_series::History,
     /// The Apple GPU's own power in mW, aligned with `gpu_history`: red
     /// where its clock was held back (`SocReading::held_clock`).
@@ -463,11 +466,17 @@ impl Collector {
             history_limit,
             config,
             host::system(),
-            Platform::current(),
+            crate::simulation::PREVIEW
+                .get()
+                .map_or_else(Platform::current, |p| p.target),
             crate::config::home_dir(),
         );
         collector.config_ignored = crate::config::config_ignored();
-        collector.keep_baselines(crate::baseline_store::default_path(), baselines);
+        if let Some(preview) = crate::simulation::PREVIEW.get() {
+            preview.prime(&mut collector);
+        } else {
+            collector.keep_baselines(crate::baseline_store::default_path(), baselines);
+        }
         collector
     }
 
@@ -488,8 +497,9 @@ impl Collector {
         platform: Platform,
         home: Option<PathBuf>,
     ) -> Self {
-        let (total_memory, page_size, metal) = match platform {
-            Platform::MacOs => {
+        let (total_memory, page_size, metal) = match (platform, crate::simulation::PREVIEW.get()) {
+            (_, Some(preview)) => preview.host(),
+            (Platform::MacOs, None) => {
                 let total_memory = host
                     .command_u64("/usr/sbin/sysctl", &["-n", "hw.memsize"])
                     .unwrap_or(0);
@@ -515,12 +525,12 @@ impl Collector {
                 (total_memory, page_size, metal)
             }
             // Linux (and other non-macOS targets): read from /proc and /sys.
-            Platform::Linux => (
+            (Platform::Linux, None) => (
                 linux_total_memory(host.as_ref()),
                 linux_page_size(host.as_ref()),
                 linux_metal_init(host.as_ref()),
             ),
-            Platform::Windows => (
+            (Platform::Windows, None) => (
                 host.windows().map(|reading| reading.total).unwrap_or(0),
                 4096,
                 MetalTelemetry {
@@ -602,6 +612,13 @@ impl Collector {
 
     pub(crate) fn sample(&mut self) -> Sample {
         let sample_started = Instant::now();
+        if let Some(preview) = crate::simulation::PREVIEW.get() {
+            if preview.finished(self.current.sequence) {
+                self.reset();
+            }
+            let sample = preview.next(&self.current, self.thresholds);
+            return self.conclude(sample, sample_started);
+        }
         let now = sample_started;
         // The GPU's wired limit is a setting anyone can change while mlxtop
         // runs (and runtimes do as they load and unload models): read it
@@ -1127,7 +1144,23 @@ impl Collector {
         if process_snapshot.hosted_splash_cpu.is_some() {
             apply_hosted_splash(&mut sample, self.thresholds);
         }
+        if !sample.llm_remote && sample.llm_status != "stale" {
+            if let Some(engine) = crate::advisor::EngineKind::from_provider(
+                &sample.llm_provider,
+                sample.llm_engine.as_deref(),
+            ) {
+                let key = crate::compare::identity(engine, &sample.llm_model);
+                let size = sample
+                    .llm_extras
+                    .agent_turn
+                    .as_ref()
+                    .and_then(|t| t.input)
+                    .or(sample.llm_prompt_tokens);
+                sample.trials = crate::compare::evaluate(&crate::compare::read(), key, size);
+            }
+        }
         (sample.updated, sample.utc_offset) = now_clock(self.host.as_ref(), self.platform);
+        sample.recorded_runtime_vram = sample.runtime_vram();
         sample.ts = epoch_millis(SystemTime::now());
         self.conclude(sample, sample_started)
     }
@@ -1158,6 +1191,7 @@ impl Collector {
     /// Shared by live collection and interactive replay. No recording or
     /// sample logging here, and no access to the host being monitored.
     pub(crate) fn observe(&mut self, mut sample: Sample) -> crate::diagnosis::Finding {
+        crate::simulation::use_poll_time(&sample);
         sample.chart_thresholds = self.thresholds;
         let previous = if self.current.updated == "waiting" {
             None
@@ -1205,6 +1239,9 @@ impl Collector {
                 .as_ref()
                 .is_some_and(|last| *last != identity)
             {
+                self.view.inference.clear();
+                self.view.gpu_prompt.clear();
+                self.view.gpu_kv.clear();
                 self.view.generation_history.clear();
                 self.view.generation_requests.clear();
                 self.view.prefill_history.clear();
@@ -1467,6 +1504,23 @@ impl Collector {
         self.view
             .gpu_series
             .observe(&sample.gpus, self.history_limit);
+        if sample.has_gpu_details()
+            || !self.view.gpu_prompt.is_empty()
+            || sample.llm_extras.kv_occupancy_ratio.is_some()
+        {
+            push_history_with_tone(
+                &mut self.view.gpu_prompt,
+                crate::gpu_workload::prompt(&sample),
+                Tone::Cyan,
+                self.history_limit,
+            );
+            push_history_with_tone(
+                &mut self.view.gpu_kv,
+                crate::gpu_workload::occupancy(&sample),
+                Tone::Blue,
+                self.history_limit,
+            );
+        }
         let temperature = sample.hottest_gpu_celsius();
         self.view.gpu_temperature_seen |= temperature.is_some();
         push_history_with_tone(
@@ -1503,6 +1557,17 @@ impl Collector {
             .limits
             .observe(&sample, &self.view.request_history);
         self.view.runtime_seen |= !sample.no_runtime();
+        // Keep a common clock for rate labels and latency comparisons.
+        let mut poll = crate::inference::Poll::new(&sample);
+        let previous = &self.view.current;
+        poll.new_runtime = previous.llm_model != sample.llm_model
+            || previous.llm_provider != sample.llm_provider
+            || previous.llm_pid != sample.llm_pid
+            || !previous.llm_fresh();
+        self.view.inference.push_back(poll);
+        while self.view.inference.len() > self.history_limit {
+            self.view.inference.pop_front();
+        }
         self.view.current = sample;
         let sample = &self.view.current;
         // The verdict's title over time: a healthy title holds a few
@@ -1571,7 +1636,11 @@ impl Collector {
                 Chart::Compression => &mut self.view.compression_history,
                 Chart::Gpu => &mut self.view.gpu_history,
                 // Drawn per request, not per sample: the panel is tagged.
-                Chart::Prompt | Chart::Queue | Chart::Latency => continue,
+                Chart::Prompt
+                | Chart::Queue
+                | Chart::Latency
+                | Chart::GpuMemory
+                | Chart::Service => continue,
             };
             for point in history
                 .iter_mut()
@@ -2386,7 +2455,7 @@ impl Collector {
                         .map(|(_, marks)| marks.clone())
                 })
                 .flatten();
-            let recorded_at = SystemTime::now();
+            let recorded_at = crate::simulation::now();
             // A state that went back to the one it left within half a
             // minute was flip-flopping: its rows are not news for the
             // preview. A row in red is, however brief.

@@ -3,7 +3,7 @@
 use crate::config::Thresholds;
 use crate::domain::{ChartMetric, ChartPoint, Split, Tone};
 use std::collections::VecDeque;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 pub(crate) fn delta(current: u64, previous: u64) -> u64 {
     current.saturating_sub(previous)
 }
@@ -81,7 +81,7 @@ pub(crate) fn push_history_with_tone(
     history.push_back(ChartPoint {
         tone: if value.is_some() { tone } else { Tone::Muted },
         value,
-        observed_at: SystemTime::now(),
+        observed_at: crate::simulation::now(),
         slowdown: None,
         split: None,
     });

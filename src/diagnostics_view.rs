@@ -51,7 +51,41 @@ pub(crate) fn summary(
             .fg(finding.tone.color())
             .add_modifier(Modifier::BOLD),
     ));
-    // A healthy verdict needs no supporting numbers; the panels show them.
+    // Reserve process attribution before fitting complete workload fields.
+    let sample = &view.current;
+    if sample.llm_fresh() && finding.tone == Tone::Green && !finding.actionable {
+        let remaining =
+            usize::from(area.width).saturating_sub(right.as_ref().map_or(0, |v| v.width() + 3));
+        let mut add = |value: String, color: Color| {
+            let field = format!(" · {value}");
+            if headline.width() + field.chars().count() <= remaining {
+                headline
+                    .spans
+                    .push(Span::styled(field, Style::default().fg(color)));
+            }
+        };
+        if let Some(rate) = view
+            .generation_history
+            .back()
+            .and_then(|p| p.value)
+            .filter(|v| *v > 0 && sample.generation_moving())
+        {
+            add(format!("{:.1} tok/s", rate as f64 / 10.), CYAN);
+        }
+        if let Some(n) = sample.llm_active_requests {
+            add(format!("{n} active"), Color::White);
+        }
+        if let Some(n) = sample.llm_waiting_requests {
+            add(
+                if n == 0 {
+                    "no queue".into()
+                } else {
+                    format!("{n} waiting")
+                },
+                if n == 0 { MUTED } else { crate::theme::YELLOW },
+            );
+        }
+    }
     let evidence = format!(" · {}", finding.evidence);
     if finding.verdict != diagnosis::Verdict::NoRuntime
         && finding.tone != Tone::Green
@@ -107,9 +141,48 @@ pub(crate) fn summary(
             );
             return;
         }
+        // Keep the remedy and recovery messages first. A compact view
+        // of hardware spread fits to the right when the verdict is healthy.
+        let mut advice_width = area.width;
+        if !finding.actionable
+            && finding.tone == Tone::Green
+            && sample.gpus.len() > 1
+            && !sample.llm_remote
+        {
+            let loads: Option<Vec<_>> = sample.gpus.iter().map(|g| g.utilization).collect();
+            if let Some(values) = loads {
+                let low = values.iter().min().unwrap();
+                let high = values.iter().max().unwrap();
+                let mut note = format!("GPU {low}–{high}% · {} pp spread", high - low);
+                if let Some((used, total)) = crate::gpu::memory_totals(&sample.gpus)
+                    .filter(|_| sample.gpus.iter().all(|g| !g.unified))
+                {
+                    note += &format!(" · VRAM {}", crate::memory_headroom::of_total(used, total));
+                }
+                let words = finding.next.chars().count()
+                    + recovery.as_deref().map_or(0, |s| s.chars().count() + 4);
+                let recovered = " · pressure recovered";
+                if sample.pressure == "GREEN"
+                    && !sample.memory_tight()
+                    && view.inference.iter().rev().take(30).any(|p| p.tight)
+                    && words + note.chars().count() + recovered.chars().count() + 7
+                        <= usize::from(area.width)
+                {
+                    note += recovered;
+                }
+                let size = note.chars().count();
+                if size + words + 7 <= usize::from(area.width) {
+                    advice_width -= size as u16 + 2;
+                    frame.render_widget(
+                        Paragraph::new(note).style(Style::default().fg(MUTED)),
+                        Rect::new(area.x + advice_width + 1, area.y + 1, size as u16, 1),
+                    );
+                }
+            }
+        }
         advice(
             frame,
-            Rect::new(area.x, area.y + 1, area.width, 1),
+            Rect::new(area.x, area.y + 1, advice_width, 1),
             &finding,
             recovery.as_deref(),
         );

@@ -729,10 +729,10 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     };
     ledger.end(
         n,
-        Outcome::Completed(counts.clone()),
+        Outcome::Completed(Box::new(counts.clone())),
         UNIX_EPOCH + Duration::from_millis(1_700_000_000_250),
     );
-    ledger.end(n, Outcome::Completed(counts), UNIX_EPOCH);
+    ledger.end(n, Outcome::Completed(Box::new(counts)), UNIX_EPOCH);
     let state = ledger.state(
         "l",
         "t",
@@ -773,7 +773,7 @@ fn the_ledger_times_the_first_token_and_rates_the_last_seconds() {
     };
     for _ in 0..KEPT + 5 {
         let n = ledger.begin(None, at(0));
-        ledger.end(n, Outcome::Completed(counts.clone()), UNIX_EPOCH);
+        ledger.end(n, Outcome::Completed(Box::new(counts.clone())), UNIX_EPOCH);
     }
     // A request that named no model takes the name its answer gives.
     let unnamed = ledger.begin(None, at(0));
@@ -926,4 +926,24 @@ fn the_command_names_an_engine_and_where_it_is() {
     assert!(
         matches!(parse(&["proxy", "--help"]), Ok(CliAction::Print(help)) if help.contains("mlxtop proxy ENGINE"))
     );
+}
+
+#[test]
+fn unrelated_validation_errors_do_not_disable_usage_for_later_requests() {
+    let invalid = "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 2\r\n\r\nno";
+    let engine = engine(vec![
+        answer(invalid),
+        answer(invalid),
+        answer("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"),
+    ]);
+    let proxy = proxy("invalid", engine.port);
+    let request = post("/v1/chat/completions", "", CHAT);
+    assert!(parts(&proxy.ask(&request)).0.line.contains("422"));
+    proxy.ask(&request);
+    let sent: Vec<_> = (0..3)
+        .map(|_| String::from_utf8(engine.requests.recv_timeout(WAIT).unwrap().1).unwrap())
+        .collect();
+    assert!(sent[0].contains("stream_options"));
+    assert_eq!(sent[1], CHAT);
+    assert!(sent[2].contains("stream_options"));
 }

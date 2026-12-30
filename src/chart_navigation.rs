@@ -25,6 +25,8 @@ pub(super) enum Chart {
     GpuPower,
     /// The runtime's own disk traffic, under the KV cache chart.
     RuntimeDisk,
+    GpuMemory,
+    Service,
 }
 
 impl From<ChartMetric> for Chart {
@@ -67,6 +69,8 @@ impl Chart {
             Self::Compression => "compression",
             Self::GpuPower => "GPU power",
             Self::RuntimeDisk => "runtime disk",
+            Self::GpuMemory => "VRAM",
+            Self::Service => "latency",
         }
     }
 }
@@ -74,7 +78,11 @@ impl Chart {
 pub(super) struct Navigation {
     pub focused: Chart,
     pub expanded: bool,
-    zoom: [u16; 13],
+    /// Explicitly open server metrics even when request history is present.
+    pub serving: bool,
+    zoom: [u16; 15],
+    /// Polls back from the latest point on the paused inference charts.
+    pub cursor: Cell<usize>,
     pub overview_samples: Cell<Option<usize>>,
     pub regions: RefCell<Vec<(Chart, Rect)>>,
     /// Whether the runtime disk panel is drawn under the KV cache chart, so
@@ -114,7 +122,9 @@ impl Default for Navigation {
         Self {
             focused: Chart::Prompt,
             expanded: false,
-            zoom: [1; 13],
+            serving: false,
+            zoom: [1; 15],
+            cursor: Cell::new(0),
             overview_samples: Cell::new(None),
             regions: RefCell::new(Vec::new()),
             disk_split: Cell::new(false),

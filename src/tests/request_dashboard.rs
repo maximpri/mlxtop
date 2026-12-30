@@ -1916,3 +1916,31 @@ fn reading_progress_occupies_the_prompt_column_even_above_scale() {
         .unwrap();
     assert_eq!(terminal.backend().buffer()[(0, 0)].bg, BLUE);
 }
+
+#[test]
+fn every_catalogue_or_inventory_only_engine_suggests_its_own_proxy() {
+    use crate::tests::{render_app, test_app};
+    let mut seen = 0;
+    for driver in crate::provider_registry::PROVIDERS
+        .iter()
+        .filter(|p| p.proxy_eligible)
+    {
+        let mut app = test_app(0);
+        let s = &mut app.collector.current;
+        s.llm_provider = driver.canonical.into();
+        s.llm_model = "test".into();
+        s.llm_source = domain::TelemetrySource::Live;
+        s.llm_status = "available".into();
+        let page = render_app(&app, 126, 38);
+        assert!(
+            page.contains(&format!("mlxtop proxy {}", driver.choice)),
+            "{}\n{page}",
+            driver.canonical
+        );
+        app.collector.current.llm_active_requests = Some(0);
+        let page = render_app(&app, 126, 38);
+        assert!(!page.contains("mlxtop proxy"), "{page}");
+        seen += 1;
+    }
+    assert_eq!(seen, 7);
+}

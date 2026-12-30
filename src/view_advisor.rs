@@ -57,18 +57,49 @@ impl App {
         let report = self.advisor.report_for(&self.collector);
 
         let top_height = if area.height >= 26 { 5 } else { 4 };
+        let mut options = report
+            .options
+            .as_ref()
+            .map(|review| {
+                let height = if area.height >= 30 { 6 } else { 5 };
+                review.overview(usize::from(area.width), height)
+            })
+            .unwrap_or_default();
+        if area.height >= 19 {
+            for line in crate::agent_turn::lines(&self.collector.current, &self.collector.timeline)
+            {
+                options.push(Line::styled(
+                    format!(
+                        " {}",
+                        crate::formatting::compact_label(
+                            &line,
+                            usize::from(area.width.saturating_sub(1))
+                        )
+                    ),
+                    CYAN,
+                ));
+            }
+        }
         let rows = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(top_height), Constraint::Min(4)])
+            .constraints([
+                Constraint::Length(top_height),
+                Constraint::Length(options.len() as u16),
+                Constraint::Min(4),
+            ])
             .split(area);
 
         draw_summary_banner(frame, rows[0], &report);
 
-        if rows[1].width >= 104 {
+        frame.render_widget(
+            Paragraph::new(options).style(Style::default().bg(PANEL)),
+            rows[1],
+        );
+        if rows[2].width >= 104 {
             let cols = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
-                .split(rows[1]);
+                .split(rows[2]);
             draw_left_workspace(frame, cols[0], &report);
             draw_advice_column(
                 frame,
@@ -79,14 +110,14 @@ impl App {
             );
         } else {
             let left_h = if report.active_model.is_some() {
-                (rows[1].height / 2 + 3).min(rows[1].height.saturating_sub(5))
+                (rows[2].height / 2 + 3).min(rows[2].height.saturating_sub(5))
             } else {
                 7
             };
             let stacked = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Length(left_h.max(5)), Constraint::Min(4)])
-                .split(rows[1]);
+                .split(rows[2]);
             draw_left_workspace(frame, stacked[0], &report);
             draw_advice_column(
                 frame,
@@ -190,23 +221,22 @@ fn draw_summary_banner(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
             let kv_cells = ((eval.kv_bytes as f64 / total_budget as f64) * bar_cells as f64)
                 .round()
                 .max(if eval.kv_bytes > 0 { 1.0 } else { 0.0 }) as usize;
-            let w_clamped = w_cells.min(bar_cells);
-            let s_clamped = s_cells.min(bar_cells.saturating_sub(w_clamped));
-            let kv_clamped = kv_cells.min(bar_cells.saturating_sub(w_clamped + s_clamped));
-            let free_cells = bar_cells.saturating_sub(w_clamped + s_clamped + kv_clamped);
-
-            let mut spans = vec![
-                Span::styled("█".repeat(w_clamped), Style::default().fg(weights_color)),
-                Span::styled("█".repeat(s_clamped), Style::default().fg(YELLOW)),
-                Span::styled("█".repeat(kv_clamped), Style::default().fg(BLUE)),
-                Span::styled("░".repeat(free_cells), Style::default().fg(DIM)),
+            let mut spans = crate::chart_render::meter::stacked(
+                bar_cells,
+                &[
+                    (w_cells, weights_color),
+                    (s_cells, YELLOW),
+                    (kv_cells, BLUE),
+                ],
+            );
+            spans.extend([
                 Span::raw("  "),
                 Span::styled("▪ ", Style::default().fg(weights_color)),
                 Span::styled(
                     format!("weights {}", bytes(eval.weights_bytes)),
                     Style::default().fg(Color::White),
                 ),
-            ];
+            ]);
             if eval.state_bytes > 0 {
                 spans.push(sep());
                 spans.push(Span::styled("▪ ", Style::default().fg(YELLOW)));
@@ -407,7 +437,7 @@ fn draw_what_fits_panel(frame: &mut Frame, area: Rect, report: &AdvisorReport) {
     let name_w: u16 = 13;
     let weight_w: u16 = if roomy { 9 } else { 8 };
     let kv_w: u16 = if roomy { 9 } else { 8 };
-    let speed_w: u16 = if roomy { 8 } else { 7 };
+    let speed_w: u16 = 9;
 
     let fp16_hdr = format!("{} KV", KvPrecision::Fp16.label(report.engine));
     let int8_hdr = format!("{} KV", KvPrecision::Int8.label(report.engine));
@@ -545,7 +575,7 @@ fn render_what_fits_row(
     }
 
     if show_verdict {
-        let verdict_color = if row.max_ctx_by_kv[2] == 0 {
+        let verdict_color = if row.eval.grade == FitGrade::Overflow || row.max_ctx_by_kv[2] == 0 {
             RED
         } else if row.eval.grade == FitGrade::Tight || row.grade_by_kv[0] != FitGrade::Comfortable {
             YELLOW

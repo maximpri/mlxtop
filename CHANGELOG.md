@@ -1,5 +1,32 @@
 # Changelog
 
+## 3.12.0 — 2026-12-29
+
+You can now follow a slow request from the GPU dashboard to Advisor and compare settings against the work you actually run. Try it on a simulated Mac or a mix of NVIDIA cards, even without a model server.
+
+### Highlights
+
+- **See each GPU alongside the workload.** Overview puts load history, memory, clocks, power and temperature in one table. The charts below line up memory pressure, cache reuse and disk activity with token rates and latency. Press `g` for GPU details and `t` for sensors.
+- **Find where an agent waited.** After a proxy request, press `4` to compare prompt growth, uncached tokens, reasoning and time to first visible output. Advisor also shows reported tool time and the local hardware readings that overlapped the request.
+- **Compare plans as soon as Advisor opens.** See how context length, parallel slots and KV precision affect memory and coverage of recent work. Press `f` to examine missed requests and peak demand.
+- **Check whether a change helped.** Run `mlxtop compare --help` to test two to four configured local endpoints with synthetic requests. With `--learn-plan`, the proxy can use comparable first-output timings from later sessions to break ties between equally safe plans.
+- **Try a four-GPU server on your laptop.** Run `mlxtop --simulate-nvidia 2x5090,1x6000,1xh100 --simulate-platform linux --simulate-at 12`. Watch the queue grow, the host start swapping and the workload recover. Use `--simulate-mac list` for Apple silicon profiles.
+
+### Also improved
+
+- Press `v` to compare server timings and recent samples on engines that report them. Ollama builds with `/metrics` expose additional queue, cache and latency readings.
+- The proxy measures native LM Studio chat and separates streamed reasoning from visible output.
+- On Linux, check per-process NVIDIA allocations when the driver reports them. Runtime VRAM and host memory have separate labels.
+- On Overview, press `,` to pause and step back, `.` to advance and Space to resume. GPU history keeps the color of each load reading.
+- Open a capture with `--simulate-recording FILE --simulate-platform windows` to review its dashboard on another machine.
+
+### Fixed
+
+- A rejected request could stop usage collection for later streams. An idle proxy could also hide an unavailable engine.
+- Advisor could suggest a context beyond the trained limit or carry a Basalt cache format into another engine.
+
+Update with `mlxtop update` or, for Homebrew installations, `brew upgrade maximpri/tap/mlxtop`.
+
 ## 3.11.0 — 2026-12-27
 
 You can now trace a slowdown back to a specific moment, even after the run ends. Advisor shows which settings would have covered your recent requests and how much memory they would leave.

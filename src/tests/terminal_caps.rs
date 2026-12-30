@@ -90,6 +90,7 @@ fn gradient_bar_color_and_panel_icons_adapt_to_tier() {
     set_enhanced_active(true);
     assert_eq!(panel_icon("memory"), Some("◆"));
     assert_eq!(panel_icon("GPU"), Some("◇"));
+    assert_eq!(panel_icon("recent journal"), Some("≣"));
     assert_eq!(panel_icon("unknown panel"), None);
     set_enhanced_active(false);
 }

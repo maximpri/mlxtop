@@ -2903,7 +2903,7 @@ fn one_prompt_uses_chunk_time_between_progress_updates() {
     // A user-sized three-row card keeps progress visible, even when
     // another request starts waiting.
     let mut layout = app.charts.arrangement.get();
-    layout.rows = Some([11., 3., 17., 6.]);
+    layout.rows = Some([17., 11., 3., 6.]);
     app.charts.arrangement.set(layout);
     let overview = crate::tests::render_app(&app, 166, 42);
     let strip = overview

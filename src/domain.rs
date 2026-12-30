@@ -813,12 +813,29 @@ impl Latency {
     }
 }
 
+/// Server-wide cumulative histogram, in seconds or tokens as exposed.
+/// A missing percentile lies above the largest finite bucket.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ServingHistogram {
+    pub(crate) metric: String,
+    pub(crate) observations: u64,
+    pub(crate) percentiles: [Option<f64>; 3],
+    pub(crate) upper_bound: Option<f64>,
+    pub(crate) interval_mean: Option<f64>,
+}
+
 /// Structured engine telemetry carried alongside `Sample` and `LlmTelemetry`
 /// so analytics, diagnostics, UI views, JSON, and Prometheus never have to
 /// reverse-parse `llm_details`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(crate) struct EngineExtras {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_turn: Option<crate::agent_turn::Turn>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) serving_histograms: Vec<ServingHistogram>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) preemptions_delta: Option<u64>,
     /// KV-cache occupancy share, 0.0..=1.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) kv_occupancy_ratio: Option<f64>,
@@ -1108,6 +1125,9 @@ pub(crate) struct Sample {
     pub(crate) vm_counters: Option<VmCounters>,
     pub(crate) llm_count: u32,
     pub(crate) llm_rss: u64,
+    /// Numeric attribution survives recording without retaining command lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recorded_runtime_vram: Option<u64>,
     #[serde(skip)]
     pub(crate) process_memory: Option<process_memory::Reading>,
     pub(crate) process_memory_growth: Option<i64>,
@@ -1180,6 +1200,8 @@ pub(crate) struct Sample {
     /// speed and model load, matched to `llm_requests` by request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) llm_request_timings: Vec<RequestTiming>,
+    #[serde(skip)]
+    pub(crate) trials: crate::compare::Advice,
     /// Structured engine telemetry beyond the shared top-level fields.
     #[serde(default, skip_serializing_if = "EngineExtras::is_empty")]
     pub(crate) llm_extras: EngineExtras,
@@ -1302,6 +1324,39 @@ impl Sample {
             .max(self.llm_rss)
     }
 
+    /// Sum the reported allocations of known runtime PIDs only. The same PID
+    /// may own memory on several cards. Reject missing, duplicated or inconsistent
+    /// rows instead of falling back to device-wide memory or the weight size.
+    pub(crate) fn runtime_vram(&self) -> Option<u64> {
+        if self.llm_remote || self.gpus.is_empty() || self.gpus.iter().any(|g| g.unified) {
+            return None;
+        }
+        if self.llm_processes.is_empty() {
+            let (used, _) = gpu::memory_totals(&self.gpus)?;
+            return self.recorded_runtime_vram.filter(|&n| n <= used);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0u64;
+        for card in &self.gpus {
+            let mut subtotal = 0u64;
+            let mut matched = false;
+            for &(pid, used) in &card.limits.processes {
+                if self.llm_processes.iter().any(|p| p.pid == pid) {
+                    if !seen.insert((&card.uuid, pid)) {
+                        return None;
+                    }
+                    matched = true;
+                    subtotal = subtotal.checked_add(used)?;
+                }
+            }
+            if !matched || subtotal > card.used? {
+                return None;
+            }
+            total = total.checked_add(subtotal)?;
+        }
+        Some(total)
+    }
+
     /// RAM in use against all of RAM, and what models can still use before
     /// swapping, as the memory panel's headline says it; the resident figure
     /// only where the OS gives no breakdown.
@@ -1311,12 +1366,26 @@ impl Sample {
             Some(sizes) => format!(
                 "RAM {} · {}",
                 crate::memory_headroom::of_total(sizes[0] + sizes[1] + sizes[2], self.total_memory),
-                crate::memory_headroom::left_for(self, self.gpu_memory())
-                    .map(crate::memory_headroom::Left::short_label)
-                    .unwrap_or_else(|| format!(
-                        "{} before swapping",
-                        bytes(crate::memory_headroom::left(sizes))
-                    ))
+                if self.swap_available && self.swap_used > 0 && self.has_discrete_gpus() {
+                    format!(
+                        "{} {}",
+                        if self.paging_unavailable {
+                            "commit over RAM"
+                        } else {
+                            "swap used"
+                        },
+                        bytes(self.swap_used)
+                    )
+                } else {
+                    crate::memory_headroom::left_for(self, self.gpu_memory())
+                        .map(crate::memory_headroom::Left::short_label)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "{} before swapping",
+                                bytes(crate::memory_headroom::left(sizes))
+                            )
+                        })
+                }
             ),
             None => format!(
                 "RAM resident {}",
@@ -1428,8 +1497,18 @@ impl Sample {
         self.paging_in().saturating_add(self.paging_out())
     }
 
+    pub(crate) fn has_gpu_details(&self) -> bool {
+        self.apple_gpu() || !self.gpus.is_empty()
+    }
+
     pub(crate) fn has_discrete_gpus(&self) -> bool {
-        cfg!(any(target_os = "linux", target_os = "windows")) && !self.gpus.is_empty()
+        (cfg!(any(target_os = "linux", target_os = "windows"))
+            || crate::simulation::PREVIEW.get().is_some()
+            || self
+                .gpus
+                .first()
+                .is_some_and(|g| g.uuid.starts_with("SIM-NVIDIA-")))
+            && !self.gpus.is_empty()
     }
 
     /// Where this machine's GPU memory comes from: a pool of its own, or
@@ -1506,6 +1585,7 @@ impl Default for Sample {
             vm_counters: None,
             llm_count: 0,
             llm_rss: 0,
+            recorded_runtime_vram: None,
             process_memory: None,
             process_memory_growth: None,
             disk: DiskActivity::default(),
@@ -1543,6 +1623,7 @@ impl Default for Sample {
             llm_max_concurrent: None,
             llama: Default::default(),
             llm_request_timings: Vec::new(),
+            trials: Default::default(),
             llm_extras: EngineExtras::default(),
             llm_active_requests: None,
             llm_waiting_requests: None,

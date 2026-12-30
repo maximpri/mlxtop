@@ -135,6 +135,7 @@ pub(super) fn test_app_with_sender(tab: usize) -> (App, Sender<CollectorView>) {
         request_scroll: 0,
         charts: chart_navigation::Navigation::default(),
         gpu_selected: 0,
+        gpu_sensors: false,
         help: false,
         summary_open: false,
         inspector: None,

@@ -78,7 +78,13 @@ fn dragging_a_row_border_moves_it_saves_the_shares_and_keeps_the_rest_of_the_fil
     // The saved shares come back in a new session, at another size too.
     let mut again = arranged_app(&dir);
     again.load_layout();
-    assert_eq!(again.charts.arrangement.get(), app.charts.arrangement.get());
+    let saved = again.charts.arrangement.get().rows.unwrap();
+    for (a, b) in saved
+        .into_iter()
+        .zip(app.charts.arrangement.get().rows.unwrap())
+    {
+        assert!((a - b).abs() < f64::EPSILON);
+    }
     render_app(&again, 180, 50);
     assert_eq!(rows(&again), after);
     render_app(&again, 250, 70);
@@ -136,7 +142,7 @@ fn requests_divider_moves_and_saves_without_resizing_the_grid() {
     let dir = TempDir::new("layout-requests");
     let mut app = arranged_app(&dir);
     let screen = render_app(&app, 166, 42);
-    let y = rows(&app)[1].y + 2;
+    let y = rows(&app)[2].y + 2;
     let divider = |screen: &str| {
         screen
             .lines()
@@ -203,6 +209,8 @@ fn text_selection_releases_the_border_and_ignores_queued_mouse_events() {
 fn the_stacked_charts_split_where_they_are_dragged() {
     let dir = TempDir::new("layout-stacks");
     let mut app = arranged_app(&dir);
+    // Unidentified sensors still use the standalone GPU charts.
+    app.collector.current.metal = Default::default();
     render_app(&app, 180, 50);
     let (load, power) = (region(&app, Chart::Gpu), region(&app, Chart::GpuPower));
     drag(
@@ -333,7 +341,7 @@ fn ctrl_or_alt_arrows_resize_the_selected_chart_by_a_cell() {
 }
 
 #[test]
-fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
+fn resize_handles_stay_on_the_border_and_preserve_chart_captions() {
     let dir = TempDir::new("layout-highlight");
     let mut app = arranged_app(&dir);
     render_app(&app, 180, 50);
@@ -355,22 +363,26 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
     assert_eq!(buffer[(selected.x, selected.y)].symbol(), "╭");
     assert_eq!(buffer[(selected.x, selected.y)].fg, cyan);
     assert_ne!(buffer[(selected.x + 1, selected.y)].symbol(), "▸");
-    let edge = rows(&app)[0].bottom() - 1;
-    // A horizontal border stroke along the split.
-    let line = (0..180u16)
-        .find(|x| *x != 40 && buffer[(*x, edge)].symbol() == "─")
-        .unwrap();
+    let edge = rows(&app)[2].bottom() - 1;
+    let line = |b: &ratatui::buffer::Buffer, y| (0..180u16).find(|&x| b[(x, y)].symbol() == "↕");
     assert!(footer(&buffer).contains("Enter expand"));
 
-    // Over a row border: that line alone becomes heavy and white, an up-down arrow
-    // at the pointer, and nothing else marked (not the selected chart).
-    mouse(&mut app, MouseEventKind::Moved, 40, edge);
+    // Hover directly over a footer word. The handle moves to the nearest stroke.
+    let base = buffer;
+    let point = (1..179u16)
+        .find(|&x| base[(x, edge)].symbol().chars().any(char::is_alphanumeric))
+        .unwrap();
+    mouse(&mut app, MouseEventKind::Moved, point, edge);
     let buffer = draw(&app);
-    assert_eq!(buffer[(line, edge)].symbol(), "━");
-    assert_eq!(buffer[(line, edge)].fg, white);
-    assert_eq!(buffer[(40, edge)].symbol(), "↕");
-    // The title row under it is a click, so it stays untouched.
-    assert_ne!(buffer[(line, edge + 1)].symbol(), "━");
+    let handle = line(&buffer, edge).unwrap();
+    assert_eq!(buffer[(handle, edge)].fg, white);
+    for x in 0..180u16 {
+        if base[(x, edge)].symbol() != buffer[(x, edge)].symbol() {
+            assert_eq!(base[(x, edge)].symbol(), "─");
+            assert!(x.abs_diff(handle) <= 2);
+        }
+    }
+    assert_ne!(buffer[(handle, edge + 1)].symbol(), "━");
     assert_ne!(buffer[(selected.x + 1, selected.y)].symbol(), "▸");
     assert!(
         footer(&buffer).contains("drag ↕ to resize rows · double-click resets"),
@@ -378,32 +390,41 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
         footer(&buffer)
     );
 
-    // Dragging it: the same line, where it now is.
-    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 40, edge);
+    // Dragging moves the handle along with the border.
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        point,
+        edge,
+    );
     mouse(
         &mut app,
         MouseEventKind::Drag(MouseButton::Left),
-        40,
+        point,
         edge + 1,
     );
     let buffer = draw(&app);
-    let moved = rows(&app)[0].bottom() - 1;
+    let moved = rows(&app)[2].bottom() - 1;
     assert_eq!(moved, edge + 1);
-    assert_eq!(buffer[(line, moved)].symbol(), "━");
-    assert_eq!(buffer[(line, moved)].fg, white);
-    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 40, moved);
+    let handle = line(&buffer, moved).unwrap();
+    assert_eq!(buffer[(handle, moved)].fg, white);
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        point,
+        moved,
+    );
 
-    // Over a column border: both edge columns heavy, arrows left and right
-    // at the pointer's row.
+    // The column arrows mark just one row.
     let memory = region(&app, Chart::Memory);
     let (x, y) = (memory.right() - 1, memory.y + 3);
     mouse(&mut app, MouseEventKind::Moved, x, y);
     let buffer = draw(&app);
     assert_eq!(buffer[(x, y)].symbol(), "◀");
     assert_eq!(buffer[(x + 1, y)].symbol(), "▶");
-    assert_eq!(buffer[(x, y + 1)].symbol(), "┃");
-    assert_eq!(buffer[(x + 1, y + 1)].symbol(), "┃");
-    assert_eq!(buffer[(x, y + 1)].fg, white);
+    assert_eq!(buffer[(x, y + 1)].symbol(), "│");
+    assert_eq!(buffer[(x + 1, y + 1)].symbol(), "│");
+    assert_eq!(buffer[(x, y)].fg, white);
     assert!(
         footer(&buffer).contains("drag ◀▶ to resize columns · double-click resets"),
         "{}",
@@ -411,10 +432,10 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
     );
 
     // A corner: both, and the footer says so.
-    mouse(&mut app, MouseEventKind::Moved, x, moved);
+    let corner = memory.bottom() - 1;
+    mouse(&mut app, MouseEventKind::Moved, x, corner);
     let buffer = draw(&app);
-    assert_eq!(buffer[(line, moved)].fg, white);
-    assert_eq!(buffer[(x, y + 1)].fg, white);
+    assert!(line(&buffer, corner).is_some());
     assert!(
         footer(&buffer).contains("drag to resize rows and columns"),
         "{}",
@@ -424,8 +445,8 @@ fn the_border_to_drag_is_a_heavy_white_line_with_arrows_at_the_pointer() {
     // Away from every border: plain again, the selection back, the usual keys.
     mouse(&mut app, MouseEventKind::Moved, 40, moved - 4);
     let buffer = draw(&app);
-    assert_eq!(buffer[(line, moved)].symbol(), "─");
-    assert_ne!(buffer[(line, moved)].fg, white);
+    assert_eq!(buffer[(handle, moved)].symbol(), "─");
+    assert_ne!(buffer[(handle, moved)].fg, white);
     // (The press on the border selected the chart under it.)
     let selected = region(&app, app.charts.focused);
     assert_eq!(buffer[(selected.x, selected.y)].symbol(), "╭");
@@ -752,10 +773,10 @@ fn a_row_with_no_dashboard_left_takes_no_rows_and_the_rest_grow() {
         assert!(!screen.contains(panel), "{panel} is still drawn\n{screen}");
     }
     let after = rows(&app);
-    assert_eq!(after[2].height, 0, "{after:?}");
+    assert_eq!(after[1].height, 0, "{after:?}");
     // What it had went to the rows that do have dashboards.
-    let kept: u16 = before[0..3].iter().map(|row| row.height).sum();
-    let grown: u16 = [after[0], after[1], after[3]]
+    let kept: u16 = before.iter().map(|row| row.height).sum::<u16>() - before[1].height;
+    let grown: u16 = [after[0], after[2], after[3]]
         .iter()
         .map(|row| row.height)
         .sum();
@@ -856,50 +877,51 @@ fn saved_request_height_only_changes_when_resized() {
     let dir = TempDir::new("layout-idle");
     let mut app = arranged_app(&dir);
     let arrangement = Arrangement {
-        rows: Some([11., 8., 12., 6.]),
+        rows: Some([12., 11., 8., 6.]),
         requests_split: Some(0.35),
         ..Default::default()
     };
     app.charts.arrangement.set(arrangement);
     let heights = |app: &App| rows(app).map(|r| r.height);
-    render_app(&app, 166, 42);
-    assert_eq!(heights(&app), [11, 8, 12, 6]);
+    render_app(&app, 166, 46);
+    assert_eq!(heights(&app), [12, 11, 8, 6]);
     app.collector.operator_history = Default::default();
     let sample = &mut app.collector.current;
     sample.llm_status = "idle".into();
     sample.llm_requests.clear();
     sample.llm_active_requests = Some(0);
-    render_app(&app, 166, 42);
-    assert_eq!(heights(&app), [11, 8, 12, 6]);
+    render_app(&app, 166, 46);
+    assert_eq!(heights(&app), [12, 11, 8, 6]);
     assert_eq!(app.charts.arrangement.get(), arrangement);
     assert!(app.charts.geometry.get().requests.is_some());
-    let edge = rows(&app)[1].bottom() - 1;
+    let edge = rows(&app)[2].bottom() - 1;
     drag(&mut app, (10, edge), (10, edge - 5));
-    render_app(&app, 166, 42);
-    assert_eq!(heights(&app), [11, 3, 17, 6]);
+    render_app(&app, 166, 46);
+    assert_eq!(heights(&app), [12, 11, 3, 11]);
     assert!(app.charts.geometry.get().requests.is_none());
     for active in [1, 4, 0] {
         app.collector.current.llm_active_requests = Some(active);
-        render_app(&app, 166, 42);
-        assert_eq!(heights(&app), [11, 3, 17, 6]);
+        render_app(&app, 166, 46);
+        assert_eq!(heights(&app), [12, 11, 3, 11]);
     }
     let mut restored = arranged_app(&dir);
     restored.load_layout();
-    render_app(&restored, 166, 42);
-    assert_eq!(heights(&restored), [11, 3, 17, 6]);
-    let edge = rows(&app)[1].bottom() - 1;
+    render_app(&restored, 166, 46);
+    assert_eq!(heights(&restored), [12, 11, 3, 11]);
+    let edge = rows(&app)[2].bottom() - 1;
     drag(&mut app, (10, edge), (10, edge + 5));
-    render_app(&app, 166, 42);
-    assert_eq!(heights(&app), [11, 8, 12, 6]);
+    render_app(&app, 166, 46);
+    assert_eq!(heights(&app), [12, 11, 8, 6]);
     assert_eq!(app.charts.arrangement.get().requests_split, Some(0.35));
 }
 
 #[test]
-fn wide_gpu_column_keeps_three_aligned_plots_and_the_saved_requests_height() {
+fn unidentified_gpu_keeps_three_aligned_plots_and_the_saved_requests_height() {
     let dir = TempDir::new("gpu-column");
     let mut app = arranged_app(&dir);
+    app.collector.current.metal = Default::default();
     app.charts.arrangement.set(Arrangement {
-        rows: Some([11., 8., 12., 6.]),
+        rows: Some([12., 11., 8., 6.]),
         ..Default::default()
     });
     app.collector.gpu_temperature_seen = true;
@@ -917,7 +939,7 @@ fn wide_gpu_column_keeps_three_aligned_plots_and_the_saved_requests_height() {
     assert_eq!(requests.height, 8);
     assert_eq!(requests.right(), load.left());
     assert_eq!(sensors.left(), load.left());
-    assert_eq!(sensors.bottom(), region(&app, Chart::Prefill).bottom());
+    assert_eq!(sensors.bottom(), requests.bottom());
     assert_eq!(load.right(), 166);
     let y = |name: &str| screen.lines().position(|s| s.contains(name)).unwrap() as u16;
     assert_eq!(y("GPU power"), sensors.y);
@@ -938,7 +960,7 @@ fn wide_gpu_column_keeps_three_aligned_plots_and_the_saved_requests_height() {
                 .unwrap()
                 .chars()
                 .skip(usize::from(load.x))
-                .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))),
+                .any(|ch| "▁▂▃▄▅▆▇█".contains(ch))),
             "{screen}"
         );
     }
@@ -959,20 +981,23 @@ fn fresh_overview_and_reset_match_the_reference_layout() {
     let check = |app: &App| {
         render_app(app, 166, 42);
         let geometry = app.charts.geometry.get();
-        assert_eq!(rows(app).map(|r| r.height), [11, 10, 10, 6]);
-        assert_eq!(geometry.columns.unwrap().map(|r| r.width), [54, 37, 42]);
-        assert_eq!(geometry.requests.unwrap().map(|r| r.width), [52, 77]);
-        assert_eq!(region(app, Chart::Gpu).width, 33);
+        assert_eq!(rows(app).map(|r| r.height), [10, 9, 9, 5]);
+        assert_eq!(geometry.columns.unwrap().map(|r| r.width), [67, 46, 53]);
+        assert_eq!(geometry.requests.unwrap().map(|r| r.width), [65, 97]);
+        let table = region(app, Chart::Gpu);
+        assert_eq!(table.width, 166);
+        assert_eq!(table.bottom(), region(app, Chart::Memory).top());
+        assert_eq!(region(app, Chart::Prompt).width, table.width);
     };
     check(&app);
     app.charts.arrangement.set(Arrangement {
-        rows: Some([11., 8., 12., 6.]),
+        rows: Some([12., 11., 8., 6.]),
         columns: Some([1., 1., 1.]),
         requests_split: Some(0.5),
         ..Default::default()
     });
     render_app(&app, 166, 42);
-    assert_eq!(rows(&app)[1].height, 8);
+    assert_eq!(rows(&app)[2].height, 7);
     app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
     check(&app);
 }

@@ -15,7 +15,7 @@ use crate::chart_render::memory_trace;
 use crate::domain::{Sample, Tone};
 use crate::formatting::bytes;
 use crate::memory_composition::{draw_composition, gpu_limit, kind_colors, segments};
-use crate::theme::{CYAN, DIM, GPU_OTHER, MUTED, OTHER_WIRED, PANEL, RED};
+use crate::theme::{CYAN, GPU_OTHER, MUTED, OTHER_WIRED, PANEL, RED};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -302,15 +302,11 @@ pub(crate) fn draw_for(
         );
         let filled =
             (u128::from(vram.min(total)) * u128::from(bar.width) / u128::from(total)) as u16;
-        for x in 0..bar.width {
-            let cell = &mut frame.buffer_mut()[(bar.x + x, bar.y)];
-            if x < filled {
-                cell.set_symbol(" ")
-                    .set_bg(near_full.unwrap_or_else(gpu_fill));
-            } else {
-                cell.set_symbol("░").set_fg(DIM).set_bg(PANEL);
-            }
-        }
+        crate::chart_render::meter::capacity(
+            frame,
+            bar,
+            [(filled, near_full.unwrap_or_else(gpu_fill))],
+        );
         y += 1;
         if detailed && y < bottom {
             text(

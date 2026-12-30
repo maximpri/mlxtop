@@ -69,8 +69,34 @@ or, under a healthy verdict, the biggest [limit](#what-limits-this-server)
 the session has measured (`Biggest limit this session: … · b for all`). How
 the verdict decides is under [Slowdowns](#slowdowns); its rarer findings are
 under [Decode efficiency](#decode-efficiency) and
-[GPU findings](#gpu-findings). On Linux and Windows with GPU cards, a compact
-table of the cards sits under the verdict.
+[GPU findings](#gpu-findings).
+
+On a healthy server, the verdict can show live generation speed, active
+requests and queue depth. Below GPU devices, read memory, KV cache and
+disk or paging activity together. Generation, prefill and latency follow,
+then requests and recent events. An idle prefill chart keeps the
+last measured rate and its age while the reading remains in view.
+
+On a wide screen the latency panel shows time to first token (TTFT) and
+inter-token latency (ITL) in milliseconds. A signed percentage compares the
+latest p50 with the median of the previous 5 to 30 consecutive p50 readings
+for this runtime and model. A rise of 20% or more appears in amber and a
+fall of 20% or more in green. Missing samples interrupt the comparison.
+
+**4/4 active** means the server is using all four request slots. The queue
+counts requests still waiting for a slot. TTFT measures the initial wait
+and ITL measures the gap between output tokens. A positive ITL change
+means a longer pause between tokens. Each plot uses its own vertical scale.
+The time plots track p50, the median. The p95 value describes the slower
+end of the distribution.
+
+In a generated simulation the timings are synthetic. The simulator models
+the median from the workload and sets p95 to 1.10 times the first-token
+wait and 1.45 times the token gap. Use live readings for performance tests.
+
+The device table below the status lines shows each card’s limits and, on wide screens,
+its load history and VRAM changes since the previous poll. A spread of 20 pp
+means the busiest GPU ran 20 percentage points above the least busy GPU.
 
 With no engine detected, `● Host monitoring only` means mlxtop can assess the
 machine but cannot judge inference speed. Host alerts still take priority.
@@ -121,9 +147,9 @@ bar:
   in muted text, never a warning colour, and the first row to go: it is
   drawn only where every other row keeps its own. Diagnostics (`d`) gives
   the arithmetic.
-- **Room before swapping** appears as a stepped line. The axis
-  runs from zero to a rounded size in MiB or GiB. A falling line means
-  less room for the model. The line colour shows memory pressure at each sample
+- **Room before swapping** appears as a shaded area. The axis
+  runs from zero to a rounded size in MiB or GiB. A falling edge means
+  less room for the model. Its colour shows memory pressure at each sample
   and highlights intervals linked to a slowdown.
 - Each part's size, with its unit, is on the panel's bottom edge, the most
   detailed split that fits (`█GPU 23.8 GiB █wired 2.1 GiB █app 4.4 GiB …`). A
@@ -365,22 +391,42 @@ individual estimates can still appear. Where two rows fit, the chart prints each
 the request number. A finished request keeps its history and loses its live
 reading.
 
-At 144 columns or wider, **Overview** can group GPU load, power and
+When **GPU devices** is visible, use the table at the top to compare each
+GPU’s load, memory, power and temperature. Press `g` for the workload,
+then `t` for sensors. With enough room, latency and queue depth sit beside
+generation and prefill. Requests span the full width below them.
+
+On a Mac, **RAM USED / LIMIT** shows the part of unified RAM held by
+the GPU and the Metal limit when known. The memory panel includes this
+usage in system RAM. On dedicated cards the panel separates host RAM
+from device memory. Where the driver reports process
+allocations, the VRAM meter distinguishes the runtime from other allocations.
+The header shows the elapsed time covered by the charts. For example,
+`Last 21s` covers 22 readings taken a second apart. Press `,` to step back,
+`.` to step forward and Space to resume. Press `i` for the Inspector. The KV cache
+panel separates occupancy, prompt reuse and evictions. Evicted tokens
+refer to the last interval and SSD eviction totals count blocks over the
+cache's lifetime.
+
+For other layouts at 144 columns or wider, **Overview** can group GPU load, power and
 temperature down the right side. Read straight down to compare them at the
 same moment. The column needs 21 rows across the main charts, a throughput
 panel and a power or temperature sensor. The saved Requests height stays in
 place. Smaller layouts keep the GPU in the throughput row.
 
-With multiple GPUs, press `Enter` on a GPU chart to compare load, power,
-temperature and memory by card. Use `[` and `]` to see more cards.
+With multiple GPUs, press `g` to compare load and memory by card.
+Press `t` for power and temperature. Use `[` and `]` to see more cards.
 History follows each device if the driver changes their order.
 
-**GPU load** shows a stepped trace on a fixed 0–100% scale. Each sample and
-the current percentage follow the same limits in **Settings → Thresholds**.
-Even in a short chart, 74% and 75% occupy different heights at the default
-limits. The chart adds low, average and peak readings when load varies and
-space permits. Use a terminal font with Unicode Braille glyphs for the
-fine steps.
+**GPU load** uses a fixed 0–100% scale. In **LOAD TREND**, the newest
+reading is on the right. Every block uses the same thresholds as the utilization
+meter. By default, green means below 75%, amber means 75–89%, and red means
+90% or higher. Changing **Settings → Thresholds** recolors the whole history.
+A low tick marks zero. A blank means the reading is missing. The top
+eighth of each row stays clear so you can follow adjacent cards separately.
+Taller charts show solid bars and add low, average and peak readings
+when load varies and space permits.
+
 On Apple Silicon it is the share of the poll the GPU spent working, from the
 same counters as its power: macOS's `Device Utilization %` is a moment's
 reading that swings from 0 to 100% several times a second, so one read a poll
@@ -394,13 +440,13 @@ the cards' power against their caps.
 
 While the GPU has a power reading (the Apple GPU's own, read without sudo,
 or the cards' board power summed) and the column has eight rows, **GPU
-power** sits under the load: bars in one colour on a watts axis from zero to
+power** sits under the load. Its bars use a watts axis from zero to
 a round number at or above the window's peak (5 W at least), the newest
 reading in the title (`45 W`). Power has no bands: its use is to line up with
 the speeds. While the Apple GPU is at least 90% busy below 90% of its highest
-clock, the bottom edge says `clock held 1204/1578 MHz` in red and those bars
-are red. Over a slowdown put on the GPU (heat, a held clock, a GPU left idle)
-the bars take the slowdown's colour.
+clock, the bottom edge says `clock held 1204/1578 MHz` in red. The bars
+turn red for those samples. During a slowdown attributed to the GPU the
+bars take the slowdown's colour.
 
 ### Recent journal and footer
 
@@ -416,12 +462,12 @@ and the keys that act on it. Over a border it says what a
 drag does there (`drag ↕ to resize rows · double-click resets`); while the
 layout differs from the default it shows `L reset layout`.
 
-Press **L** to restore the startup layout. At 166×42 with the GPU column
-visible, the top row gives memory 54 columns, KV cache 37 and paging 42.
-The GPU column uses the remaining 33. Requests splits about 40% to the live
-list and 60% to history. The host, Requests, throughput and recent journal
-use 11, 10, 10 and 6 rows respectively. These proportions scale with the
-terminal. Short screens keep the compact layout.
+Press **L** to restore the startup layout. At 166×42 with one GPU,
+the resource row gives memory 67 columns, KV cache 46 and I/O 53.
+The resource, throughput, requests and recent journal rows use 10, 9, 9
+and 5 lines respectively. Requests gives about 40% of its width to live
+work and 60% to history. The layout adapts to terminal size and the
+number of visible GPUs.
 
 ### How charts are drawn
 
@@ -433,7 +479,7 @@ the history recalculates these ranges. An axis's limits are display ranges,
 not hardware or model limits. See the [chart specification](CHART_SPEC.md)
 for the rules every chart shares.
 
-Memory uses a stepped line on the panel background.
+Memory history uses a shaded area with a bright edge.
 Generation bars rise from zero. A measured zero leaves a cyan tick.
 Missing readings leave gaps.
 Blue prefill bars show the speed of reading prompt tokens. With a single
@@ -444,8 +490,8 @@ before the first timed chunk leaves a gap. A reported zero still counts.
 With overlapping prompts or no live rate, each prompt uses the change in
 its own processed tokens, excluding newly cached tokens.
 During decoding a measured pause leaves the baseline clear and the footer
-shows the last positive prefill rate still in view. Paging lanes, compact
-GPU power and the cache interval use bars with a coloured baseline tick for measured
+shows the last positive prefill rate still in view. Paging lanes and the
+cache interval use bars with a coloured baseline tick for measured
 zero. Missing samples leave the column empty. Rate panels too
 short for axes draw a sparkline of recent samples. Newest samples are at the
 right, and every Overview time series shares one trailing window of samples
@@ -1267,21 +1313,20 @@ recorded once it worked a fifth of the time.
 
 The GPU charts share a time window.
 
-- With multiple GPUs, press `Enter` on a GPU chart to compare load, power,
-temperature and memory by card. Use `[` and `]` to see more cards.
+- With multiple GPUs, press `g` to compare load and memory by card.
+Press `t` for power and temperature. Use `[` and `]` to see more cards.
 History follows each device if the driver changes their order.
 
-**GPU load** shows the busy share on a 0–100% scale. The trace and
+**GPU load** shows the busy share on a 0–100% scale. The bar tops and
   current percentage use your busy and saturated thresholds.
 - **GPU power** shows the Apple GPU’s own watts or the combined board
   power of discrete cards. Its scale starts at zero and reaches at least
-  5 W. The wide column uses a trace. The compact and expanded views use
-  bars. The bottom edge shows the cards’ power cap when available.
+  5 W. One-row charts use solid sparklines. Taller charts use solid bars. The bottom edge shows the cards’ power cap when available.
 - **GPU temperature** tracks the hottest measured GPU on a scale of
   0–100°C (32–212°F). Higher readings or thresholds extend the scale to
-  the next 10°C. The reading and trace turn amber at 75°C (167°F) and
+  the next 10°C. The reading and bar tops turn amber at 75°C (167°F) and
   red at 85°C (185°F) by default. The system reports throttling separately.
-  In the compact and expanded layouts, a diamond above the trace marks
+  In the compact and expanded layouts, a diamond above the bars marks
   the current temperature against the two limits. Missing readings leave
   gaps. Press Enter on power or temperature to enlarge both together.
 
@@ -1342,6 +1387,13 @@ bottom edge adds a lone card's memory activity, and what the cards draw
 together against their caps where the column has no GPU power chart, while
 the edge has room.
 
+Press `g` on Overview for the device charts, including on a single card.
+Use `[` and `]` to change the selected device. Compare its load and memory
+with power and temperature when available. A selected NVIDIA card also
+shows the current PCIe link, memory clock and fan target where supported.
+The fan target is the intended percentage, which can exceed 100%. It
+does not measure rotation. Press `g` or `Esc` to restore Overview.
+
 Power, clocks, memory activity and the link come from an `nvidia-smi
 --query-gpu` call of their own, apart from the core counters and the
 clock-limit reasons (`power.draw`,
@@ -1352,9 +1404,13 @@ go with it. It runs every five seconds and its readings are kept between,
 like a Mac's power reading; a query that fails outright is tried again a
 minute later. `[N/A]`, `[Not Supported]` and anything else that is not a
 number read as unknown, field by field. On Linux, `nvidia-smi
---query-compute-apps` lists the GPU memory each process holds, but only
-where that answers a question: on an integrated GPU, and on a card at 94% of
-its VRAM or more, where Diagnostics names who holds it.
+--query-compute-apps` lists compute allocations for every NVIDIA card on
+the same schedule. The device view ranks up to eight PIDs by memory held
+on that card, even below the VRAM warning threshold. Host RSS, CPU and
+name appear only for PIDs matched to the runtime list. These observations
+can be several seconds old. A missing process list gives no evidence of
+zero usage. On older drivers mlxtop retries the limits query without
+`clocks.mem` and `fan.speed` if the extended request fails.
 
 AMD cards are read on Linux from the amdgpu driver's sysfs files under
 `/sys/class/drm/card*/device`, with no ROCm install or extra tool:
@@ -1407,8 +1463,7 @@ the per-card fields; the current Overview layout is described above.
 VRAM is shown separately for each card; any **VRAM sum** in the summary is an
 inventory total, not a shared allocation pool. `--once` lists all cards and
 their UUIDs without pagination, with every reading each card gives. These
-are physical-device readings; per-process memory is read only where it
-answers a question (above), and MIG instances are not broken down. Renderer/tiler splits
+are physical-device readings. MIG instances are not broken down. Renderer/tiler splits
 and core counts are Apple-only and stay unavailable. Thermals come from
 `/sys/class/thermal` (plus the NVIDIA or AMD card temperature when available).
 
@@ -1486,8 +1541,8 @@ percentage points. A dash is missing data.
 
 Each column in the traces represents one poll. The triangles mark the
 selection (`▼`) and warnings (`▲`). A diamond marks the reference when in
-view. A dot is a measured zero and a blank is missing. Widen the terminal
-to see more samples. Extra rows reveal changes in status and verdict.
+view. A low tick marks a measured zero. Missing samples and pauses
+in prefill leave gaps. Widen the terminal to see more samples. Extra rows reveal changes in status and verdict.
 
 ### Diagnostics and runtime setup
 
@@ -1649,22 +1704,19 @@ Mouse controls are on by default. If the footer says `m enable mouse`,
 press `m` to restore dragging. To start in text selection mode, turn off
 **Mouse capture** in Settings.
 
-Drag between the host, requests, throughput and recent Journal rows to
+Drag between the throughput, requests, host and recent Journal rows to
 change their heights. Memory and generation share a column, as do KV cache
 and prefill. When the GPU has its own column, prefill also uses the
-space under paging. Drag a column edge to resize the cards that share it. The divider inside **requests** moves independently. With
+space above paging. Drag a column edge to resize the cards that share it. The divider inside **requests** moves independently. With
 that card selected, `Ctrl` or `Alt` with `←` or `→` moves its divider one cell.
 You can also resize stacked pairs such as KV cache and runtime disk, paging
 and compression, or GPU load and GPU power.
 
 Grab a horizontal border by the lower panel edge above it (a panel's
 title row stays a click that selects it) and a vertical one by either edge.
-Where a row border meets a column border, dragging moves both. While the
-pointer is over a border, the line to grab is drawn heavy and white (`━`,
-`┃`), with arrows at the pointer for the way it moves: `◀▶` across a column
-border, `↕` on a row border. Only that line is marked: the selected chart's
-cyan border and `▸` marker step back until the pointer leaves, so the two
-are not confused.
+Where a row border meets a column border, dragging moves both. A short
+white handle marks the nearest free border stroke. Look for `◀▶` between
+columns and `↕` between rows. Chart captions stay readable as you drag.
 The footer says what a drag does there (`drag ◀▶ to resize columns ·
 double-click resets`, `drag ↕ to resize rows`, or rows and columns at a
 corner). It stays marked while dragged. No panel
@@ -1680,7 +1732,7 @@ that implement OSC 22, such as kitty, Ghostty and foot, show it; others
 ignore the request. The pointer goes back to the terminal's own when it
 leaves the Overview, when an overlay opens and when mlxtop exits. If your
 terminal prints stray characters instead, turn **Pointer shapes** off in
-Settings (`pointer_shapes`); the heavy white line works either way.
+Settings (`pointer_shapes`). The resize handle works either way.
 
 The arrangement is saved when you release a border, as shares of the screen
 rather than cells, in `config.json`'s `layout` object, so it applies at any
@@ -1716,11 +1768,10 @@ terminal's selection modifier (Shift in most terminals, Option in iTerm2 and Ter
 
 ### Small terminals
 
-The charts need 72 columns and 22 rows (24 rows on a machine with a table
-of GPU cards above them). An 80×24 terminal with a tmux status line, 80×23,
-therefore keeps its charts, in the compact rows every terminal under 32 rows
-uses. From 40 rows the host row keeps at least eleven rows by default, enough for
-the KV cache and runtime disk charts at five rows each.
+The charts need 72 columns and 22 rows on Mac, or 24 rows with a
+discrete GPU table. At 80×24 one GPU fits in a two-line table. A Mac in
+an 80×23 tmux window keeps the compact charts and omits the table.
+When the cache and runtime disk charts stack, they each need five rows.
 
 Smaller than that, mlxtop does not refuse: it shows a **digest**, one
 column with the most important first, as many lines as the terminal has
@@ -2090,11 +2141,48 @@ back to all.
 | `f` / `]` | Next event filter |
 | `[` | Previous event filter |
 
+### Serving statistics
+
+On Overview press `v` to compare the latest interval with the server's
+history. This works with vLLM, SGLang, TensorFold, Strata, Basalt,
+mlx-serve (including sushi) and Ollama builds exposing `/metrics`.
+Enable the Prompt load panel if hidden. Press `v` again or `Esc` to return.
+Before there are individual requests to chart, the prompt panel shows a
+short version beside the live queue. Actual request history takes priority.
+The `--once` report includes the stage table where available.
+
+- **Poll avg** divides the increase in a histogram's sum by the increase
+  in its count between matching scrapes. Idle intervals, counter resets
+  and the first scrape can leave this blank.
+- **p50, p95, p99** estimate the median and tails from the cumulative
+  buckets exported by the server. `N` counts observations for that row.
+  Token gaps can have many more observations than complete requests.
+  `>1.00s` means the percentile falls above the last finite bucket, one
+  second here. A dash means unavailable. Treat small samples cautiously.
+- The server may expose first token, queue wait, end to end, prompt read,
+  decode, token gaps, time per output token or input/output sizes.
+  **Time/output** is a distribution of per-request averages. **Token gap**
+  uses individual intervals. These rows can describe different requests
+  and overlap. Do not add them. Token lengths are in tokens, timings in
+  ms or seconds. Server aggregates cannot recover one request's timeline.
+- When available, the panel separates KV occupancy from prefix reuse,
+  room left, current preemptions or retractions, total preemptions and
+  speculative decoding. Traces use one column per poll, newest on the
+  right, for the same server and model. Missing values leave gaps.
+  A remote server excludes local sensors. Press `i` to investigate a
+  change in more detail.
+
 ### Advisor
 
 **Advisor** (`4`) focuses on the active model loaded on this server, combining
 its measured weight bytes, per-slot state, KV bytes per token, and this
 machine's memory budget and peak bandwidth across all 17 supported engines.
+
+**Best options** compares the selected plan with alternatives automatically.
+It updates as work arrives or you change a setting. The comparison keeps
+your engine and weights fixed. A starved workload and an idle server can
+have the same memory use, so check both coverage columns and the margin.
+Open `f` for the full comparison and the first miss.
 
 For a remote engine, open Advisor on the serving machine or inspect its
 recording locally. Advisor does not combine a remote model with local
@@ -2149,14 +2237,23 @@ when available, and one slot. A preview never changes the server.
 | `t` | Try a fitting alternative in Advisor when opened from that tab and the controls support the preset |
 | `Esc` / `f` | Go back |
 
-**Covered** counts distinct busy observations with enough detail in the
-same uninterrupted run of the model and engine. Each must fit both the
-longest prompt plus output so far and the simultaneous requests already
-running. Queued work, completed requests and incomplete rosters do not add
-slots. The full prompt counts during prefill. For an engine that gives
-only totals, a single active request with known context can count.
-Identical consecutive observation timestamps count once. The result is a
-share of samples, not a count of requests or a prediction of wait time.
+**DONE** counts the finished requests whose final prompt plus output fits
+the context. A proxy can provide lengths only at the end. Each identified
+request with known sizes counts once in the window, even if its completion
+appears on several polls. Some providers estimate output from stream pieces.
+Completions alone reveal no overlap, so Advisor keeps your slot target
+when possible. No prompt or response text is needed.
+
+**BUSY** counts distinct busy observations from the same uninterrupted
+model and engine run. Each must fit both the longest prompt plus output
+so far and the number of requests already running. The full prompt counts
+during prefill. Queued work, completions and incomplete rosters add no
+slots. A single active request with known context can count. Repeated
+observation timestamps count once. A slow request can span many polls.
+
+A dash means no evidence for that column. With neither measurement,
+**Target only** compares the selected slot and context targets. These
+results estimate capacity. They cannot predict latency, quality or speed.
 
 **Margin** estimates the memory left after reserving the full context in
 every slot, including weights, state and runtime buffers. Context beyond a
@@ -2167,10 +2264,15 @@ and still be too large if every slot fills up.
 
 With the weight choice fixed, mlxtop searches the context presets, selected
 context and model cap at 1, 2, 4 and 8 slots across the modelled KV formats.
-**Best fit** covers the most samples within budget and the model limit.
-Ties prefer a comfortable margin, unchanged KV format, higher KV precision,
-then a smaller allocation. **Keep KV** holds the format fixed and
-**12% spare** requires the comfortable margin. Duplicate rows appear once.
+**Best fit** maximizes the lower of the two measured coverage fractions
+within budget and model limits, then the higher fraction. Equal pairs favor
+finished requests.
+With only one measurement it optimizes that one. Ties favor a comfortable
+margin, unchanged KV format, higher KV precision, then a smaller allocation.
+**Keep KV** holds the format fixed and **12% spare** requires a comfortable
+margin. **More room** frees memory at equal coverage. **Longer** and
+**More slots** show what scales while holding the other dimension fixed.
+Identical plans appear once. **Best (sel)** means your choice already wins.
 Some engines allocate KV on demand. Estimated weights can include buffers.
 Verify model support for KV formats and how the runtime shards a multi-GPU
 model before using a plan.
@@ -3298,8 +3400,8 @@ observation, and past requests stay available. Use **Shift-↑ / Shift-↓** or
 | sessions | a row per inferred client session: what it is doing in a few words, then its last ten minutes on the panel's own time axis (`·` waiting, `▂` prompt, `▄` answer), while the runtime lists its requests; the queue under it | sessions and how many are answering, reading or waiting; the first-token wait; together vs alone speed; the longest wait |
 | queue | with a runtime that lists no requests: active and waiting counts over time on a shared count axis; `●`/`○` marks when compact. With one, the sessions panel's last three rows: the counts in its title and the window's bars under them | active and waiting counts |
 | generation, prefill | cyan and blue bars from zero | live tok/s, or a labeled `last` reading |
-| GPU | graded trace and current percentage on 0–100% | utilization |
-| GPU power | trace in the wide column or bars on a zero-based watts axis (at least 5 W) | the newest watts; `clock held` in red while held |
+| GPU | graded bars and current percentage on 0–100% | utilization |
+| GPU power | solid bars on a zero-based watts axis (at least 5 W) | the newest watts; `clock held` in red while held |
 | first token | one bar per request | the latest reported time in the visible window |
 
 All time-series panels share a visible sample window and zoom in Overview;
@@ -3496,7 +3598,7 @@ sessions to monitor independent endpoints concurrently.
 
 | Provider name | Default port | Read-only endpoints |
 | --- | --- | --- |
-| `ollama` | 11434 | `/api/ps`; `POST /api/show` once per model (read-only, see below) |
+| `ollama` | 11434 | `/api/ps`, optional `/metrics` and read-only `POST /api/show` once per model |
 | `lmstudio` or `llmster` | 1234 | `/api/v1/models`, fallback `/api/v0/models`, then `/v1/models` |
 | `vllm` | 8000 | `/metrics` |
 | `sglang` | 30000 | `/metrics` (requires `--enable-metrics`) |
@@ -3617,7 +3719,14 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   has counted millions the figure waits until enough passes are counted to
   read it to within a hundredth. Use the usage-file integration below for
   exact completion usage.
-- **Ollama:** `/api/ps` supplies loaded models and summed resident VRAM, and for a
+- **Ollama:** After a valid inventory response mlxtop checks for
+  [native metrics](https://github.com/ollama/ollama/blob/32f332fef119ce261fbe0c6d5319c898b2c6d855/docs/metrics.mdx).
+  Where available they give server-wide running and waiting requests,
+  prefix reuse, timing distributions and token rates at completion.
+  Historical rates can jump after a long request finishes. The inventory
+  remains usable if metrics are missing. A 404 delays the next metrics
+  check by five minutes, other failures by 30 seconds.
+  `/api/ps` supplies loaded models and summed resident VRAM, and for a
   single model its architecture and runner (`llama on llama.cpp`, `on MLX`), its
   quantization and the context it is loaded with. Residency does not establish
   request activity. For that model mlxtop also asks `POST /api/show` once per model
@@ -3801,9 +3910,9 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   `/metrics` (JSON) and `/v1/status` report its KV cache format (`nvfp4`,
   `k8v4`, `k8v5`, `int8`, `fp16`) and configured/elastic context ceiling (with
   `--kv` and `--max-context` flags read from local process arguments as fallback).
-  Basalt has no KV occupancy gauge;
-  an unloaded, loading or asleep model shows as such. Request history needs the
-  client usage recorder with provider `basalt`. Set `MLXTOP_PROVIDER_PORT` to the
+  An unloaded, loading or asleep model shows as such. When the JSON
+  `/metrics` response lists finished requests, mlxtop adds them to history.
+  Otherwise use the client recorder with provider `basalt`. Set `MLXTOP_PROVIDER_PORT` to the
   `server.port` in `basalt_config.json`, and a configured API key in
   `MLXTOP_PROVIDER_API_KEY`.
 - **Magnitude:** detected by the `magnitude` CLI, the Magnitude desktop app
@@ -3811,7 +3920,7 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
   its `magnitude-inference` engine, or selected with `MLXTOP_PROVIDER=magnitude`.
   mlxtop reads the model catalogue at `/inference/v1/models` on port 10100.
   Magnitude publishes no live rates, queues or cache counters there; its engine's
-  own routes are private to the app. Request history needs the client usage
+  own routes are private to the app. For request history use `mlxtop proxy magnitude` or the client
   recorder with provider `magnitude`; Magnitude's responses carry
   `usage.prompt_tokens_details.cached_tokens`. Set `MLXTOP_PROVIDER_URL` to the
   server root or to the same `…/inference` base your clients use. A server with
@@ -3828,9 +3937,9 @@ only to loopback unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is set.
 
 ### Live readings through mlxtop proxy
 
-Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude report nothing
-while a request runs. Their speed and token counts exist only inside each
-response, which goes to the client. `mlxtop proxy` sits between the client
+Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude can
+provide individual usage through the proxy. Server-wide totals cannot
+separate individual clients. `mlxtop proxy` sits between the client
 and the engine and counts each response as it passes.
 
 Start it with the engine's name, then point the client at the proxy's port
@@ -3860,14 +3969,18 @@ What the proxy does with a request:
 
 - It forwards every request, not only completions. Completions are counted:
   `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`,
-  `/api/chat` and `/api/generate`.
+  `/api/chat`, `/api/generate` and LM Studio's native `/api/v1/chat`.
+  For native LM Studio chat, reasoning chunks start the first-token timer
+  and text chunks mark the first visible answer. The final result supplies
+  input, output, reasoning, speed and load time where reported.
 - It keeps counts, timings and the engine’s stop reason. A prompt and its answer pass through
   memory and are never stored, logged or sent anywhere but the engine.
 - It adds `stream_options.include_usage` to a streaming OpenAI request that
   sets no stream options, because most engines send no token counts without
   it. The extra usage chunk is removed before the client sees the stream.
-  If the engine refuses the field, the proxy sends the request again
-  unchanged and stops adding it.
+  On HTTP 400 or 422 it retries once with the original request. Only a
+  successful retry turns off injection for the rest of the proxy run.
+  A request that fails twice leaves later usage collection enabled.
 - It asks the engine for an uncompressed answer to a completion, so it can
   read it.
 - When the client hangs up, the proxy closes its connection to the engine,
@@ -3876,8 +3989,9 @@ What the proxy does with a request:
 
 Limits to know:
 
-- The live speed counts pieces of the stream, one a token from these
-  engines. The finished request shows the engine's own count.
+- Live speed uses stream pieces as a token estimate. On completion the
+  engine's own output count takes priority. Without a prompt count the
+  proxy cannot add a finished request to the size history.
 - A request waiting for its first token may be queued or may be reading its
   prompt. The proxy cannot tell which, so mlxtop shows it as reading.
 - A request that does not stream is counted when it ends.
@@ -4243,3 +4357,127 @@ The adapters follow the documented read-only APIs:
 [Jan CLI](https://www.jan.ai/docs/desktop/cli),
 [Magnitude API](https://docs.magnitude.dev/api/overview), and
 [GPT4All API server](https://docs.gpt4all.io/gpt4all_api_server/home.html).
+
+### Simulate a Mac
+
+Select an Apple silicon chip and unified memory size on any supported host.
+If you omit the memory size, the profile uses its starred default. The
+default host for `--simulate-mac` or `--simulate-platform macos` is an
+M4 Max with 64 GiB. The list shows representative CPU and GPU core counts.
+A memory size can select a different chip configuration.
+
+```sh
+mlxtop --simulate-mac list
+mlxtop --simulate-mac m1 8
+mlxtop --simulate-mac m4max 64 --simulate-at 25
+mlxtop --simulate-mac m3ultra 512 --simulate-at 44
+```
+
+The `SIM MAC` header marks a synthetic oMLX workload. GPU allocations count
+once within wired memory. Occupied KV blocks, prefill buffers, compression,
+swap and disk activity change with the workload. Hosts with 8 GiB use a
+3B example. Hosts with 16–24 GiB use 8B. Larger profiles use 32B.
+Chip bandwidth sets the decode budget. The working-set ceiling, throughput,
+power and temperatures are illustrative. Use a recording from an actual
+Mac to review measured behavior with `--simulate-recording run.jsonl --simulate-platform macos`.
+
+#### Reproduce a CI failure
+
+```sh
+python3 scripts/uat.py                       # build and run the suite
+python3 scripts/uat.py --full --binary target/release/mlxtop --captures target/uat
+mlxtop --simulate-mac m4max 64 --simulate-at 25 --simulate-screen 166x42
+mlxtop --simulate-nvidia 4x5090,2x6000 --simulate-platform windows --simulate-at 25 --once --json
+```
+
+The first two commands run from a source checkout. A failed check exits
+with a nonzero status. Captures are opt-in. The suite checks the release
+binary on all three simulated platforms, including the dashboard at
+80×24 and 166×42. It covers the queue at poll 11, decode at 20, prefill
+at 24, SSD restore at 25, swap-out at 29, a pause in paging at 33, swap-in
+at 38 and recovery at 44. Add `--full` to compare JSON and both frame
+sizes at every poll across two runs. CI and private RC builds run this
+extended check automatically. Windows reports excess commit and leaves
+unsupported paging rates blank.
+
+`--simulate-screen WIDTHxHEIGHT` draws one plain-text Overview without a
+terminal, then exits. Valid sizes are 60–400 columns by 16–150 rows.
+Use `--simulate-at` to pick a poll. Synthetic charts include the earlier
+polls automatically. Synthetic time starts at noon UTC and advances one
+second per poll. Request timestamps and chart ages follow this same clock,
+including when the dashboard is paused. Simulated static reports and screen captures use default
+settings for repeatable checks. Interactive previews use your settings.
+Simulation JSON includes `simulation.mode` and `simulation.poll`. A normal
+live report omits these fields. The suite exercises rendering and analysis.
+Native driver, OS counter and real engine behavior still need hardware tests.
+
+### Simulate NVIDIA GPUs on a Mac
+
+Choose 1–16 simulated cards. No NVIDIA driver is required.
+
+```sh
+mlxtop --simulate-nvidia list                   # IDs and per-card limits
+mlxtop --simulate-nvidia h100 4                 # four H100s
+mlxtop --simulate-nvidia 2x4090,1xh100 --simulate-platform linux
+mlxtop --simulate-nvidia 2x4090,1xh100 --simulate-platform windows
+mlxtop --simulate-nvidia 4                      # four RTX A6000s
+mlxtop --simulate-nvidia 4x5090,2x6000 --simulate-platform linux --simulate-at 29
+mlxtop --simulate-nvidia 1x5080 --once --json  # one snapshot
+```
+
+Simulation starts in the normal Overview. Choose `--simulate-platform linux` (default on macOS and Linux) or `--simulate-platform windows` (default on Windows). The header shows `SIM LNX` or `SIM WIN`. The simulated engine supplies example requests and SSD cache data. Actual engines vary in what they report. The Windows preview leaves process disk rates, GPU process allocations and paging rates unavailable, just as the Windows collector does. Both previews use the host terminal and your local settings. They cannot test drivers or native OS collection.
+
+Press `g` in Overview to open the GPU view. The load rows name each GPU and the matching VRAM rows show used and total memory. The VRAM header sums installed capacity. Use `[` and `]` to change the selected card, `t` to switch between workload and sensors, `Esc` to restore Overview and `4` to open Advisor.
+
+With a runtime connected, the charts below the cards show the whole engine. Prompt sums the input tokens of running requests when available. It falls back to the reported prompt count or a labeled server median. Prefill and decode show tokens per second. KV cache shows occupancy or available space. Cache reuse shows the share of prompt tokens served from cache. The I/O trace sums runtime reads and writes, with separate current rates and SSD cache usage when available. A dash marks a missing reading. Power, temperature, clocks and compute processes remain available with `t`.
+
+**Reading the Overview.** `Model` is the reported model size. `Host RSS` sums the resident sizes of runtime processes, which can include shared pages more than once. `LLM VRAM` sums allocations attributed to matching runtime PIDs on the cards. A dash means attribution is incomplete or unavailable. The memory panel and device table include other users of the cards. Model weights already count toward the runtime allocation when loaded on the GPU.
+
+**Reading the charts.** On macOS, Linux and Windows, generation uses solid cyan bars and prefill uses blue bars. A small tick marks a measured pause in generation. Prefill stays clear between bursts. Single-row GPU histories use solid sparklines. Taller charts show solid bars for load, power and temperature. A bright edge above a shaded area shows the history of RAM, VRAM or KV cache occupancy. Missing readings leave gaps. When there’s room, the row above the bars shows the minimum, average, 95th percentile and maximum of the visible samples. These include measured zeroes and skip missing samples.
+
+On the Mac and NVIDIA inference dashboards, press `,` to pause and go back one poll. Use `,` and `.` to compare samples, then Space to resume. Read the historical summary under the current status. The card table and chart headings keep the latest values. Use `+` and `-` to change the time window. The per-request rate averages the reported rates of decoding requests when the roster is complete. Latency uses the engine's reported first-token and inter-token percentiles. The small traces follow the medians. Missing readings leave gaps.
+
+**Reproduce memory pressure.** `--simulate-at N` starts on a particular poll. With `--once` it reports just that poll. Without a starting poll, the demo advances through a repeating 48-poll cycle. One poll represents one simulated second. On Linux, polls 24–31 write 256 MiB per poll to swap. Polls 32–34 hold 2 GiB. Polls 35–42 read it back, then the system recovers. The Windows collector shows commit above physical RAM. Its paging I/O rates are unavailable. The simulation uses both platforms' memory accounting rules without allocating the memory on your computer.
+
+**Replay captured NVIDIA readings.** Run `mlxtop --record run.jsonl` on the target Linux or Windows host. Quit after the scenario, then open the file on the test computer with `mlxtop --simulate-recording run.jsonl --simulate-platform linux` or `--simulate-platform windows`, matching the source. The `REC` header identifies playback. One captured sample advances per refresh. Playback pauses on the last sample. Press Space to restart or add `--simulate-at N` to start at a particular sample. The file must contain 1–3,600 complete samples from `--record`, up to 64 MiB. JSON snapshots from `--once` use a different format. Keep recordings private as they can contain model names and device identifiers. Process command lines are omitted. New recordings retain the aggregate runtime VRAM value when available. Older files can lack this field. The dashboard recalculates findings with local settings and the history seen so far.
+
+Both modes skip live sampling and saved speed baselines. Exit and launch normally for live monitoring.
+
+**How to read the estimates.** `6000` and `pro6000` select the RTX PRO 6000 Blackwell (96 GiB). `a6000` selects the RTX A6000 (48 GiB). The demo treats nominal memory sizes as GiB. Advisor assumes equal shards. Two 24 GiB cards and one 80 GiB card have 128 GiB installed, but equal shards can use only 3 × 24 = 72 GiB. A single 16 GiB card runs a smaller 8B example with 5 GiB of weights. The other setups use a 32B example with 20 GiB of weights.
+
+The demo estimates decode speed by dividing 60% of the slowest card's bandwidth times the card count by the weight size in bytes. It divides this rate by `1 + 0.10 × additional cards` for synchronization and by `1 + 0.65 × additional active requests` per request. During a simulated transfer, decode speed and core load scale to 55% of their usual values. The demo reserves a 4 GiB KV pool, reduced to 2 GiB on the single 16 or 24 GiB card examples, with 32 KiB per token. Each worker holds 512 MiB of persistent GPU workspace and 1 GiB of host RSS. Another process holds 1 GiB on each card. Active requests, prefill and SSD restores add temporary GPU buffers within each card's available memory. The KV pool stays reserved when occupancy changes. For two 5090s and two PRO 6000s at idle this gives 20 GiB of weights, 26 GiB of runtime VRAM, 30 GiB of total VRAM use and 4 GiB of host RSS. At poll 24 the temporary buffers raise runtime VRAM to 31.5 GiB and total use to 35.5 GiB. These are illustrative assumptions. The synthetic workload includes example request and storage data that a standalone engine may omit. Use captured readings and benchmarks for performance decisions.
+
+Profile references include NVIDIA's [GeForce 3090](https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090-3090ti/), [4090](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/), [5080](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5080/), [5090](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/), [RTX A6000](https://www.nvidia.com/en-us/design-visualization/rtx-a6000/), [RTX PRO 6000](https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-6000/), [L40S](https://www.nvidia.com/en-us/data-center/l40s/), [A100](https://www.nvidia.com/en-us/data-center/a100/) and [HGX systems](https://docs.nvidia.com/reference-architectures/hgx-ai-factory-h100-h200-b200/components).
+
+### Agent turns in Advisor
+
+With an active proxy, press `4` for the last completed turn. The same numeric summary appears in `--once`. Compare prompt change, uncached tokens, reasoning, first output, first visible output (including tool requests), tool payload bytes, schema bytes and missing usage. Counts come from the engine. Missing input or output marks a completion incomplete. The latest turn is for that proxy, across its clients. Growth compares completed calls to the same requested model using `X-MLXTop-Session` or a transient fingerprint of the first text user message. Shared starting instructions can match unrelated sessions. Use distinct opaque session headers for precision.
+
+LM Studio native tool events measure the union of start-to-success or failure intervals, including argument construction. For external tools have the client attach `X-MLXTop-Tool-Ms` with the preceding measured execution time in milliseconds to the next request. Native spans take precedence. Both custom headers are stripped before forwarding. A tool request alone cannot establish execution time. Missing measurements show a dash.
+
+The dashboard aligns retained GPU, memory pressure and paging peaks to local proxy request intervals. Concurrent work shares those samples. A fast request may fall entirely between polls. A remote target or missing history cannot supply local attribution. The timing starts after receipt of the request body. Text, arguments, client session identifiers and their fingerprints stay out of the numeric summary. Tool result bytes count string results. Schema bytes use compact JSON.
+
+### Verify and learn from a comparison
+
+In `4`, press `f` and pick two fitting plans. Configure each on a separate local OpenAI-compatible server with the same model and weights. Supply each port with its actual context, slot count and KV label. Match the row text exactly, quoting labels with spaces.
+
+~~~sh
+mlxtop compare ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
+mlxtop compare --workload run.rec ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
+~~~
+
+This sends real synthetic inference traffic to two through four already running loopback ports at `/v1/chat/completions`. Choose local models and check the upstream route first. A local server can itself forward calls. The command trusts your labels and leaves settings alone. It reverses endpoint order each round. A plan qualifies only if all four arithmetic checks return the expected integers. Compare median wall time including any load, scheduling and client costs. A lead of over 5% breaks a tie. The test checks exact answers on small tasks. Verify your actual task quality before changing settings.
+
+With `--workload` the input is a trusted mlxtop recording. Four batches approximate low through peak combined prompt demand. Each uses up to four concurrent requests with synthetic padding capped at 8,192 words per request. Tokenization varies. The benchmark uses only lengths and overlap, without replaying any original instructions, tools or output. It measures batch completion time. Tests with different shapes are kept separate.
+
+To learn from future sessions, explicitly label each proxy run with the real settings of its upstream. For example
+
+~~~sh
+mlxtop proxy ollama --learn-plan 16384x2/Q8_0
+~~~
+
+Change the label after changing the server settings. The proxy saves first visible output latency for local completed requests with prompt counts. Advisor compares the same engine, exact model name and power-of-two prompt size range. At least four observations across two proxy runs per plan are needed. A failed native tool or missing positive output excludes a plan from that comparison. Completed output alone cannot prove task success. HTTP errors and client disconnects remain separate counters. Compare like workloads and cache conditions.
+
+Advisor shows qualifying pairs on `4` and in `--once`, with numbers of observations and runs in plan order. Matching live evidence can supersede the synthetic preference. A measured preference only breaks ties after coverage and the memory safety class, with current weights and the same engine. The simulated winner may differ from the fastest measured option. A stale, remote or simulated engine does not load saved trials.
+
+Local trial storage uses `advisor-trials-v1.json` beside the usual speed baselines. It holds up to 2,048 rows with an engine/model fingerprint, plan, timestamp, workload bucket or suite fingerprint, latency and result. Observations older than 14 days are ignored and pruned on the next write. This opt-in store is independent of the standard baseline switch. Remove the file to reset it, including after hardware, model or runtime changes under the same name. No private messages or credentials are saved.

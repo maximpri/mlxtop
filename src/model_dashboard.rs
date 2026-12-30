@@ -84,6 +84,17 @@ fn hardware_parts(sample: &Sample) -> Vec<String> {
             format!("{} {} GPUs", sample.gpus.len(), gpu::vendors(&sample.gpus))
         }];
     }
+    if let Some(p) = crate::simulation::PREVIEW
+        .get()
+        .filter(|_| !sample.apple_gpu())
+    {
+        return vec![match p.target {
+            crate::host::Platform::Windows => "Windows",
+            crate::host::Platform::Linux => "Linux",
+            crate::host::Platform::MacOs => "macOS",
+        }
+        .into()];
+    }
     let mut parts = vec![sample
         .metal
         .device_name
@@ -133,6 +144,9 @@ fn cpu(sample: &Sample) -> String {
 }
 
 fn rss(sample: &Sample) -> String {
+    if dedicated(sample) {
+        return format!("Host RSS {}", bytes(sample.llm_rss));
+    }
     format!(
         "LLM {}",
         if sample.llm_count > 0 {
@@ -463,7 +477,31 @@ fn cpu_field(sample: &Sample, width: usize) -> Vec<Span<'static>> {
     field
 }
 
-/// Keep the runtime footprint and CPU together. GPU readings have their own panels.
+fn dedicated(s: &Sample) -> bool {
+    s.has_discrete_gpus() && s.gpus.iter().all(|g| !g.unified)
+}
+
+/// Keep model size, per-process GPU allocations and host RSS distinct.
+fn dedicated_usage(sample: &Sample, width: usize, cpu: Line<'static>) -> Line<'static> {
+    let mut line = Line::default();
+    let vram = sample.runtime_vram().map_or_else(|| "—".into(), bytes);
+
+    let fields = [("LLM VRAM ", vram), ("Host RSS ", bytes(sample.llm_rss))];
+    for (label, v) in fields {
+        let field = Line::from(vec![
+            Span::styled(label, Style::default().fg(MUTED)),
+            Span::styled(v, Style::default().fg(Color::White)),
+            Span::styled(" · ", Style::default().fg(DIM)),
+        ]);
+        if line.width() + field.width() + cpu.width() <= width {
+            line.spans.extend(field.spans);
+        }
+    }
+    line.spans.extend(cpu.spans);
+    line
+}
+
+/// Keep the runtime footprint and CPU together.
 pub(crate) fn usage(sample: &Sample, width: usize) -> Line<'static> {
     if sample.llm_count == 0 {
         return Line::default();
@@ -471,6 +509,9 @@ pub(crate) fn usage(sample: &Sample, width: usize) -> Line<'static> {
     let cpu = Line::from(cpu_field(sample, width));
     if cpu.width() > width {
         return Line::default();
+    }
+    if dedicated(sample) {
+        return dedicated_usage(sample, width, cpu);
     }
     let mut line = Line::from(vec![
         Span::styled("LLM ", Style::default().fg(MUTED)),
@@ -520,6 +561,15 @@ fn strip(frame: &mut Frame, area: Rect, sample: &Sample, history: &request_histo
             }
             left.spans
                 .push(Span::styled(field, Style::default().fg(MUTED)));
+        }
+    }
+    if dedicated(sample) && sample.llm_fresh() {
+        if let Some(size) = sample.llm_model_size.filter(|&n| n > 0) {
+            let field = format!(" · Model {}", bytes(size));
+            if left.width() + Line::from(field.as_str()).width() + 3 <= width {
+                left.spans
+                    .push(Span::styled(field, Style::default().fg(MUTED)));
+            }
         }
     }
     left_width = left.width();

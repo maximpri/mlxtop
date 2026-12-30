@@ -31,11 +31,16 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Build release
         run: cargo build --release --locked
+      - name: Simulation UAT
+        if: runner.os != 'Windows'
+        run: python3 scripts/uat.py --full --binary target/release/mlxtop
+      - name: Simulation UAT on Windows
+        if: runner.os == 'Windows'
+        run: python scripts/uat.py --full --binary target/release/mlxtop.exe
       # After the build: the JSON output checks run the release binary.
       - name: Test scripts and the JSON output
         if: runner.os != 'Windows'
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      # The usage recorder is the one script Windows users run.
       - name: Test the usage recorder on Windows
         if: runner.os == 'Windows'
         run: python -m unittest discover -s scripts -p 'test_record_usage.py'

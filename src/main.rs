@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 mod advisor;
+mod agent_turn;
 mod analysis;
 mod anomaly;
 mod app;
@@ -16,6 +17,7 @@ mod chart_scale;
 mod chip_facts;
 mod cli;
 mod collector;
+mod compare;
 mod completion_log;
 mod compressed_memory;
 mod config;
@@ -37,12 +39,14 @@ mod gpu;
 mod gpu_amd;
 mod gpu_dashboard;
 mod gpu_findings;
-mod gpu_plot;
 mod gpu_series;
 mod gpu_temperature;
+mod gpu_workload;
 mod history;
 mod host;
 mod http_client;
+mod inference;
+mod inference_view;
 mod inspect;
 mod ioreport;
 mod journal_turns;
@@ -83,6 +87,8 @@ mod run;
 mod runtime_diagnostics;
 mod sampler;
 mod settings;
+mod simulation;
+mod simulation_mac;
 mod splash_log;
 mod stats;
 mod swap_usage;
@@ -97,6 +103,7 @@ mod view_advisor;
 mod view_chrome;
 mod view_journal;
 mod view_processes;
+mod view_serving;
 mod workload;
 
 fn main() {

@@ -70,20 +70,16 @@ fn capacity_bar(frame: &mut Frame, row: Rect, prefix: &str, label: String, used:
         Paragraph::new(prefix.to_owned()).style(Style::default().fg(MUTED)),
         Rect::new(row.x, row.y, start, 1),
     );
-    let filled_eighths =
-        u128::from(used.min(total)) * u128::from(bar_width) * 8 / u128::from(total);
-    const PARTIAL: [&str; 8] = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
-    for column in 0..bar_width {
-        let cell = &mut frame.buffer_mut()[(row.x + start + column, row.y)];
-        let eighths = filled_eighths.saturating_sub(u128::from(column) * 8).min(8);
-        if eighths == 8 {
-            cell.set_symbol(" ").set_bg(CYAN);
-        } else {
-            cell.set_symbol(PARTIAL[eighths as usize])
-                .set_fg(CYAN)
-                .set_bg(EDGE);
-        }
-    }
+    let spans = crate::chart_render::meter::share(
+        used as f64 / total as f64 * 100.,
+        usize::from(bar_width),
+        CYAN,
+        Some(EDGE),
+    );
+    frame.render_widget(
+        Paragraph::new(ratatui::text::Line::from(spans)),
+        Rect::new(row.x + start, row.y, bar_width, 1),
+    );
     frame.render_widget(
         Paragraph::new(label).style(Style::default().fg(CYAN)),
         Rect::new(row.x + start + bar_width + 1, row.y, label_width, 1),

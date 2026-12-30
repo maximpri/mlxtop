@@ -189,6 +189,7 @@ pub(crate) struct App {
     pub(crate) request_scroll: usize,
     pub(crate) charts: chart_navigation::Navigation,
     pub(crate) gpu_selected: usize,
+    pub(crate) gpu_sensors: bool,
     pub(crate) help: bool,
     /// The session summary overlay.
     pub(crate) summary_open: bool,
@@ -252,7 +253,13 @@ impl App {
         let interval = Duration::from_secs(interval);
         let thresholds = Thresholds::from_config(&config);
         Self {
-            collector: CollectorView::default(),
+            collector: CollectorView {
+                platform: crate::simulation::PREVIEW
+                    .get()
+                    .map(|p| p.target)
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
             sampler,
             interval,
             paused: false,
@@ -275,6 +282,7 @@ impl App {
                 charts
             },
             gpu_selected: 0,
+            gpu_sensors: false,
             help: false,
             summary_open: false,
             inspector: None,
@@ -355,42 +363,48 @@ impl App {
         diagnostics_log("INFO", "api_key_prompt", format!("need={need:?}"));
     }
 
+    /// Apply a sampled view to both interactive and headless dashboards.
+    pub(crate) fn receive_view(&mut self, view: CollectorView) {
+        self.track_critical_alert(&view);
+        self.gpu_selected = self
+            .collector
+            .current
+            .gpus
+            .get(self.gpu_selected)
+            .and_then(|selected| {
+                view.current
+                    .gpus
+                    .iter()
+                    .position(|gpu| gpu.uuid == selected.uuid)
+            })
+            .unwrap_or_else(|| {
+                self.gpu_selected
+                    .min(view.current.gpus.len().saturating_sub(1))
+            });
+        self.collector = view;
+        if crate::simulation::finished(self.collector.current.sequence) {
+            self.paused = true;
+        }
+        if let Some(inspector) = &mut self.inspector {
+            inspector.fill_if_empty(&self.collector.timeline);
+        }
+        if !self.collector.runtime_seen {
+            self.focus_a_shown_chart();
+        }
+        self.collector.current.temperature_unit = self.temperature_unit;
+        self.collector.current.chart_thresholds = self.thresholds;
+        self.sampler_disconnected = false;
+        self.last_view_at = Instant::now();
+        self.prompt_for_key();
+    }
+
     pub(crate) fn tick(&mut self) {
         if self.inspector.as_ref().is_some_and(|i| i.is_replay()) {
             return;
         }
         loop {
             match self.sampler.try_recv_latest() {
-                Ok(view) => {
-                    self.track_critical_alert(&view);
-                    self.gpu_selected = self
-                        .collector
-                        .current
-                        .gpus
-                        .get(self.gpu_selected)
-                        .and_then(|selected| {
-                            view.current
-                                .gpus
-                                .iter()
-                                .position(|gpu| gpu.uuid == selected.uuid)
-                        })
-                        .unwrap_or_else(|| {
-                            self.gpu_selected
-                                .min(view.current.gpus.len().saturating_sub(1))
-                        });
-                    self.collector = view;
-                    if let Some(inspector) = &mut self.inspector {
-                        inspector.fill_if_empty(&self.collector.timeline);
-                    }
-                    if !self.collector.runtime_seen {
-                        self.focus_a_shown_chart();
-                    }
-                    self.collector.current.temperature_unit = self.temperature_unit;
-                    self.collector.current.chart_thresholds = self.thresholds;
-                    self.sampler_disconnected = false;
-                    self.last_view_at = Instant::now();
-                    self.prompt_for_key();
-                }
+                Ok(view) => self.receive_view(view),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !self.sampler_disconnected {
@@ -759,7 +773,51 @@ impl App {
         }
         if self.tab == 0 {
             let last = self.collector.request_history.len().saturating_sub(1);
+            if !self.charts.expanded
+                || matches!(
+                    key.code,
+                    KeyCode::Up
+                        | KeyCode::Down
+                        | KeyCode::Left
+                        | KeyCode::Right
+                        | KeyCode::Esc
+                        | KeyCode::Enter
+                )
+            {
+                self.charts.serving = false;
+            }
             match key.code {
+                KeyCode::Char(c @ (',' | '.')) if self.inference_cursor_enabled() => {
+                    self.step_inference(c == ',');
+                }
+                KeyCode::Char('v')
+                    if self.has_serving_metrics()
+                        && self
+                            .visible_panels()
+                            .shown(crate::panels::Dashboard::PromptLoad) =>
+                {
+                    self.charts.expanded = !self.charts.expanded
+                        || self.charts.focused != Chart::Prompt
+                        || !(self.charts.serving || self.serving_stats());
+                    self.charts.serving = self.charts.expanded;
+                    self.charts.focused = Chart::Prompt;
+                }
+                KeyCode::Char('t')
+                    if self.charts.expanded
+                        && self.charts.focused == Chart::Gpu
+                        && self.collector.current.has_gpu_details() =>
+                {
+                    self.gpu_sensors = !self.gpu_sensors;
+                }
+                KeyCode::Char('g')
+                    if self.collector.current.has_gpu_details()
+                        && self.visible_panels().shown(crate::panels::Dashboard::Gpu) =>
+                {
+                    self.charts.expanded =
+                        !self.charts.expanded || self.charts.focused != Chart::Gpu;
+                    self.charts.focused = Chart::Gpu;
+                    self.charts.serving = false;
+                }
                 KeyCode::Char(key @ ('[' | ']')) => self.select_gpu(key),
                 KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
                     if !self
@@ -1472,6 +1530,7 @@ impl App {
                 }
             }
             KeyCode::Char('p') | KeyCode::Char(' ') => {
+                self.charts.cursor.set(0);
                 self.paused = !self.paused;
                 self.sampler.send(SamplerCommand::SetPaused(self.paused));
             }
@@ -1524,6 +1583,7 @@ impl App {
         self.request_scroll = 0;
         self.charts = chart_navigation::Navigation::default();
         self.gpu_selected = 0;
+        self.gpu_sensors = false;
         self.journal_filter = JournalFilter::All;
         self.alert = None;
         self.critical_episode = false;

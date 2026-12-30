@@ -319,7 +319,13 @@ impl Capability {
                     && !matches!(sample.llm_model.as_str(), "not detected" | "unknown")
             }
             "Generation" => sample.llm_generation_tps.is_some() || !requests().is_empty(),
-            "Prefill" => sample.llm_prefill_tps.is_some(),
+            "Prefill" => {
+                sample.llm_prefill_tps.is_some()
+                    || sample
+                        .llm_request_timings
+                        .iter()
+                        .any(|t| t.prefill_tps.is_some())
+            }
             "Queue" => {
                 sample.llm_active_requests.is_some() || sample.llm_waiting_requests.is_some()
             }
@@ -338,6 +344,7 @@ impl Capability {
         }
         if matches!(self.name, "Requests" | "Request first token")
             || (self.name == "Generation" && sample.llm_generation_tps.is_none())
+            || (self.name == "Prefill" && sample.llm_prefill_tps.is_none())
             || (self.name == "Cache"
                 && sample.llm_cache_efficiency.is_none()
                 && sample.llm_prefix_hit_rate.is_none())
@@ -416,19 +423,19 @@ fn capabilities(provider: &str) -> Vec<Capability> {
         ),
         "Ollama" => (
             "native loaded models",
-            "client recorder",
-            "not provided",
-            "not provided",
-            "client recorder",
-            "client recorder",
+            "proxy live / completed totals / recorder",
+            "completed totals / request timing",
+            "native metrics when exposed / proxy in flight",
+            "proxy / client recorder",
+            "native metrics when exposed / proxy / recorder",
         ),
         "LM Studio" => (
             "native loaded models / catalogue fallback",
-            "client recorder",
-            "not provided",
-            "not provided",
-            "client recorder",
-            "client recorder",
+            "proxy live / client recorder",
+            "request timing when reported",
+            "proxy in flight only",
+            "proxy / client recorder",
+            "proxy / client recorder when reported",
         ),
         "TensorFold" => (
             "native available-model catalogue",
@@ -438,21 +445,13 @@ fn capabilities(provider: &str) -> Vec<Capability> {
             "client recorder",
             "native aggregate / client recorder",
         ),
-        "Strata" => (
+        "Strata" | "Basalt" => (
             "native available-model catalogue",
             "live engine gauge; completion-counter averages otherwise",
             "live engine gauge; completion-counter averages otherwise",
             "native active / waiting",
             "native finished requests / client recorder",
             "native aggregate and finished requests",
-        ),
-        "Basalt" => (
-            "native available-model catalogue",
-            "live engine gauge; completion-counter averages otherwise",
-            "live engine gauge; completion-counter averages otherwise",
-            "native active / waiting",
-            "client recorder",
-            "native aggregate / client recorder",
         ),
         "vLLM" | "SGLang" => (
             "metric labels when present",
@@ -480,11 +479,11 @@ fn capabilities(provider: &str) -> Vec<Capability> {
         ),
         "mlx-lm" | "LocalAI" | "Jan" | "GPT4All" | "Magnitude" => (
             "native available-model catalogue",
-            "client recorder",
-            "not provided",
-            "not provided",
-            "client recorder",
-            "client recorder",
+            "proxy live / client recorder",
+            "request timing when reported",
+            "proxy in flight only",
+            "proxy / client recorder",
+            "proxy / client recorder when reported",
         ),
         _ => return Vec::new(),
     };
@@ -495,7 +494,14 @@ fn capabilities(provider: &str) -> Vec<Capability> {
         ("Queue", queue),
         ("Requests", requests),
         ("Cache", cache),
-        ("Request first token", "explicit client timing required"),
+        (
+            "Request first token",
+            if crate::provider_registry::is_proxy_eligible(provider) {
+                "proxy stream or explicit timing"
+            } else {
+                "explicit request timing required"
+            },
+        ),
     ]
     .into_iter()
     .map(|(name, source)| Capability { name, source })
@@ -511,7 +517,7 @@ fn setup(provider: &str) -> &'static [&'static str] {
         "Splash" => &["mlxtop reads Splash's /status: running requests, decode and prefill counters, Metal memory and prefix-cache reuse.", "Select with MLXTOP_PROVIDER=splash. The port is the one Splash's launcher recorded for its server (splash serve --port or SPLASH_PORT), else 8000; MLXTOP_PROVIDER_PORT overrides it.", "With splash serve --api-key or SPLASH_API_KEY, set the same key in MLXTOP_PROVIDER_API_KEY."],
         "TensorFold" => &["mlxtop reads /metrics and /v1/models; no dashboard flag is needed.", "Select with MLXTOP_PROVIDER=tensorfold (default port 8080); bearer keys use MLXTOP_PROVIDER_API_KEY.", "Decode is read live from the running requests' generated tokens; prompt counters advance at request completion. Individual request history requires the client usage recorder."],
         "Strata" => &["mlxtop reads /metrics?format=prometheus (vLLM's gauge names plus Strata's own live rates), /v1/models, and the finished requests listed in the JSON /metrics; no dashboard flag is needed.", "Select with MLXTOP_PROVIDER=strata (default port 8080 through the launcher, 8095 for a bare strata serve); set MLXTOP_PROVIDER_PORT or MLXTOP_PROVIDER_URL for a custom server root.", "Bearer keys use MLXTOP_PROVIDER_API_KEY. Each request appears in request history when it finishes, with its prompt, cached share and speeds."],
-        "Basalt" => &["mlxtop reads /metrics?format=prometheus (Basalt's basalt_* gauges, counters and live rates) and /v1/models; no dashboard flag is needed.", "Select with MLXTOP_PROVIDER=basalt (default port 8080); set MLXTOP_PROVIDER_PORT to match the server port in basalt_config.json, or MLXTOP_PROVIDER_URL for a custom server root.", "With an API key configured, set the same key in MLXTOP_PROVIDER_API_KEY. Individual request history requires the client usage recorder."],
+        "Basalt" => &["mlxtop reads /metrics?format=prometheus (Basalt's basalt_* gauges, counters and live rates) and /v1/models; no dashboard flag is needed.", "Select with MLXTOP_PROVIDER=basalt (default port 8080); set MLXTOP_PROVIDER_PORT to match the server port in basalt_config.json, or MLXTOP_PROVIDER_URL for a custom server root.", "With an API key configured, set the same key in MLXTOP_PROVIDER_API_KEY. JSON /metrics can supply finished requests. Otherwise use the client recorder."],
         "Magnitude" => &["mlxtop reads the model catalogue at /inference/v1/models; Magnitude publishes no live rates or queues.", "Select with MLXTOP_PROVIDER=magnitude (default port 10100); set MLXTOP_PROVIDER_PORT or MLXTOP_PROVIDER_URL for another server. A remote server needs its Network access key in MLXTOP_PROVIDER_API_KEY.", "For live speed, first-token time and requests in flight, run mlxtop proxy with this runtime's name (as mlxtop proxy ollama) and point the client at http://127.0.0.1:10064. mlxtop counts each answer as it passes and stores no prompt.", "A client that cannot change its address can report finished requests instead: integrate scripts/record_usage.py and set MLXTOP_USAGE_FILE to its JSONL file."],
         "KoboldCpp" => &["Enable the local server and check /api/extra/perf; it describes the last result, not a live request.", "Select with MLXTOP_PROVIDER=koboldcpp; set MLXTOP_PROVIDER_PORT for a custom port."],
         "Ollama" | "LM Studio" | "mlx-lm" | "LocalAI" | "Jan" | "GPT4All" => &["Enable the runtime's local API server and select it with MLXTOP_PROVIDER.", "Use MLXTOP_PROVIDER_PORT or MLXTOP_PROVIDER_URL for a custom endpoint; bearer keys use MLXTOP_PROVIDER_API_KEY.", "For live speed, first-token time and requests in flight, run mlxtop proxy with this runtime's name (as mlxtop proxy ollama) and point the client at http://127.0.0.1:10064. mlxtop counts each answer as it passes and stores no prompt.", "A client that cannot change its address can report finished requests instead: integrate scripts/record_usage.py so completed responses write counters to a JSONL file.", "Set MLXTOP_USAGE_FILE=/absolute/path/usage.jsonl when starting mlxtop. This variable alone does not record requests.", "Recorder setup: https://github.com/maximpri/mlxtop/blob/main/docs/USER_GUIDE.md#client-reported-usage-file"],

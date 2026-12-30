@@ -152,6 +152,17 @@ pub(crate) fn pressure_state_label(sample: &Sample) -> &'static str {
 /// Where the runtime reading came from, with its age once it is no longer
 /// fresh: a live reading a second old needs no "0s old".
 pub(crate) fn telemetry_source(sample: &Sample) -> String {
+    if let Some(p) = crate::simulation::PREVIEW.get() {
+        return if sample.sequence == 0 {
+            "WAITING".into()
+        } else if p.finished(sample.sequence) {
+            "END · SPACE RESTART".into()
+        } else if p.recorded() {
+            format!("REPLAY #{}", sample.sequence)
+        } else {
+            format!("SIM #{}", (sample.sequence.saturating_sub(1) % 48) + 1)
+        };
+    }
     let label = match sample.llm_source {
         TelemetrySource::Live => "LIVE",
         TelemetrySource::Log => "LOG",
@@ -229,7 +240,7 @@ pub(crate) fn telemetry_age(observed_at: Option<SystemTime>) -> String {
     let Some(observed_at) = observed_at else {
         return "age —".into();
     };
-    let seconds = SystemTime::now()
+    let seconds = crate::simulation::now()
         .duration_since(observed_at)
         .map(|age| age.as_secs())
         .unwrap_or(0);

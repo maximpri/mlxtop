@@ -65,6 +65,8 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Build
         run: cargo build --release --locked
+      - name: Simulation UAT
+        run: python3 scripts/uat.py --binary target/release/mlxtop
       - name: Smoke test
         run: |
           target/release/mlxtop --version
@@ -112,6 +114,8 @@ jobs:
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build static binary
         run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Simulation UAT
+        run: python3 scripts/uat.py --binary target/${{ matrix.target }}/release/mlxtop
       - name: Check the binary is static and runs
         run: |
           binary=target/${{ matrix.target }}/release/mlxtop
@@ -150,6 +154,8 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Build
         run: cargo build --release --locked
+      - name: Simulation UAT
+        run: python scripts/uat.py --binary target/release/mlxtop.exe
       - name: Smoke test
         run: |
           target/release/mlxtop.exe --version

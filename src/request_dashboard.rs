@@ -795,7 +795,7 @@ fn draw_bar(frame: &mut Frame, area: Rect, usage: &domain::RequestUsage, live: b
         .map(units)
         .unwrap_or(0)
         .min(read);
-    let blocks = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+    use crate::chart_render::plot::{bar_rows, BLOCKS};
     if total == 0 {
         for x in area.left()..area.right() {
             frame.buffer_mut()[(x, area.bottom() - 1)]
@@ -804,19 +804,16 @@ fn draw_bar(frame: &mut Frame, area: Rect, usage: &domain::RequestUsage, live: b
         }
         return;
     }
-    for row in 0..area.height {
-        let part = total.saturating_sub(u64::from(row) * 8).min(8) as usize;
-        if part == 0 {
-            continue;
-        }
+    for (row, part) in bar_rows(total as usize) {
+        let row = row as u16;
         let cached_part = cached.saturating_sub(u64::from(row) * 8).min(8) as usize;
         // Full cells are filled backgrounds: terminals leave a gap between
         // rows of block glyphs. A queued request is hatched: not running yet.
         let read_part = read.saturating_sub(u64::from(row) * 8).min(8) as usize;
         let (glyph, fg, bg) = if queued {
-            (if part == 8 { "▒" } else { blocks[part] }, color, PANEL)
+            (if part == 8 { '▒' } else { BLOCKS[part] }, color, PANEL)
         } else if read_part == 0 {
-            (if part == 8 { "░" } else { blocks[part] }, DIM, PANEL)
+            (if part == 8 { '░' } else { BLOCKS[part] }, DIM, PANEL)
         } else if read_part < part {
             // A cell has two colours. Prioritize the moving boundary
             // over a cache split that falls inside the same cell.
@@ -825,20 +822,20 @@ fn draw_bar(frame: &mut Frame, area: Rect, usage: &domain::RequestUsage, live: b
             } else {
                 CYAN
             };
-            (blocks[read_part], fill, EDGE)
+            (BLOCKS[read_part], fill, EDGE)
         } else if cached_part == part && part == 8 {
-            (" ", GREEN, GREEN)
+            (' ', GREEN, GREEN)
         } else if cached_part == part {
-            (blocks[part], GREEN, PANEL)
+            (BLOCKS[part], GREEN, PANEL)
         } else if cached_part > 0 && part == 8 {
-            (blocks[cached_part], GREEN, color)
+            (BLOCKS[cached_part], GREEN, color)
         } else if part == 8 {
-            (" ", color, color)
+            (' ', color, color)
         } else {
             // A partial cell has an empty area too: keep its measured height
             // and leave a mixed cell unsplit, so equal cache ratios never flip
             // color with rounding. The readout retains exact reuse.
-            (blocks[part], color, PANEL)
+            (BLOCKS[part], color, PANEL)
         };
         for x in area.left()..area.right() {
             let cell = &mut frame.buffer_mut()[(x, area.bottom() - 1 - row)];
@@ -853,9 +850,9 @@ fn draw_bar(frame: &mut Frame, area: Rect, usage: &domain::RequestUsage, live: b
                 } else {
                     DIM
                 };
-                cell.set_symbol(blocks[part]).set_fg(fill).set_bg(PANEL);
+                cell.set_char(BLOCKS[part]).set_fg(fill).set_bg(PANEL);
             } else {
-                cell.set_symbol(glyph).set_fg(fg).set_bg(bg);
+                cell.set_char(glyph).set_fg(fg).set_bg(bg);
             }
         }
     }
@@ -921,6 +918,23 @@ fn draw_request_totals(frame: &mut Frame, area: Rect, shown: &[(usize, &Entry)])
         ]));
     }
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// A model inventory cannot reveal requests made through other clients.
+fn request_hint(s: &Sample) -> Option<String> {
+    if s.llm_status == "proxy idle · API unavailable" {
+        return Some("Proxy listening · check engine API with d".into());
+    }
+    if !s.llm_fresh() || s.llm_active_requests.is_some() || s.llm_waiting_requests.is_some() {
+        return None;
+    }
+    let provider = crate::provider_registry::find_by_name(&s.llm_provider)?;
+    provider.proxy_eligible.then(|| {
+        format!(
+            "mlxtop proxy {} · route client through proxy",
+            provider.choice
+        )
+    })
 }
 
 /// A manually reduced three-row card still follows the selected request.
@@ -1115,7 +1129,12 @@ fn draw_request_strip(
         } else {
             "No requests yet"
         };
-        append_detail(&mut line, label.into(), MUTED, width);
+        append_detail(
+            &mut line,
+            request_hint(sample).unwrap_or_else(|| label.into()),
+            MUTED,
+            width,
+        );
     }
     frame.render_widget(
         Paragraph::new(line),
@@ -1413,7 +1432,10 @@ fn draw_prompt_body(
     let Some(index) = selected else {
         // Nothing to chart yet: one line says why, and the Overview gives
         // this panel no more rows than that line needs.
-        let line = if sample.llm_status == "untracked" {
+        let hint = request_hint(sample);
+        let line = if let Some(hint) = hint.as_deref() {
+            hint
+        } else if sample.llm_status == "untracked" {
             "busy outside oMLX · requests sent straight to Splash report no prompt counts"
         } else if sample.llm_active_requests.is_some_and(|n| n > 0) {
             "waiting for the prompt size"
