@@ -14,7 +14,7 @@ See why inference slows down, where your agent waits and which settings fit your
 
 [**Quick start**](#quick-start) · [Ollama & LM Studio](#proxy-mode) · [Advisor](#advisor) · [Download](https://github.com/maximpri/mlxtop/releases/latest) · [Guide](docs/USER_GUIDE.md)
 
-[![Watch the demo. Throughput falls on a four-GPU server as the host starts swapping.](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
+[![Watch the full-size 1080p demo. Throughput falls on a four-GPU server as the host starts swapping.](assets/demo/mlxtop-demo.gif)](https://maximpri.github.io/mlxtop/mlxtop-demo.mp4 "Watch the full-size demo (1080p)")
 
 </div>
 
