@@ -2,8 +2,10 @@
 //! Process detection, grouping and per-process page-in rates.
 use crate::domain::{Consumer, LlmProcess, ProcessSnapshot};
 use crate::history::delta;
-use crate::host::Platform;
-use std::time::Duration;
+use crate::host::{Host, Platform};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
 /// One process as reported by `ps` or the Windows process list.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProcessRow {
@@ -119,7 +121,159 @@ fn parse_ps_line(line: &str, platform: Platform) -> Option<ProcessRow> {
     })
 }
 
+/// Darwin pays for a separate argument lookup for every process in an
+/// "args" listing. Poll the counters and process identity together, and
+/// only look up commands for new identities between full refreshes.
+#[derive(Default)]
+pub(crate) struct MacProcessCache {
+    identities: HashMap<u32, MacIdentity>,
+    refreshed: Option<Instant>,
+}
+
+struct MacIdentity {
+    tag: String,
+    name: String,
+    provider: Option<String>,
+    hidden: bool,
+    // Retain command lines only for runtimes, as in ProcessSnapshot.
+    command: Option<String>,
+}
+
+impl MacIdentity {
+    fn from_args(tag: String, args: &str) -> Self {
+        let command = args.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = executable_name(&command);
+        let provider = process_provider(&name, &command);
+        Self {
+            tag,
+            hidden: hidden_consumer(&name, &command),
+            command: provider.is_some().then_some(command),
+            name,
+            provider,
+        }
+    }
+}
+
+impl MacProcessCache {
+    const REFRESH: Duration = Duration::from_secs(10);
+    // Bound the number of ps subprocesses on a busy host.
+    const BULK_THRESHOLD: usize = 4;
+
+    fn commands(host: &dyn Host) -> Option<HashMap<u32, String>> {
+        let args = host.command("/bin/ps", &["-axo", "pid=,args="])?;
+        let mut commands = HashMap::new();
+        for line in args.lines().filter(|line| !line.trim().is_empty()) {
+            let (pid, command) = line.trim_start().split_once(char::is_whitespace)?;
+            commands.insert(pid.parse::<u32>().ok()?, command.trim_start().to_owned());
+        }
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        host: &dyn Host,
+        now: Instant,
+    ) -> Option<(ProcessSnapshot, HashMap<u32, String>)> {
+        // Treat the start time and kernel name as one opaque field. The
+        // kernel name can be truncated and is unsuitable for detection.
+        let listing = host.command(
+            "/bin/ps",
+            &[
+                "-axo",
+                "pid=,rss=,%cpu=,%mem=,state=,pagein=,lstart=,ucomm=",
+            ],
+        )?;
+        let mut rows = listing
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| parse_ps_line(line, Platform::MacOs))
+            .collect::<Option<Vec<_>>>()?;
+        // The listing always includes ps itself, which exits before the
+        // second lookup. Don't pay for a guaranteed miss each poll.
+        rows.retain(|row| !row.command.ends_with(" ps"));
+        if rows.is_empty() {
+            return None;
+        }
+        let misses = rows
+            .iter()
+            .filter(|row| {
+                self.identities
+                    .get(&row.pid)
+                    .is_none_or(|id| id.tag != row.command)
+            })
+            .take(Self::BULK_THRESHOLD)
+            .count();
+        // Refresh even unchanged identities periodically. A launcher can
+        // exec another program with the same short name and start time.
+        let refresh = misses >= Self::BULK_THRESHOLD
+            || self
+                .refreshed
+                .is_none_or(|at| now.duration_since(at) >= Self::REFRESH);
+        let mut bulk = if refresh {
+            let commands = Self::commands(host)?;
+            self.refreshed = Some(now);
+            self.identities.clear();
+            Some(commands)
+        } else {
+            None
+        };
+        let mut current = HashMap::with_capacity(rows.len());
+        let mut names = HashMap::with_capacity(rows.len());
+        let mut classified = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            let id = match self
+                .identities
+                .remove(&row.pid)
+                .filter(|id| id.tag == row.command)
+            {
+                Some(id) => id,
+                None => {
+                    let args = match &mut bulk {
+                        Some(commands) => commands.remove(&row.pid),
+                        None => {
+                            host.command("/bin/ps", &["-p", &row.pid.to_string(), "-o", "args="])
+                        }
+                    };
+                    // A process may have exited between the two listings.
+                    let Some(args) = args.filter(|s| !s.trim().is_empty()) else {
+                        continue;
+                    };
+                    MacIdentity::from_args(row.command, &args)
+                }
+            };
+            row.name.clone_from(&id.name);
+            row.command = id.command.clone().unwrap_or_default();
+            names.insert(row.pid, id.name.clone());
+            let pid = row.pid;
+            classified.push((row, id.provider.clone(), id.hidden));
+            current.insert(pid, id);
+        }
+        self.identities = current;
+        if self.identities.is_empty() {
+            self.refreshed = None;
+            return None;
+        }
+        Some((snapshot_classified(classified), names))
+    }
+}
+
+fn hidden_consumer(name: &str, command: &str) -> bool {
+    matches!(name, "ps" | "awk")
+        || name.to_ascii_lowercase().contains("mlxtop")
+        || command.to_ascii_lowercase().contains("mlxtop")
+}
+
 pub(crate) fn snapshot(rows: Vec<ProcessRow>) -> ProcessSnapshot {
+    snapshot_classified(rows.into_iter().map(|row| {
+        let provider = process_provider(&row.name, &row.command);
+        let hidden = hidden_consumer(&row.name, &row.command);
+        (row, provider, hidden)
+    }))
+}
+
+fn snapshot_classified(
+    rows: impl IntoIterator<Item = (ProcessRow, Option<String>, bool)>,
+) -> ProcessSnapshot {
     let mut llm_count = 0;
     let mut llm_rss = 0;
     let mut llm_cpu = 0.0;
@@ -128,7 +282,7 @@ pub(crate) fn snapshot(rows: Vec<ProcessRow>) -> ProcessSnapshot {
     let mut consumers: Vec<Consumer> = Vec::new();
     let mut llm_processes: Vec<LlmProcess> = Vec::new();
 
-    for row in rows {
+    for (row, detected, hidden) in rows {
         let ProcessRow {
             pid,
             rss,
@@ -139,8 +293,7 @@ pub(crate) fn snapshot(rows: Vec<ProcessRow>) -> ProcessSnapshot {
             name,
             command,
         } = row;
-        let lower = format!("{name} {command}").to_ascii_lowercase();
-        if let Some(detected) = process_provider(&name, &command) {
+        if let Some(detected) = detected {
             // oMLX 0.7.1 can serve a model through a Splash child process on
             // a private port; its API still belongs to oMLX, so a Splash
             // engine never outranks another runtime, whatever the ps order.
@@ -172,7 +325,7 @@ pub(crate) fn snapshot(rows: Vec<ProcessRow>) -> ProcessSnapshot {
             });
         }
 
-        if lower.contains("mlxtop") || name == "ps" || name == "awk" {
+        if hidden {
             continue;
         }
         if let Some(consumer) = consumers.iter_mut().find(|c| c.name == name) {

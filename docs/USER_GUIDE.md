@@ -4294,6 +4294,12 @@ script. Resident memory (RSS) is the median of one reading per second for
 the dashboard process alone. Helper memory is excluded.
 
 Results depend on the OS, process count, available sensors and workload.
+On macOS, mlxtop reads CPU, RSS and page-ins on every poll. It looks up
+commands for new processes and when a process's start time or short name
+changes. At the default interval it rechecks all commands every ten seconds.
+An app that replaces itself under the same name and PID may take that
+long to appear.
+
 On macOS the dashboard also runs `top` to identify processes during
 compression spikes. The normal interval is five seconds, with backoff for
 slow reads. Turn off `compressed_processes` in [Settings](#settings) to skip

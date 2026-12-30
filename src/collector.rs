@@ -383,6 +383,7 @@ pub(crate) struct Collector {
     pub(crate) previous_soc: Option<crate::ioreport::Snapshot>,
     /// The last process listing read, and how many reads have failed since.
     pub(crate) last_processes: Option<(crate::domain::ProcessSnapshot, u32)>,
+    mac_processes: crate::processes::MacProcessCache,
     /// The ports the runtime's processes listen on, read from the OS.
     pub(crate) listening: crate::listening::Listening,
     /// Each process's compressed memory from reading to reading, and the
@@ -558,6 +559,7 @@ impl Collector {
             reading_stretch: ReadingStretch::default(),
             cached_at_start: None,
             last_processes: None,
+            mac_processes: Default::default(),
             listening: Default::default(),
             compressed: crate::compressed_memory::Tracker::from_config(&config),
             variants: crate::model_variant::Variants::default(),
@@ -796,25 +798,22 @@ impl Collector {
             Platform::Windows => sample_windows_gpu_thermal(host, &mut sample, &self.current.gpus),
         }
 
+        let full_listing = |program: &str, fields: &str| {
+            host.command(program, &["-axo", fields])
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| parse_processes_with_names(&text, self.platform))
+        };
         let listing = match self.platform {
-            // Darwin's comm is a second, truncated lookup of the same
-            // executable path that starts args. Read it just once per PID.
-            Platform::MacOs => host.command(
-                "/bin/ps",
-                &["-axo", "pid=,rss=,%cpu=,%mem=,state=,pagein=,args="],
-            ),
-            // Linux `ps` has no `pagein` column; `maj_flt` (major faults)
-            // keeps the same positional layout for the shared parser.
-            Platform::Linux => host.command(
-                "ps",
-                &["-axo", "pid=,rss=,%cpu=,%mem=,stat=,maj_flt=,comm=,args="],
-            ),
+            Platform::MacOs => self
+                .mac_processes
+                .read(host, now)
+                .or_else(|| full_listing("/bin/ps", "pid=,rss=,%cpu=,%mem=,state=,pagein=,args=")),
+            // Linux uses major faults in place of Darwin's pagein column.
+            Platform::Linux => {
+                full_listing("ps", "pid=,rss=,%cpu=,%mem=,stat=,maj_flt=,comm=,args=")
+            }
             Platform::Windows => None,
-        }
-        // `ps` always lists itself: empty output is a failed read too.
-        .filter(|text| !text.trim().is_empty());
-        // Parse `ps` once so both process detection and `compressed_memory`
-        // share the same PID -> executable name map.
+        };
         let (process_snapshot, pid_names) = match (self.platform, listing) {
             (Platform::Windows, _) => (
                 snapshot(
@@ -825,8 +824,7 @@ impl Collector {
                 ),
                 None,
             ),
-            (_, Some(text)) => {
-                let (fresh, names) = parse_processes_with_names(&text, self.platform);
+            (_, Some((fresh, names))) => {
                 self.last_processes = Some((fresh.clone(), 0));
                 (fresh, Some(names))
             }

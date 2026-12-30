@@ -3233,3 +3233,110 @@ fn direct_apple_readings_avoid_repeated_registry_commands() {
         .collect();
     assert_eq!(reads, ["/usr/sbin/ioreg -r -d 1 -w 0 -c IOAccelerator"]);
 }
+
+const MAC_SHORT: &str = "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,lstart=,ucomm=";
+const MAC_ARGS: &str = "/bin/ps -axo pid=,args=";
+
+#[test]
+fn mac_processes_poll_metrics_even_when_reusing_detection() {
+    let now = Instant::now();
+    let host = FakeHost::default()
+        .command(MAC_SHORT, "7 200 0 0.1 S 42 Wed Dec 30 00:00:01 2026 Python\n8 600 5 0.2 S 0 earlier My App\n9 1 0 0 R 0 now ps")
+        .command(MAC_SHORT, "7 500 85 0.4 R 46 Wed Dec 30 00:00:01 2026 Python\n10 1 0 0 R 0 later ps")
+        .command(MAC_ARGS, "7 /usr/bin/python3 -m mlx_lm.server\n8 /Applications/My App.app/Contents/MacOS/My App --sample")
+        .command(MAC_ARGS, "7 /usr/bin/python3 script.py");
+    let mut cache = crate::processes::MacProcessCache::default();
+    let (first, names) = cache.read(&host, now).unwrap();
+    assert_eq!(names[&8], "My App");
+    assert_eq!(first.provider.as_deref(), Some("mlx-lm"));
+    let (next, names) = cache.read(&host, now + Duration::from_secs(1)).unwrap();
+    assert_eq!(names.len(), 1);
+    let runtime = next.top_llm.unwrap();
+    assert_eq!(runtime.command, "/usr/bin/python3 -m mlx_lm.server");
+    assert_eq!(
+        (runtime.rss, runtime.cpu, runtime.pageins),
+        (500 * 1024, 85.0, Some(46))
+    );
+    assert_eq!(runtime.memory_percent, Some(0.4));
+    assert_eq!(runtime.state, "R");
+    assert_eq!(host.calls(), [MAC_SHORT, MAC_ARGS, MAC_SHORT]);
+    // Same short name and PID, but a different command at the next refresh.
+    let (later, _) = cache.read(&host, now + Duration::from_secs(10)).unwrap();
+    assert_eq!(later.llm_count, 0);
+}
+
+#[test]
+fn mac_processes_detect_new_processes_exec_and_pid_reuse_without_waiting() {
+    let now = Instant::now();
+    let host = FakeHost::default()
+        .command(MAC_SHORT, "1 200 0 0 S 0 earlier launchd")
+        .command(MAC_ARGS, "1 /sbin/launchd")
+        .command(
+            MAC_SHORT,
+            "1 200 0 0 S 0 earlier launchd\n7 100 0 0 S 0 first python",
+        )
+        .command("/bin/ps -p 7 -o args=", "python -m mlx_lm.server")
+        .command(MAC_SHORT, "7 200 0 0 S 0 second python")
+        .command("/bin/ps -p 7 -o args=", "python script.py")
+        .command(
+            MAC_SHORT,
+            "7 200 0 0 S 0 second splash\n8 200 0 0 S 0 third exited",
+        )
+        .command("/bin/ps -p 7 -o args=", "/engine/splash");
+    let mut cache = crate::processes::MacProcessCache::default();
+    for (i, provider) in [None, Some("mlx-lm"), None, Some("Splash")]
+        .into_iter()
+        .enumerate()
+    {
+        let (snapshot, names) = cache
+            .read(&host, now + Duration::from_secs(i as u64))
+            .unwrap();
+        assert_eq!(snapshot.provider.as_deref(), provider);
+        assert!(!names.contains_key(&8));
+    }
+    assert_eq!(
+        host.calls()
+            .iter()
+            .filter(|c| c.as_str() == MAC_ARGS)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn mac_processes_fall_back_on_failed_or_malformed_listings() {
+    let now = Instant::now();
+    for host in [
+        FakeHost::default().command(MAC_SHORT, "bad data"),
+        FakeHost::default().command(MAC_SHORT, "1 200 0 0 S 0 earlier launchd"),
+        FakeHost::default()
+            .command(MAC_SHORT, "1 200 0 0 S 0 earlier launchd")
+            .command(MAC_ARGS, "bad data"),
+    ] {
+        let mut cache = crate::processes::MacProcessCache::default();
+        assert!(cache.read(&host, now).is_none());
+    }
+}
+
+#[test]
+fn mac_process_churn_uses_one_bulk_lookup_and_recovers_after_failure() {
+    let now = Instant::now();
+    let listing =
+        "2 20 0 0 R 0 a python\n3 20 0 0 R 0 b node\n4 20 0 0 R 0 c python\n5 20 0 0 R 0 d splash";
+    let host = FakeHost::default()
+        .command(MAC_SHORT, "1 10 0 0 S 0 earlier launchd")
+        .command(MAC_ARGS, "1 /sbin/launchd")
+        .command(MAC_SHORT, listing)
+        .command(MAC_ARGS, "")
+        .command(MAC_ARGS, "2 python\n3 node\n4 python\n5 /engine/splash");
+    let mut cache = crate::processes::MacProcessCache::default();
+    assert_eq!(cache.read(&host, now).unwrap().0.llm_count, 0);
+    assert!(cache.read(&host, now + Duration::from_secs(1)).is_none());
+    let (view, names) = cache.read(&host, now + Duration::from_secs(2)).unwrap();
+    assert_eq!(view.provider.as_deref(), Some("Splash"));
+    assert_eq!(names.len(), 4);
+    assert_eq!(
+        host.calls(),
+        [MAC_SHORT, MAC_ARGS, MAC_SHORT, MAC_ARGS, MAC_SHORT, MAC_ARGS]
+    );
+}
