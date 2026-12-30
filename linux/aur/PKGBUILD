@@ -1,0 +1,23 @@
+# Maintainer: Maxim Priezjev <maximpri@users.noreply.github.com>
+pkgname=mlxtop-bin
+pkgver=3.12.1
+pkgrel=1
+pkgdesc='Terminal monitor for local inference servers and GPU workloads'
+arch=('x86_64' 'aarch64')
+url='https://github.com/maximpri/mlxtop'
+license=('MIT')
+provides=("mlxtop=$pkgver")
+conflicts=('mlxtop')
+options=('!strip')
+source_x86_64=("$url/releases/download/v$pkgver/mlxtop-$pkgver-x86_64-unknown-linux-musl.tar.gz")
+source_aarch64=("$url/releases/download/v$pkgver/mlxtop-$pkgver-aarch64-unknown-linux-musl.tar.gz")
+sha256sums_x86_64=('3b468ddf4b9e8e89cf3cd9767ad868b0f32d923af6910fbf8340232703f4892c')
+sha256sums_aarch64=('ddf7812ad15850f0d73ac6b4224e1e1d94f489a13c5fcebf0e1f32ab8c5b5411')
+
+package() {
+    cd "mlxtop-$pkgver-$CARCH-unknown-linux-musl"
+    install -Dm755 mlxtop "$pkgdir/usr/bin/mlxtop"
+    install -Dm644 scripts/record_usage.py "$pkgdir/usr/share/mlxtop/record_usage.py"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE THIRD_PARTY_NOTICES.md
+    cp -R licenses "$pkgdir/usr/share/licenses/$pkgname/dependencies"
+}

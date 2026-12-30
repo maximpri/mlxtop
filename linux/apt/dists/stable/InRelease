@@ -1,0 +1,45 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Wed, 30 Dec 2026 20:18:33 +0000
+Origin: mlxtop
+Suite: stable
+MD5Sum:
+ 9a5d33164d230e1086530583631e8f2e              655 main/binary-amd64/Packages
+ e70bc15f546d2b4571675ee13555870c              474 main/binary-amd64/Packages.gz
+ 1575dd8d7991502ee9436bb9294e92c6              655 main/binary-arm64/Packages
+ df28c4fd791f2ffa10c10b1f3aae3084              475 main/binary-arm64/Packages.gz
+SHA1:
+ 615d4cbc05c7d8b5d5ad9df158fc64a849817477              655 main/binary-amd64/Packages
+ 1ca425eb906d2437626114ac0bc088dda314df1a              474 main/binary-amd64/Packages.gz
+ 161678a4f5c7c0199154ea871e1e827f7cce459e              655 main/binary-arm64/Packages
+ d57325fd6c02f684a29204d1c45b82c5323152db              475 main/binary-arm64/Packages.gz
+SHA256:
+ 7f6ef24f420c6c7fac335921d91c45baaf82512dd94f3c1cfe622e27fe92af25              655 main/binary-amd64/Packages
+ 6686fb76aabc3c287c66293e3ea5e2f366c754342acc17647b8f1fb1fc54ca63              474 main/binary-amd64/Packages.gz
+ 70111f82d37571e0fb76356c07ffb8605ef25492ccff671dc8f0e6a1fcc34a22              655 main/binary-arm64/Packages
+ 5d5d9822ef8035400a4fe7b54446e8a52bfb01271f1175b63d78560f76a20f07              475 main/binary-arm64/Packages.gz
+SHA512:
+ 606ea008f09000d3a8a3941537d70b877bfa2001baa1572760624eaf209f1667cbc82bb7d2b1300b69293cc87551adce0a4d7f704cf36825908eed45029ee9c2              655 main/binary-amd64/Packages
+ f39cebda3208fd570913d9267b23e4c5d801a151323c5c0c3a41bbdb09bec084e3fe928b5dad79f3a5feb49696d279fd7d2df1eaa93d03e492c5fb74b992d243              474 main/binary-amd64/Packages.gz
+ f8099f9e96773a7b23c61a6828ac4b80245b9c0018d7e787be4fa35cc4ace248c6cf0371042ff229aefe8692beae8b8817495f2f33a8800939006132ae2536f2              655 main/binary-arm64/Packages
+ 180caf2298c1977898a2c2ad46eb4ab8f94b21794d1d37143c23dad58eb482e870b5b4e9258b58fdd5086c8c16aa40b010c71a0707c53fbca0c41d2978bf4dd6              475 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEh0Y6s5hsEXkTc7TmLUtWpzmtqlQFAms1ZxkACgkQLUtWpzmt
+qlSI6Q//a3qn3hgT3shSHpqfPjA0/gxA8GaKV8Slin/VYbo5udKEBovhM7QFrATf
+5gOZqmXHy2Dnx9W5wcoAg2q7Z+8bRyPmsBXIeS0oRU41oBvX20ZPG2HJAQgM09vK
+ufr8/bz10L/bUKiimxHIPexbMYNyPp6zmuxPPJRPRHJXbZheMcAm2Sfk4FkTHWxX
+bCRfJmHYIPg35diH2xXWc1ghLCFBmWYkefHLJFBZY8Kh8ssyhyq9PpZCTCMakQX3
+pGAZw7vQ0qO1sjbktiXki4KEhT21LqHSuAV3cDtemZ2E2xEajSyj4O+L1dNyy8Ck
+kcTW+S9zL+KhCykv1v6N23+kY3ANGLyrH0X+fFkbYSKvKOgmL2IZTpK8VJoYoWrk
+OaqQaLg80PVQkwdLzdU6Qs3mz4OCGdBuAYrZ5OHTvcWgAdtgAkwK5X63DVVrjLbY
+lNwTIEbAoDNElfNuO+LpvtHQvpMxaXNudgqgp8vxebnrIb4SwmKhWkfg4XGe22pi
+yUdK15qZvjJ9XnbTbaQuIBEigqlBKJdo6e/0YgzD1QIrdjzlUNjmLts2sWsmBxCa
+ieWoGFIdQN09sSviG++i5FWl92PQ3hQRleJZILoBCemrxw1QHAmeqGSb2csUeVdK
+5xS63rLCCCu/9KXliFv+/S7dMk1KP3/hfzFQz6JtQudWWPxlONY=
+=SmnZ
+-----END PGP SIGNATURE-----

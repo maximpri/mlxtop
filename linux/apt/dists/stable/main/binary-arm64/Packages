@@ -1,0 +1,16 @@
+Package: mlxtop
+Architecture: arm64
+Version: 3.12.1-1
+Priority: optional
+Section: utils
+Maintainer: Maxim Priezjev <maximpri@users.noreply.github.com>
+Installed-Size: 11692
+Filename: pool/mlxtop_3.12.1-1_arm64.deb
+Size: 4377422
+MD5sum: 30a401d9b9f00a54838a72ffbdbb0c10
+SHA1: cc40472001d6022e0cd3c65bb973916a001c3aaf
+SHA256: ba8b01e6a3d57bb87d12f0407037fb4142d71b5802bf4f369ca775e1a1510602
+SHA512: b04d4ba25cc914d265be3e07e3c9487dcf2e3462abcae53cf0104fc15a5654568e6c331462ca1a45ddfe4b3935f227adc5ba73672c7f4463ea69472c82ec2305
+Homepage: https://github.com/maximpri/mlxtop
+Description: Terminal monitor for local LLM inference, GPU use and memory pressure
+
