@@ -20,19 +20,32 @@ model output, hostnames and other private workload data.
 
 The most sensitive boundaries are provider authentication, intentionally remote
 provider endpoints, parsing of local process/log data and the optional SSH
-deployment helper. mlxtop sends provider credentials only to loopback endpoints
-unless `MLXTOP_ALLOW_REMOTE_AUTH=1` is explicitly set. Native provider adapters support verified HTTPS and do not follow redirects or
-environment proxies. Plain HTTP, including the existing oMLX transport, is not
-encrypted; use HTTPS, a trusted tunnel or a protected network for remote access.
+deployment helper. Native adapters send configured provider credentials to
+loopback endpoints by default. Setting `provider.allow_remote_auth` to
+`true` or `MLXTOP_ALLOW_REMOTE_AUTH=1` opts in to remote authentication.
+Native provider adapters support verified HTTPS and do not follow redirects
+or environment proxies. Plain HTTP, including the existing oMLX transport,
+is unencrypted. Use HTTPS or a trusted tunnel for remote access.
 
-`mlxtop serve`, the only mode that listens on a socket, is opt-in and binds
-loopback addresses only; it refuses any other `--listen` address. It answers
-only requests whose Host header names a loopback host (against DNS
-rebinding), only GET and HEAD, with request heads of at most 8 KiB within
-2 seconds, and with no CORS headers. It accepts no input beyond the request
+Both `mlxtop serve` and `mlxtop proxy` are opt-in loopback listeners.
+They reject requests whose Host header names a non-loopback host.
+
+`mlxtop serve` exposes metrics and snapshots. It accepts only GET
+and HEAD, with request headers of at most 8 KiB within two seconds, and
+sends no CORS headers. It accepts no input beyond the request
 line and headers and changes nothing. Any local user or process can read its
 answers, which name the runtime and model; reach it from another machine
 through an SSH tunnel.
+
+`mlxtop proxy` forwards client requests, including client-supplied
+authorization headers, to the configured upstream over plain HTTP. The
+native adapter credential setting does not filter these headers. Any local
+client that can reach the listener can make requests through it. Use a
+trusted upstream and a tunnel for traffic crossing a network.
+
+`mlxtop compare` sends synthetic prompts to the local ports you specify.
+Confirm that each server serves the model locally if requests must stay on
+the machine.
 
 mlxtop writes local diagnostic logs to `~/Library/Logs/mlxtop/mlxtop.log` on
 macOS, `~/.local/state/mlxtop/mlxtop.log` on Linux and
@@ -51,6 +64,14 @@ model identifier, chip and RAM, and runtime, model and version names, never
 prompts, output, request ids, command lines or process names. The file is
 readable by its owner only, in a folder only its owner can open, is never
 sent anywhere, and is turned off by `"baselines": false` (Settings).
+
+Two optional features write metadata beside `baselines.json` even if
+speed baselines are disabled. [Proxy state](docs/USER_GUIDE.md#live-readings-through-mlxtop-proxy)
+includes addresses, model names, request IDs, timings and counts in
+`proxy-ENGINE.json`. [Comparison results](docs/USER_GUIDE.md#verify-and-learn-from-a-comparison)
+from `compare` and `proxy --learn-plan` go to `advisor-trials-v1.json`.
+Neither file includes prompt or response bodies. Review metadata before
+sharing any file.
 
 `mlxtop update` and the install scripts check each download against the
 release's `SHA256SUMS`. That detects a damaged download; because the checksum

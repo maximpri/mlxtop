@@ -4,7 +4,7 @@
 
 **top for your local LLM**
 
-Track token rates, GPU load and memory pressure in your terminal.
+See why inference slows down, where your agent waits and which settings fit your workload.
 
 **[17 engines](#supported-inference-engines) · macOS, Linux and Windows**
 
@@ -12,7 +12,7 @@ Track token rates, GPU load and memory pressure in your terminal.
 [![CI](https://github.com/maximpri/mlxtop/actions/workflows/ci.yml/badge.svg)](https://github.com/maximpri/mlxtop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[**Quick start**](#quick-start) · [Download](https://github.com/maximpri/mlxtop/releases/latest) · [Engines](#supported-inference-engines) · [Docs](docs/USER_GUIDE.md)
+[**Quick start**](#quick-start) · [Ollama & LM Studio](#proxy-mode) · [Advisor](#advisor) · [Download](https://github.com/maximpri/mlxtop/releases/latest) · [Guide](docs/USER_GUIDE.md)
 
 [![Watch the demo. Throughput falls on a four-GPU server as the host starts swapping.](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
 
@@ -27,22 +27,168 @@ brew install maximpri/tap/mlxtop
 mlxtop
 ```
 
-[Windows](#install-scripts) · [Other installs](#install) · [Run the demo](#run-the-demo)
+[Windows](#install-scripts) · [Other installs](#install) · [Try it without a model](#run-the-demo)
 
-Send a prompt to your server. **Overview** shows how long it waits, how
-fast the model reads it and how many tokens per second it generates.
-Readings vary by [engine](#supported-inference-engines).
+Send a prompt to your server. **Overview** shows token rates alongside GPU
+load, memory pressure and paging. For per-request readings in **Ollama** or
+**LM Studio**, [start the proxy](#proxy-mode).
 
-| Check | Where to look |
+If you see `Host monitoring only`, press `d` or run `mlxtop doctor`.
+Press `?` for [controls](docs/USER_GUIDE.md#controls) or `q` to quit.
+
+## Why did generation slow down?
+
+In the [four-GPU demo](#run-the-demo), generation drops from **186.7 to 73.7 tok/s**.
+The busiest GPU falls from 95% to 52%. All four cards have free VRAM,
+but the host starts writing **256 MiB/s** to swap.
+
+![Overview flags critical memory pressure at 122 of 128 GiB of RAM. Each GPU uses 8.9 GiB of VRAM.](assets/demo/overview.png)
+
+Press `b` to rank bottlenecks or `i` to compare two moments.
+[Find what slowed down a request](docs/slow-local-llm.md).
+
+## Supported inference engines
+
+mlxtop detects local servers and monitors one at a time. Press `5` to switch
+engines or [connect to a remote server](docs/USER_GUIDE.md#provider-endpoints).
+
+| Token rate | Engines |
 | --- | --- |
-| Slowdowns | `b` ranks bottlenecks. `i` opens [history](docs/USER_GUIDE.md#inspect-history). |
-| Time to first token | **Requests** separates [queue time](docs/USER_GUIDE.md#time-lost-before-the-first-token) from prompt processing. |
-| Prompt reuse | **KV cache** shows the cached share of each prompt. |
-| GPU imbalance | Press `g`, then `[` or `]` to switch cards. |
-| Model fit | Press `4` to compare settings in [Advisor](#advisor). |
+| Live | llama.cpp, vLLM, SGLang, oMLX, Splash, mlx-serve (sushi), TensorFold, Strata, Basalt |
+| [Live through the proxy](#proxy-mode) | Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All, Magnitude |
+| Last request | KoboldCpp |
 
-Press `?` for [help](docs/USER_GUIDE.md#controls) or `q` to quit.
-If you see `Host monitoring only`, press `d` or run `mlxtop doctor` to check the connection.
+<details>
+<summary>Queue, cache, memory and timing support by engine</summary>
+
+Some engines report a single rate for the whole server. The proxy measures
+individual requests routed through it. Only the engine can report how
+many are waiting in its queue.
+
+| Engine | Additional readings |
+| --- | --- |
+| [Ollama](https://github.com/ollama/ollama) | Loaded models, memory, placement, quantization and context size. Queue, cache and timings with `/metrics`. |
+| [LM Studio](https://lmstudio.ai) | Loaded instances, context size, quantization and parallel requests. Native chat via the proxy. |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | Active slots and decode batches. Enable `--metrics` for queue and cache readings. |
+| [vLLM](https://github.com/vllm-project/vllm) | KV cache occupancy, preemptions, draft tokens per pass and latency percentiles. |
+| [SGLang](https://github.com/sgl-project/sglang) | Start with `--enable-metrics` for prefill speed, draft acceptance, latency, free KV cache and retractions. |
+| [oMLX](https://github.com/jundot/omlx) | Memory and per-request prefill progress, including [oMLX with Splash](docs/USER_GUIDE.md#omlx-serving-through-splash). |
+| [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | Model catalog and per-request statistics via the proxy. |
+| [KoboldCpp](https://github.com/LostRuins/koboldcpp) | Model name, queue and token counts for the last request. |
+| [Splash](https://github.com/incoai/splash) | Memory, per-request speed, timed prefill, draft acceptance, latency, SSD cache and decode batches. |
+| [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | Memory, request speeds and latency percentiles. Enable `--metrics` on mlx-serve. |
+| [TensorFold](https://github.com/ashhart/TensorFold) | Memory, draft tokens per pass, preemptions, refusals and latency. |
+| [Strata](https://github.com/niko1221/strata) | Memory, KV cache occupancy, latency, prompt size and cached share per completed request. |
+| [Basalt](https://github.com/jesdga95/basalt) | Memory, latency, spilled experts, model state and finished requests when available. |
+
+Press `v` for [server timings](docs/USER_GUIDE.md#serving-statistics) where available.
+
+</details>
+
+<details>
+<summary>When to use mlxtop, nvtop, btop or another inference monitor</summary>
+
+| If you want to… | Try |
+| --- | --- |
+| Trace a slow answer across token rates, queue depth and memory, then compare settings | **mlxtop** |
+| Check GPU utilization, memory and processes across GPU vendors | [nvtop](https://github.com/Syllo/nvtop) |
+| Monitor CPU, memory, disks, network and processes | [btop](https://github.com/aristocratos/btop) |
+| Track GPU energy per token | [llmtop](https://github.com/ProgrammerPeasant/llmtop) |
+| Follow llama.cpp slots and throughput | [llamastat](https://github.com/bryanvine/llamastat) |
+
+</details>
+
+## Advisor
+
+Press `4` to compare context length, parallel slots and KV cache precision.
+Advisor ranks plans against recent requests without changing your server.
+
+In the demo, one slot covers **2 of 32** busy samples. Four slots cover **all 32**
+at the same 32K context and FP8 precision, using an estimated 5.8 GiB more memory.
+
+![Advisor compares four plans. Moving from one to four slots leaves 99.2 GiB of estimated headroom, down from 105.0 GiB.](assets/demo/advisor.png)
+
+Press `f` for [workload fit](docs/USER_GUIDE.md#workload-fit), then Enter
+to inspect the first sample that exceeded a plan’s limits.
+
+<details>
+<summary>Benchmark plans and track later sessions</summary>
+
+Start two to four local OpenAI-compatible endpoints with identical model
+weights. Label each port with its actual context length, slot count and KV format.
+
+```sh
+mlxtop compare ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
+```
+
+The command sends synthetic requests to each endpoint. To use time to first
+visible output from later sessions to break ties, run the proxy with
+`--learn-plan CONTEXTxSLOTS/KV`.
+[How comparisons and learning work](docs/USER_GUIDE.md#verify-and-learn-from-a-comparison)
+
+</details>
+
+## Proxy mode
+
+Keep `mlxtop` open. Start **one** proxy in a second terminal, then route your
+client through it. Direct requests bypass the proxy.
+
+### Ollama
+
+With Ollama running on port `11434`, start the proxy.
+
+```sh
+mlxtop proxy ollama
+```
+
+In another shell on macOS or Linux, substitute a model from `ollama list`.
+
+```sh
+OLLAMA_HOST=127.0.0.1:10064 ollama run llama3
+```
+
+### LM Studio
+
+[Start the local server](https://lmstudio.ai/docs/developer/core/server) on
+port `1234`, load a model and run the proxy.
+
+```sh
+mlxtop proxy lmstudio
+```
+
+In your [OpenAI-compatible client](https://lmstudio.ai/docs/developer/openai-compat),
+set the base URL to `http://127.0.0.1:10064/v1` and send a prompt.
+Restore the original URL before stopping the proxy.
+
+### Where did the agent wait?
+
+Press `4` to [inspect the last turn](docs/USER_GUIDE.md#agent-turns-in-advisor).
+In this example with two synthetic requests, the prompt doubled to 8,192 tokens.
+The first reasoning token arrived at 315 ms. The first visible text took 1,767 ms.
+
+![Advisor shows a 4,096-token increase, 4,096 uncached tokens, 80 reasoning tokens and 730 ms of client-reported tool time.](assets/demo/agent-turn.png)
+
+<details>
+<summary>Proxy commands and default ports</summary>
+
+| Command | Default destination |
+| --- | --- |
+| `mlxtop proxy ollama` | `127.0.0.1:11434` |
+| `mlxtop proxy lmstudio` | `127.0.0.1:1234` |
+| `mlxtop proxy mlx-lm` | `127.0.0.1:8080` |
+| `mlxtop proxy localai` | `127.0.0.1:8080` |
+| `mlxtop proxy jan` | `127.0.0.1:1337` |
+| `mlxtop proxy gpt4all` | `127.0.0.1:4891` |
+| `mlxtop proxy magnitude` | `127.0.0.1:10100` |
+
+If your engine listens elsewhere, add `--to http://HOST:PORT`. To run a
+second proxy for a second engine, give it its own port with
+`--listen 127.0.0.1:PORT`.
+
+See the [proxy guide](docs/USER_GUIDE.md#live-readings-through-mlxtop-proxy)
+or [report usage from a client](docs/USER_GUIDE.md#request-token-telemetry).
+
+</details>
 
 ## Install
 
@@ -110,131 +256,9 @@ cargo install --path . --locked
 
 </details>
 
-## Supported inference engines
-
-mlxtop detects local servers and monitors one at a time. Press `5` to switch
-engines or [connect to a remote server](docs/USER_GUIDE.md#provider-endpoints).
-
-| Token rate | Engines |
-| --- | --- |
-| Live | llama.cpp, vLLM, SGLang, oMLX, Splash, mlx-serve (sushi), TensorFold, Strata, Basalt |
-| [Live through the proxy](#proxy-mode) | Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All, Magnitude |
-| Last request | KoboldCpp |
-
-<details>
-<summary>Queue, cache, memory and timing support by engine</summary>
-
-Some engines report a single rate for the whole server. The proxy measures
-individual requests routed through it. Only the engine can report how
-many are waiting in its queue.
-
-| Engine | Additional readings |
-| --- | --- |
-| [Ollama](https://github.com/ollama/ollama) | Loaded models, memory, placement, quantization and context size. Queue, cache and timings with `/metrics`. |
-| [LM Studio](https://lmstudio.ai) | Loaded instances, context size, quantization and parallel requests. Native chat via the proxy. |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | Active slots and decode batches. Enable `--metrics` for queue and cache readings. |
-| [vLLM](https://github.com/vllm-project/vllm) | KV cache occupancy, preemptions, draft tokens per pass and latency percentiles. |
-| [SGLang](https://github.com/sgl-project/sglang) | Start with `--enable-metrics` for prefill speed, draft acceptance, latency, free KV cache and retractions. |
-| [oMLX](https://github.com/jundot/omlx) | Memory and per-request prefill progress, including [oMLX with Splash](docs/USER_GUIDE.md#omlx-serving-through-splash). |
-| [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | Model catalog and per-request statistics via the proxy. |
-| [KoboldCpp](https://github.com/LostRuins/koboldcpp) | Model name, queue and token counts for the last request. |
-| [Splash](https://github.com/incoai/splash) | Memory, per-request speed, timed prefill, draft acceptance, latency, SSD cache and decode batches. |
-| [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | Memory, request speeds and latency percentiles. Enable `--metrics` on mlx-serve. |
-| [TensorFold](https://github.com/ashhart/TensorFold) | Memory, draft tokens per pass, preemptions, refusals and latency. |
-| [Strata](https://github.com/niko1221/strata) | Memory, KV cache occupancy, latency, prompt size and cached share per completed request. |
-| [Basalt](https://github.com/jesdga95/basalt) | Memory, latency, spilled experts, model state and finished requests when available. |
-
-Press `v` for [server timings](docs/USER_GUIDE.md#serving-statistics) where available.
-
-</details>
-
-## Advisor
-
-Press `4` to compare context length, parallel slots and KV cache precision.
-Advisor ranks plans against recent requests without changing your server.
-
-In the [four-GPU demo](#run-the-demo), a 32K context fits every request individually.
-Four slots handle the overlap. With FP8 cache, that takes an estimated
-5.8 GiB more than one slot.
-
-| Slots | Busy samples covered | Estimated free memory |
-| ---: | ---: | ---: |
-| 1 | 2 of 32 | 105.0 GiB |
-| 4 | 32 of 32 | 99.2 GiB |
-
-Press `f` for [workload fit](docs/USER_GUIDE.md#workload-fit), then Enter
-to inspect the first sample that exceeded a plan’s limits.
-
-<details>
-<summary>Benchmark plans and track later sessions</summary>
-
-Start two to four local OpenAI-compatible endpoints with identical model
-weights. Label each port with its actual context length, slot count and KV format.
-
-```sh
-mlxtop compare ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
-```
-
-The command sends synthetic requests to those endpoints. To use first-output
-timings from later sessions to break ties, run the proxy with
-`--learn-plan CONTEXTxSLOTS/KV`.
-[How comparisons and learning work](docs/USER_GUIDE.md#verify-and-learn-from-a-comparison)
-
-</details>
-
-## Proxy mode
-
-To track individual Ollama requests, start the proxy in a second terminal.
-
-```sh
-mlxtop proxy ollama
-```
-
-Point an OpenAI-compatible client at `http://127.0.0.1:10064/v1`.
-For the Ollama CLI on macOS or Linux, replace `llama3` with an installed model.
-
-```sh
-OLLAMA_HOST=127.0.0.1:10064 ollama run llama3
-```
-
-In mlxtop, press `4` to [inspect the last agent turn](docs/USER_GUIDE.md#agent-turns-in-advisor).
-Compare prompt growth, uncached tokens, reasoning and time to first visible
-output. Tool time appears when the engine or client reports it.
-
-<details>
-<summary>Proxy commands and default ports</summary>
-
-| Command | Default destination |
-| --- | --- |
-| `mlxtop proxy ollama` | `127.0.0.1:11434` |
-| `mlxtop proxy lmstudio` | `127.0.0.1:1234` |
-| `mlxtop proxy mlx-lm` | `127.0.0.1:8080` |
-| `mlxtop proxy localai` | `127.0.0.1:8080` |
-| `mlxtop proxy jan` | `127.0.0.1:1337` |
-| `mlxtop proxy gpt4all` | `127.0.0.1:4891` |
-| `mlxtop proxy magnitude` | `127.0.0.1:10100` |
-
-If your engine listens elsewhere, add `--to http://HOST:PORT`. To run a
-second proxy for a second engine, give it its own port with
-`--listen 127.0.0.1:PORT`.
-
-Switch your client back to the engine’s port before stopping the proxy.
-See the [proxy guide](docs/USER_GUIDE.md#live-readings-through-mlxtop-proxy)
-or [report usage from a client](docs/USER_GUIDE.md#request-token-telemetry).
-
-</details>
-
 ## Export and integrations
 
-Run `mlxtop --once` for a text report over SSH. This excerpt comes from
-sample 24 of the [demo](#run-the-demo).
-
-```text
-SIGNAL       MEMORY BOTTLENECK · CRITICAL
-PRESSURE     critical
-MEMORY       122.0 / 128.0 GiB · swap used 256.0 MiB
-PAGING       256.0 MiB / 8.0 GiB · 3% used · in 0 B/s · out 256.0 MiB/s
-```
+Run `mlxtop --once` for a text report over SSH.
 
 | Command | Output |
 | --- | --- |
@@ -249,7 +273,7 @@ PAGING       256.0 MiB / 8.0 GiB · 3% used · in 0 B/s · out 256.0 MiB/s
 Press `5` to change the engine, server address, theme or layout.
 Changes apply immediately and persist in `~/.config/mlxtop/config.json`.
 
-[Configuration reference](docs/USER_GUIDE.md#configuration) · [CLI options](docs/USER_GUIDE.md#command-line-options) · [Chart guide](docs/USER_GUIDE.md#what-it-shows) · [Compare monitors](docs/COMPARISON.md)
+[Configuration reference](docs/USER_GUIDE.md#configuration) · [CLI options](docs/USER_GUIDE.md#command-line-options) · [Chart guide](docs/USER_GUIDE.md#what-it-shows)
 
 ## Run the demo
 
@@ -260,14 +284,14 @@ and needs no model, server or NVIDIA hardware.
 mlxtop --simulate-nvidia 2x5090,1x6000,1xh100 --simulate-platform linux --simulate-at 12
 ```
 
-When the host starts swapping, generation slows down even though every GPU still has free memory.
+Watch what happens when swap writes stop. The same three requests are
+generating at both samples. RAM use stays at 122 GiB and swap holds 2 GiB.
 
-| Reading | Sample 23 | Sample 24 |
+| Reading | Sample 31 | Sample 32 |
 | --- | ---: | ---: |
-| Generation | 186.7 tok/s | 73.7 tok/s |
-| Busiest GPU | 95% | 52% |
-| Host RAM used | 100 GiB | 122 GiB |
-| Swap out | 0 B/s | 256 MiB/s |
+| Generation | 110.5 tok/s | 200.9 tok/s |
+| Busiest GPU | 52% | 96% |
+| Swap out | 256 MiB/s | 0 B/s |
 
 Press `,` to step back, `.` to advance and Space to resume.
 Press `4` then `f` to [compare plans](#advisor).
@@ -277,19 +301,20 @@ For the Windows dashboard, replace `linux` with `windows` in the command above.
 
 [Mac profiles](docs/USER_GUIDE.md#simulate-a-mac) · [NVIDIA profiles](docs/USER_GUIDE.md#simulate-nvidia-gpus-on-a-mac) · [CI checks](CONTRIBUTING.md#simulation-acceptance-tests)
 
-## What's new in 3.12.0
+## Overhead
 
-Overview now shows [load history for each GPU](docs/USER_GUIDE.md#generation-prefill-and-gpu).
-Advisor compares plans automatically and shows [where an agent spent time](docs/USER_GUIDE.md#agent-turns-in-advisor).
-[Read the changelog](CHANGELOG.md#3120--2026-12-29)
+On an Apple M4 with 32 GiB of RAM and no model server, the dashboard
+used **15.1 MiB** of resident memory. CPU use including helpers was
+**10.9% of one core** at the default interval and 4.5% at `mlxtop -i 5`.
+[Reproduce the measurements](docs/USER_GUIDE.md#overhead)
 
 ## Privacy and limits
 
 - mlxtop reads system counters and your engine's API. It sends no usage analytics.
-- The proxy forwards prompts and responses to the engine without logging their contents. The proxy and metrics server listen on loopback only.
+- The proxy and metrics server listen on loopback only. The proxy saves model names, counts and timings locally. It never logs prompt or response bodies.
 - Short requests can fall between samples. Concurrent requests share device readings, so a spike alone cannot establish the cause of a [slowdown](docs/USER_GUIDE.md#slowdowns).
 
-[Data sources and privacy](docs/USER_GUIDE.md#data-sources-and-privacy) · [Report a security issue](SECURITY.md)
+[Changelog](CHANGELOG.md) · [Data sources and privacy](docs/USER_GUIDE.md#data-sources-and-privacy) · [Report a security issue](SECURITY.md)
 
 ## Contributing
 

@@ -100,9 +100,11 @@ pub(crate) fn help_text(platform: Platform) -> String {
          stream writes the --json snapshot of every sample, a line each, until stopped\n\
          serve answers /metrics (Prometheus), /snapshot and /health on loopback only;\n\
          \x20 another machine reaches it with ssh -L {port}:127.0.0.1:{port} HOST\n\
-         proxy forwards an engine that reports nothing live (Ollama, LM Studio, mlx-lm,\n\
-         \x20 LocalAI, Jan, GPT4All, Magnitude) through loopback port {proxy} and counts its\n\
-         \x20 requests as they run; point the client at that port. Nothing is stored.\n\
+         proxy listens on loopback port {proxy} for Ollama, LM Studio, mlx-lm, LocalAI,\n\
+         \x20 Jan, GPT4All or Magnitude. Point your client at the proxy. It saves request\n\
+         \x20 metadata locally. It never saves prompt or response bodies.\n\
+         compare sends synthetic prompts to 2-4 local endpoints and saves timings.\n\
+         \x20 Run mlxtop compare --help for an example.\n\
          update installs the latest release in place; --rc includes release candidates\n\
          replay reads a recording back through the detection rules and counts what fires;\n\
          \x20 --inspect opens the interactive timeline to compare samples and jump to issues\n\

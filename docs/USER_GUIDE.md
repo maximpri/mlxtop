@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md) · [Quick start](../README.md#quick-start)
 
-Detailed controls, runtime setup, and explanations of the dashboard readings.
+[Troubleshoot slow responses](slow-local-llm.md) · [Controls](#controls) · [Server setup](#provider-endpoints) · [Proxy](#live-readings-through-mlxtop-proxy) · [Advisor](#advisor) · [CLI](#command-line-options) · [Simulation](#simulation)
 
 ## What it shows
 
@@ -11,13 +11,14 @@ Detailed controls, runtime setup, and explanations of the dashboard readings.
 | Overview | What is the model doing, and what on the machine slows it? | The verdict, memory, the KV cache and the runtime's disk, paging, prompt load, client sessions, generation, prefill, GPU load and power, recent events |
 | Processes | Which process owns the workload? | PID, command, CPU, memory %, RSS, footprint, compressed memory, page-ins, OS state and selected runtime details |
 | Journal | What changed during this session? | Requests as they end, slowdowns, memory episodes, paging, compression, GPU, thermal, provider/model changes and recovery |
+| [Advisor](#advisor) | Which settings fit recent requests? | Context, parallel slots, KV precision, estimated memory headroom and the last [proxy turn](#agent-turns-in-advisor) |
 | Settings | How is mlxtop configured? | Every `config.json` option with its current value and default, editable in place |
 
-What limits the server over the session, and what to change, is a key away
-from every view: `b` (see [What limits this server](#what-limits-this-server)).
+Press `b` from any view to [rank bottlenecks](#what-limits-this-server) for this session.
 
-The Overview is drawn top to bottom in the order below. Every panel keeps its
-place when requests arrive or the model goes idle. Select a chart with the
+On Apple silicon and NVIDIA dashboards with room for the device table, GPU
+devices appear first, followed by memory, cache and I/O. Panels keep their
+positions as requests arrive or the model goes idle. Select a chart with the
 arrows or the mouse and press Enter for its full view; drag the borders to
 [arrange the panels](#arrange-the-overview).
 
@@ -2182,7 +2183,10 @@ machine's memory budget and peak bandwidth across all 17 supported engines.
 It updates as work arrives or you change a setting. The comparison keeps
 your engine and weights fixed. A starved workload and an idle server can
 have the same memory use, so check both coverage columns and the margin.
-Open `f` for the full comparison and the first miss.
+Press `f` for the full comparison and Enter to inspect the first miss.
+[Benchmark two plans](#verify-and-learn-from-a-comparison) to check which
+performs better. With a proxy, [inspect the last turn](#agent-turns-in-advisor)
+to separate time spent waiting for output from reported tool time.
 
 For a remote engine, open Advisor on the serving machine or inspect its
 recording locally. Advisor does not combine a remote model with local
@@ -2268,7 +2272,9 @@ context and model cap at 1, 2, 4 and 8 slots across the modelled KV formats.
 within budget and model limits, then the higher fraction. Equal pairs favor
 finished requests.
 With only one measurement it optimizes that one. Ties favor a comfortable
-margin, unchanged KV format, higher KV precision, then a smaller allocation.
+margin. With coverage and memory class equal, a [measured preference](#verify-and-learn-from-a-comparison)
+can break the tie. Otherwise Advisor favors unchanged KV format, higher KV
+precision, then a smaller allocation.
 **Keep KV** holds the format fixed and **12% spare** requires a comfortable
 margin. **More room** frees memory at equal coverage. **Longer** and
 **More slots** show what scales while holding the other dimension fixed.
@@ -2280,6 +2286,70 @@ model before using a plan.
 For a reproducible example see [the comparison walkthrough](COMPARISON.md).
 The saved run exceeds a 16,384-token slot by just 72 tokens on one sample.
 Use Enter on that row to see the reading in context.
+
+### Verify and learn from a comparison
+
+Press `4`, then `f`, and pick two plans that fit. Configure each on a
+different local OpenAI-compatible endpoint using the same model and
+weights. Label each port with its actual context, slots and KV format.
+Quote labels with spaces. mlxtop trusts these labels and leaves the
+server configuration alone.
+
+```sh
+mlxtop compare ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
+```
+
+**What runs.** The command sends synthetic prompts to two to four
+loopback ports at `/v1/chat/completions`. Check the upstream route first.
+A local server can forward calls elsewhere. Each plan gets four rounds
+of arithmetic checks, with the endpoint order reversed each round.
+
+**How to read the result.** Compare median wall time, including loading,
+scheduling and client costs. Each answer must match the expected integer.
+A failed check disqualifies that plan. A winner needs at least two
+qualifying plans and a lead over 5%. Check the quality of your own tasks
+before switching.
+
+**Match recent demand.** Add `--workload` with a trusted mlxtop recording.
+
+```sh
+mlxtop compare --workload run.rec ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
+```
+
+The four batches approximate low through peak combined prompt demand,
+with up to four concurrent requests each. The test uses only lengths and
+overlap. It generates fresh input with up to 8,192 words of padding per
+request. Tokenization varies. Compare batch completion times within the
+same test. Different workload shapes are scored separately.
+
+**Learn from future requests.** Start the [proxy](#live-readings-through-mlxtop-proxy)
+with the settings of its current upstream. Update the label each time
+those settings change.
+
+```sh
+mlxtop proxy ollama --learn-plan 16384x2/Q8_0
+```
+
+- The proxy saves time to first visible output for completed local
+  requests with prompt counts. Advisor groups results by engine, exact
+  model name and power-of-two prompt size range.
+- Each plan needs at least four observations across at least two proxy
+  runs. A failed native tool or missing positive output excludes the
+  plan from that comparison. HTTP errors and disconnects have separate
+  counters. Compare similar workloads and cache conditions.
+- Press `4` or run `mlxtop --once` to see the leading pair and the number
+  of observations and runs per plan. With current weights and the same
+  engine, a measured preference can break a tie in coverage and memory
+  safety. Comparable live evidence can override a synthetic result.
+  Stale, remote and simulated engines skip saved trials.
+
+**Reset learning.** Delete `advisor-trials-v1.json` beside the
+[usual speed baselines](#usual-speeds-across-sessions) after changing
+hardware or replacing the model or runtime under the same name. The file
+holds up to 2,048 rows with an engine/model fingerprint, plan, timestamp,
+workload bucket or test fingerprint, latency and result. It excludes
+private messages and credentials. Records older than 14 days are ignored
+and pruned on the next write. The baseline setting is independent.
 
 ### Settings
 
@@ -2381,6 +2451,10 @@ again each time Settings opens, so edits made by hand show up.
 mlxtop stream [--interval N]   write the JSON snapshot of every sample, one line each
 mlxtop serve [--listen ADDR]   answer /metrics, /snapshot and /health on loopback
 mlxtop doctor [--interval N]   diagnose the connection and readings, then exit
+mlxtop proxy ENGINE [--to URL] [--listen ADDR] [--learn-plan CONTEXTxSLOTS/KV]
+                               monitor client requests through a loopback proxy
+mlxtop compare [--workload FILE] ENGINE MODEL PORT@CONTEXTxSLOTS/KV PORT@CONTEXTxSLOTS/KV
+                               benchmark two to four configured local endpoints
 mlxtop update [--rc]           install the latest release (--rc: or release candidate)
 mlxtop replay FILE [--inspect] [--baselines KEPT]
                                read a recording back through the detection rules
@@ -2389,6 +2463,8 @@ mlxtop replay FILE [--inspect] [--baselines KEPT]
 `--once --json` and `mlxtop stream` are described under
 [JSON output](#json-output), and `mlxtop serve` under
 [Prometheus endpoint](#prometheus-endpoint).
+See [proxy setup](#live-readings-through-mlxtop-proxy), [benchmarking and learning](#verify-and-learn-from-a-comparison)
+and the [Mac and NVIDIA simulation flags](#simulation).
 
 In a terminal, `mlxtop replay FILE --inspect` opens [Inspect](#inspect-history)
 on the recording. It skips malformed lines and shows the count. It reads
@@ -3942,39 +4018,55 @@ provide individual usage through the proxy. Server-wide totals cannot
 separate individual clients. `mlxtop proxy` sits between the client
 and the engine and counts each response as it passes.
 
-Start it with the engine's name, then point the client at the proxy's port
-in place of the engine's:
+Leave the server running and open `mlxtop`. Press `5` to select the
+engine if several are running. In another terminal, start one proxy.
+
+**Ollama** listens on `11434` by default.
 
 ```sh
-mlxtop proxy ollama          # forwards 127.0.0.1:10064 to 127.0.0.1:11434
+mlxtop proxy ollama
+```
+
+In a separate macOS or Linux shell, replace `llama3` with an installed model.
+This command changes the address for this invocation only.
+
+```sh
 OLLAMA_HOST=127.0.0.1:10064 ollama run llama3
 ```
 
-An OpenAI client changes its base URL the same way, for example
-`http://127.0.0.1:10064/v1`. Run `mlxtop` as usual in another terminal. It
-finds the proxy by itself and shows, for that engine:
+**LM Studio** uses port `1234` by default. [Start the server](https://lmstudio.ai/docs/developer/core/server)
+and load a model.
 
-- each request while it runs, with its wait for a first token;
-- the speed of each answer as it streams;
-- how many requests are in flight;
-- each finished request with the engine's own counts: prompt tokens, cached
-  tokens, output tokens, and the engine's speeds where it gives them.
+```sh
+mlxtop proxy lmstudio
+```
+
+For either engine, point an OpenAI-compatible client at
+`http://127.0.0.1:10064/v1`. For a client using LM Studio's native chat API,
+send requests to `http://127.0.0.1:10064/api/v1/chat`. Keep mlxtop's
+provider address set to the engine. Restore the client's original URL
+before stopping the proxy.
+
+Send a prompt. Overview shows the requests in flight, wait for first token
+and streaming speed. On completion mlxtop uses the engine's token counts
+and timings where available. Press `4` to [inspect the last turn](#agent-turns-in-advisor).
 
 | Option | Meaning |
 | --- | --- |
 | `--to http://HOST:PORT` | The engine's address. The default is the engine's usual port on this machine. |
 | `--listen ADDR:PORT` | The loopback address clients connect to. The default is `127.0.0.1:10064`. |
+| `--learn-plan CONTEXTxSLOTS/KV` | Save [local timing evidence](#verify-and-learn-from-a-comparison) for the supplied settings. The label does not configure the server. |
 
-What the proxy does with a request:
+**Request handling**
 
-- It forwards every request, not only completions. Completions are counted:
+- It forwards client requests. The proxy measures completion requests to
   `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`,
   `/api/chat`, `/api/generate` and LM Studio's native `/api/v1/chat`.
   For native LM Studio chat, reasoning chunks start the first-token timer
   and text chunks mark the first visible answer. The final result supplies
   input, output, reasoning, speed and load time where reported.
-- It keeps counts, timings and the engine’s stop reason. A prompt and its answer pass through
-  memory and are never stored, logged or sent anywhere but the engine.
+- It keeps counts, timings and the engine’s stop reason. Prompt and
+  response bodies pass through memory and stay out of logs.
 - It adds `stream_options.include_usage` to a streaming OpenAI request that
   sets no stream options, because most engines send no token counts without
   it. The extra usage chunk is removed before the client sees the stream.
@@ -3983,11 +4075,11 @@ What the proxy does with a request:
   A request that fails twice leaves later usage collection enabled.
 - It asks the engine for an uncompressed answer to a completion, so it can
   read it.
-- When the client hangs up, the proxy closes its connection to the engine,
-  so the engine stops working on the request.
+- When a client disconnects, the proxy closes its upstream connection.
+  The engine decides when to stop work.
 - A WebSocket connection is passed through and not counted.
 
-Limits to know:
+**Limits**
 
 - Live speed uses stream pieces as a token estimate. On completion the
   engine's own output count takes priority. Without a prompt count the
@@ -4000,10 +4092,41 @@ Limits to know:
 - The proxy must keep running for the client to reach the engine. Run one
   proxy per engine, each on its own port.
 
-The proxy writes its counts to `proxy-ENGINE.json` beside the kept baselines
-(`~/Library/Application Support/mlxtop/` on macOS, `~/.local/state/mlxtop/`
-on Linux), readable by you only. It holds the requests in flight and the
-last 128 finished, with model names and numbers and no text.
+The proxy writes `proxy-ENGINE.json` beside the [speed baselines](#usual-speeds-across-sessions).
+This includes the listener and upstream addresses, model names, active
+requests, up to 128 finished requests, aggregate counts and a numeric
+summary of the latest turn. Prompt and answer text stay out of the file.
+
+### Agent turns in Advisor
+
+With the proxy running, press `4` or run `mlxtop --once` for the last
+completed turn across its clients. Timing starts after the proxy receives
+the request body. A dash means there was no measurement.
+
+| Reading | What to look for |
+| --- | --- |
+| `first` and `visible` | Reasoning can start before visible text or a tool request. Both times are measured from the start. |
+| `In` and `uncached` | Input tokens, the change from the preceding matched call and how many tokens needed fresh computation. |
+| `out` and `reasoning` | Output and reasoning token counts reported by the engine. |
+| `tool`, `tool results` and `schemas` | Tool time in milliseconds, bytes of string results and bytes of compact JSON schemas. |
+| `missing` | Completed requests that lacked an input or output count, out of all completions. |
+| Host polls | Peak GPU load, paging rate and memory pressure during this local turn. Concurrent work shares the readings. |
+
+**Match agent turns.** Set `X-MLXTop-Session` to an opaque, distinct ID per
+conversation. Otherwise the proxy uses a temporary fingerprint of the
+first text user message. Shared opening messages can group unrelated
+requests to the same model. The summary excludes message text, tool
+arguments, client session identifiers and their fingerprints.
+
+**Measure tools.** For external tools, have the client send
+`X-MLXTop-Tool-Ms` on the next request with the preceding execution time
+in milliseconds. For LM Studio's native chat, the proxy combines
+overlapping intervals from tool start to success or failure, including
+argument construction. Native timings take precedence. The proxy removes
+both custom headers before forwarding these requests.
+
+A fast request may finish between polls. Remote targets and missing
+history cannot supply local hardware readings for the turn.
 
 ### Client-reported usage file
 
@@ -4116,29 +4239,53 @@ Client formats are documented by [MLX-LM](https://github.com/ml-explore/mlx-lm/b
 Native adapters target a single loopback server, without authentication;
 llama-server router mode and authenticated monitoring endpoints are not supported.
 
+### Provider API references
+
+The adapters follow the documented read-only APIs:
+[Ollama running models](https://docs.ollama.com/api/ps),
+[LM Studio model inventory](https://lmstudio.ai/docs/developer/rest/list),
+[vLLM metrics](https://github.com/vllm-project/vllm/blob/main/vllm/v1/metrics/loggers.py),
+[SGLang production metrics](https://docs.sglang.io/docs/references/production_metrics),
+[Jan CLI](https://www.jan.ai/docs/desktop/cli),
+[Magnitude API](https://docs.magnitude.dev/api/overview), and
+[GPT4All API server](https://docs.gpt4all.io/gpt4all_api_server/home.html).
+
 ## Overhead
 
-mlxtop's own process uses about 1% of one core and 8 MB of memory. Most of
-its cost is in the short-lived commands it runs each sample (`ps`, `ioreg`,
-`sysctl`, `vm_stat`, `memory_pressure`, `date`): measured on an Apple M4 with
-about 800 processes, all of it together came to 8–9% of one core at the
-default one-second interval, more than half of it `ps` listing every process.
-The cost falls with the interval: about 4–5% at `-i 2` and under 2% at
-`-i 5`. Activity Monitor shows those commands, not mlxtop, so its own row
-looks smaller than the whole.
+These measurements are for the mlxtop 3.12.0 dashboard on an Apple M4
+with 10 CPU cores, 32 GiB of RAM and macOS 27.2.1. The machine had about
+850 processes and no active model server. The dashboard showed Overview
+in a 120×40 terminal with default settings.
 
-Naming the processes behind a compressor spike adds, in the dashboard only
-(`stream`, `serve` and `--once` run none), a `top` reading every five
-seconds whatever the interval (`compressed_processes`, on by default).
-Measured on an M4 Max with 745 processes, a reading took 0.12 s and the
-whole of mlxtop went from 8.8–8.9% of one core without it to 11.6–12.2%
-with it, about 3 points more. What `top` costs depends on the machine: on an
-M4 with 945 processes and 13 GiB in the compressor it took 1.3–3 s. mlxtop
-times each reading and keeps it under a twentieth of the time (a quarter
-while a spike is being followed); a reading that takes half a second or
-more, or fails, is not tried again for a minute, then two, up to ten, so on
-such a machine spikes are mostly told without names. Turn the setting off
-to run no `top` at all.
+| Refresh interval | CPU including helpers, % of one core | Dashboard RSS |
+| --- | ---: | ---: |
+| 1 second (default) | 10.87% | 15.06 MiB |
+| 5 seconds (`mlxtop -i 5`) | 4.51% | 14.47 MiB |
+
+To repeat the test from the repository root on macOS or Linux, use
+Python 3.9 or later.
+
+```sh
+cargo build --release --locked
+python3 scripts/measure_overhead.py
+```
+
+For an installed build, use `python3 scripts/measure_overhead.py --binary "$(command -v mlxtop)"`.
+The [script](../scripts/measure_overhead.py) launches the real dashboard
+in a pseudo-terminal with an empty home directory. Local engine detection
+still runs. Stop background inference servers if you want a host-only test.
+
+The script alternates intervals for three 60-second runs each and reports
+the median result. CPU includes startup, shutdown and helper processes
+that mlxtop waits for. It excludes the terminal emulator and the sampling
+script. Resident memory (RSS) is the median of one reading per second for
+the dashboard process alone. Helper memory is excluded.
+
+Results depend on the OS, process count, available sensors and workload.
+On macOS the dashboard also runs `top` to identify processes during
+compression spikes. The normal interval is five seconds, with backoff for
+slow reads. Turn off `compressed_processes` in [Settings](#settings) to skip
+that work. `stream`, `serve` and `--once` skip it automatically.
 
 ## Platform workarounds
 
@@ -4168,10 +4315,6 @@ to run no `top` at all.
 
 ## Data sources and privacy
 
-`mlxtop proxy` is the one part of mlxtop that requests pass through, and it
-runs only when you start it. It keeps counts and timings, never a prompt or
-an answer: see [Live readings through mlxtop proxy](#live-readings-through-mlxtop-proxy).
-
 mlxtop reads macOS counters from `sysctl`, `memory_pressure`, `vm_stat`,
 `ioreg`, `notifyutil`, `pmset` and `ps`, and each process's compressed
 memory and footprint from `top` (`top -l 1 -stats pid,command,cmprs,mem`,
@@ -4181,32 +4324,46 @@ the core counters and clock-limit reasons each poll, power, clocks and links
 every five seconds, and per-process GPU memory where described above),
 the amdgpu files under `/sys/class/drm` and the system `pci.ids` (when present)
 and `ps`. On Windows it reads memory, commit charge and the process list
-through the Windows APIs (the `sysinfo` crate) and `nvidia-smi` when present. It reads configured provider endpoints and local logs only for
-supported adapters; from Splash's log on this machine it takes only each
-finished request's number and tool set (a count and a hash), never a prompt. For a model oMLX serves on this machine it reads the
+through the Windows APIs (the `sysinfo` crate) and `nvidia-smi` when present.
+
+For supported engines, mlxtop reads configured endpoints and local logs.
+From Splash's local log it takes each finished request's number and tool
+set (a count and a hash). For local oMLX models it reads the
 model's `config.json`, the headers of its safetensors shards (never the
-weights) and oMLX's `model_settings.json`, once per model and change. Besides
-oMLX's admin login, the one runtime request that is not a GET is Ollama's
-read-only `POST /api/show`, sent once per model. mlxtop never asks for these routes, which change a runtime's state or generate
-text: SGLang's `/health_generate`, `/flush_cache` and its profiler, memory and
+weights) and oMLX's `model_settings.json`, once per model and change.
+
+During normal monitoring, non-GET requests include
+oMLX's admin login and Ollama's read-only `POST /api/show` for model details.
+The monitoring adapters avoid routes that change state or generate text,
+including SGLang's `/health_generate`, `/flush_cache` and its profiler, memory and
 session routes, llama-swap's `/unload` and `/upstream/…`, KoboldCpp's
 `/api/extra/shutdown`, Foundry Local's load and unload routes and exo's benchmark.
 The SGLang adapter asks for `/metrics` alone, never `/health`, which generates a
 token by default, and oMLX's port is asked nothing until an oMLX process is
 found or oMLX is chosen (see [oMLX telemetry](#omlx-telemetry)), so an SGLang
-server listening there unseen is not asked either. The
-application does not track how it is used, upload collected metrics, modify model
-state or send synthetic inference requests.
-`--once --json` and `mlxtop stream` write only to standard output, and
-`mlxtop serve` answers only on the loopback interface, though any local user or
-process can read what it answers; none of them holds process names, command
-lines or process ids. The processes a compressor spike is put on are named
-on screen and in the Journal only: the log records a spike's size, how long
-it lasted and how many processes were named, not which, and recordings and
-exports carry neither. Besides its log, its config and recordings you ask for,
-mlxtop writes one file of its own: the
-[usual speeds it keeps across sessions](#usual-speeds-across-sessions), numbers
-and model names only, readable by you only, which Settings turns off.
+server listening there unseen is not asked either.
+
+Monitoring sends no synthetic prompts or usage analytics. Two commands
+handle inference traffic explicitly. `mlxtop proxy` forwards client requests
+to the configured upstream. [`mlxtop compare`](#verify-and-learn-from-a-comparison)
+sends synthetic prompts to the loopback endpoints you name. Those servers
+may forward requests elsewhere. Check their configuration before benchmarking.
+
+`--once --json` and `mlxtop stream` write snapshots to standard output.
+The metrics server (`mlxtop serve`) binds to loopback. Any local user or
+process can read its responses. These exports omit process names, command
+lines and process IDs. During a compression spike, process names appear
+on screen and in the Journal. The diagnostic log records the size,
+duration and process count without names.
+
+Besides configuration, logs and recordings you request, these files can
+appear in the [local state directory](../SECURITY.md).
+
+| File | When it is used |
+| --- | --- |
+| `baselines.json` | [Usual speeds across sessions](#usual-speeds-across-sessions), controlled by **Keep usual speeds** in Settings. |
+| `proxy-ENGINE.json` | [Proxy request metadata](#live-readings-through-mlxtop-proxy) for the selected engine. |
+| `advisor-trials-v1.json` | Trial results from `compare` or `proxy --learn-plan`. [Learning](#verify-and-learn-from-a-comparison) is independent of the baseline switch. |
 
 Provider credentials are read only when needed and are never displayed. See
 [SECURITY.md](../SECURITY.md) for responsible vulnerability reporting and the
@@ -4347,16 +4504,7 @@ its checksum, and extracts the package to install the command in `~/.local/bin`
 without sudo. Use the installer linked from the current README; the original
 installer in the historical v1.0.0 source tag used the superseded tarball.
 
-### Provider API references
-
-The adapters follow the documented read-only APIs:
-[Ollama running models](https://docs.ollama.com/api/ps),
-[LM Studio model inventory](https://lmstudio.ai/docs/developer/rest/list),
-[vLLM metrics](https://github.com/vllm-project/vllm/blob/main/vllm/v1/metrics/loggers.py),
-[SGLang production metrics](https://docs.sglang.io/docs/references/production_metrics),
-[Jan CLI](https://www.jan.ai/docs/desktop/cli),
-[Magnitude API](https://docs.magnitude.dev/api/overview), and
-[GPT4All API server](https://docs.gpt4all.io/gpt4all_api_server/home.html).
+## Simulation
 
 ### Simulate a Mac
 
@@ -4448,36 +4596,3 @@ Both modes skip live sampling and saved speed baselines. Exit and launch normall
 The demo estimates decode speed by dividing 60% of the slowest card's bandwidth times the card count by the weight size in bytes. It divides this rate by `1 + 0.10 × additional cards` for synchronization and by `1 + 0.65 × additional active requests` per request. During a simulated transfer, decode speed and core load scale to 55% of their usual values. The demo reserves a 4 GiB KV pool, reduced to 2 GiB on the single 16 or 24 GiB card examples, with 32 KiB per token. Each worker holds 512 MiB of persistent GPU workspace and 1 GiB of host RSS. Another process holds 1 GiB on each card. Active requests, prefill and SSD restores add temporary GPU buffers within each card's available memory. The KV pool stays reserved when occupancy changes. For two 5090s and two PRO 6000s at idle this gives 20 GiB of weights, 26 GiB of runtime VRAM, 30 GiB of total VRAM use and 4 GiB of host RSS. At poll 24 the temporary buffers raise runtime VRAM to 31.5 GiB and total use to 35.5 GiB. These are illustrative assumptions. The synthetic workload includes example request and storage data that a standalone engine may omit. Use captured readings and benchmarks for performance decisions.
 
 Profile references include NVIDIA's [GeForce 3090](https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090-3090ti/), [4090](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/), [5080](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5080/), [5090](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/), [RTX A6000](https://www.nvidia.com/en-us/design-visualization/rtx-a6000/), [RTX PRO 6000](https://www.nvidia.com/en-us/products/workstations/professional-desktop-gpus/rtx-pro-6000/), [L40S](https://www.nvidia.com/en-us/data-center/l40s/), [A100](https://www.nvidia.com/en-us/data-center/a100/) and [HGX systems](https://docs.nvidia.com/reference-architectures/hgx-ai-factory-h100-h200-b200/components).
-
-### Agent turns in Advisor
-
-With an active proxy, press `4` for the last completed turn. The same numeric summary appears in `--once`. Compare prompt change, uncached tokens, reasoning, first output, first visible output (including tool requests), tool payload bytes, schema bytes and missing usage. Counts come from the engine. Missing input or output marks a completion incomplete. The latest turn is for that proxy, across its clients. Growth compares completed calls to the same requested model using `X-MLXTop-Session` or a transient fingerprint of the first text user message. Shared starting instructions can match unrelated sessions. Use distinct opaque session headers for precision.
-
-LM Studio native tool events measure the union of start-to-success or failure intervals, including argument construction. For external tools have the client attach `X-MLXTop-Tool-Ms` with the preceding measured execution time in milliseconds to the next request. Native spans take precedence. Both custom headers are stripped before forwarding. A tool request alone cannot establish execution time. Missing measurements show a dash.
-
-The dashboard aligns retained GPU, memory pressure and paging peaks to local proxy request intervals. Concurrent work shares those samples. A fast request may fall entirely between polls. A remote target or missing history cannot supply local attribution. The timing starts after receipt of the request body. Text, arguments, client session identifiers and their fingerprints stay out of the numeric summary. Tool result bytes count string results. Schema bytes use compact JSON.
-
-### Verify and learn from a comparison
-
-In `4`, press `f` and pick two fitting plans. Configure each on a separate local OpenAI-compatible server with the same model and weights. Supply each port with its actual context, slot count and KV label. Match the row text exactly, quoting labels with spaces.
-
-~~~sh
-mlxtop compare ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
-mlxtop compare --workload run.rec ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
-~~~
-
-This sends real synthetic inference traffic to two through four already running loopback ports at `/v1/chat/completions`. Choose local models and check the upstream route first. A local server can itself forward calls. The command trusts your labels and leaves settings alone. It reverses endpoint order each round. A plan qualifies only if all four arithmetic checks return the expected integers. Compare median wall time including any load, scheduling and client costs. A lead of over 5% breaks a tie. The test checks exact answers on small tasks. Verify your actual task quality before changing settings.
-
-With `--workload` the input is a trusted mlxtop recording. Four batches approximate low through peak combined prompt demand. Each uses up to four concurrent requests with synthetic padding capped at 8,192 words per request. Tokenization varies. The benchmark uses only lengths and overlap, without replaying any original instructions, tools or output. It measures batch completion time. Tests with different shapes are kept separate.
-
-To learn from future sessions, explicitly label each proxy run with the real settings of its upstream. For example
-
-~~~sh
-mlxtop proxy ollama --learn-plan 16384x2/Q8_0
-~~~
-
-Change the label after changing the server settings. The proxy saves first visible output latency for local completed requests with prompt counts. Advisor compares the same engine, exact model name and power-of-two prompt size range. At least four observations across two proxy runs per plan are needed. A failed native tool or missing positive output excludes a plan from that comparison. Completed output alone cannot prove task success. HTTP errors and client disconnects remain separate counters. Compare like workloads and cache conditions.
-
-Advisor shows qualifying pairs on `4` and in `--once`, with numbers of observations and runs in plan order. Matching live evidence can supersede the synthetic preference. A measured preference only breaks ties after coverage and the memory safety class, with current weights and the same engine. The simulated winner may differ from the fastest measured option. A stale, remote or simulated engine does not load saved trials.
-
-Local trial storage uses `advisor-trials-v1.json` beside the usual speed baselines. It holds up to 2,048 rows with an engine/model fingerprint, plan, timestamp, workload bucket or suite fingerprint, latency and result. Observations older than 14 days are ignored and pruned on the next write. This opt-in store is independent of the standard baseline switch. Remove the file to reset it, including after hardware, model or runtime changes under the same name. No private messages or credentials are saved.
