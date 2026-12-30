@@ -1,0 +1,90 @@
+name: Linux packages
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified repository to GitHub Pages
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-packages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'maximpri/mlxtop' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      # Use packaging code from main, never from a PR or an uploaded artifact.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Select the latest stable release
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tag=$(gh api repos/maximpri/mlxtop/releases/latest --jq .tag_name)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(git rev-parse "$tag^{commit}")
+          git merge-base --is-ancestor "$commit" HEAD
+          if [[ -n "$SOURCE_SHA" && "$SOURCE_SHA" != "$commit" ]]; then exit 0; fi
+          mkdir -p "$RUNNER_TEMP/previous"
+          if git cat-file -e origin/gh-pages:linux/VERSION; then
+            git archive origin/gh-pages:linux | tar -x -C "$RUNNER_TEMP/previous"
+          fi
+          gh release download "$tag" --dir "$RUNNER_TEMP/inputs" -p SHA256SUMS -p '*-unknown-linux-musl.tar.gz'
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Sign packages and repository metadata
+        if: steps.source.outputs.version
+        env:
+          LINUX_KEY: ${{ secrets.MLXTOP_LINUX_SIGNING_KEY }}
+          ALPINE_KEY: ${{ secrets.MLXTOP_ALPINE_SIGNING_KEY }}
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          (umask 077; printf '%s\n' "$LINUX_KEY" > "$keys/linux.asc"; printf '%s\n' "$ALPINE_KEY" > "$keys/alpine.rsa")
+          unset LINUX_KEY ALPINE_KEY
+          packaging/linux/repository.sh "$VERSION" "$RUNNER_TEMP/inputs" "$keys" "$RUNNER_TEMP/repository"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        if: steps.source.outputs.version
+        with:
+          platforms: arm64
+      - name: Exercise installation, upgrades, simulation and removal
+        if: steps.source.outputs.version
+        run: packaging/linux/test.sh "$RUNNER_TEMP/repository" "$RUNNER_TEMP/previous"
+      - name: Publish verified packages alongside the demo
+        if: steps.source.outputs.version && (github.event_name != 'workflow_dispatch' || inputs.publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          packaging/linux/publish.sh "$RUNNER_TEMP/repository"
+          gh api --method POST repos/maximpri/mlxtop/pages/builds
+          for attempt in {1..30}; do
+            if curl -fsS "https://maximpri.github.io/mlxtop/linux/VERSION?run=$GITHUB_RUN_ID-$attempt" | grep -Fx "$VERSION"; then exit 0; fi
+            sleep 10
+          done
+          exit 1

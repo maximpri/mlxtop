@@ -137,11 +137,39 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn linux_upgrade_hint(exists: impl Fn(&str) -> bool) -> &'static str {
+    for (marker, hint) in [
+        ("/etc/zypp", "use zypper update mlxtop"),
+        ("/etc/apk", "use apk upgrade mlxtop"),
+        ("/etc/pacman.conf", "use pacman -Syu"),
+        (
+            "/etc/gentoo-release",
+            "use emerge --update sys-process/mlxtop-bin",
+        ),
+        ("/etc/dnf", "use dnf upgrade mlxtop"),
+        (
+            "/etc/apt",
+            "use apt update and apt install --only-upgrade mlxtop",
+        ),
+    ] {
+        if exists(marker) {
+            return hint;
+        }
+    }
+    "use your system package manager to update mlxtop"
+}
+
 /// Why this binary must be upgraded by the tool that installed it, if so.
 pub(crate) fn managed_install(executable: &Path) -> Option<&'static str> {
     let in_dir = |name: &str| executable.components().any(|part| part.as_os_str() == name);
     if in_dir("Cellar") || in_dir(".linuxbrew") || in_dir("linuxbrew") {
         Some("mlxtop was installed with Homebrew; run: brew upgrade maximpri/tap/mlxtop")
+    } else if executable == Path::new("/usr/bin/mlxtop") || executable == Path::new("/bin/mlxtop") {
+        Some(linux_upgrade_hint(|path| Path::new(path).exists()))
+    } else if executable.starts_with("/nix/store") {
+        Some("update mlxtop through Nix")
+    } else if executable.starts_with("/snap/mlxtop") {
+        Some("use snap refresh mlxtop")
     } else if executable
         .to_string_lossy()
         .replace('\\', "/")

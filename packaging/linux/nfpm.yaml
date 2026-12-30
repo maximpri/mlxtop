@@ -1,0 +1,35 @@
+name: mlxtop
+arch: ${GOARCH}
+platform: linux
+version: ${VERSION}
+release: 1
+maintainer: Maxim Priezjev <maximpri@users.noreply.github.com>
+description: Terminal monitor for local LLM inference, GPU use and memory pressure
+homepage: https://github.com/maximpri/mlxtop
+license: MIT
+section: utils
+priority: optional
+contents:
+  - src: ./mlxtop
+    dst: /usr/bin/mlxtop
+    file_info:
+      mode: 0755
+  - src: ./LICENSE
+    dst: /usr/share/licenses/mlxtop/LICENSE
+  - src: ./THIRD_PARTY_NOTICES.md
+    dst: /usr/share/licenses/mlxtop/THIRD_PARTY_NOTICES.md
+  - src: ./licenses
+    dst: /usr/share/licenses/mlxtop/dependencies
+    type: tree
+  - src: ./scripts/record_usage.py
+    dst: /usr/share/mlxtop/record_usage.py
+  - src: ./README.md
+    dst: /usr/share/doc/mlxtop/README.md
+rpm:
+  compression: gzip
+  signature:
+    key_file: /keys/linux.asc
+apk:
+  signature:
+    key_file: /keys/alpine.rsa
+    key_name: mlxtop

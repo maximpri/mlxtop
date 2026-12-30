@@ -7,7 +7,7 @@ description = "Full-screen memory and local-LLM performance monitor"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/maximpri/mlxtop"
-keywords = ["llm", "monitoring", "macos", "linux", "ratatui", "tui"]
+keywords = ["llm", "monitoring", "linux", "ratatui", "tui"]
 categories = ["command-line-utilities"]
 include = [
   "/src/**",
@@ -16,6 +16,7 @@ include = [
   "/README.md",
   "/CHANGELOG.md",
   "/docs/**",
+  "/scripts/record_usage.py",
   "/LICENSE",
   "/CONTRIBUTING.md",
   "/SECURITY.md",

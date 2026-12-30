@@ -1,0 +1,24 @@
+name: mlxtop
+base: core24
+version: git
+summary: Terminal monitor for local inference servers
+description: |
+  Inspect token throughput, request queues, memory pressure and GPU activity.
+  Sensor visibility depends on the host and connected interfaces.
+grade: devel
+confinement: strict
+license: MIT
+platforms:
+  amd64:
+  arm64:
+apps:
+  mlxtop:
+    command: bin/mlxtop
+    plugs: [network, network-bind, system-observe, hardware-observe]
+parts:
+  mlxtop:
+    plugin: rust
+    source: .
+    rust-channel: stable
+    rust-cargo-parameters: [--locked]
+    stage-packages: [procps, iproute2]

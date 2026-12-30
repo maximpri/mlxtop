@@ -430,3 +430,26 @@ mod end_to_end {
             .contains("brew upgrade maximpri/tap/mlxtop"));
     }
 }
+
+#[test]
+fn linux_package_paths_leave_updates_to_the_installer() {
+    for path in [
+        "/usr/bin/mlxtop",
+        "/bin/mlxtop",
+        "/nix/store/hash/bin/mlxtop",
+        "/snap/mlxtop/1/bin/mlxtop",
+    ] {
+        assert!(managed_install(Path::new(path)).is_some());
+    }
+    for (marker, manager) in [
+        ("/etc/zypp", "zypper"),
+        ("/etc/dnf", "dnf"),
+        ("/etc/apt", "apt"),
+        ("/etc/pacman.conf", "pacman"),
+        ("/etc/gentoo-release", "emerge"),
+        ("/etc/apk", "apk"),
+    ] {
+        assert!(linux_upgrade_hint(|path| marker == path).contains(manager));
+    }
+    assert!(linux_upgrade_hint(|_| false).contains("package manager"));
+}

@@ -2541,7 +2541,9 @@ you only. Each sample adds about 3 KB, about 10 MB an hour at the default
 one-second interval; nothing limits the file's size. Recordings made by 3.3.0 do contain the command lines of runtime
 processes; check one before sharing it.
 
-`mlxtop update` downloads the release archive for this platform from GitHub,
+For [Linux packages](linux-install.md), use your package manager for updates.
+
+For standalone installations, `mlxtop update` downloads the release archive for this platform from GitHub,
 checks it against the release's `SHA256SUMS` and the new binary's reported
 version, and renames it over the running binary, so a failed update leaves the
 old one in place. `--rc` also considers release candidates, which are

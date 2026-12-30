@@ -20,14 +20,35 @@ See why inference slows down, where your agent waits and which settings fit your
 
 ## Quick start
 
-**macOS and Linux** · Homebrew
+### macOS
 
 ```sh
 brew install maximpri/tap/mlxtop
-mlxtop
 ```
 
-[Windows](#install-scripts) · [Other installs](#install) · [Try it without a model](#run-the-demo)
+### Linux
+
+For updates through your package manager, add the **signed mlxtop repository** once.
+
+[Ubuntu / Debian](docs/linux-install.md#ubuntu-and-debian) · [Fedora / RHEL](docs/linux-install.md#fedora-and-rhel) · [openSUSE](docs/linux-install.md#opensuse) · [Arch](docs/linux-install.md#arch-linux) · [Alpine](docs/linux-install.md#alpine) · [Gentoo](docs/linux-install.md#gentoo) · [AppImage](docs/linux-install.md#appimage) · [Nix](docs/linux-install.md#nix)
+
+Or install for your user without sudo.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/maximpri/mlxtop/main/scripts/install.sh | sh
+```
+
+### Windows
+
+Run in PowerShell, then open a new terminal.
+
+```powershell
+irm https://raw.githubusercontent.com/maximpri/mlxtop/main/scripts/install.ps1 | iex
+```
+
+### First run
+
+Run `mlxtop` or [try it without a model](#run-the-demo).
 
 Send a prompt to your server. **Overview** shows token rates alongside GPU
 load, memory pressure and paging. For per-request readings in **Ollama** or
@@ -199,7 +220,7 @@ or [report usage from a client](docs/USER_GUIDE.md#request-token-telemetry).
 | System | Package | GPU |
 | --- | --- | --- |
 | macOS 11+ (Apple silicon) | Unsigned DMG or tarball | Apple |
-| Linux (x86_64, ARM64) | Static binary in a tarball | NVIDIA, AMD |
+| Linux (x86_64, ARM64) | [Linux packages and AppImage](docs/linux-install.md) or tarball | NVIDIA, AMD |
 | Windows (x86_64) | ZIP | NVIDIA |
 
 Charts need a 72×22 terminal. Smaller windows show a [compact summary](docs/USER_GUIDE.md#small-terminals).
@@ -219,19 +240,8 @@ GPU load covers the whole device. mlxtop reads NVIDIA cards through
 
 ### Install scripts
 
-Both scripts install without administrator privileges.
-
-**macOS and Linux**
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/maximpri/mlxtop/main/scripts/install.sh | sh
-```
-
-**Windows PowerShell**
-
-```powershell
-irm https://raw.githubusercontent.com/maximpri/mlxtop/main/scripts/install.ps1 | iex
-```
+The [Linux](#linux) and [Windows](#windows) scripts above install without administrator
+privileges. The [shell installer](scripts/install.sh) also works on macOS.
 
 <details>
 <summary>Checksums, updates and source builds</summary>
@@ -241,7 +251,8 @@ the SHA-256 checksum published with the release. This detects corruption
 but provides no independent signature.
 
 To update a Homebrew install, run `brew upgrade maximpri/tap/mlxtop`.
-Otherwise, run `mlxtop update` for the latest stable release or
+For Linux packages, use your [package manager](docs/linux-install.md).
+For script installs, run `mlxtop update` for the latest stable release or
 `mlxtop update --rc` to include release candidates.
 If you're on [3.3.0](CHANGELOG.md#updating-from-330-with-mlxtop-update), use
 Homebrew or the install script to upgrade.

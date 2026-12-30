@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=mlxtop
+Exec=mlxtop
+Icon=mlxtop
+Terminal=true
+Categories=System;Monitor;
