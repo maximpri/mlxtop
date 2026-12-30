@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Why did my LLM slow down? · mlxtop</title>
+<link rel="canonical" href="https://maximpri.github.io/mlxtop/">
+<meta property="og:title" content="Why did my local LLM slow down? · mlxtop">
+<meta property="og:image" content="https://maximpri.github.io/mlxtop/social.png">
+<meta property="og:description" content="Replay a four-GPU slowdown and compare inference settings. No installation required.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="description" content="Explore 48 samples from a four-GPU inference demo. Follow token speed, GPU load, host memory and swap.">
+<style>
+:root{--ink:#10201f;--muted:#4e625e;--paper:#f7f7ef;--rule:#ccd2c5;--teal:#00665b;--mint:#8cf6c5;--gold:#ffc16d;--red:#bc4120;--panel:#0e2425;--mono:"SFMono-Regular",Consolas,Menlo,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.5 "Avenir Next","Segoe UI",Helvetica,sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit}a{color:var(--teal);font-weight:650;text-underline-offset:4px}
+button{cursor:pointer;color:inherit;background:none;border:0;padding:0}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #2183f0;outline-offset:5px}
+main,header,footer{width:min(1160px,92%);margin:auto}header,footer,.between,.brand,.controls,.modes,.value,.pair,.ruler,.info{display:flex;align-items:center}
+header,footer,.between,.value,.pair,.info{justify-content:space-between}
+header{height:82px;border-bottom:1px solid var(--rule)}
+.brand{font:800 29px/1 var(--mono);letter-spacing:-1.8px;gap:12px}
+.brand svg{width:34px;color:var(--teal)}
+nav{display:flex;align-items:center;gap:24px;font-size:15px}nav a{text-decoration:none}nav a:hover{text-decoration:underline}
+.cta,.action{display:inline-flex;align-items:center;gap:12px;background:var(--ink);color:white;border-radius:5px;padding:10px 18px;font-weight:650;font-size:15px;text-decoration:none}
+.cta:hover,.action:hover{background:#285449}.cta svg{width:20px}
+.intro{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;padding:36px 0 28px}
+.meta,.eyebrow,.chip,.stage,.tag{font:600 12px/1.5 var(--mono);text-transform:uppercase;letter-spacing:1.4px}
+.eyebrow{color:var(--teal)}h1,h2,p,h3{margin:0}
+h1{font:700 clamp(36px,4.25vw,65px)/1.04 "Avenir Next","Segoe UI",Helvetica,sans-serif;letter-spacing:-.04em;margin-top:8px}
+.intro p{max-width:620px;font-size:18px;color:var(--muted);margin-top:12px}
+.modes{padding:4px;background:#e5e8de;border-radius:6px;gap:1px;flex:none}
+.modes button{padding:9px 15px;font-size:15px;font-weight:650;border-radius:4px;display:inline-flex;align-items:center;gap:9px;white-space:nowrap}
+.modes button[aria-pressed=true]{background:white;box-shadow:0 1px 3px #0e271822}
+.modes small{font:13px var(--mono);color:var(--teal)}
+.grid{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(300px,1fr);gap:36px;align-items:start}
+.panel{background:var(--panel);color:white;padding:23px 28px 20px;border-radius:9px}
+.panel .meta,.panel .stage{color:#afcbc5;font-size:12px;letter-spacing:1px}
+#poll{font:14px var(--mono);color:var(--mint)}
+.plot{position:relative;user-select:none;touch-action:pan-y;cursor:crosshair;--x:48.95%;margin:22px 0 0}
+.plot:after{content:"";position:absolute;top:0;bottom:0;left:var(--x);width:1px;background:white;opacity:.88;pointer-events:none}
+.track{border-bottom:1px solid #42605a;display:grid;grid-template-columns:repeat(48,1fr);gap:2px;height:48px;align-items:end;position:relative;background:repeating-linear-gradient(0deg,transparent 0 calc(50% - 1px),#324844 50%)}
+.track span{display:block;width:100%;background:currentColor;opacity:.68}.track span.now{opacity:1;box-shadow:0 -3px 0 white}
+.value{margin:12px 0 6px;font:14px/1.5 var(--mono);color:#dce9e4}
+.value strong{font-weight:600;color:var(--c);background:var(--panel);padding-left:8px;z-index:1}
+.value > span{z-index:1;background:var(--panel);padding-right:8px}
+#t0{height:72px}.track{color:var(--c)}.series{position:relative}
+.ruler{justify-content:space-between;font:11px/2 var(--mono);color:#b3c9c5;margin-top:3px}
+input[type=range]{width:100%;padding:0;margin:4px 0 16px;accent-color:var(--mint);cursor:ew-resize;display:block}
+.controls{gap:7px;flex-wrap:wrap}
+.controls button{color:#e6f6ef;border:1px solid #49615e;padding:6px 13px;font-weight:550;font-size:14px;border-radius:4px}
+.controls button:hover{border-color:#effffa}
+.controls button[aria-pressed=true],.controls #play{background:var(--mint);color:#0b2422;border-color:var(--mint)}
+.controls #play{min-width:84px;margin-right:auto}
+aside{padding:7px 0 0}
+.chip{color:var(--red);display:inline-block;border-bottom:2px solid currentColor;padding-bottom:5px}
+h2{font-size:30px;font-weight:700;line-height:1.12;letter-spacing:-1.05px;margin:15px 0 12px}
+aside p,.plan-note{font-size:17px;line-height:1.5;color:var(--muted)}
+#story{min-height:118px}
+#hardware{margin:19px 0}
+.pair{padding:8px 0;border-bottom:1px solid var(--rule);gap:6px;font:14px/1.35 var(--mono)}
+.pair strong{font-weight:550;white-space:nowrap}
+.pair:first-child{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}
+.pair:first-child strong{font-weight:400}
+.pair i{width:7px;height:7px;display:inline-block;margin:0 8px 1px 0;border-radius:100%}
+.pair span{display:flex;align-items:center}
+.next{color:var(--teal);font-size:17px;font-weight:700;padding:4px 0;border-bottom:1px solid currentColor}
+.next:hover{color:var(--ink)}
+.info{margin-top:30px;gap:24px;padding:20px 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.info h3{letter-spacing:-.5px;font-size:21px}.info p{font-size:15px;color:var(--muted);margin:3px 0 0}
+#copy{flex:none}#command{display:block;font:14px/1.6 var(--mono);margin-top:11px;overflow-wrap:anywhere}
+footer{padding:20px 0 32px;gap:22px;font-size:14px;color:var(--muted)}
+footer a{white-space:nowrap}
+#plans h2{font-size:36px;max-width:21ch}
+#plans .panel{padding:28px 32px}
+.planrow{width:100%;font:15px/1.5 var(--mono);display:grid;grid-template-columns:1.6fr 1.4fr .7fr .85fr .8fr 1fr;text-align:right;gap:12px;padding:18px 14px;color:#d6e5e0;border-bottom:1px solid #41605b}
+.planrow span:first-child{text-align:left}
+.planrow span:last-child{white-space:nowrap}
+.planrow.head{margin-top:24px;text-transform:uppercase;letter-spacing:.35px;font-size:12px;color:#b1c8c4}
+button.planrow:hover{background:#1b3735}
+button.planrow[aria-pressed=true]{background:#21443c;color:var(--mint);outline-offset:-2px;box-shadow:inset 3px 0 var(--mint)}
+.slots{display:grid;grid-template-columns:repeat(32,1fr);height:34px;gap:3px;margin:9px 0}
+.slots i{background:#3a5a54}
+.slots i.yes{background:var(--mint)}
+#outcome{font:18px var(--mono);margin-top:32px}
+.panel .fineprint{margin-top:13px;font-size:14px;color:#c0d4cf}.plan-note{margin-bottom:22px}
+[hidden]{display:none!important}
+@media(max-width:1050px){.grid{gap:24px}.panel,#plans .panel{padding:22px}.intro{flex-wrap:wrap}.planrow{font-size:13px;gap:5px;padding:16px 8px}.controls button{padding:7px 11px}.value{font-size:13px}.pair{font-size:13px}}
+@media(max-width:900px){.grid{grid-template-columns:1fr}.intro{padding:24px 0;gap:16px}.intro p{font-size:16px}.grid aside{padding:0}#story{min-height:0}nav{gap:12px}.planrow{font-size:14px}.controls button{font-size:14px}}
+@media(max-width:600px){header{height:61px}.brand{font-size:23px;gap:6px}.brand svg{width:27px}nav .how{display:none}.cta{font-size:13px;padding:7px 11px;gap:8px}.intro{padding:23px 0 18px}h1{font-size:37px}.eyebrow{font-size:10px;letter-spacing:1.15px}.modes{width:100%}.modes button{justify-content:center;flex:1;padding:7px 6px}.panel,#plans .panel{padding:16px}.track{height:36px;gap:1.3px}.plot{margin-top:14px}.panel .meta,.panel .stage,#poll{font-size:11px;letter-spacing:0}.value{font-size:12px;margin:9px 0 4px}#t0{height:53px}.controls{display:grid;grid-template-columns:1fr 1fr;gap:5px}.controls button,.controls #play{font-size:13px;min-width:0;padding:7px 0;margin:0}.controls #play{grid-column:1/-1}.info,footer{align-items:start;flex-direction:column;gap:12px}#command{font-size:12px}.planrow.head,.planrow{grid-template-columns:1fr .5fr .65fr 1fr;gap:4px}.planrow{font-size:12px;padding:13px 5px}.planrow span:nth-child(2),.planrow span:nth-child(4){display:none}.planrow.head{font-size:10px}.slots{gap:2px}.intro p{font-size:15px}#outcome{font-size:15px}.pair{font-size:14px}#plans h2{font-size:29px}#plans .between{flex-wrap:wrap}.chip{font-size:11px}}
+.tagline{font:600 14px/1.5 "Avenir Next","Segoe UI",Helvetica,sans-serif;letter-spacing:0;color:var(--muted);border-left:1px solid var(--rule);padding-left:16px;margin-left:6px}
+@media(max-width:700px){.tagline{display:none}}
+@media(max-width:380px){.pair{font-size:12px}.planrow{font-size:11px}.panel,#plans .panel{padding:12px}.intro h1{font-size:34px}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><svg aria-hidden="true" viewBox="0 0 32 30" fill="currentColor"><path d="M0 16h6v12H0zm8-9h6v21H8zm8 5h6v16h-6zm8-10h6v26h-6z"/></svg>mlxtop<span class="tagline">top for your local LLM</span></div>
+<nav><a class="how" href="https://github.com/maximpri/mlxtop#quick-start">Install</a>
+<a class="cta" href="https://github.com/maximpri/mlxtop">View on GitHub <span aria-hidden="true">↗</span></a></nav>
+</header>
+<main>
+<div class="intro">
+<div><div class="eyebrow">Four-GPU demo &nbsp; / &nbsp; Linux · vLLM · 32B</div>
+<h1 id="title">Why did my LLM slow down?</h1>
+<p id="lead">Move the cursor through 48 seconds of inference. Watch what changes when the host starts swapping.</p></div>
+<div class="modes" aria-label="Views">
+<button data-page="run" aria-pressed="true"><small>01</small> Overview</button>
+<button data-page="plans" aria-pressed="false"><small>02</small> Advisor</button>
+</div>
+</div>
+<section id="run" class="grid" aria-label="Interactive slowdown example">
+<div class="panel">
+<div class="between"><span class="meta">mlxtop 3.12.0 · simulation</span><span id="poll"></span></div>
+<div class="plot" id="plot" aria-hidden="true"></div>
+<div class="ruler" aria-hidden="true"><span>01</span><span>12</span><span>24</span><span>36</span><span>48 s</span></div>
+<input id="scrub" type="range" min="1" max="48" value="24" aria-label="Sample, one per second">
+<div class="controls"><button id="play">▶ Play</button><button data-step="23">Before</button><button data-step="24">Swap out</button><button data-step="31">3 active</button><button data-step="32">I/O stops</button></div>
+</div>
+<aside>
+<div id="finding" class="chip"></div><h2 id="message"></h2>
+<p id="story"></p>
+<div id="hardware"></div>
+<button class="next" id="next">Compare settings &nbsp; →</button>
+</aside>
+</section>
+<section id="plans" class="grid" aria-label="Choose a plan from the Advisor capture" hidden>
+<div class="panel">
+<div class="between"><span class="meta">Best options · estimates</span><span class="stage">32 busy samples</span></div>
+<div class="planrow head"><span>Plan</span><span>Context</span><span>Slots</span><span>KV</span><span>Busy</span><span>Free</span></div>
+<div id="rows"></div><div id="outcome"></div><div class="slots" aria-hidden="true"></div>
+<p class="fineprint">Each block represents a busy sample. Green means the requests fit. Free memory assumes equal shards across the four cards.</p>
+</div>
+<aside>
+<div class="chip">Workload fit</div>
+<h2 id="verdict"></h2>
+<p class="plan-note" id="plantext"></p>
+<p class="plan-note">Extra slots let requests overlap. They won’t fix host swapping. Test the plan against your own workload to measure speed.</p>
+<button class="next" id="back">← &nbsp; Revisit the slowdown</button></aside>
+</section>
+<div class="info">
+<div><h3>Run it in your terminal</h3><p>After installing mlxtop, try this on macOS, Linux or Windows. No model or GPU required.</p><code id="command"></code></div>
+<button class="action" id="copy">Copy command</button>
+</div>
+</main>
+<footer><span>Built-in simulation · <a href="https://github.com/maximpri/mlxtop/blob/main/docs/slow-local-llm.md">Troubleshoot your own server</a></span><a href="https://github.com/maximpri/mlxtop#run-the-demo">Full terminal demo ↗</a></footer>
+<script>
+const data=[{"sample":1,"gen":0.0,"gpu":[29,56,83,49],"vram":[8.6,8.6,8.6,8.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":2,"gen":154.1,"gpu":[38,65,94,46],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":3,"gen":154.1,"gpu":[47,74,87,49],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":4,"gen":154.1,"gpu":[56,83,94,46],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":5,"gen":154.1,"gpu":[65,95,87,49],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":6,"gen":154.1,"gpu":[74,88,94,46],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":7,"gen":154.1,"gpu":[83,95,87,49],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":8,"gen":154.1,"gpu":[96,88,94,46],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":9,"gen":154.1,"gpu":[89,95,87,49],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":10,"gen":154.1,"gpu":[96,88,94,46],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":11,"gen":154.1,"gpu":[89,95,87,49],"vram":[7.6,7.6,7.6,7.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":12,"gen":93.4,"gpu":[96,88,94,46],"vram":[8.8,8.8,8.8,8.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":13,"gen":93.4,"gpu":[89,95,87,49],"vram":[8.8,8.8,8.8,8.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":14,"gen":186.7,"gpu":[96,88,94,46],"vram":[7.8,7.8,7.8,7.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":15,"gen":186.7,"gpu":[89,95,87,49],"vram":[7.8,7.8,7.8,7.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":16,"gen":186.7,"gpu":[96,88,94,46],"vram":[7.8,7.8,7.8,7.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":17,"gen":186.7,"gpu":[89,95,87,49],"vram":[7.8,7.8,7.8,7.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":18,"gen":186.7,"gpu":[96,88,94,46],"vram":[7.8,7.8,7.8,7.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":19,"gen":186.7,"gpu":[89,95,87,49],"vram":[7.8,7.8,7.8,7.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":20,"gen":186.7,"gpu":[96,88,94,46],"vram":[7.8,7.8,7.8,7.8],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":21,"gen":186.7,"gpu":[89,95,87,49],"vram":[7.8,7.8,7.8,7.8],"ram":56.0,"swapOut":0.0,"swapIn":0.0},{"sample":22,"gen":186.7,"gpu":[96,88,94,46],"vram":[7.8,7.8,7.8,7.8],"ram":78.0,"swapOut":0.0,"swapIn":0.0},{"sample":23,"gen":186.7,"gpu":[89,95,87,49],"vram":[7.8,7.8,7.8,7.8],"ram":100.0,"swapOut":0.0,"swapIn":0.0},{"sample":24,"gen":73.7,"gpu":[52,48,51,25],"vram":[8.9,8.9,8.9,8.9],"ram":122.0,"swapOut":256.0,"swapIn":0.0},{"sample":25,"gen":73.7,"gpu":[48,52,47,27],"vram":[8.9,8.9,8.9,8.9],"ram":122.0,"swapOut":256.0,"swapIn":0.0},{"sample":26,"gen":110.5,"gpu":[52,48,51,25],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":256.0,"swapIn":0.0},{"sample":27,"gen":110.5,"gpu":[48,52,47,20],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":256.0,"swapIn":0.0},{"sample":28,"gen":110.5,"gpu":[52,48,51,18],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":256.0,"swapIn":0.0},{"sample":29,"gen":110.5,"gpu":[48,52,47,14],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":256.0,"swapIn":0.0},{"sample":30,"gen":110.5,"gpu":[52,48,39,12],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":256.0,"swapIn":0.0},{"sample":31,"gen":110.5,"gpu":[48,52,34,9],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":256.0,"swapIn":0.0},{"sample":32,"gen":200.9,"gpu":[96,88,52,11],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":0.0,"swapIn":0.0},{"sample":33,"gen":200.9,"gpu":[89,72,42,3],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":0.0,"swapIn":0.0},{"sample":34,"gen":200.9,"gpu":[96,62,32,3],"vram":[7.9,7.9,7.9,7.9],"ram":122.0,"swapOut":0.0,"swapIn":0.0},{"sample":35,"gen":110.5,"gpu":[48,28,12,3],"vram":[7.9,7.9,7.9,7.9],"ram":100.0,"swapOut":0.0,"swapIn":256.0},{"sample":36,"gen":86.2,"gpu":[39,23,3,3],"vram":[9.0,9.0,9.0,9.0],"ram":78.0,"swapOut":0.0,"swapIn":256.0},{"sample":37,"gen":86.2,"gpu":[34,17,3,3],"vram":[9.1,9.1,9.1,9.1],"ram":56.0,"swapOut":0.0,"swapIn":256.0},{"sample":38,"gen":114.9,"gpu":[28,12,3,3],"vram":[8.0,8.0,8.0,8.0],"ram":34.0,"swapOut":0.0,"swapIn":256.0},{"sample":39,"gen":114.9,"gpu":[23,3,3,5],"vram":[8.0,8.0,8.0,8.0],"ram":34.0,"swapOut":0.0,"swapIn":256.0},{"sample":40,"gen":114.9,"gpu":[17,3,3,8],"vram":[8.0,8.0,8.0,8.0],"ram":34.0,"swapOut":0.0,"swapIn":256.0},{"sample":41,"gen":114.9,"gpu":[12,3,3,10],"vram":[8.0,8.0,8.0,8.0],"ram":34.0,"swapOut":0.0,"swapIn":256.0},{"sample":42,"gen":0,"gpu":[3,3,3,3],"vram":[7.5,7.5,7.5,7.5],"ram":34.0,"swapOut":0.0,"swapIn":256.0},{"sample":43,"gen":0,"gpu":[3,3,3,3],"vram":[7.5,7.5,7.5,7.5],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":44,"gen":0,"gpu":[3,3,3,3],"vram":[7.5,7.5,7.5,7.5],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":45,"gen":0,"gpu":[3,3,3,3],"vram":[7.5,7.5,7.5,7.5],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":46,"gen":0,"gpu":[3,3,3,3],"vram":[7.5,7.5,7.5,7.5],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":47,"gen":0,"gpu":[3,3,3,3],"vram":[7.5,7.5,7.5,7.5],"ram":34.0,"swapOut":0.0,"swapIn":0.0},{"sample":48,"gen":0.0,"gpu":[20,47,74,46],"vram":[8.6,8.6,8.6,8.6],"ram":34.0,"swapOut":0.0,"swapIn":0.0}];
+const plans=[{"name":"Selected","ctx":32768,"n":1,"kv":"FP8","busy":2,"free":105.0},{"name":"Best fit","ctx":32768,"n":4,"kv":"FP8","busy":32,"free":99.2},{"name":"More room","ctx":32768,"n":4,"kv":"Q4_0","busy":32,"free":102.8},{"name":"Longer","ctx":524288,"n":4,"kv":"Q4_0","busy":32,"free":39.8}];
+const $=id=>document.getElementById(id);
+const series=[
+ ['Generation','#78e8d9',r=>r.gen,210,n=>n.toFixed(1)+' tok/s'],
+ ['Busiest GPU','#a6ed94',r=>Math.max(...r.gpu),100,n=>n+'%'],
+ ['Host RAM','#91bffe',r=>r.ram,128,n=>n+' / 128 GiB'],
+ ['Swap I/O','#ffb865',r=>r.swapIn+r.swapOut,270,(n,r)=>n===0?'Idle':n+' MiB/s '+(r.swapIn?'in':'out')]
+];
+function text(id,value){$(id).textContent=value}
+const labels=['RTX 5090','RTX 5090','RTX PRO 6000','H100 SXM'],capacity=[32,32,96,80];
+let point=24,handle=null,page='run';
+function build(){
+ series.forEach(([name,color,read,max],i)=>{
+ const series=document.createElement('div');series.className='series';series.style.setProperty('--c',color);
+ series.innerHTML='<div class="value"><span>'+name+'</span><strong id="v'+i+'"></strong></div><div class="track" id="t'+i+'"></div>';
+ $('plot').append(series);
+ for(const row of data){const bar=document.createElement('span');bar.style.height=100*read(row)/max+'%';$('t'+i).append(bar)}
+ });
+ plans.forEach((p,i)=>{
+ const b=document.createElement('button');b.className='planrow';
+ b.innerHTML=[p.name,p.ctx.toLocaleString('en-US'),p.n,p.kv,p.busy+'/32',p.free.toFixed(1)+' GiB'].map(s=>'<span>'+s+'</span>').join('');
+ b.setAttribute('aria-label',p.name+', '+p.ctx+' context, '+p.n+(p.n===1?' slot, ':' slots, ')+p.kv+', '+p.busy+' of 32 busy samples covered, '+p.free+' GiB free');
+ b.onclick=()=>plan(i);$('rows').append(b)
+ });
+}
+function summary(i,r){
+ if(i===1)return ['Reading the prompt','The first token is still ahead.','Prefill uses the GPU before generation starts. Watch the next sample for the first output.'];
+ if(i<23)return ['Serving requests','The host has room.','GPU demand varies as requests overlap. Skip to sample 23, just before the first write to swap.'];
+ if(i===23)return ['Memory stress','186.7 tokens per second.','The busiest GPU is at 95%. RAM use has climbed to 100 GiB, and swap is still idle. Advance one second to see what changes.'];
+ if(i===24)return ['Memory bottleneck','186.7 → 73.7 tok/s','The host starts writing to swap as a third prompt arrives. GPU load drops even with VRAM to spare. Compare samples 31 and 32 with three requests running.'];
+ if(i===31)return ['Memory bottleneck','110.5 tokens per second.','Three requests are generating. The host has 2 GiB in swap and is still writing 256 MiB/s. Advance to sample 32 with the same three requests.'];
+ if(i<31)return ['Memory bottleneck','The host is paging.','RAM stays at 122 GiB. The host writes 256 MiB to swap each second as the GPUs wait for work. Compare with sample 32.'];
+ if(i<35)return ['Memory bottleneck','Generation rebounds.','Three requests are still running and 2 GiB remains in swap. Once writes stop, generation jumps from 110.5 to 200.9 tok/s. RAM is still tight.'];
+ if(i<42)return ['Page-in recovery','Data moves back to RAM.','The host is reading 256 MiB/s from swap. GPU load falls again. Check whether token speed and paging move together across repeated requests.'];
+ if(i===42)return ['Page-in recovery','The last pages return.','The requests have ended. Swap reads finish during this sample, and nothing remains in swap.'];
+ if(i<48)return ['Ready','No requests are running.','The model stays in memory between requests. A zero generation rate is expected while the server is idle.'];
+ return ['Reading the prompt','The next prompt arrives.','The GPU is busy with prefill. Start again to follow the next round of generation.'];
+}
+function command(){
+ text('command','mlxtop --simulate-nvidia 2x5090,1x6000,1xh100 --simulate-platform linux --simulate-at '+(page==='plans'?12:point));
+ text('copy','Copy command');
+}
+function display(i){
+ point=Math.min(48,Math.max(1,i));const row=data[point-1];$('scrub').value=point;
+ $('plot').style.setProperty('--x',((point-.5)/48*100)+'%');
+ text('poll','Sample '+String(point).padStart(2,'0')+' / 48');
+ const values=series.map(([name,color,read,max,format],i)=>{
+ const v=format(read(row),row);text('v'+i,v);
+ Array.from($('t'+i).children).forEach((bar,j)=>bar.classList.toggle('now',j===point-1));
+ return name+' '+v
+ });
+ $('scrub').setAttribute('aria-valuetext','Sample '+point+'. '+values.join(', '));
+ const [a,b,c]=summary(point,row);text('finding',a);text('message',b);text('story',c);
+ $('finding').style.color=point>=23&&point<=34?'var(--red)':'var(--teal)';
+ $('hardware').innerHTML='<div class="pair">GPU · load<strong>VRAM used</strong></div>'+labels.map((name,k)=>'<div class="pair"><span><i style="background:'+(row.gpu[k]>=90?'#cb4220':row.gpu[k]>=75?'#bd7910':'#108560')+'"></i>'+name+' · '+row.gpu[k]+'%</span><strong>'+row.vram[k].toFixed(1)+' / '+capacity[k]+' GiB</strong></div>').join('');
+ document.querySelectorAll('[data-step]').forEach(el=>el.setAttribute('aria-pressed',+el.dataset.step===point));
+ command()
+}
+function stop(){clearInterval(handle);handle=null;text('play','▶ Play')}
+$('play').onclick=()=>{if(handle){stop();return}if(point===48)display(1);text('play','Ⅱ Pause');handle=setInterval(()=>{display(point+1);if(point===48)stop()},750)};
+$('scrub').oninput=e=>{stop();display(Number(e.target.value))};
+function pick(e){const box=$('plot').getBoundingClientRect();stop();display(Math.floor((e.clientX-box.left)/box.width*48)+1)}
+$('plot').onpointerdown=e=>{$('plot').setPointerCapture(e.pointerId);pick(e)};
+$('plot').onpointermove=e=>{if($('plot').hasPointerCapture(e.pointerId))pick(e)};
+document.querySelectorAll('[data-step]').forEach(el=>el.onclick=()=>{stop();display(+el.dataset.step)});
+document.addEventListener('keydown',e=>{if(page!=='run'||e.target===$('scrub')||e.metaKey||e.ctrlKey||e.altKey)return;if(['ArrowLeft','ArrowRight',',','.'].includes(e.key)){stop();e.preventDefault();display(point+(['ArrowLeft',','].includes(e.key)?-1:1))}});
+function plan(i){
+ const p=plans[i];
+ Array.from($('rows').children).forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+ text('outcome',p.busy+' of 32 busy samples fit');
+ document.querySelector('.slots').innerHTML=Array.from({length:32},(_,j)=>'<i class="'+(j<p.busy?'yes':'')+'"></i>').join('');
+ text('verdict',['One slot misses 30 samples.','Four slots fit all 32.','A smaller cache saves room.','Longer context costs memory.'][i]);
+ text('plantext',['One 32K slot fits individual prompts in the sample, but several requests overlap. Check the four-slot plan at the same precision.','At 32K context and FP8, the extra slots use an estimated 5.8 GiB more memory. The margin falls from 105.0 to 99.2 GiB.','With four 32K slots, Q4_0 leaves 102.8 GiB free. Check that your engine supports this format and test answer quality.','Four 524,288-token slots with Q4_0 leave 39.8 GiB free. The larger context covers no additional busy samples in this run.'][i])
+}
+function view(id,scroll){
+ stop();page=id;const advisor=id==='plans';
+ $('plans').hidden=!advisor;$('run').hidden=advisor;
+ document.querySelectorAll('[data-page]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.page===id));
+ text('title',advisor?'How many slots do I need?':'Why did my LLM slow down?');
+ text('lead',advisor?'Choose a row from the demo’s Advisor report. Compare coverage and memory for the same set of requests.':'Follow 48 seconds of inference as the host runs low on RAM.');
+ document.querySelector('.info p').textContent=advisor?'Run the demo from sample 12. Press 4 after the first cycle, then f to check recent requests.':'After installing mlxtop, try this on macOS, Linux or Windows. No model or GPU required.';
+ command();if(scroll)document.querySelector('.intro').scrollIntoView()
+}
+document.querySelectorAll('[data-page]').forEach(el=>el.onclick=()=>view(el.dataset.page));
+$('next').onclick=()=>view('plans',true);$('back').onclick=()=>view('run',true);
+$('copy').onclick=async()=>{stop();try{await navigator.clipboard.writeText($('command').textContent);text('copy','Copied ✓')}catch{const range=document.createRange();range.selectNodeContents($('command'));const s=window.getSelection();s.removeAllRanges();s.addRange(range);text('copy','Selected · copy now')}};
+build();display(24);plan(1);view('run',false);
+</script></body></html>
