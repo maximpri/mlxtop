@@ -301,13 +301,6 @@ For the Windows dashboard, replace `linux` with `windows` in the command above.
 
 [Mac profiles](docs/USER_GUIDE.md#simulate-a-mac) · [NVIDIA profiles](docs/USER_GUIDE.md#simulate-nvidia-gpus-on-a-mac) · [CI checks](CONTRIBUTING.md#simulation-acceptance-tests)
 
-## Overhead
-
-On an Apple M4 with 32 GiB of RAM and no model server, the dashboard
-used **15.1 MiB** of resident memory. CPU use including helpers was
-**10.9% of one core** at the default interval and 4.5% at `mlxtop -i 5`.
-[Reproduce the measurements](docs/USER_GUIDE.md#overhead)
-
 ## Privacy and limits
 
 - mlxtop reads system counters and your engine's API. It sends no usage analytics.
