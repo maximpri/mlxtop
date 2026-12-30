@@ -56,16 +56,23 @@ fn shared_inference_axis_is_pinned_to_a_poll_and_released_by_space() {
         "75.9/req",
         "VRAM",
         "−19s",
-        "20 polls",
+        "[,] [.] history",
+        "Space pause",
+        "i inspect",
     ] {
         assert!(s.contains(text), "{text}\n{s}");
     }
+    let header = s.lines().next().unwrap();
+    assert!(header.contains("Last 19s"), "{header}");
+    assert!(!header.contains("polls") && !header.contains("inspect"));
     assert!(!s.contains("GPU power") && !s.contains("GPU temp"));
     for _ in 0..7 {
         key(&mut app, ',');
     }
     assert!(app.paused);
     let s = render_app(&app, 166, 42);
+    let header = s.lines().next().unwrap();
+    assert!(header.contains("PAUSED") && !header.contains("Last "));
     for text in [
         "−7s · gen 75.9",
         "prefill 2048.0 tok/s",
@@ -81,6 +88,27 @@ fn shared_inference_axis_is_pinned_to_a_poll_and_released_by_space() {
     key(&mut app, ' ');
     assert!(!app.paused);
     assert_eq!(app.offset(), 0);
+}
+
+#[test]
+fn header_tracks_the_zoomed_window_and_actual_poll_times() {
+    let mut app = fixture(Platform::Linux, 25);
+    app.charts.focused = crate::chart_navigation::Chart::Generation;
+    let screen = render_app(&app, 166, 42);
+    assert!(screen.lines().next().unwrap().contains("Last 21s"));
+    key(&mut app, '+');
+    let screen = render_app(&app, 166, 42);
+    assert!(screen.lines().next().unwrap().contains("Last 10s"));
+    assert!(screen.contains("−10s"));
+    let last = app.collector.inference.back_mut().unwrap();
+    last.stamp = Some(last.stamp.unwrap() + 52_000);
+    let screen = render_app(&app, 166, 42);
+    assert!(screen.lines().next().unwrap().contains("Last 1m02s"));
+    assert!(screen.contains("−1m02s"));
+    app.collector.inference.back_mut().unwrap().stamp = Some(24_999);
+    assert_eq!(app.age_label(1), "−1s");
+    app.collector.inference.back_mut().unwrap().stamp = Some(24_250);
+    assert_eq!(app.age_label(1), "−250ms");
 }
 
 #[test]
@@ -524,30 +552,102 @@ fn latency_comparisons_need_five_contiguous_samples_from_the_same_runtime() {
 }
 
 #[test]
-fn single_row_traces_preserve_seven_levels_and_match_the_inspector() {
-    use crate::chart_render::plot::Series;
+fn single_row_traces_draw_flat_runs_and_slope_only_at_changes() {
+    use crate::chart_render::plot::{InlineTrace, Series};
     use ratatui::{backend::TestBackend, Terminal};
     let app = fixture(Platform::Linux, 1);
-    let points: Vec<_> = (0..=6)
-        .map(|v| RenderPoint {
-            value: Some(v),
-            tone: Tone::Blue,
-            split: None,
-            break_before: false,
+    let values = [0, 0, 33, 33, 67, 67, 100, 100, 67, 33, 0, 100, 0];
+    let points = values.map(|value| RenderPoint {
+        value: Some(value),
+        tone: Tone::Blue,
+        split: None,
+        break_before: false,
+    });
+    for scale in [1, 3] {
+        let mut term = Terminal::new(TestBackend::new((values.len() * scale) as u16, 1)).unwrap();
+        term.draw(|frame| {
+            app.chart_engine()
+                .draw(frame, frame.area(), &points, 100, Series::Level)
         })
+        .unwrap();
+        let mut previous = None;
+        let mut line = InlineTrace::default();
+        for (x, cell) in term.backend().buffer().content.iter().enumerate() {
+            let value = values[x / scale];
+            let glyph = Series::Level.inline(value, 100, &mut line);
+            assert_eq!(cell.symbol(), glyph.to_string());
+            let flat = matches!(glyph, '⣀' | '⠤' | '⠒' | '⠉');
+            assert_eq!(
+                flat,
+                previous.is_none_or(|v| v == value),
+                "cell {x} at {scale}x"
+            );
+            previous = Some(value);
+        }
+    }
+    for v in 0..=100 {
+        let mut line = InlineTrace::default();
+        Series::Level.inline(v, 100, &mut line);
+        assert!(matches!(
+            Series::Level.inline(v, 100, &mut line),
+            '⣀' | '⠤' | '⠒' | '⠉'
+        ));
+    }
+    let mut line = InlineTrace::default();
+    let history: String = [52, 48, 52, 48, 30, 48, 52, 100, 0]
+        .into_iter()
+        .map(|value| Series::Level.inline(value, 100, &mut line))
         .collect();
-    let mut term = Terminal::new(TestBackend::new(7, 1)).unwrap();
+    assert_eq!(history, "⠒⠒⠒⠒⠢⠤⠤⠊⢄");
+}
+
+#[test]
+fn load_trend_resets_at_gaps_and_colours_exact_thresholds() {
+    use crate::{chart_render::plot::Series, domain::ChartMetric};
+    use ratatui::{backend::TestBackend, Terminal};
+    let app = fixture(Platform::Linux, 1);
+    let mut points = [
+        Some(74),
+        Some(75),
+        None,
+        Some(0),
+        Some(89),
+        Some(90),
+        Some(88),
+        Some(96),
+    ]
+    .map(|value| RenderPoint {
+        value,
+        tone: Tone::Blue,
+        split: None,
+        break_before: false,
+    });
+    points[4].break_before = true;
+    let mut term = Terminal::new(TestBackend::new(points.len() as u16, 1)).unwrap();
     term.draw(|frame| {
-        app.chart_engine()
-            .draw(frame, frame.area(), &points, 6, Series::Level)
+        app.chart_engine().draw(
+            frame,
+            frame.area(),
+            &points,
+            100,
+            Series::Metric(ChartMetric::Gpu),
+        )
     })
     .unwrap();
-    let b = term.backend().buffer();
-    let mut glyphs = std::collections::HashSet::new();
-    for x in 0..7 {
-        let glyph = b[(x, 0)].symbol();
-        assert!(glyphs.insert(glyph));
-        assert_eq!(glyph, Series::Level.inline(u64::from(x), 6).to_string());
+    let cells = &term.backend().buffer().content;
+    assert_eq!(
+        cells.iter().map(|cell| cell.symbol()).collect::<String>(),
+        "⠒⠒ ⣀⠉⠉⠉⠉"
+    );
+    for (x, tone) in [
+        (0, Tone::Green),
+        (1, Tone::Yellow),
+        (4, Tone::Yellow),
+        (5, Tone::Red),
+        (6, Tone::Yellow),
+        (7, Tone::Red),
+    ] {
+        assert_eq!(cells[x].fg, tone.color());
     }
 }
 

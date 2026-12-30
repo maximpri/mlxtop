@@ -194,7 +194,7 @@ gaps must explain the missing samples, even if older off-screen data exists.
 | A composition over time | Stacked columns with eighth-cell boundaries | KV cache shares in tall or expanded panels, compact queue counts |
 | A token rate | Bars from zero with a shared scale across concurrent requests within each phase. A missing rate leaves a gap. A measured generation zero gets a baseline tick and a prefill pause leaves the axis clear | generation, prefill |
 | A bursty per-sample rate or ratio | Bars from zero, one per sample, raw values; a measured zero is a coloured baseline tick except during prefill pauses, which leave the axis clear. Missing samples have no bar | paging lanes, runtime disk lanes, queue and latency samples |
-| GPU history | Unfilled step trace with four vertical positions per cell in tall plots. A single-row plot staggers the dots for seven positions. Missing polls leave gaps. | GPU load, per-device VRAM, temperature and power |
+| GPU history | Unfilled step trace with four vertical positions per cell. Single-row plots use level pairs of dots, with a slope only at a change of height. The previous height holds for an extra eighth of a dot at rounding boundaries. Color follows the measured value. Missing polls leave gaps and reset that height. | GPU load, per-device VRAM, temperature and power |
 | One value per request | Bars with eighth-block tops, ordinal spacing | prompt load, first token |
 | A request's time, in a row of text | `phase_bar::phase_spans`: the sessions marks `·` waiting, `▂` prompt, `▄` answer in their colours, cells by largest remainder, one at least for a part that took time; 16 cells (8 on a narrower row), the length the request's time against the slowest on the page | Journal request rows |
 | Parts of a whole, in a row of text | `phase_bar::share_spans`: the same marks filling 12–36 cells, what is neither a `▁` track in `EDGE` | Session summary (`watched`, `requests`) |
@@ -422,6 +422,9 @@ Keep these roles distinct. A one-row header holds the brand, the views and a
 heartbeat spinner that advances with every sample (`NO SAMPLE 12s`,
 `STOPPED` or `PAUSED` in its place); a bottom bar holds contextual controls
 and a persistent help/quit hint.
+On a live inference Overview the header shows the visible elapsed time
+(`Last 21s` for 22 one-second polls). Pause or sampler status takes priority.
+The history keys belong in the footer beside other controls.
 Only add complete hint fields that fit. The footer names the focused chart and
 its zoom (the sessions panel its own `10m`), while expanded views expose
 detailed window statistics. Over a border it says what a drag does there,

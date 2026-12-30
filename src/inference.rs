@@ -176,22 +176,28 @@ impl App {
             0
         }
     }
-    pub(crate) fn age_label(&self, back: usize) -> String {
+    pub(crate) fn history_span(&self, back: usize) -> String {
         let polls = &self.collector.inference;
         let ms = polls
             .back()
             .and_then(|p| p.stamp)
             .and_then(|now| now.checked_sub(polls.iter().rev().nth(back)?.stamp?));
-        let secs = ms.map_or_else(
-            || (back as u64).saturating_mul(self.interval.as_secs()),
-            |v| v.saturating_add(500) / 1000,
-        );
+        let ms =
+            ms.unwrap_or_else(|| (back as u64).saturating_mul(self.interval.as_millis() as u64));
+        let secs = ms.saturating_add(500) / 1000;
+        if secs == 0 {
+            format!("{ms}ms")
+        } else if secs >= 60 {
+            format!("{}m{:02}s", secs / 60, secs % 60)
+        } else {
+            format!("{secs}s")
+        }
+    }
+    pub(crate) fn age_label(&self, back: usize) -> String {
         if back == 0 {
             "now".into()
-        } else if secs >= 60 {
-            format!("−{}m{:02}s", secs / 60, secs % 60)
         } else {
-            format!("−{secs}s")
+            format!("−{}", self.history_span(back))
         }
     }
     pub(crate) fn cursor_line(&self) -> String {

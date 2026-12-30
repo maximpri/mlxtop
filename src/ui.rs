@@ -588,8 +588,7 @@ impl App {
             .padding("", "")
             .divider(Span::styled(divider_str, Style::default().fg(DIM)));
         frame.render_widget(tabs, chunks[1]);
-        // A heartbeat that turns with every sample, the refresh interval, and
-        // the one time window every Overview chart shares.
+        // The activity indicator and the time window shared by Overview charts.
         let step = self.sampler.progress.current(Instant::now());
         let mut status = if let Some(age) = self.sampling_silent() {
             // The heartbeat would only stand still; say that sampling stopped.
@@ -636,28 +635,23 @@ impl App {
                 Span::styled(words, Style::default().fg(MUTED)),
             ]
         } else {
-            vec![Span::styled(
+            let mut spans = Vec::new();
+            if self.tab == 0
+                && self.inference_cursor_enabled()
+                && !self.charts.expanded
+                && self.inference_count() > 1
+            {
+                let window = format!("Last {}  ", self.history_span(self.inference_count() - 1));
+                if window.len() + 2 <= usize::from(chunks[2].width) {
+                    spans.push(Span::styled(window, Style::default().fg(MUTED)));
+                }
+            }
+            spans.push(Span::styled(
                 activity_frame(&self.collector.current).to_string(),
                 Style::default().fg(CYAN),
-            )]
+            ));
+            spans
         };
-        if self.tab == 0
-            && self.inference_cursor_enabled()
-            && !self.charts.expanded
-            && self.inference_count() > 1
-        {
-            let count = self.inference_count();
-            let text = format!(
-                "{} → now · {} polls · , . inspect   ",
-                self.age_label(count - 1),
-                count
-            );
-            if text.chars().count() + status.iter().map(Span::width).sum::<usize>() + 1
-                < usize::from(chunks[2].width)
-            {
-                status.insert(0, Span::styled(text, Style::default().fg(MUTED)));
-            }
-        }
         status.push(Span::raw(" "));
         frame.render_widget(
             Paragraph::new(Line::from(status)).alignment(Alignment::Right),

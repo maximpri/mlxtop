@@ -401,7 +401,9 @@ the GPU and the Metal limit when known. The memory panel includes this
 usage in system RAM. On dedicated cards the panel separates host RAM
 from device memory. Where the driver reports process
 allocations, the VRAM meter distinguishes the runtime from other allocations.
-Press `,` to inspect their histories and Space to resume. The KV cache
+The header shows the elapsed time covered by the charts. For example,
+`Last 21s` covers 22 readings taken a second apart. Press `,` to step back,
+`.` to step forward and Space to resume. Press `i` for the Inspector. The KV cache
 panel separates occupancy, prompt reuse and evictions. Evicted tokens
 refer to the last interval and SSD eviction totals count blocks over the
 cache's lifetime.
@@ -418,10 +420,12 @@ History follows each device if the driver changes their order.
 
 **GPU load** shows a stepped trace on a fixed 0–100% scale. Each sample and
 the current percentage follow the same limits in **Settings → Thresholds**.
-Even in a short chart, 74% and 75% occupy different heights at the default
-limits. The chart adds low, average and peak readings when load varies and
-space permits. Use a terminal font with Unicode Braille glyphs for the
-fine steps.
+The single-row **LOAD TREND** uses four heights. The line stays level
+through small fluctuations near a step. Color follows the exact reading,
+so 74% and 75% have different colors at the default warning limit even
+when their dots line up. The larger chart adds low, average and peak
+readings when load varies and space permits. Use a terminal font with
+Unicode Braille glyphs for the fine steps.
 On Apple Silicon it is the share of the poll the GPU spent working, from the
 same counters as its power: macOS's `Device Utilization %` is a moment's
 reading that swings from 0 to 100% several times a second, so one read a poll
@@ -4430,7 +4434,7 @@ With a runtime connected, the charts below the cards show the whole engine. Prom
 
 **Reading the charts.** On macOS, Linux and Windows, generation uses solid cyan bars and prefill uses blue bars. A small tick marks a measured pause in generation. Prefill stays clear between bursts. GPU load, power, temperature and per-card VRAM use stepped lines, including when each GPU gets just one row. Missing readings leave gaps. When there’s room, the row above the bars shows the minimum, average, 95th percentile and maximum of the visible samples. These include measured zeroes and skip missing samples.
 
-On multi-GPU systems with an engine, press `,` to pause and go back one poll. Use `,` and `.` to compare samples, then Space to resume. Read the historical summary under the current status. The card table and chart headings keep the latest values. Use `+` and `-` to change the time window. The per-request rate averages the reported rates of decoding requests when the roster is complete. Latency uses the engine's reported first-token and inter-token percentiles. The small traces follow the medians. Missing readings leave gaps.
+On the Mac and NVIDIA inference dashboards, press `,` to pause and go back one poll. Use `,` and `.` to compare samples, then Space to resume. Read the historical summary under the current status. The card table and chart headings keep the latest values. Use `+` and `-` to change the time window. The per-request rate averages the reported rates of decoding requests when the roster is complete. Latency uses the engine's reported first-token and inter-token percentiles. The small traces follow the medians. Missing readings leave gaps.
 
 **Reproduce memory pressure.** `--simulate-at N` starts on a particular poll. With `--once` it reports just that poll. Without a starting poll, the demo advances through a repeating 48-poll cycle. One poll represents one simulated second. On Linux, polls 24–31 write 256 MiB per poll to swap. Polls 32–34 hold 2 GiB. Polls 35–42 read it back, then the system recovers. The Windows collector shows commit above physical RAM. Its paging I/O rates are unavailable. The simulation uses both platforms' memory accounting rules without allocating the memory on your computer.
 

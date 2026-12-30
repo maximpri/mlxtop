@@ -197,8 +197,8 @@ impl App {
                     ("L", "reset layout"),
                     ("↑↓←→", "chart"),
                     ("+/−", "zoom"),
-                    ("Tab", "view"),
                     ("Space", if self.paused { "resume" } else { "pause" }),
+                    ("Tab", "view"),
                     mouse_hint,
                     ("Shift+↑↓", "requests"),
                     ("{ / }", "interval"),
@@ -269,7 +269,7 @@ impl App {
             }
         }
         if self.tab == 0 && self.inference_cursor_enabled() && !self.diagnostics_open {
-            hints.insert(0, (", .", "scrub"));
+            hints.insert(0, ("[,] [.]", "history"));
             if self.paused {
                 hints.retain(|h| h.0 != "Space");
                 hints.insert(0, ("Space", "resume"));

@@ -110,9 +110,16 @@ def chart_body(rows, title):
     raise ValueError("missing bottom edge on " + title)
 
 
-def check_trace(body, title):
+def check_trace(body, title, *, changing=False):
     dots = {c for row in body for c in row if "\u2801" <= c <= "\u28ff"}
-    check(len(dots) >= 2, title + " trace missing or flat")
+    check(dots, title + " trace missing")
+    if changing:
+        check(len(dots) >= 2, title + " missed load change")
+    # A steady reading must align both dots. A diagonal joins two levels
+    # once, never across a whole run of samples at the same height.
+    sloped = dots.difference("⣀⠤⠒⠉")
+    check(not any(c * 2 in row for c in sloped for row in body),
+          title + " repeated diagonal on level history")
     check(not any(set(row) & set("▁▂▃▄▅▆▇█") for row in body), title + " switched to bars")
 
 
@@ -129,7 +136,7 @@ def chart_styles(rows):
         check(("─" in baseline) == (title == "prefill"), title + " unexpected gaps")
 
 
-def device_table(rows, count, *, unified=False):
+def device_table(rows, count, *, unified=False, changing=False):
     check("GPU devices" in rows[4], "device table must follow the status lines")
     check(not any(re.search(r"╭ (?:[^\w\s] )?(?:GPU load|VRAM) [─ ]", row)
                   or "GPU load " in row for row in rows),
@@ -150,7 +157,7 @@ def device_table(rows, count, *, unified=False):
     left, right = rows[header].index("LOAD TREND"), rows[header].index("STATE")
     for index, row in enumerate(rows[header + 1:header + count + 1]):
         check(re.match(r"[│ ][▸ ] " + str(index) + " ", row), f"missing GPU {index}")
-        check_trace([row[left:right]], f"device {index} load history")
+        check_trace([row[left:right]], f"device {index} load history", changing=changing)
     host = panel_position(rows, "memory")[0]
     rates = panel_position(rows, "generation")[0]
     check(host == header + count + 2 == panel_position(rows, "KV cache")[0],
@@ -170,7 +177,15 @@ def overview(platform, size, text):
                   "prefill", "12,288 tokens"]:
         check(label in text, "missing " + label)
     mac = platform == "macos"
-    device_table(rows, 1 if mac else 6, unified=mac)
+    device_table(rows, 1 if mac else 6, unified=mac, changing=True)
+    if size == "166x42":
+        # Poll 25 fills the narrower discrete table's 22-sample window.
+        span = "Last 24s" if mac else "Last 21s"
+        check(span in rows[0] and "polls" not in rows[0] and "inspect" not in rows[0],
+              "incorrect Overview time span")
+        check("[,] [.] history" in rows[-1] and "i inspect" in rows[-1],
+              "history and Inspector keys must be distinct")
+        check("Space pause" in rows[-1], "history hint displaced pause")
     if mac:
         check("Apple M4 Max" in text and "VRAM" not in text, "incorrect Apple GPU accounting")
     if size == "80x24":
@@ -267,7 +282,7 @@ def run(binary, captures, home, full):
                    "--simulate-at", "25", "--simulate-screen", "166x42"]
         rows = invoke(options, f"{platform}-single-25-166x42.txt").splitlines()
         chart_styles(rows)
-        device_table(rows, 1)
+        device_table(rows, 1, changing=True)
     print("PASS generation, prefill and GPU chart styles across single and mixed fleets")
 
     for bad in (["--simulate-mac", "m1", "128"], ["--simulate-mac", "--simulate-platform", "windows"],

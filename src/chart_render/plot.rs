@@ -186,12 +186,29 @@ fn dot_mask(dot: u64, level: u64) -> usize {
     (if level == dot { 3 } else { 1 }) << (2 * (3 - level % 4))
 }
 
-// Stagger the two dots by half a step between rows. Even the smallest
-// sensor lane and the inspector now distinguish seven vertical positions.
-fn micro_point(half: u64) -> char {
-    let left = half / 2;
-    let right = half.div_ceil(2);
-    BRAILLE[(1 << (2 * (3 - left))) | (2 << (2 * (3 - right)))]
+/// A single-row line has four physical heights. Keep the last height
+/// within 1/8 of a dot of a rounding boundary, so a small fluctuation
+/// (e.g. 48–52%) does not flip the line back and forth each poll.
+#[derive(Default)]
+pub(crate) struct InlineTrace {
+    previous: Option<u64>,
+}
+
+impl InlineTrace {
+    fn point(&mut self, value: u64, high: u64) -> char {
+        let position = value.min(high) as f64 * 3.0 / high.max(1) as f64;
+        let right = match self.previous {
+            Some(row) if (position - row as f64).abs() <= 0.625 => row,
+            _ => position.round() as u64,
+        };
+        // Only the first cell of a new step slopes toward the reading.
+        let left = self
+            .previous
+            .replace(right)
+            .unwrap_or(right)
+            .clamp(right.saturating_sub(1), right + 1);
+        BRAILLE[(1 << (2 * (3 - left))) | (2 << (2 * (3 - right)))]
+    }
 }
 
 pub(crate) fn trace(
@@ -204,11 +221,28 @@ pub(crate) fn trace(
     if plot.is_empty() || high == 0 {
         return;
     }
-    let last = if plot.height == 1 {
-        6
-    } else {
-        u64::from(plot.height) * 4 - 1
-    };
+    let columns = stretch_chart_columns(samples, plot.width.into());
+    let b = frame.buffer_mut();
+    if plot.height == 1 {
+        let mut line = InlineTrace::default();
+        for (x, p) in columns.into_iter().enumerate() {
+            if p.break_before || p.value.is_none() {
+                line = InlineTrace::default();
+            }
+            if let Some(value) = p.value {
+                let tone = bands.map_or(p.tone, |(warn, hot)| load_tone(value, warn, hot));
+                b[(plot.x + x as u16, plot.y)]
+                    .set_char(line.point(value, high))
+                    .set_style(
+                        Style::default()
+                            .fg(tone.color())
+                            .add_modifier(Modifier::BOLD),
+                    );
+            }
+        }
+        return;
+    }
+    let last = u64::from(plot.height) * 4 - 1;
     let level = |v| level(v, high, last);
     // Rounding alone can map 74% and 75% onto the same dot. Give each
     // nonempty band at least one position even for adjacent custom limits.
@@ -218,11 +252,7 @@ pub(crate) fn trace(
         (warn, hot, w, h)
     });
     let mut previous = None;
-    let b = frame.buffer_mut();
-    for (x, p) in stretch_chart_columns(samples, plot.width.into())
-        .into_iter()
-        .enumerate()
-    {
+    for (x, p) in columns.into_iter().enumerate() {
         let Some(value) = p.value else {
             previous = None;
             continue;
@@ -239,17 +269,6 @@ pub(crate) fn trace(
             } else {
                 dot.min(w - 1)
             };
-        }
-        if plot.height == 1 {
-            let tone = limits.map_or(p.tone, |(_, _, w, h)| load_tone(dot, w, h));
-            b[(plot.x + x as u16, plot.y)]
-                .set_char(micro_point(dot))
-                .set_style(
-                    Style::default()
-                        .fg(tone.color())
-                        .add_modifier(Modifier::BOLD),
-                );
-            continue;
         }
         // Exclude the previous endpoint. Its colour belongs to the last
         // cell, including when a change crosses a limit by just one dot.
@@ -308,9 +327,9 @@ impl Series {
     }
 
     /// A single reading in the Inspector or a text row.
-    pub(crate) fn inline(self, value: u64, high: u64) -> char {
+    pub(crate) fn inline(self, value: u64, high: u64, line: &mut InlineTrace) -> char {
         match self.form() {
-            ChartForm::Line => micro_point(level(value, high, 6)),
+            ChartForm::Line => line.point(value, high),
             ChartForm::Bars => BLOCKS[self.bar_height(value, high, 1)],
         }
     }

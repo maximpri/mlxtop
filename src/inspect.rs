@@ -2,6 +2,7 @@
 //! A fixed window onto the run. Keep one small, immutable row per poll,
 //! not a copy of the dashboard, the process list or every request.
 use crate::app::App;
+use crate::chart_render::plot::InlineTrace;
 use crate::collector::CollectorView;
 use crate::diagnosis::{Finding, Verdict};
 use crate::domain::Tone;
@@ -395,8 +396,9 @@ pub(crate) fn serving_history(points: &Timeline, width: usize, unit: Unit) -> Ve
             metric.color(),
         )];
         let peak = trace_peak(points, metric, slot, start..points.len());
+        let mut line = InlineTrace::default();
         for p in points.iter().skip(start) {
-            let (glyph, color) = trace_point(p, metric, slot, peak);
+            let (glyph, color) = trace_point(p, metric, slot, peak, &mut line);
             spans.push(text(glyph.to_string(), color));
         }
         lines.push(Line::from(spans));
@@ -421,9 +423,18 @@ fn trace_peak(
     }
 }
 
-fn trace_point(point: &Moment, metric: Metric, slot: usize, peak: u64) -> (char, Color) {
+fn trace_point(
+    point: &Moment,
+    metric: Metric,
+    slot: usize,
+    peak: u64,
+    line: &mut InlineTrace,
+) -> (char, Color) {
     match point.values[slot] {
-        None => (' ', DIM),
+        None => {
+            *line = InlineTrace::default();
+            (' ', DIM)
+        }
         Some(value) => {
             use crate::{chart_render::plot::Series, domain::ChartMetric};
             let series = match metric {
@@ -436,7 +447,7 @@ fn trace_point(point: &Moment, metric: Metric, slot: usize, peak: u64) -> (char,
                 Prefill => Series::Metric(ChartMetric::Prefill),
                 _ => Series::Activity,
             };
-            let glyph = series.inline(value, peak);
+            let glyph = series.inline(value, peak, line);
             (
                 glyph,
                 point.tones[slot].map_or_else(|| metric.color(), Tone::color),
@@ -1054,8 +1065,9 @@ impl Inspector {
         reference: Option<usize>,
     ) {
         let peak = trace_peak(&self.points, metric, slot, indices.clone());
+        let mut line = InlineTrace::default();
         for i in indices {
-            let (glyph, color) = trace_point(&self.points[i], metric, slot, peak);
+            let (glyph, color) = trace_point(&self.points[i], metric, slot, peak, &mut line);
             let style = if i == self.cursor {
                 Style::default().bg(CYAN).fg(PANEL)
             } else if Some(i) == reference {
