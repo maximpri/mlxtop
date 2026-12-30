@@ -2,175 +2,62 @@
 
 # mlxtop
 
-**See why your local LLM is slow, then test what to change.**
+**top for your local LLM**
 
-mlxtop is a terminal monitor for local inference. It puts token rates, queued
-requests and KV cache use next to GPU load, RAM and paging. Advisor compares
-settings against your recent workload.
+Watch token rates, GPU load and memory pressure in your terminal.
 
-**17 engines** · **macOS, Linux and Windows** · **One binary**
+**[17 engines](#supported-inference-engines) · macOS, Linux and Windows**
 
 [![Release](https://img.shields.io/github/v/release/maximpri/mlxtop?color=blue)](https://github.com/maximpri/mlxtop/releases/latest)
 [![CI](https://github.com/maximpri/mlxtop/actions/workflows/ci.yml/badge.svg)](https://github.com/maximpri/mlxtop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-[![Four simulated NVIDIA GPUs serving a 32B model. Generation drops as the host starts swapping. Advisor compares the available plans.](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
+[Install](#install) · [Quick start](#quick-start) · [Advisor](#advisor) · [Proxy](#proxy-mode) · [User guide](docs/USER_GUIDE.md)
 
-<sub>[Watch the 44-second demo](assets/demo/mlxtop-demo.mp4) · Simulated vLLM on Linux with two RTX 5090s, an RTX PRO 6000 and an H100. [Run it on your machine](#run-the-demo).</sub>
-
-</div>
-
-```sh
-brew install maximpri/tap/mlxtop && mlxtop
-```
-
-<div align="center">
-
-[Install](#install) · [Quick start](#quick-start) · [What's new](#whats-new-in-3120) · [Engines](#supported-inference-engines) · [Platforms](#platforms) · [Export](#export-and-integrations) · [Why mlxtop](#why-mlxtop) · [User guide](docs/USER_GUIDE.md) · [Changelog](CHANGELOG.md)
+[![Watch the demo. Throughput falls on a four-GPU server as the host starts swapping.](assets/demo/mlxtop-demo.gif)](assets/demo/mlxtop-demo.mp4)
 
 </div>
-
-## Run the demo
-
-Try the four-GPU dashboard on macOS, Linux or Windows. The simulation runs
-locally without a model, an NVIDIA driver or an inference server.
-
-```sh
-mlxtop --simulate-nvidia 2x5090,1x6000,1xh100 --simulate-platform linux --simulate-at 12
-```
-
-Watch **generation** as the host starts swapping. In this simulation, throughput
-falls from **186.7 to 73.7 tokens/s** while every card still has free VRAM.
-Press `,` to step back, `.` to move forward and Space to resume.
-
-| Key | What to look for |
-| --- | --- |
-| `g` | Compare each GPU’s load and memory with prefill, decode and cache activity. |
-| `t` in GPU details | Check power and temperature. Use `[` and `]` to follow a card. |
-| `4` then `f` | Compare how many busy samples each plan would cover and where it first falls short. |
-
-To try a different machine, run `mlxtop --simulate-mac m4max 64` or replace
-`linux` with `windows`. List profiles with `--simulate-mac list` or
-`--simulate-nvidia list`. The readings illustrate a workload and its limits.
-Use a real server to measure performance.
-
-[Mac profiles](docs/USER_GUIDE.md#simulate-a-mac) · [NVIDIA profiles and mixed fleets](docs/USER_GUIDE.md#simulate-nvidia-gpus-on-a-mac) · [Simulation checks for CI](CONTRIBUTING.md#simulation-acceptance-tests)
-
-## What's new in 3.12.0
-
-- **Follow a slowdown across the whole server.** Overview keeps GPU history,
-  memory, cache activity, latency and token rates on the same timeline.
-  Press `v` for [server timings](docs/USER_GUIDE.md#serving-statistics) where available.
-- **See where an agent waited.** [Proxy analysis](docs/USER_GUIDE.md#agent-turns-in-advisor)
-  connects prompt growth and cache misses with reasoning, reported tool time
-  and local hardware activity during the turn.
-- **Compare plans automatically.** Open Advisor to see how context length,
-  slots and KV precision affect workload coverage and memory headroom.
-  In the demo, one slot covered 2 of 32 busy samples. Four slots would cover all 32.
-- **Check the result.** [Benchmark two to four local endpoints](docs/USER_GUIDE.md#verify-and-learn-from-a-comparison)
-  with `mlxtop compare`. Opt in with `mlxtop proxy ENGINE --learn-plan CONTEXTxSLOTS/KV`
-  to let Advisor compare first-output times across similar sessions.
-
-[Read the release notes](CHANGELOG.md#3120--2026-12-29)
-
-## What you can find out
-
-**Why the model is slow.** The top line says `✓ Healthy` or names the
-problem, for example heavy paging or requests waiting for their first token.
-With no engine connected, it says `Host monitoring only`. Press `b` to see
-how long requests waited, which slowdowns cost the most work, and what to try.
-
-**What changed just before a slowdown.** Press `i` to
-[inspect history](docs/USER_GUIDE.md#inspect-history) while sampling continues.
-Jump between warnings with `↑↓`, pin a reference with Space and compare token
-rates, queue depth, memory and GPU readings at the same two moments.
-
-**Whether a model fits — and how far you can push it.** The memory panel shows
-how many GiB are left before the OS starts to swap, and flags when a model is
-read from disk while it answers. Press `4` for **Advisor**. It automatically
-compares context, slots and KV settings for your model, showing which plans
-cover finished requests and busy periods and how much memory would remain.
-Use the arrows to tune the simulation. Press `f` for
-[the evidence behind each plan](docs/USER_GUIDE.md#workload-fit).
-Enter jumps to the first sample that exceeded the plan.
-
-**Why the first token is late.** The requests card separates work still in
-the queue from active prompts waiting for a first token. When the engine
-reports progress, you can see how much of each prompt it has read.
-
-**Whether the GPU is the limit.** mlxtop shows GPU load on every platform.
-Where sensors are available, you can compare load with power and temperature.
-The GPU table shows each card’s load history using the same thresholds as its
-utilization meter. Press `g` for workload charts and `t` for sensors. On Linux,
-check NVIDIA memory allocations by process when the driver reports them.
-A dash means the sensor has no reading. The power total appears only when
-every card reports its draw.
-
-On Apple silicon it also shows the GPU’s clock speed without sudo.
-`clock held` means the GPU is busy but running below its top speed.
-
-**What yellow bars mean.** Yellow bars in Generation or Prefill mark a
-detected slowdown. The warning compares usual speed with the median of
-the last three slow readings. The chart’s live rate can recover first.
-Three readings back at usual speed clear the warning.
-
-For a single answer with draft statistics, mlxtop compares readings at
-the same tokens per verify pass and context depth when available.
-If no other signal explains the drop, it shows estimated milliseconds
-per pass alongside the usual time. Longer passes explain the lower
-token rate, but the measurements alone cannot identify the cause.
-
-Once the live verdict changes, the chart keeps the
-earlier reason beside a yellow square while those bars are visible.
-If several causes appear in the window, the label names the latest one.
-
-**What happens when agents share a model.** Compare the server's total
-generation speed with each answer's speed when the engine reports it.
-For engines that report only the total, mlxtop labels the number of
-requests sharing that rate.
-
-**Whether prefix caching is actually working.** The KV cache panel shows a
-cached-vs-computed share bar over a time-aligned hit strip (`●` hit, `◐`
-partial, blue cold open, red follow-up miss), and expands to the full `0–100%`
-history with `Enter`.
 
 ## Install
 
-**Homebrew** (macOS and Linux):
+**Homebrew · macOS and Linux**
 
 ```sh
 brew install maximpri/tap/mlxtop
 ```
 
-**Install script** (macOS on Apple Silicon, Linux x86_64 and ARM64), installs
-to `~/.local/bin` without sudo:
+**Shell · macOS and Linux**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maximpri/mlxtop/main/scripts/install.sh | sh
 ```
 
-**Windows** (x86_64, PowerShell, no administrator rights needed):
+**PowerShell · Windows**
 
 ```powershell
 irm https://raw.githubusercontent.com/maximpri/mlxtop/main/scripts/install.ps1 | iex
 ```
 
-Both scripts verify the download's SHA-256 checksum, which detects a damaged
-download. The checksum comes from the same release, so it is not a signature. Linux
-builds are static binaries with no runtime dependencies. You can also
-download a macOS installer (`.dmg`, unsigned) or an archive from the
-[latest release](https://github.com/maximpri/mlxtop/releases/latest).
-
-To update, run `mlxtop update` (`--rc` for release candidates), or
-`brew upgrade maximpri/tap/mlxtop` if you installed with Homebrew. If you are
-still on 3.3.0, update with the install script or Homebrew instead, or
-[check what `mlxtop update` installed](CHANGELOG.md#updating-from-330-with-mlxtop-update).
+[Download the latest release](https://github.com/maximpri/mlxtop/releases/latest) · [Supported platforms](#platforms)
 
 <details>
-<summary>Build from source</summary>
+<summary>Installation details, updates and building from source</summary>
 
-You'll need Rust 1.88 or newer:
+The macOS installer (DMG) is unsigned. Linux binaries are statically linked.
+Both scripts install without administrator privileges. The shell script puts
+`mlxtop` in `~/.local/bin`.
+
+The scripts check each download against the SHA-256 checksum published with
+the release. This detects corruption. The checksum comes from the same source
+as the download and provides no independent signature.
+
+To update a Homebrew install, run `brew upgrade maximpri/tap/mlxtop`.
+Otherwise, run `mlxtop update` for the latest stable release or
+`mlxtop update --rc` to include release candidates.
+If you're on [3.3.0](CHANGELOG.md#updating-from-330-with-mlxtop-update), use
+Homebrew or the install script to upgrade.
+
+To build from source, use Rust 1.88 or newer.
 
 ```sh
 git clone https://github.com/maximpri/mlxtop.git
@@ -182,297 +69,223 @@ cargo install --path . --locked
 
 ## Quick start
 
+Start your inference server. Open the dashboard in a second terminal.
+
 ```sh
-mlxtop            # open the dashboard
-mlxtop --once     # print a text report and exit (works over SSH)
-mlxtop doctor     # check the engine connection and which readings are available
+mlxtop
 ```
 
-Memory and GPU readings appear straight away, even with no model loaded. Start
-your engine, send it a prompt, and watch Overview while it answers.
+Send a prompt. **Overview** shows the queue, prompt processing and
+generation speed when your [engine](#supported-inference-engines) reports them.
 
-You can also [replay a capture](docs/USER_GUIDE.md#simulate-nvidia-gpus-on-a-mac)
-from `mlxtop --record run.jsonl` with `mlxtop --simulate-recording run.jsonl --simulate-platform linux`.
-Choose `windows` for a Windows capture.
+If you see `Host monitoring only`, press `d` or run `mlxtop doctor` to check
+the connection. You can also [run the demo](#run-the-demo) without a server.
 
-The charts need a terminal of at least 72×22. In a smaller one mlxtop shows a
-[digest](docs/USER_GUIDE.md#small-terminals) instead: the verdict, the speeds,
-a line per session, memory, the GPU and the cache.
-
-Not seeing tokens per second? Run `mlxtop doctor`, or press `d` in the
-dashboard. Both list what your engine reports and how to turn on the rest.
-
-| View | What it shows |
+| Question | Where to look |
 | --- | --- |
-| **1 · Overview** | The verdict and the biggest limit; memory, KV cache and runtime disk, paging; live requests, queue and prompt history; generation, prefill, GPU load, power and temperature; recent events |
-| **2 · Processes** | Model processes and the CPU, memory, compressed memory and page-ins each one uses |
-| **3 · Journal** | Requests and resource changes since mlxtop started |
-| **4 · Advisor** | Ranked plans, recent workload coverage, memory estimates and engine-specific tuning guidance |
-| **5 · Settings** | Every config option — including any local or remote inference server — edited in place and applied without a restart |
+| Why did generation slow down? | Press `b` to rank bottlenecks or `i` to [compare readings](docs/USER_GUIDE.md#inspect-history). |
+| Why was the first token late? | **Requests** separates [queue time](docs/USER_GUIDE.md#time-lost-before-the-first-token) from prompt processing. |
+| Did the cache help? | **KV cache** shows how much of the prompt the engine reused. |
+| Is one GPU falling behind? | Press `g` and switch cards with `[` and `]`. |
+| Will a larger context fit? | Press `4` to compare memory headroom and workload coverage. |
+
+Press `?` for [keyboard shortcuts](docs/USER_GUIDE.md#controls) or `q` to quit.
+For a one-time report over SSH, run `mlxtop --once`.
+
+## What's new in 3.12.0
+
+Overview now shows [load history for each GPU](docs/USER_GUIDE.md#generation-prefill-and-gpu).
+Advisor compares plans automatically and shows [where an agent spent time](docs/USER_GUIDE.md#agent-turns-in-advisor).
+[Read the changelog](CHANGELOG.md#3120--2026-12-29)
+
+## Advisor
+
+Press `4` to see how context length, parallel slots and KV cache precision
+affect memory use. Advisor ranks the plans against your recent workload.
+
+A plan can fit every request individually and still run out of slots when
+requests overlap. Press `f` for [workload fit](docs/USER_GUIDE.md#workload-fit),
+then Enter to jump to the first sample a plan missed.
 
 <details>
-<summary>Keys</summary>
+<summary>Benchmark two to four plans and learn from later sessions</summary>
 
-| Key | Action |
-| --- | --- |
-| `1`–`5` / `Tab` | Switch view (Overview, Processes, Journal, Advisor, Settings) |
-| `↑↓` / `←→` (in Advisor) | Pick a parameter (`Quant`, `Context Window`, `KV Cache`, `Parallel Users`, `Engine`) and adjust it live; `0` resets |
-| `←→` / `Enter` (in Settings) | Step engine and theme choices, toggle switches or edit values in place |
-| Arrows / click, `Enter` / double-click | Select a chart, enlarge or restore it |
-| `+` `-` / wheel | Zoom chart history |
-| `Shift`+`↑` / `↓` | Browse earlier or later requests |
-| `m` | Switch between mouse controls and terminal text selection |
-| Drag a border, `Ctrl`/`Alt`+arrows | Resize panels (saved); double-click a border resets it |
-| `x` / `X` | Hide the selected dashboard / show them all |
-| `L` | Reset the whole layout to the default |
-| `Space` / `p` | Pause or resume sampling |
-| `{` `}` | Change the refresh interval |
-| `v` | Compare [server timings](docs/USER_GUIDE.md#serving-statistics) on engines with metrics |
-| `g` / `t` | Open GPU workload charts, then switch to sensors and available process allocations |
-| `,` / `.` | Step backward or forward through Overview history |
-| `f` in Advisor | Inspect the coverage of each plan and its first missed sample |
-| `[` `]` | Select a GPU across the table and charts |
-| `i` | Inspect recent readings, jump to issues and compare two moments |
-| `d` | Diagnostics and setup help for the current engine |
-| `b` | What limits this server: findings by cost, and what to change |
-| `u` | Summary since mlxtop started |
-| `r` | Reset charts and counters (asks first) |
-| `?` / `q` | Help / quit (`Esc` asks first) |
+Start two to four local OpenAI-compatible endpoints with identical model
+weights. Label each port with its actual context length, slot count and KV format.
+
+```sh
+mlxtop compare ollama qwen3 11434@16384x2/Q8_0 11435@32768x4/Q8_0
+```
+
+The command sends synthetic requests to those endpoints and leaves their
+settings unchanged. To use first-output timings from later sessions, opt in
+with `mlxtop proxy ENGINE --learn-plan CONTEXTxSLOTS/KV`.
+[How comparisons and learning work](docs/USER_GUIDE.md#verify-and-learn-from-a-comparison)
 
 </details>
 
-The [user guide](docs/USER_GUIDE.md) explains every chart, its thresholds and
-where each reading comes from.
-
 ## Supported inference engines
 
-mlxtop finds a running engine by its process and reads its local API. The
-machine's memory, paging and GPU are shown for every engine. The table lists
-what each engine adds.
+mlxtop monitors one server at a time. Press `5` to select a different engine
+or [connect to a remote server](docs/USER_GUIDE.md#provider-endpoints).
 
-| Engine | Speed | Queue | Cache reuse | Engine memory | Also shows |
-| --- | :---: | :---: | :---: | :---: | --- |
-| [Ollama](https://github.com/ollama/ollama) | 🟢 proxy | ✅ metrics or proxy | ✅ metrics or proxy | ✅ | Optional server timings, loaded models, time to unload, CPU/GPU placement, quantization, context size |
-| [LM Studio](https://lmstudio.ai) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Native chat through the proxy, loaded instances, quantization, context size, parallel requests |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | 🟢 live | ✅ | ✅ | — | Active slots, decode batch width, queue and cache readings with `--metrics` |
-| [vLLM](https://github.com/vllm-project/vllm) | 🟢 live | ✅ | ✅ | — | KV-cache occupancy, preemptions, draft tokens per pass, p50/p95/p99 latency |
-| [SGLang](https://github.com/sgl-project/sglang) | 🟢 live | ✅ | ✅ | — | Live prefill, draft acceptance, p50/p95/p99 latency, KV-cache room and retractions |
-| [oMLX](https://github.com/jundot/omlx) | 🟢 live | ✅ | ✅ | ✅ | Requests with prefill progress; follows oMLX serving through Splash |
-| [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | 🟢 proxy | ✅ proxy | ✅ proxy | — | Model catalogue |
-| [KoboldCpp](https://github.com/LostRuins/koboldcpp) | 🟡 last request | ✅ | — | — | Model name, the last request's token counts |
-| [Splash](https://github.com/incoai/splash) | 🟢 live | ✅ | ✅ | ✅ | Per-request speed, timed engine prefill, prompt estimates, draft acceptance, latency, KV occupancy, SSD cache and decode batches |
-| [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | 🟢 live | ✅ | ✅ | ✅ | Request speeds and server latency percentiles (mlx-serve needs `--metrics`) |
-| [TensorFold](https://github.com/ashhart/TensorFold) | 🟢 live | ✅ | ✅ | ✅ | Draft tokens per pass, preemptions, refusals and server latency |
-| [Strata](https://github.com/niko1221/strata) | 🟢 live | ✅ | ✅ | ✅ | KV-cache occupancy, p50/p95/p99 latency, each finished request's prompt and cache share |
-| [Basalt](https://github.com/jesdga95/basalt) | 🟢 live | ✅ | ✅ | ✅ | p50/p95/p99 latency, finished requests when exposed, spilled experts and model state |
+| Token rate | Engines |
+| --- | --- |
+| Live | llama.cpp, vLLM, SGLang, oMLX, Splash, mlx-serve (sushi), TensorFold, Strata, Basalt |
+| Live through the proxy | Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All, Magnitude |
+| Last request | KoboldCpp |
 
-When the engine reports reasoning tokens, select a request to see how much
-of the output went to thinking. The Journal marks answers that hit the token
-limit. Processes and Diagnostics show energy per token during local inference.
+<details>
+<summary>Queue, cache, memory and timing support by engine</summary>
 
-- 🟢 **live**: the speed while a request runs.
-- 🟢 **proxy**: live, once you run `mlxtop proxy`. See
-  [proxy mode](#proxy-mode-for-quiet-engines) below.
-- 🟡 **last request**: the counts of the request that last finished.
-- ✅ the engine reports it. — it doesn't.
+Engines with live rates can also report queue depth and cache reuse.
+The proxy counts requests in flight. Only the engine can report how many
+are waiting in its queue.
 
-mlxtop monitors one server at a time and finds its port from the engine's
-process. See [provider endpoints](docs/USER_GUIDE.md#provider-endpoints) for
-custom URLs and authentication, and the
-[user guide](docs/USER_GUIDE.md#omlx-telemetry) for each engine's details.
+| Engine | Additional readings |
+| --- | --- |
+| [Ollama](https://github.com/ollama/ollama) | Loaded models, memory, placement, quantization and context size. Queue, cache and timings with `/metrics`. |
+| [LM Studio](https://lmstudio.ai) | Loaded instances, context size, quantization and parallel requests. Native chat via the proxy. |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | Active slots and decode batches. Enable `--metrics` for queue and cache readings. |
+| [vLLM](https://github.com/vllm-project/vllm) | KV cache occupancy, preemptions, draft tokens per pass and latency percentiles. |
+| [SGLang](https://github.com/sgl-project/sglang) | Prefill speed, draft acceptance, latency, free KV cache and retractions. |
+| [oMLX](https://github.com/jundot/omlx) | Memory and per-request prefill progress, including [oMLX with Splash](docs/USER_GUIDE.md#omlx-serving-through-splash). |
+| [MLX-LM](https://github.com/ml-explore/mlx-lm), [LocalAI](https://github.com/mudler/LocalAI), [Jan](https://github.com/janhq/jan), [GPT4All](https://github.com/nomic-ai/gpt4all), [Magnitude](https://github.com/magnitudedev/magnitude) | Model catalog and per-request statistics via the proxy. |
+| [KoboldCpp](https://github.com/LostRuins/koboldcpp) | Model name, queue and token counts for the last request. |
+| [Splash](https://github.com/incoai/splash) | Memory, per-request speed, timed prefill, draft acceptance, latency, SSD cache and decode batches. |
+| [mlx-serve](https://github.com/ddalcu/mlx-serve), [sushi](https://github.com/beamivalice/sushi) | Memory, request speeds and latency percentiles. Enable `--metrics` on mlx-serve. |
+| [TensorFold](https://github.com/ashhart/TensorFold) | Memory, draft tokens per pass, preemptions, refusals and latency. |
+| [Strata](https://github.com/niko1221/strata) | Memory, KV cache occupancy, latency, prompt size and cached share per completed request. |
+| [Basalt](https://github.com/jesdga95/basalt) | Memory, latency, spilled experts, model state and finished requests when available. |
 
-### Proxy mode for quiet engines
+Press `v` for [server timings](docs/USER_GUIDE.md#serving-statistics) where available.
 
-For Ollama, LM Studio, MLX-LM, LocalAI, Jan, GPT4All and Magnitude,
-the model list alone cannot show individual requests. Builds of Ollama
-that expose `/metrics` also give server totals, queue counts and timings.
-The proxy adds the requests passing through it, including streaming speed.
-The in-flight count alone cannot tell how many are waiting in the engine.
+</details>
 
-`mlxtop proxy` closes that gap. It is a small pass-through on your machine.
-Your client talks to the proxy, the proxy forwards every request to the
-engine, and it counts each answer as it streams back. The dashboard picks up
-those counts by itself.
+## Proxy mode
 
-1. Start the proxy with the engine's name. Leave it running.
+The proxy measures each request as it streams. For Ollama, start the proxy
+while your server is running.
 
-   ```sh
-   mlxtop proxy ollama
-   ```
+```sh
+mlxtop proxy ollama
+```
 
-2. Point your client at port `10064` instead of the engine's own port.
+Set your OpenAI-compatible client's base URL to `http://127.0.0.1:10064/v1`.
+For the Ollama CLI on macOS or Linux, replace `llama3` with an installed model.
 
-   ```sh
-   OLLAMA_HOST=127.0.0.1:10064 ollama run llama3
-   ```
+```sh
+OLLAMA_HOST=127.0.0.1:10064 ollama run llama3
+```
 
-   An OpenAI-compatible client or agent sets its base URL to
-   `http://127.0.0.1:10064/v1`.
+Keep the proxy running and open `mlxtop` in another terminal. After a request, press `4` to
+[inspect the last turn](docs/USER_GUIDE.md#agent-turns-in-advisor).
+You'll see prompt growth, cache misses, reasoning and tool time where reported.
 
-3. Run `mlxtop` in another terminal.
+<details>
+<summary>Proxy commands and default ports</summary>
 
-Overview then shows each request while it runs, its wait for the first
-token, the live speed, and how many requests are in flight. Each finished
-request keeps the engine's own counts: prompt, cached and output tokens.
-
-| Engine | Start with | Forwards to |
-| --- | --- | --- |
-| Ollama | `mlxtop proxy ollama` | `127.0.0.1:11434` |
-| LM Studio | `mlxtop proxy lmstudio` | `127.0.0.1:1234` |
-| MLX-LM | `mlxtop proxy mlx-lm` | `127.0.0.1:8080` |
-| LocalAI | `mlxtop proxy localai` | `127.0.0.1:8080` |
-| Jan | `mlxtop proxy jan` | `127.0.0.1:1337` |
-| GPT4All | `mlxtop proxy gpt4all` | `127.0.0.1:4891` |
-| Magnitude | `mlxtop proxy magnitude` | `127.0.0.1:10100` |
+| Command | Default destination |
+| --- | --- |
+| `mlxtop proxy ollama` | `127.0.0.1:11434` |
+| `mlxtop proxy lmstudio` | `127.0.0.1:1234` |
+| `mlxtop proxy mlx-lm` | `127.0.0.1:8080` |
+| `mlxtop proxy localai` | `127.0.0.1:8080` |
+| `mlxtop proxy jan` | `127.0.0.1:1337` |
+| `mlxtop proxy gpt4all` | `127.0.0.1:4891` |
+| `mlxtop proxy magnitude` | `127.0.0.1:10100` |
 
 If your engine listens elsewhere, add `--to http://HOST:PORT`. To run a
 second proxy for a second engine, give it its own port with
 `--listen 127.0.0.1:PORT`.
 
-What it means for you:
+Switch your client back to the engine’s port before stopping the proxy.
+See the [proxy guide](docs/USER_GUIDE.md#live-readings-through-mlxtop-proxy)
+or [report usage from a client](docs/USER_GUIDE.md#request-token-telemetry).
 
-- Your client gets the same answers. Nothing about the conversation changes.
-- Prompts and answers are never stored, logged or sent anywhere but the
-  engine. The proxy keeps counts and timings only.
-- It listens on loopback only, so other machines can't reach it.
-- While your client points at the proxy, the proxy must keep running. Stop
-  it, and the client can't reach the engine until you point it back.
-- Requests sent straight to the engine's own port aren't counted.
-
-`mlxtop doctor` and the Diagnostics view (`d`) suggest the proxy when they
-see one of these engines. If you'd rather not put mlxtop in the request
-path, a client can report finished requests with the
-[usage recorder](docs/USER_GUIDE.md#request-token-telemetry) instead. The
-[user guide](docs/USER_GUIDE.md#live-readings-through-mlxtop-proxy) covers
-exactly what the proxy does with each request.
+</details>
 
 ## Platforms
 
-| | macOS (Apple Silicon) | Linux (x86_64, ARM64) | Windows (x86_64) |
-| --- | --- | --- | --- |
-| Memory pressure | Native | `MemAvailable` and PSI | Commit charge |
-| Compression | Size and rates | zswap and zram swap pool sizes | — |
-| Paging | ✅ | ✅ | Commit and working-set growth only |
-| Runtime port discovery | `lsof` | `ss` or `netstat` | `netstat.exe` |
-| GPU | Apple GPU | NVIDIA via `nvidia-smi`, AMD via amdgpu sysfs | NVIDIA via `nvidia-smi` |
+Charts need a 72×22 terminal. Smaller windows show a [compact summary](docs/USER_GUIDE.md#small-terminals).
 
-See [platform workarounds](docs/USER_GUIDE.md#platform-workarounds) for missing sensors and quiet engines.
+| Platform | GPU readings | Memory pressure |
+| --- | --- | --- |
+| macOS 11+ on Apple silicon | Apple GPU | Native memory pressure, compression and paging |
+| Linux on x86_64 or ARM64 | NVIDIA via `nvidia-smi`, AMD via `amdgpu` | Available memory, pressure stalls and paging |
+| Windows on x86_64 | NVIDIA via `nvidia-smi` | Commit charge and working-set growth |
 
-macOS 11 or later is required. Intel Macs aren't supported.
+GPU load covers the whole device. A dash means a reading is unavailable.
+[Check platform requirements and missing sensors](docs/USER_GUIDE.md#platform-workarounds).
 
 ## Export and integrations
 
-Everything mlxtop shows can also go to your own scripts, dashboards and
-agents. It all stays on this machine unless you forward it yourself.
-
-| Command | What you get | Good for |
-| --- | --- | --- |
-| `mlxtop --once --json` | One JSON snapshot, then exit | A quick check from a script |
-| `mlxtop stream [-i N]` | One JSON snapshot per sample, a line each | `jq`, log shippers, agents |
-| `mlxtop serve` | `/metrics`, `/snapshot` and `/health` on `127.0.0.1:10063`, loopback only | Prometheus, Grafana, the OpenTelemetry Collector |
-| `--record FILE` / `mlxtop replay FILE` | Every sample kept, and played back through the detection rules | Keeping a run, attaching it to an issue |
-| `mlxtop replay FILE --inspect` | Interactive timeline of a saved run | Investigating a slowdown offline |
-
-```sh
-mlxtop --once --json | jq .verdict
-mlxtop stream | jq -c '{ts: .ts_ms, gen: .runtime.generation.tok_per_s, verdict: .verdict.state}'
-```
-
-The JSON is versioned (`schema_version`), unknown readings are `null` rather
-than 0, and every figure says whether it came from the host, the engine or an
-estimate. Every field and metric is listed in the user guide:
-[JSON output](docs/USER_GUIDE.md#json-output),
-[Prometheus endpoint](docs/USER_GUIDE.md#prometheus-endpoint) and
-[recording and replay](docs/USER_GUIDE.md#command-line-options).
-
-## Why mlxtop
-
-See the [comparison with inference monitors, profilers and planners](docs/COMPARISON.md)
-and [the slowdown detection experiments](docs/DETECTION_RESEARCH.md).
-
-Hardware monitors show the machine. mlxtop also reads the inference engine,
-so it can tell a slow model from a busy machine.
-
-| | mlxtop | [asitop](https://github.com/tlkh/asitop) | [nvtop](https://github.com/Syllo/nvtop) | [nvitop](https://github.com/XuehaiPan/nvitop) | [btop](https://github.com/aristocratos/btop) |
-| --- | --- | --- | --- | --- | --- |
-| Runs on | macOS, Linux, Windows | Apple Silicon Macs | Linux; macOS experimental | Linux, Windows | Linux, macOS, BSD |
-| Watches | The machine and the inference engine | CPU, GPU, memory, power | GPUs of most vendors and their processes | NVIDIA GPUs and their processes | CPU, memory, disks, network, GPU |
-| Tokens per second, queue and cache from the engine | ✅ | — | — | — | — |
-| Names what slowed the model | ✅ | — | — | — | — |
-| Works without sudo | ✅ | — | ✅ | ✅ | ✅ |
-
-Those are good monitors, and mlxtop doesn't replace them for general system
-work. For local inference, it is the only one of these that reads the engine.
+| Command | Output |
+| --- | --- |
+| `mlxtop --once --json` | One [JSON snapshot](docs/USER_GUIDE.md#json-output) |
+| `mlxtop stream` | One JSON line per sample |
+| `mlxtop serve` | [Prometheus metrics](docs/USER_GUIDE.md#prometheus-endpoint), `/snapshot` and `/health` on `127.0.0.1:10063` |
+| `mlxtop --record run.jsonl` | A recording of the current run |
+| `mlxtop replay run.jsonl --inspect` | An interactive timeline for offline analysis |
 
 ## Configuration
 
-mlxtop works without configuration. Press `5` for **Settings**: every option —
-including selecting any of the 17 supported local or remote inference servers
-(`provider.engine`, `provider.url`, `provider.host`, `provider.port`, `api_key`,
-`provider.allow_remote_auth`) — is edited in place, applied at once and saved to
-`~/.config/mlxtop/config.json`. Existing `omx.host` / `omx.port` keys and
-`MLXTOP_PROVIDER*` environment variables continue to work. Every field and
-default is listed in the [configuration reference](docs/USER_GUIDE.md#configuration).
+Press `5` to change the engine, server address, theme or layout. Changes
+apply immediately and persist in `~/.config/mlxtop/config.json`.
 
-## Limits
+[Configuration](docs/USER_GUIDE.md#configuration) · [CLI options](docs/USER_GUIDE.md#command-line-options) · [Chart guide](docs/USER_GUIDE.md#what-it-shows) · [Compare monitors](docs/COMPARISON.md)
 
-- GPU activity covers the whole system, not a single model.
-- Polling is sampled, so a request that starts and finishes between two
-  samples can be missed.
-- mlxtop shows what changed when a model slowed down. It can't prove the
-  cause. Its findings say what was measured and how, so you can judge them.
-- Sessions are inferred from how each conversation's prompt grows, because
-  engines don't report them. After an agent compacts its context, its next request
-  can be counted as a new session. Agents are told from subagents only with
-  Splash on the same machine, whose log names each request's tool set.
-- Charts and the Journal cover the current run only. The usual speeds a
-  slowdown is judged against are kept across runs.
+## Privacy and limits
 
-## Privacy
+- mlxtop reads system counters and your engine's API. It sends no usage analytics.
+- The proxy forwards prompts and responses to the engine without logging their contents. The proxy and metrics server listen on loopback only.
+- Short requests can fall between samples. Concurrent requests share device readings, so a spike alone cannot establish the cause of a [slowdown](docs/USER_GUIDE.md#slowdowns).
 
-mlxtop reads system counters, process information and your engine's local
-APIs. It doesn't track how you use it, doesn't upload anything, and by
-default sends provider credentials only to endpoints on your own machine.
-Its local diagnostic log never contains prompts, model output or API keys. It
-goes to the internet only when you run `mlxtop update`, which downloads a
-release from GitHub and checks its SHA-256. It never checks for updates by
-itself, and `serve` listens on loopback only. See
-[data sources and privacy](docs/USER_GUIDE.md#data-sources-and-privacy) and the
-[security policy](SECURITY.md).
+[Data sources and privacy](docs/USER_GUIDE.md#data-sources-and-privacy) · [Report a security issue](SECURITY.md)
 
 ## Contributing
 
-Bug reports, documentation fixes and new engine adapters are welcome. An
-adapter for an engine mlxtop doesn't read yet is a good first contribution:
-the existing adapters (`src/providers.rs`, `src/provider_*.rs`) and their
-tests show the pattern. Please
-read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before
-starting a large change. When you
-[report a bug](https://github.com/maximpri/mlxtop/issues), include the output
-of `mlxtop --version` and `mlxtop doctor`, plus your OS and engine.
-
-mlxtop was developed with the Duet coding agent.
+[Report a bug](https://github.com/maximpri/mlxtop/issues/new?template=bug_report.md)
+with your OS, engine, `mlxtop --version` and redacted `mlxtop doctor` output.
+For documentation fixes or new engine adapters, start with the
+[contributing guide](CONTRIBUTING.md). Open an issue before starting a large change.
 
 ## Credits
 
-External contributions are credited here, with thanks.
+mlxtop was developed with the Duet coding agent.
 
-- [Samuel Reed](https://github.com/STRML) (@STRML): the mlx-serve runtime
-  support, per-request decode speeds, prefill progress with time left, sushi
-  gauge support, the Journal recording overhaul, and runtimes on this
-  machine's own LAN or Thunderbolt addresses counted as local (#15, #37, #38,
-  #43, #44, #65).
-- David ([@sandbranch](https://github.com/sandbranch)): AMD GPU monitoring on
-  Linux from amdgpu sysfs, and live llama.cpp generation rate and slot
-  readings (#40, #41, #42).
-- Minoru Mizutani ([@mmizutani](https://github.com/mmizutani)): the TensorFold
-  runtime support (#45).
-- Sumit Chaudhary ([@EduardoSaverin](https://github.com/EduardoSaverin)): the
-  configuration file support (#1).
-- Prashant ([@prashant11235](https://github.com/prashant11235)): Linux
-  monitoring via nvidia-smi (#2).
+| Contributor | Contribution |
+| --- | --- |
+| [Samuel Reed (@STRML)](https://github.com/STRML) | mlx-serve, per-request speeds, prefill progress and ETA, sushi gauges, Journal recording and local network detection (#15, #37, #38, #43, #44, #65) |
+| [David (@sandbranch)](https://github.com/sandbranch) | Linux AMD GPU monitoring and live llama.cpp generation rates and slots (#40, #41, #42) |
+| [Minoru Mizutani (@mmizutani)](https://github.com/mmizutani) | TensorFold support (#45) |
+| [Sumit Chaudhary (@EduardoSaverin)](https://github.com/EduardoSaverin) | Configuration files (#1) |
+| [Prashant (@prashant11235)](https://github.com/prashant11235) | Linux monitoring via `nvidia-smi` (#2) |
 
 ## License
 
 [MIT](LICENSE). Dependencies keep their [own licenses](THIRD_PARTY_NOTICES.md).
 mlxtop is an independent project and isn't affiliated with Apple.
+
+## Run the demo
+
+Explore a four-GPU vLLM server on macOS, Linux or Windows. The demo uses
+sample data and runs without a model, a server or NVIDIA hardware.
+
+```sh
+mlxtop --simulate-nvidia 2x5090,1x6000,1xh100 --simulate-platform linux --simulate-at 12
+```
+
+At sample 24, the host starts swapping. **Generation** drops from **186.7 to
+73.7 tokens/s** while all four GPUs still have free memory.
+
+| Keys | What to try |
+| --- | --- |
+| `,` / `.` | Step back and forward through the slowdown. Press Space to resume. |
+| `g` then `t` | Check power and temperature. Follow a card with `[` or `]`. |
+| `4` then `f` | Compare coverage. One slot covers 2 of 32 busy samples. Four slots cover all 32. |
+
+For an Apple silicon example, run `mlxtop --simulate-mac m4max 64`.
+For the Windows dashboard, replace `linux` with `windows` in the command above.
+
+[Mac profiles](docs/USER_GUIDE.md#simulate-a-mac) · [NVIDIA profiles](docs/USER_GUIDE.md#simulate-nvidia-gpus-on-a-mac) · [CI checks](CONTRIBUTING.md#simulation-acceptance-tests) · [Back to top](#mlxtop)
