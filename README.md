@@ -323,7 +323,7 @@ For documentation fixes or new engine adapters, start with the
 
 ## Credits
 
-mlxtop was developed with the Duet coding agent.
+mlxtop was developed with the [Declass](https://github.com/maximpri/declass) coding agent.
 
 | Contributor | Contribution |
 | --- | --- |
