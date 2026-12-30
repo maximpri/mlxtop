@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.12.0-rc.15 — 2026-12-29
+
+Every block in the GPU table’s `LOAD TREND` now shows the load at that poll. The same green, amber and red thresholds apply to the full history and the live utilization meter.
+
 ## 3.12.0-rc.14 — 2026-12-29
 
 GPU load, power and temperature now use solid bars on macOS, Linux and Windows. RAM, VRAM and KV cache history use shaded areas with a bright edge. Press `g` for GPU details and `t` for sensors.
