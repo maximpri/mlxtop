@@ -51,10 +51,15 @@ fn parses_linux_vmstat_paging_counters() {
 }
 
 #[test]
-fn nvidia_dashboard_requires_linux_and_detected_cards() {
-    for count in [0, 2] {
+fn nvidia_dashboard_follows_native_and_simulated_cards() {
+    let native = cfg!(any(target_os = "linux", target_os = "windows"));
+    for (count, simulated, expected) in [(0, false, false), (2, false, native), (2, true, true)] {
         let mut app = nvidia_app(count);
-        let expected = cfg!(any(target_os = "linux", target_os = "windows")) && count > 0;
+        if simulated {
+            for (i, gpu) in app.collector.current.gpus.iter_mut().enumerate() {
+                gpu.uuid = format!("SIM-NVIDIA-4090-{i}");
+            }
+        }
         assert_eq!(app.collector.current.has_discrete_gpus(), expected);
         for (width, height) in [(80, 24), (180, 50)] {
             let screen = render_app(&app, width, height);
@@ -66,7 +71,11 @@ fn nvidia_dashboard_requires_linux_and_detected_cards() {
             if expected { "GPU max" } else { "GPU" }
         );
         app.help = true;
-        assert_eq!(render_app(&app, 100, 40).contains("[ / ] GPUs"), expected);
+        let help = render_app(&app, 100, 40);
+        assert_eq!(
+            help.contains("[ / ] select previous / next GPU card"),
+            expected
+        );
     }
 }
 
