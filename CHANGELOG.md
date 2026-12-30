@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.12.0-rc.12 — 2026-12-29
+
+Steady GPU load now draws a level line in the device table and Inspector. The Overview header shows the time covered by the charts, such as `Last 21s`. Press `,` or `.` to step through readings and `i` to open the Inspector.
+
 ## 3.12.0-rc.11 — 2026-12-29
 
 Mac and NVIDIA users now see the same Overview layout. Memory, KV cache and disk activity sit directly under GPU devices. Press `g` to inspect the workload and `t` for sensors.
