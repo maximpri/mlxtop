@@ -377,6 +377,27 @@ impl Engine<'_> {
         self.draw(frame, plot, points, high, series);
     }
 
+    /// A small trend shows movement above the visible minimum. Leave
+    /// headroom at the peak and avoid magnifying sub-percent jitter.
+    /// Constant readings become a thin baseline. Missing polls stay gaps.
+    pub(crate) fn draw_trend(&self, frame: &mut Frame, plot: Rect, points: &mut [RenderPoint]) {
+        let (low, high) = points
+            .iter()
+            .filter_map(|p| p.value)
+            .fold((u64::MAX, 0), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let range = high.saturating_sub(low).max(high.div_ceil(20));
+        for v in points.iter_mut().filter_map(|p| p.value.as_mut()) {
+            *v -= low;
+        }
+        self.draw(
+            frame,
+            plot,
+            points,
+            range.saturating_add(range.div_ceil(7)),
+            Series::Activity,
+        );
+    }
+
     pub(crate) fn draw(
         &self,
         frame: &mut Frame,

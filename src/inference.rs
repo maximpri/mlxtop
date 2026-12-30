@@ -15,6 +15,9 @@ pub(crate) struct Poll {
     pub tight: bool,
     pub ttft: Option<Percentiles>,
     pub itl: Option<Percentiles>,
+    // Means are a different statistic. Never use one in a p50 comparison.
+    pub mean_ttft: Option<f64>,
+    pub mean_itl: Option<f64>,
     pub waiting: Option<u64>,
     pub read: Option<u64>,
     pub write: Option<u64>,
@@ -58,6 +61,8 @@ impl Poll {
             tight: s.memory_tight(),
             ttft: pair(latency.first_token),
             itl: pair(latency.inter_token),
+            mean_ttft: s.llm_extras.mean_ttft_ms.filter(|v| fresh && valid(*v)),
+            mean_itl: s.llm_extras.mean_itl_ms.filter(|v| fresh && valid(*v)),
             waiting: s.llm_waiting_requests.filter(|_| fresh),
             read: s.disk.read,
             write: s.disk.write,
@@ -210,8 +215,11 @@ impl App {
             |v: Option<u64>| v.map_or_else(|| "—".into(), |v| format!("{:.1}", v as f64 / 10.));
         let pct = |v: Option<u64>| v.map_or_else(|| "—".into(), |v| format!("{v}%"));
         let poll = c.inference.iter().rev().nth(i).copied().unwrap_or_default();
-        let ms =
-            |x: Option<Percentiles>| x.map_or_else(|| "—".into(), |(v, _)| format!("{v:.1} ms"));
+        let ms = |x: Option<Percentiles>, mean: Option<f64>| match (x, mean) {
+            (Some((v, _)), _) => format!("{v:.1} ms"),
+            (None, Some(v)) => format!("mean {v:.1} ms"),
+            _ => "—".into(),
+        };
         let queue = poll.waiting.map_or_else(|| "—".into(), |v| v.to_string());
         let disk = point(&c.disk_history).map_or_else(|| "—".into(), crate::formatting::rate);
         let swap = match (poll.swap_in, poll.swap_out, poll.swap_used) {
@@ -221,7 +229,7 @@ impl App {
             _ => String::new(),
         };
         format!(" {} · gen {} · prefill {} tok/s{swap} · GPU {} · KV {} · reuse {} · queue {queue} · TTFT {} · ITL {} · I/O {disk}",
-            self.age_label(i),speed(point(&c.generation_history)),speed(point(&c.prefill_history)),pct(point(&c.gpu_history)),pct(point(&c.gpu_kv)),pct(point(&c.cache_history)),ms(poll.ttft),ms(poll.itl))
+            self.age_label(i),speed(point(&c.generation_history)),speed(point(&c.prefill_history)),pct(point(&c.gpu_history)),pct(point(&c.gpu_kv)),pct(point(&c.cache_history)),ms(poll.ttft, poll.mean_ttft),ms(poll.itl, poll.mean_itl))
     }
 }
 

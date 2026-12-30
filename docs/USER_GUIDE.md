@@ -88,8 +88,14 @@ fall of 20% or more in green. Missing samples interrupt the comparison.
 counts requests still waiting for a slot. TTFT measures the initial wait
 and ITL measures the gap between output tokens. A positive ITL change
 means a longer pause between tokens. Each plot uses its own vertical scale.
-The time plots track p50, the median. The p95 value describes the slower
-end of the distribution.
+The bars show how the median (p50) moves above its lowest visible value.
+Read the milliseconds beside the label to compare TTFT with ITL. The p95
+value describes the slower end of the distribution.
+
+A thin line marked **p50 steady · 30s** means the server reported the same
+median for the 30 seconds in view. New requests can finish without moving
+that median. Gaps mean a reading was unavailable. Engines that report only
+an average get a **mean** trace and no p50 comparison.
 
 In a generated simulation the timings are synthetic. The simulator models
 the median from the workload and sets p95 to 1.10 times the first-token
