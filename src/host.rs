@@ -14,6 +14,16 @@ pub(crate) struct AppleTemperatures {
     pub(crate) gpu_sensor: bool,
 }
 
+/// Apple Silicon's IOAccelerator PerformanceStatistics, in bytes and percent.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AppleGpu {
+    pub(crate) utilization: u8,
+    pub(crate) allocated: u64,
+    pub(crate) in_use: u64,
+    pub(crate) renderer: Option<u8>,
+    pub(crate) tiler: Option<u8>,
+}
+
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Programs whose start has failed and been logged since they last ran.
@@ -234,6 +244,18 @@ pub(crate) trait Host: Send {
     fn windows(&self) -> Option<WindowsReading> {
         None
     }
+    fn apple_gpu_times(&self) -> Option<std::collections::HashMap<u32, u64>> {
+        None
+    }
+    fn apple_gpu(&self) -> Option<AppleGpu> {
+        None
+    }
+    fn apple_system_power_mw(&self) -> Option<u64> {
+        None
+    }
+    fn apple_ane_active(&self) -> Option<bool> {
+        None
+    }
     fn apple_temperatures(&self) -> AppleTemperatures {
         AppleTemperatures::default()
     }
@@ -316,6 +338,26 @@ impl Host for System {
         fs::read_dir(path)
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default()
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn apple_gpu_times(&self) -> Option<std::collections::HashMap<u32, u64>> {
+        crate::ioreport::gpu_times()
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn apple_gpu(&self) -> Option<AppleGpu> {
+        crate::ioreport::gpu_stats()
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn apple_system_power_mw(&self) -> Option<u64> {
+        crate::ioreport::system_power_mw()
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn apple_ane_active(&self) -> Option<bool> {
+        crate::ioreport::ane_active()
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

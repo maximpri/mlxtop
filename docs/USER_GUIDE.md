@@ -1263,9 +1263,11 @@ set, maximum buffer size, process footprint and effective Metal limit. The
 current model-memory and runtime-cache figures remain separate from allocator
 memory so the dashboard does not double-count them.
 
-On Apple Silicon, Metal telemetry is collected locally without sudo from
-`ioreg`: device name, GPU core count, device/renderer/tiler utilization and
-Metal system-memory allocation. `hw.machine` and `iogpu.wired_limit_mb` add
+On Apple silicon, mlxtop uses `ioreg` at startup to identify the GPU and
+count its cores. It reads utilization, Metal memory, per-process GPU time,
+system power and Neural Engine activity directly from the I/O Registry
+where available. It falls back to `ioreg` when a direct read fails.
+Neither path needs sudo. `hw.machine` and `iogpu.wired_limit_mb` add
 the architecture and explicit wired limit when the operating system exposes
 them. The dashboard shows only allocator counters actually reported by the
 provider; when none are available, it omits the allocator summary. The static
@@ -4315,7 +4317,7 @@ that work. `stream`, `serve` and `--once` skip it automatically.
 
 ## Data sources and privacy
 
-mlxtop reads macOS counters from `sysctl`, `memory_pressure`, `vm_stat`,
+mlxtop reads macOS counters from IOKit, `sysctl`, `memory_pressure`, `vm_stat`,
 `ioreg`, `notifyutil`, `pmset` and `ps`, and each process's compressed
 memory and footprint from `top` (`top -l 1 -stats pid,command,cmprs,mem`,
 unless `compressed_processes` is off). On Linux it reads `/proc/meminfo`, `/proc/vmstat`,

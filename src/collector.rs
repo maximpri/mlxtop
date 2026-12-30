@@ -52,7 +52,7 @@ pub(crate) struct PreviousCounters {
 }
 
 /// How often readings that change over seconds (thermal state, power) are
-/// taken; each costs a process.
+/// taken.
 const SLOW_READ_INTERVAL: Duration = Duration::from_secs(5);
 /// Samples within which a host state or paging change already told is not
 /// told again: a state flapping in and out is one story, not a row a poll.
@@ -797,9 +797,11 @@ impl Collector {
         }
 
         let listing = match self.platform {
+            // Darwin's comm is a second, truncated lookup of the same
+            // executable path that starts args. Read it just once per PID.
             Platform::MacOs => host.command(
                 "/bin/ps",
-                &["-axo", "pid=,rss=,%cpu=,%mem=,state=,pagein=,comm=,args="],
+                &["-axo", "pid=,rss=,%cpu=,%mem=,state=,pagein=,args="],
             ),
             // Linux `ps` has no `pagein` column; `maj_flt` (major faults)
             // keeps the same positional layout for the shared parser.
@@ -824,7 +826,7 @@ impl Collector {
                 None,
             ),
             (_, Some(text)) => {
-                let (fresh, names) = parse_processes_with_names(&text);
+                let (fresh, names) = parse_processes_with_names(&text, self.platform);
                 self.last_processes = Some((fresh.clone(), 0));
                 (fresh, Some(names))
             }
@@ -893,10 +895,10 @@ impl Collector {
             annotate_process_pagein_rates(&mut llm_processes, &self.current.llm_processes, elapsed);
         }
         if self.platform == Platform::MacOs && !llm_processes.is_empty() {
-            if let Some(text) =
+            if let Some(times) = host.apple_gpu_times().or_else(|| {
                 host.command("/usr/sbin/ioreg", &["-r", "-c", "AGXDeviceUserClient"])
-            {
-                let times = crate::platform::parse_agx_gpu_times(&text);
+                    .map(|text| crate::platform::parse_agx_gpu_times(&text))
+            }) {
                 annotate_process_gpu_rates(
                     &mut llm_processes,
                     &self.current.llm_processes,

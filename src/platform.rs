@@ -73,18 +73,31 @@ pub(crate) fn sample_macos_memory(host: &dyn Host, sample: &mut Sample, page_siz
 /// `slow` is set, since they change over seconds and each costs a process.
 /// Return whether this poll found a GPU temperature sensor, even if idle.
 pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slow: bool) -> bool {
-    let ioreg = host
-        .command(
-            "/usr/sbin/ioreg",
-            &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
-        )
-        .unwrap_or_default();
-    (sample.gpu_util, sample.gpu_alloc, sample.gpu_in_use) = parse_gpu(&ioreg);
-    let live_metal = parse_metal_hardware(&ioreg);
-    sample.metal.device_name = live_metal.device_name.or(sample.metal.device_name.take());
-    sample.metal.gpu_cores = live_metal.gpu_cores.or(sample.metal.gpu_cores);
-    sample.metal.renderer_util = live_metal.renderer_util;
-    sample.metal.tiler_util = live_metal.tiler_util;
+    // The model and core count are static on Apple silicon. Keep the
+    // command path for incomplete drivers and for retrying failed discovery.
+    let gpu = host
+        .apple_gpu()
+        .filter(|_| sample.metal.device_name.is_some() && sample.metal.gpu_cores.is_some());
+    if let Some(gpu) = gpu {
+        sample.gpu_util = Some(gpu.utilization);
+        sample.gpu_alloc = Some(gpu.allocated);
+        sample.gpu_in_use = Some(gpu.in_use);
+        sample.metal.renderer_util = gpu.renderer;
+        sample.metal.tiler_util = gpu.tiler;
+    } else {
+        let ioreg = host
+            .command(
+                "/usr/sbin/ioreg",
+                &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
+            )
+            .unwrap_or_default();
+        (sample.gpu_util, sample.gpu_alloc, sample.gpu_in_use) = parse_gpu(&ioreg);
+        let live_metal = parse_metal_hardware(&ioreg);
+        sample.metal.device_name = live_metal.device_name.or(sample.metal.device_name.take());
+        sample.metal.gpu_cores = live_metal.gpu_cores.or(sample.metal.gpu_cores);
+        sample.metal.renderer_util = live_metal.renderer_util;
+        sample.metal.tiler_util = live_metal.tiler_util;
+    }
     if !slow {
         return false;
     }
@@ -95,17 +108,21 @@ pub(crate) fn sample_macos_gpu_thermal(host: &dyn Host, sample: &mut Sample, slo
     sample.gpu_celsius = sensors.gpu;
     // Power telemetry needs no privileges; desktops publish it too.
     sample.system_power_mw = host
-        .command(
-            "/usr/sbin/ioreg",
-            &["-r", "-d", "1", "-w", "0", "-c", "AppleSmartBattery"],
-        )
-        .and_then(|text| find_named_number(&text, "SystemPowerIn"))
+        .apple_system_power_mw()
+        .or_else(|| {
+            host.command(
+                "/usr/sbin/ioreg",
+                &["-r", "-d", "1", "-w", "0", "-c", "AppleSmartBattery"],
+            )
+            .and_then(|text| find_named_number(&text, "SystemPowerIn"))
+        })
         .filter(|milliwatts| *milliwatts > 0);
     // Apple Neural Engine power state (unprivileged: 0 idle/off, >0 active).
-    sample.ane_active = host
-        .command("/usr/sbin/ioreg", &["-r", "-d", "1", "-c", "H11ANEIn"])
-        .as_deref()
-        .and_then(parse_ane_active);
+    sample.ane_active = host.apple_ane_active().or_else(|| {
+        host.command("/usr/sbin/ioreg", &["-r", "-d", "1", "-c", "H11ANEIn"])
+            .as_deref()
+            .and_then(parse_ane_active)
+    });
     sensors.gpu_sensor
 }
 
@@ -588,6 +605,14 @@ pub(crate) fn parse_gpu(text: &str) -> (Option<u8>, Option<u64>, Option<u64>) {
     )
 }
 
+pub(crate) fn agx_pid(creator: &str) -> Option<u32> {
+    let rest = creator.strip_prefix("pid ")?;
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
 /// Cumulative Metal GPU time (nanoseconds) per PID from
 /// `ioreg -r -c AGXDeviceUserClient`. Multiple client entries and multiple
 /// `AppUsage` records for the same PID are summed. Clients with empty
@@ -625,14 +650,9 @@ pub(crate) fn parse_agx_gpu_times(text: &str) -> std::collections::HashMap<u32, 
             }
         }
         if line.contains("\"IOUserClientCreator\"") {
-            if let Some(creator) = find_named_string(line, "IOUserClientCreator") {
-                if let Some(rest) = creator.strip_prefix("pid ") {
-                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                    if let Ok(pid) = digits.parse::<u32>() {
-                        block_pid = Some(pid);
-                    }
-                }
-            }
+            block_pid = find_named_string(line, "IOUserClientCreator")
+                .as_deref()
+                .and_then(agx_pid);
         }
     }
     flush(&mut totals, block_pid, block_gpu, block_has_usage);

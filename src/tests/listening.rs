@@ -121,13 +121,13 @@ fn server(
 fn a_runtime_on_a_port_of_its_own_is_asked_where_its_process_listens() {
     use crate::collector::Collector;
     let (port, served) = server(&[("/api/ps", r#"{"models":[]}"#)]);
-    let ps = "  300 8388608 50.0 20.0 S 9 ollama /usr/local/bin/ollama serve\n";
+    let ps = "  300 8388608 50.0 20.0 S 9 /usr/local/bin/ollama serve\n";
     let lsof = format!("p300\nf3\nn127.0.0.1:{port}\n");
     let host = FakeHost::default()
         .command("/usr/sbin/sysctl -n hw.memsize", "38654705664\n")
         .command("/usr/sbin/sysctl -n hw.pagesize", "16384\n")
         .command(
-            "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,comm=,args=",
+            "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,args=",
             ps,
         )
         .command("/usr/sbin/lsof -nP -a -p 300 -iTCP -sTCP:LISTEN -Fn", &lsof);

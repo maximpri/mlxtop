@@ -9,7 +9,8 @@ const TOP_KEY: &str = "/usr/bin/top -l 1 -stats pid,command,cmprs,mem";
 const GIB: u64 = 1 << 30;
 
 fn read(host: &dyn Host, listing: Option<&str>) -> Option<Vec<Holder>> {
-    let names = listing.map(|text| crate::processes::parse_processes_with_names(text).1);
+    let names =
+        listing.map(|text| crate::processes::parse_processes_with_names(text, Platform::MacOs).1);
     read_with_names(host, names.as_ref())
 }
 
@@ -19,7 +20,8 @@ trait TrackerReadExt {
 
 impl TrackerReadExt for Tracker {
     fn read(&mut self, host: &dyn Host, now: Instant, moving: bool, listing: Option<&str>) {
-        let names = listing.map(|text| crate::processes::parse_processes_with_names(text).1);
+        let names = listing
+            .map(|text| crate::processes::parse_processes_with_names(text, Platform::MacOs).1);
         self.read_with_names(host, now, moving, names.as_ref());
     }
 }
@@ -51,11 +53,11 @@ fn top(rows: &[(u32, &str, &str, &str)]) -> String {
 
 /// A `ps` listing as the collector reads it: the names `top` cuts, in full.
 const PS: &str = "\
-  443 757760 2.0 1.5 S 9 /System/Library/ /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon\n\
-  670 78848 0.0 0.2 S 3 /Applications/Sa /Applications/Safari.app/Contents/MacOS/Safari\n\
-  669 96256 0.0 0.2 S 3 /System/Applicat /System/Applications/Notes.app/Contents/MacOS/Notes\n\
-  884 114688 0.0 0.3 S 3 /System/Library/ /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter\n\
-61295 28311552 85.0 75.0 R 120 /opt/homebrew/Ce /opt/homebrew/Cellar/splash/1.7.6/libexec/engine/splash serve-native /models/m\n";
+  443 757760 2.0 1.5 S 9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon\n\
+  670 78848 0.0 0.2 S 3 /Applications/Safari.app/Contents/MacOS/Safari\n\
+  669 96256 0.0 0.2 S 3 /System/Applications/Notes.app/Contents/MacOS/Notes\n\
+  884 114688 0.0 0.3 S 3 /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter\n\
+61295 28311552 85.0 75.0 R 120 /opt/homebrew/Cellar/splash/1.7.6/libexec/engine/splash serve-native /models/m\n";
 
 fn holder(pid: u32, name: &str, compressed_mib: u64, footprint_mib: u64) -> Holder {
     Holder {
@@ -946,7 +948,7 @@ fn a_compression_spike_is_one_row_when_it_ends_not_a_state_row_at_each_edge() {
 
 #[test]
 fn only_a_mac_reads_top_and_only_while_it_is_switched_on() {
-    let listing = "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,comm=,args=";
+    let listing = "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,args=";
     let host = window_server_host().command(listing, PS);
     let mut mac = Collector::with_host(
         60,

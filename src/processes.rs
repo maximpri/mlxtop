@@ -2,6 +2,7 @@
 //! Process detection, grouping and per-process page-in rates.
 use crate::domain::{Consumer, LlmProcess, ProcessSnapshot};
 use crate::history::delta;
+use crate::host::Platform;
 use std::time::Duration;
 /// One process as reported by `ps` or the Windows process list.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,20 +42,24 @@ pub(crate) fn executable_name(command: &str) -> String {
 }
 
 pub(crate) fn parse_processes(text: &str) -> ProcessSnapshot {
-    parse_processes_with_names(text).0
+    parse_processes_with_names(text, Platform::Linux).0
 }
 
 /// Parse `ps` output once into both the `ProcessSnapshot` and a full
 /// `pid -> executable name` map for reuse by `compressed_memory`.
 pub(crate) fn parse_processes_with_names(
     text: &str,
+    platform: Platform,
 ) -> (ProcessSnapshot, std::collections::HashMap<u32, String>) {
-    let rows: Vec<ProcessRow> = text.lines().filter_map(parse_ps_line).collect();
+    let rows: Vec<ProcessRow> = text
+        .lines()
+        .filter_map(|line| parse_ps_line(line, platform))
+        .collect();
     let names = rows.iter().map(|row| (row.pid, row.name.clone())).collect();
     (snapshot(rows), names)
 }
 
-fn parse_ps_line(line: &str) -> Option<ProcessRow> {
+fn parse_ps_line(line: &str, platform: Platform) -> Option<ProcessRow> {
     let fields: Vec<&str> = line.split_whitespace().collect();
     if fields.len() < 4 {
         return None;
@@ -73,7 +78,7 @@ fn parse_ps_line(line: &str) -> Option<ProcessRow> {
                 fields.get(4).copied().unwrap_or("?").to_string(),
                 fields.get(5).and_then(|value| value.parse::<u64>().ok()),
                 6,
-                7,
+                if platform == Platform::MacOs { 6 } else { 7 },
             )
         } else {
             (None, "?".into(), None, 3, 4)
@@ -83,9 +88,12 @@ fn parse_ps_line(line: &str) -> Option<ProcessRow> {
         .get(command_index..)
         .map(|parts| parts.join(" "))
         .unwrap_or_default();
-    // macOS cuts a `comm` column that is not last to 16 characters, so a
-    // path reads `/Applications/Go`. The full path starts the command.
-    let name = if name_field.starts_with('/') && command.starts_with(name_field) {
+    // Darwin's command starts with the executable, including spaces in
+    // app bundles. Linux supplies a separate comm field. Also accept older
+    // captures with a truncated path followed by the full command.
+    let name = if name_index == command_index
+        || (name_field.starts_with('/') && command.starts_with(name_field))
+    {
         executable_name(&command)
     } else {
         name_field
@@ -257,7 +265,7 @@ pub(crate) fn normalize_process_token(value: &str) -> String {
         .unwrap_or(value)
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
+        .map(|character| character.to_ascii_lowercase())
         .collect()
 }
 
@@ -270,23 +278,32 @@ pub(crate) fn process_provider(name: &str, command: &str) -> Option<String> {
     let prefix = command_tokens.join(" ").to_ascii_lowercase();
     // Arguments name the runtime only when the executable runs other code
     // (`python -m mlx_lm.server`); `tail -f ollama.log` is not Ollama.
-    let launcher = command_tokens.first().is_some_and(|first| {
-        let executable = normalize_process_token(first);
-        [
-            "python", "node", "uv", "uvx", "sh", "bash", "zsh", "env", "conda", "pipx",
-        ]
-        .iter()
-        .any(|known| {
-            executable == *known || (*known == "python" && executable.starts_with("python"))
-        })
-    });
-    let arguments = if launcher { command_tokens.len() } else { 1 };
-    let candidates: Vec<_> = std::iter::once(name)
-        .chain(command_tokens.iter().copied().take(arguments))
-        .map(normalize_process_token)
-        .filter(|token| !token.contains("mlxtop"))
-        .collect();
-    let has = |marker: &str| candidates.iter().any(|token| token.contains(marker));
+    // Normalize each executable once per process, not once per engine.
+    let executable = command_tokens
+        .first()
+        .map(|first| normalize_process_token(first))
+        .unwrap_or_default();
+    let launcher = executable.starts_with("python")
+        || matches!(
+            executable.as_str(),
+            "node" | "uv" | "uvx" | "sh" | "bash" | "zsh" | "env" | "conda" | "pipx"
+        );
+    let mut candidates = vec![normalize_process_token(name), executable];
+    if launcher {
+        candidates.extend(
+            command_tokens
+                .iter()
+                .skip(1)
+                .map(|token| normalize_process_token(token)),
+        );
+    }
+    let executables = &candidates[..2];
+    let llama = matches!(candidates[1].as_str(), "llama" | "llamaexe");
+    let has = |marker: &str| {
+        candidates
+            .iter()
+            .any(|token| token.contains(marker) && !token.contains("mlxtop"))
+    };
     // Bionic uses LM Studio's runtime but has a different app executable name.
     // Match the executable's bundle path, not unrelated uses of "bionic".
     let is_bionic = std::iter::once(name)
@@ -305,22 +322,17 @@ pub(crate) fn process_provider(name: &str, command: &str) -> Option<String> {
         || is_bionic
     {
         "LM Studio"
-    } else if std::iter::once(name)
-        .chain(command_tokens.first().copied())
-        .any(|token| {
-            matches!(
-                normalize_process_token(token).as_str(),
-                "tensorfold" | "tensorfoldnative" | "tensorfoldexe" | "tensorfoldnativeexe"
-            )
-        })
-    {
+    } else if executables.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "tensorfold" | "tensorfoldnative" | "tensorfoldexe" | "tensorfoldnativeexe"
+        )
+    }) {
         "TensorFold"
-    } else if std::iter::once(name)
-        .chain(command_tokens.first().copied())
-        .any(|token| {
-            matches!(
-                normalize_process_token(token).as_str(),
-                "strata"
+    } else if executables.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "strata"
                     | "strataexe"
                     | "strataengine"
                     | "strataengineexe"
@@ -329,41 +341,31 @@ pub(crate) fn process_provider(name: &str, command: &str) -> Option<String> {
                     | "stratahy4exe"
                     | "stratainkling"
                     | "stratainklingexe"
-            )
-        })
-    {
+        )
+    }) {
         "Strata"
-    } else if std::iter::once(name)
-        .chain(command_tokens.first().copied())
-        .any(|token| {
-            // `basalt serve` runs the server, which starts `basalt --serve`
-            // to hold the model.
-            matches!(
-                normalize_process_token(token).as_str(),
-                "basalt" | "basaltexe"
-            )
-        })
-    {
+    } else if executables.iter().any(|token| {
+        // `basalt serve` runs the server, which starts `basalt --serve`
+        // to hold the model.
+        matches!(token.as_str(), "basalt" | "basaltexe")
+    }) {
         "Basalt"
-    } else if std::iter::once(name)
-        .chain(command_tokens.first().copied())
-        .any(|token| {
-            // `magnitude-service` serves the API on 10100 beside the
-            // `magnitude` CLI and the desktop app (`magnitude-desktop` on
-            // Linux); `magnitude-inference` and its role children hold the model.
-            matches!(
-                normalize_process_token(token).as_str(),
-                "magnitude"
-                    | "magnitudeexe"
-                    | "magnitudeservice"
-                    | "magnitudeserviceexe"
-                    | "magnitudedesktop"
-                    | "magnitudedesktopexe"
-                    | "magnitudeinference"
-                    | "magnitudeinferenceexe"
-            )
-        })
-    {
+    } else if executables.iter().any(|token| {
+        // `magnitude-service` serves the API on 10100 beside the
+        // `magnitude` CLI and the desktop app (`magnitude-desktop` on
+        // Linux); `magnitude-inference` and its role children hold the model.
+        matches!(
+            token.as_str(),
+            "magnitude"
+                | "magnitudeexe"
+                | "magnitudeservice"
+                | "magnitudeserviceexe"
+                | "magnitudedesktop"
+                | "magnitudedesktopexe"
+                | "magnitudeinference"
+                | "magnitudeinferenceexe"
+        )
+    }) {
         "Magnitude"
     } else if has("omlx") {
         "oMLX"
@@ -404,10 +406,7 @@ pub(crate) fn process_provider(name: &str, command: &str) -> Option<String> {
     } else if has("llamaserver")
         || has("llamacpp")
         // llama.cpp's combined `llama` binary: `llama serve` (or `server`).
-        || command_tokens.first().is_some_and(|first| {
-            matches!(normalize_process_token(first).as_str(), "llama" | "llamaexe")
-                && matches!(command_tokens.get(1).copied(), Some("serve" | "server"))
-        })
+        || (llama && matches!(command_tokens.get(1).copied(), Some("serve" | "server")))
     {
         "llama.cpp"
     } else if candidates.iter().any(|token| token == "mlxserve") {
@@ -415,10 +414,7 @@ pub(crate) fn process_provider(name: &str, command: &str) -> Option<String> {
     } else if has("sushi") {
         // sushi serves mlx-serve's monitoring API and gauges under `sushi:` names.
         "mlx-serve"
-    } else if std::iter::once(name)
-        .chain(command_tokens.first().copied())
-        .any(|token| normalize_process_token(token) == "splash")
-    {
+    } else if executables.iter().any(|token| token == "splash") {
         // Splash's Metal engine, `…/engine/splash`; its Python HTTP server names no runtime.
         "Splash"
     } else if has("mlxlm") {

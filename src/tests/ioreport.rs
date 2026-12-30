@@ -234,3 +234,38 @@ fn a_gpu_is_held_back_only_when_busy_below_its_top_clock() {
     assert_eq!(soc(89, 700).held_clock(), None);
     assert_eq!(soc(40, 700).held_clock(), None);
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires a live Apple silicon GPU with power and ANE telemetry"]
+fn live_apple_registry_reports_gpu_power_and_ane() {
+    let gpu = gpu_stats().expect("IOAccelerator PerformanceStatistics");
+    assert!(gpu.utilization <= 100);
+    assert!(gpu.allocated > 0 && gpu.in_use <= gpu.allocated);
+    assert!(gpu.renderer.is_some() && gpu.tiler.is_some());
+    assert!(system_power_mw().is_some());
+    assert!(ane_active().is_some());
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires a live Apple silicon GPU with active Metal clients"]
+fn live_apple_registry_matches_metal_client_counters() {
+    let command = || {
+        let text =
+            crate::host::command_text("/usr/sbin/ioreg", &["-r", "-c", "AGXDeviceUserClient"])
+                .unwrap();
+        crate::platform::parse_agx_gpu_times(&text)
+    };
+    let before = command();
+    let direct = gpu_times().expect("read Metal queues");
+    let after = command();
+    let mut checked = 0;
+    for (pid, start) in before {
+        if let Some(&end) = after.get(&pid).filter(|&&end| end >= start) {
+            assert!(direct.get(&pid).is_some_and(|v| (start..=end).contains(v)));
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}

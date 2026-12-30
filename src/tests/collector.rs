@@ -1778,7 +1778,7 @@ fn scripted_macos_host(vm_stats: &[String], ps: &[&str]) -> FakeHost {
     }
     for listing in ps {
         host = host.command(
-            "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,comm=,args=",
+            "/bin/ps -axo pid=,rss=,%cpu=,%mem=,state=,pagein=,args=",
             listing,
         );
     }
@@ -3197,4 +3197,39 @@ fn an_idle_gpu_with_a_sensor_has_a_panel_from_the_first_poll() {
         collector.reset();
         assert_eq!(collector.view.gpu_temperature_seen, present);
     }
+}
+
+#[test]
+fn direct_apple_readings_avoid_repeated_registry_commands() {
+    let mut host = macos_host();
+    host.gpu_stats = Some(crate::host::AppleGpu {
+        utilization: 81,
+        allocated: 300 * MIB,
+        in_use: 128 * MIB,
+        renderer: Some(79),
+        tiler: Some(17),
+    });
+    host.gpu_times = Some([(101, 500_000)].into());
+    host.power_mw = Some(15_500);
+    host.ane_active = Some(false);
+    let mut c = collector(host.clone(), Platform::MacOs, None);
+    for _ in 0..2 {
+        let sample = c.sample();
+        assert_eq!(sample.gpu_util, Some(81));
+        assert_eq!(sample.gpu_alloc, Some(300 * MIB));
+        assert_eq!(sample.gpu_in_use, Some(128 * MIB));
+        assert_eq!(sample.metal.renderer_util, Some(79));
+        assert_eq!(sample.metal.tiler_util, Some(17));
+        assert_eq!(sample.metal.device_name.as_deref(), Some("Apple M3 Max"));
+        assert_eq!(sample.llm_processes[0].gpu_time_ns, Some(500_000));
+        assert_eq!(sample.system_power_mw, Some(15_500));
+        assert_eq!(sample.ane_active, Some(false));
+    }
+    // Hardware discovery still runs once. All dynamic counters came from the host.
+    let reads: Vec<_> = host
+        .calls()
+        .into_iter()
+        .filter(|s| s.starts_with("/usr/sbin/ioreg"))
+        .collect();
+    assert_eq!(reads, ["/usr/sbin/ioreg -r -d 1 -w 0 -c IOAccelerator"]);
 }

@@ -283,6 +283,9 @@ pub(crate) fn temperatures() -> crate::host::AppleTemperatures {
     native::temperatures()
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use native::{ane_active, gpu_stats, gpu_times, system_power_mw};
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod native {
@@ -329,6 +332,16 @@ mod native {
             iterator: *mut MachPort,
         ) -> KernReturn;
         fn IOIteratorNext(iterator: MachPort) -> MachPort;
+        #[cfg(target_arch = "aarch64")]
+        fn IOIteratorIsValid(iterator: MachPort) -> u32;
+        #[cfg(target_arch = "aarch64")]
+        fn IORegistryEntryGetChildIterator(
+            entry: MachPort,
+            plane: *const c_char,
+            iterator: *mut MachPort,
+        ) -> KernReturn;
+        #[cfg(target_arch = "aarch64")]
+        fn IOObjectConformsTo(entry: MachPort, class: *const c_char) -> u32;
         fn IORegistryEntryFromPath(main: MachPort, path: *const c_char) -> MachPort;
         fn IORegistryEntryCreateCFProperty(
             entry: MachPort,
@@ -564,6 +577,105 @@ mod native {
         let key = cf_string(key)?;
         // SAFETY: a registry entry and a CFString key; the copy is owned.
         Owned::new(unsafe { IORegistryEntryCreateCFProperty(entry, key.0, std::ptr::null(), 0) })
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    struct RegistryObject(MachPort);
+
+    #[cfg(target_arch = "aarch64")]
+    impl Drop for RegistryObject {
+        fn drop(&mut self) {
+            // SAFETY: one owned service, entry or iterator from IOKit.
+            unsafe { IOObjectRelease(self.0) };
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn service(class: &CStr) -> Option<RegistryObject> {
+        // SAFETY: class is NUL terminated. Matching consumes the dictionary.
+        let matching = unsafe { IOServiceMatching(class.as_ptr()) };
+        if matching.is_null() {
+            return None;
+        }
+        let port = unsafe { IOServiceGetMatchingService(0, matching) };
+        (port != 0).then(|| RegistryObject(port))
+    }
+
+    // Copy just the requested dictionary instead of formatting the whole
+    // registry in an ioreg child process.
+    #[cfg(target_arch = "aarch64")]
+    fn service_property(class: &CStr, key: &str) -> Option<Owned> {
+        property(service(class)?.0, key)
+    }
+
+    /// Sum Metal queues per process, as in parse_agx_gpu_times. An
+    /// incomplete traversal needs a fresh listing, not partial counters.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn gpu_times() -> Option<std::collections::HashMap<u32, u64>> {
+        let gpu = service(c"IOAccelerator")?;
+        let mut iter = 0;
+        // SAFETY: live GPU service, NUL-terminated plane and writable output.
+        if unsafe { IORegistryEntryGetChildIterator(gpu.0, c"IOService".as_ptr(), &raw mut iter) }
+            != 0
+            || iter == 0
+        {
+            return None;
+        }
+        let iter = RegistryObject(iter);
+        let mut totals = std::collections::HashMap::<u32, u64>::new();
+        loop {
+            // SAFETY: live iterator. Each non-null result is owned.
+            let entry = unsafe { IOIteratorNext(iter.0) };
+            if entry == 0 {
+                break;
+            }
+            let client = RegistryObject(entry);
+            // SAFETY: live entry and NUL-terminated class name.
+            if unsafe { IOObjectConformsTo(client.0, c"AGXDeviceUserClient".as_ptr()) } == 0 {
+                continue;
+            }
+            let usage = property(client.0, "AppUsage")?;
+            let queues = array(usage.0);
+            if queues.is_empty() {
+                continue;
+            }
+            let creator = string(property(client.0, "IOUserClientCreator")?.0)?;
+            let pid = crate::platform::agx_pid(&creator)?;
+            for queue in queues {
+                let time = number(get(queue, "accumulatedGPUTime"))?;
+                let total = totals.entry(pid).or_default();
+                *total = total.saturating_add(time);
+            }
+        }
+        // SAFETY: the iterator is still owned here.
+        (unsafe { IOIteratorIsValid(iter.0) } != 0 && !totals.is_empty()).then_some(totals)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn gpu_stats() -> Option<crate::host::AppleGpu> {
+        let stats = service_property(c"IOAccelerator", "PerformanceStatistics")?;
+        let read = |key| number(get(stats.0, key));
+        let percent = |key| read(key).filter(|v| *v <= 100).map(|v| v as u8);
+        let renderer = percent("Renderer Utilization %");
+        Some(crate::host::AppleGpu {
+            utilization: percent("Device Utilization %").or(renderer)?,
+            allocated: read("Alloc system memory")?,
+            in_use: read("In use system memory")?,
+            renderer,
+            tiler: percent("Tiler Utilization %"),
+        })
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn system_power_mw() -> Option<u64> {
+        let telemetry = service_property(c"AppleSmartBattery", "PowerTelemetryData")?;
+        number(get(telemetry.0, "SystemPowerIn"))
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn ane_active() -> Option<bool> {
+        let power = service_property(c"H11ANEIn", "IOPowerManagement")?;
+        number(get(power.0, "CurrentPowerState")).map(|v| v > 0)
     }
 
     #[derive(Clone, Copy, PartialEq)]
