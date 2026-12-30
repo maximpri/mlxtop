@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.12.0-rc.14 — 2026-12-29
+
+GPU load, power and temperature now use solid bars on macOS, Linux and Windows. RAM, VRAM and KV cache history use shaded areas with a bright edge. Press `g` for GPU details and `t` for sensors.
+
 ## 3.12.0-rc.13 — 2026-12-29
 
 Single-row GPU trends now use solid sparklines that stay readable in fonts that draw a grid around Braille dots. In the device table, cyan shows the history and the newest block matches the utilization meter.
