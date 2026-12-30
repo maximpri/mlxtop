@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.12.0-rc.13 — 2026-12-29
+
+Single-row GPU trends now use solid sparklines that stay readable in fonts that draw a grid around Braille dots. In the device table, cyan shows the history and the newest block matches the utilization meter.
+
 ## 3.12.0-rc.12 — 2026-12-29
 
 Steady GPU load now draws a level line in the device table and Inspector. The Overview header shows the time covered by the charts, such as `Last 21s`. Press `,` or `.` to step through readings and `i` to open the Inspector.
