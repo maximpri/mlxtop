@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.12.1-rc.2 — 2026-12-30
+
+The dashboard uses less CPU between samples. On macOS, mlxtop also spends less time checking processes and compressed memory at the same refresh interval.
+
+### Highlights
+
+- **Fewer redraws.** The dashboard used to redraw ten times a second while waiting for data. It now updates on input, new readings, timer changes and spinner frames.
+- **Lighter process checks on macOS.** CPU, memory and page-ins still update every poll. mlxtop looks up new processes immediately and periodically rechecks familiar ones instead of reading every command line each second.
+- **Fewer calls to `top`.** When memory pressure is normal, swap is idle and the compressor counters stay unchanged, mlxtop can reuse process readings for 30 seconds. Compression spikes still trigger faster checks.
+
 ## 3.12.1-rc.1 — 2026-12-30
 
 Overview makes small changes in latency easier to see. On macOS, mlxtop uses less CPU at the same refresh interval.
