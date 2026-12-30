@@ -34,6 +34,10 @@ that keeps turning and its seconds: `trying port 8080, 2 of 3 0.8s`,
 sample; this says why the numbers have not moved yet. Past three intervals the
 step follows `NO SAMPLE`.
 
+The dashboard redraws on input and new samples. Between samples it updates
+the age labels once a second and animates the spinner during slow reads.
+Changing the refresh interval affects sampling only.
+
 The **runtime strip**, one row with no box, names the provider, engine and
 model with their state, for example `● idle · live`: a dot in the state's
 colour, the spinner while work is under way, and where the reading comes

@@ -9,7 +9,7 @@ use ratatui::backend::Backend;
 use ratatui::Terminal;
 use std::io::{stdout, Write};
 use std::panic::AssertUnwindSafe;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{io, panic};
 /// Set by a termination signal, or when the terminal goes away: the loop
 /// then ends through the same path as `q`, so the terminal is restored.
@@ -209,6 +209,54 @@ fn poll_terminal(timeout: Duration) -> io::Result<Option<Event>> {
     }
 }
 
+fn draw_frame<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    B::Error: 'static,
+{
+    let app_for_draw = &mut *app;
+    let draw_result = panic::catch_unwind(AssertUnwindSafe(|| {
+        terminal
+            .draw(move |frame| app_for_draw.draw(frame))
+            .map(|_| ())
+    }));
+    let terminal_size = || {
+        terminal
+            .size()
+            .ok()
+            .map(|size| format!("{}x{}", size.width, size.height))
+            .unwrap_or_else(|| "unknown".into())
+    };
+    let draw_result = match draw_result {
+        Ok(result) => result,
+        Err(payload) => {
+            diagnostics_log(
+                "ERROR",
+                "tui_draw_panic",
+                format!(
+                    "tab={} terminal={} status={} message={}",
+                    app.tab,
+                    terminal_size(),
+                    log_field(&app.collector.current.llm_status),
+                    log_field(&panic_payload(payload.as_ref()))
+                ),
+            );
+            panic::resume_unwind(payload);
+        }
+    };
+    if let Err(error) = draw_result {
+        diagnostics_log(
+            "ERROR",
+            "terminal_draw_error",
+            format!("error={}", log_field(&error.to_string())),
+        );
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -218,58 +266,45 @@ where
     B::Error: 'static,
 {
     diagnostics_log("INFO", "tui_start", "interactive_session_started");
+    let mut repaint = true;
+    let mut animating = false;
+    let mut last_draw = Instant::now();
     loop {
-        if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| app.tick())) {
-            diagnostics_log(
-                "ERROR",
-                "tui_tick_panic",
-                format!(
-                    "tab={} status={} message={}",
-                    app.tab,
-                    log_field(&app.collector.current.llm_status),
-                    log_field(&panic_payload(payload.as_ref()))
-                ),
-            );
-            panic::resume_unwind(payload);
-        }
-        let terminal_size = terminal
-            .size()
-            .ok()
-            .map(|size| format!("{}x{}", size.width, size.height))
-            .unwrap_or_else(|| "unknown".into());
-        let app_for_draw = &mut *app;
-        let draw_result = panic::catch_unwind(AssertUnwindSafe(|| {
-            terminal.draw(move |frame| app_for_draw.draw(frame))
-        }));
-        let draw_result = match draw_result {
-            Ok(result) => result,
-            Err(payload) => {
+        let changed =
+            panic::catch_unwind(AssertUnwindSafe(|| app.tick())).unwrap_or_else(|payload| {
                 diagnostics_log(
                     "ERROR",
-                    "tui_draw_panic",
+                    "tui_tick_panic",
                     format!(
-                        "tab={} terminal={} status={} message={}",
+                        "tab={} status={} message={}",
                         app.tab,
-                        terminal_size,
                         log_field(&app.collector.current.llm_status),
                         log_field(&panic_payload(payload.as_ref()))
                     ),
                 );
-                panic::resume_unwind(payload);
-            }
-        };
-        if let Err(error) = draw_result {
-            diagnostics_log(
-                "ERROR",
-                "terminal_draw_error",
-                format!("error={}", log_field(&error.to_string())),
-            );
-            return Err(error.into());
+                panic::resume_unwind(payload)
+            });
+        // Poll the keyboard at the same cadence as before. A timeout need
+        // not rebuild the dashboard. Keep spinner frames and the first
+        // frame after progress clears, and update age labels every second.
+        let now = Instant::now();
+        let spinner = !app.paused && app.sampler.progress.current(now).is_some();
+        if repaint
+            || changed
+            || spinner
+            || animating
+            || now.duration_since(last_draw) >= Duration::from_secs(1)
+        {
+            draw_frame(terminal, app)?;
+            last_draw = now;
         }
+        animating = spinner;
         if app.quit || stop_requested() {
             break;
         }
-        match next_event(Duration::from_millis(100))? {
+        let event = next_event(Duration::from_millis(100))?;
+        repaint = event.is_some();
+        match event {
             Some(Event::Key(key)) => app.handle_key(key),
             Some(Event::Paste(text)) => app.handle_paste(&text),
             Some(Event::Mouse(mouse)) => app.handle_mouse(mouse),

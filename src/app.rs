@@ -398,13 +398,18 @@ impl App {
         self.prompt_for_key();
     }
 
-    pub(crate) fn tick(&mut self) {
+    /// Drain new views and report whether the screen needs repainting.
+    pub(crate) fn tick(&mut self) -> bool {
         if self.inspector.as_ref().is_some_and(|i| i.is_replay()) {
-            return;
+            return false;
         }
+        let mut changed = false;
         loop {
             match self.sampler.try_recv_latest() {
-                Ok(view) => self.receive_view(view),
+                Ok(view) => {
+                    self.receive_view(view);
+                    changed = true;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !self.sampler_disconnected {
@@ -414,11 +419,13 @@ impl App {
                             "no_more_samples_received",
                         );
                         self.sampler_disconnected = true;
+                        changed = true;
                     }
                     break;
                 }
             }
         }
+        changed
     }
 
     /// How long sampling has been silent, when it is: the sampler has
