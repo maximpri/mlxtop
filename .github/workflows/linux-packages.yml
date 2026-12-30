@@ -72,6 +72,8 @@ jobs:
           platforms: arm64
       - name: Exercise installation, upgrades, simulation and removal
         if: steps.source.outputs.version
+        env:
+          MLXTOP_EMULATE_ARM64: '1'
         run: packaging/linux/test.sh "$RUNNER_TEMP/repository" "$RUNNER_TEMP/previous"
       - name: Publish verified packages alongside the demo
         if: steps.source.outputs.version && (github.event_name != 'workflow_dispatch' || inputs.publish)

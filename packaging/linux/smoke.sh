@@ -76,5 +76,9 @@ grep -q '6000' sample.json
 remove
 test ! -e /usr/bin/mlxtop
 test ! -e /usr/share/mlxtop/record_usage.py
-test "$("/repo/appimage/mlxtop-$(uname -m).AppImage" --appimage-extract-and-run --version)" = "mlxtop $version"
+if test "$(uname -m)" = aarch64 && test -x /arm64-AppRun; then
+    test "$(/arm64-AppRun --version)" = "mlxtop $version"
+else
+    test "$("/repo/appimage/mlxtop-$(uname -m).AppImage" --appimage-extract-and-run --version)" = "mlxtop $version"
+fi
 echo "PASS $1 $(uname -m) $version"

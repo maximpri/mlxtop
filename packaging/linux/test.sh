@@ -4,13 +4,22 @@
 set -euo pipefail
 repo=$(cd "${1:?repository directory}" && pwd -P)
 config=$(cd "$(dirname "$0")" && pwd -P)
-previous=()
-if [[ -n ${2:-} ]]; then previous=(-v "$2:/previous:ro"); fi
+mounts=(-v "$repo:/repo:ro" -v "$config:/config:ro")
+if [[ -n ${2:-} ]]; then mounts+=(-v "$2:/previous:ro"); fi
+# AppImage's extra ELF identification bytes do not match the Linux
+# binfmt_misc rule used by QEMU. Exercise its payload under emulation.
+if [[ ${MLXTOP_EMULATE_ARM64:-0} == 1 ]]; then
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    docker run --rm --network none -v "$repo:/repo:ro" mlxtop-packaging:local \
+        sh -ec 'unsquashfs -cat -offset "$(stat -c%s /runtime-aarch64)" /repo/appimage/mlxtop-aarch64.AppImage AppRun' > "$scratch/AppRun"
+    chmod +x "$scratch/AppRun"
+    mounts+=(-v "$scratch/AppRun:/arm64-AppRun:ro")
+fi
 while read -r platform image manager; do
     echo "Testing $manager on $image ($platform)"
     docker run --rm --network none --platform "linux/$platform" \
-        -v "$repo:/repo:ro" -v "$config:/config:ro" "${previous[@]}" \
-        "$image" sh /config/smoke.sh "$manager" </dev/null
+        "${mounts[@]}" "$image" sh /config/smoke.sh "$manager" </dev/null
 done <<'MATRIX'
 amd64 ubuntu:22.04 apt
 amd64 ubuntu:24.04 apt
