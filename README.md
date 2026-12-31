@@ -28,15 +28,167 @@ brew install maximpri/tap/mlxtop
 
 ### Linux
 
-For updates through your package manager, add the **signed mlxtop repository** once.
-
-[Ubuntu / Debian](docs/linux-install.md#ubuntu-and-debian) · [Fedora / RHEL](docs/linux-install.md#fedora-and-rhel) · [openSUSE](docs/linux-install.md#opensuse) · [Arch](docs/linux-install.md#arch-linux) · [Alpine](docs/linux-install.md#alpine) · [Gentoo](docs/linux-install.md#gentoo) · [AppImage](docs/linux-install.md#appimage) · [Nix](docs/linux-install.md#nix)
-
-Or install for your user without sudo.
+**Quick install without sudo** · x86_64 and ARM64
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maximpri/mlxtop/main/scripts/install.sh | sh
 ```
+
+**Package managers** · Expand your distribution for the one-time setup.
+The signed mlxtop repositories deliver updates through your normal system upgrades.
+
+<details>
+<summary><strong>Ubuntu / Debian</strong> · <code>sudo apt install mlxtop</code></summary>
+
+On minimal systems, install `curl` and `ca-certificates` first.
+
+```sh
+curl -fsSLO https://maximpri.github.io/mlxtop/linux/mlxtop.asc &&
+echo 'd68c1574b490c40d61f61d017e57b5895c9490ede9c7db59234b16ddedbf2de2  mlxtop.asc' | sha256sum -c - &&
+sudo install -d -m 0755 /etc/apt/keyrings &&
+sudo install -m 0644 mlxtop.asc /etc/apt/keyrings/mlxtop.asc
+echo 'deb [signed-by=/etc/apt/keyrings/mlxtop.asc] https://maximpri.github.io/mlxtop/linux/apt stable main' | sudo tee /etc/apt/sources.list.d/mlxtop.list
+sudo apt update && sudo apt install mlxtop
+```
+
+</details>
+
+<details>
+<summary><strong>Fedora / RHEL / Rocky Linux / AlmaLinux / CentOS Stream</strong> · <code>sudo dnf install mlxtop</code></summary>
+
+```sh
+curl -fsSLO https://maximpri.github.io/mlxtop/linux/mlxtop.repo &&
+echo 'd9e1e380541b984e7eeab4c21517af61d6ca0e401ea7142f83a24e49b242ae51  mlxtop.repo' | sha256sum -c - &&
+sudo install -m 0644 mlxtop.repo /etc/yum.repos.d/mlxtop.repo
+sudo dnf install mlxtop
+```
+
+When prompted, check the key fingerprint before accepting it.
+
+`8746 3AB3 986C 1179 1373 B4E6 2D4B 56A7 39AD AA54`
+
+</details>
+
+<details>
+<summary><strong>openSUSE</strong> · <code>sudo zypper install mlxtop</code></summary>
+
+```sh
+curl -fsSLO https://maximpri.github.io/mlxtop/linux/mlxtop.repo &&
+echo 'd9e1e380541b984e7eeab4c21517af61d6ca0e401ea7142f83a24e49b242ae51  mlxtop.repo' | sha256sum -c - &&
+sudo install -m 0644 mlxtop.repo /etc/zypp/repos.d/mlxtop.repo
+sudo zypper refresh mlxtop && sudo zypper install mlxtop
+```
+
+When prompted, check the key fingerprint before accepting it.
+
+`8746 3AB3 986C 1179 1373 B4E6 2D4B 56A7 39AD AA54`
+
+</details>
+
+<details>
+<summary><strong>Arch Linux</strong> · <code>sudo pacman -Syu mlxtop</code></summary>
+
+```sh
+curl -fsSLO https://maximpri.github.io/mlxtop/linux/mlxtop.asc &&
+echo 'd68c1574b490c40d61f61d017e57b5895c9490ede9c7db59234b16ddedbf2de2  mlxtop.asc' | sha256sum -c - &&
+sudo pacman-key --add mlxtop.asc &&
+sudo pacman-key --lsign-key 87463AB3986C11791373B4E62D4B56A739ADAA54
+```
+
+Append this block once to `/etc/pacman.conf`. Keep `$arch` literal.
+
+```ini
+[mlxtop]
+SigLevel = Required
+Server = https://maximpri.github.io/mlxtop/linux/arch/$arch
+```
+
+```sh
+sudo pacman -Syu mlxtop
+```
+
+</details>
+
+<details>
+<summary><strong>Alpine Linux</strong> · <code>apk add -U mlxtop</code></summary>
+
+Run as root.
+
+```sh
+wget -O mlxtop.rsa.pub https://maximpri.github.io/mlxtop/linux/mlxtop.rsa.pub &&
+echo '979ad68efed86921fcb567a1d5274b57de9c0cc422cf059a62e561a8961926c3  mlxtop.rsa.pub' | sha256sum -c - &&
+cp mlxtop.rsa.pub /etc/apk/keys/
+repo=https://maximpri.github.io/mlxtop/linux/alpine
+grep -Fxq "$repo" /etc/apk/repositories || echo "$repo" >> /etc/apk/repositories
+apk add -U mlxtop
+```
+
+</details>
+
+**Other ways to run mlxtop**
+
+<details>
+<summary><strong>Gentoo · local overlay</strong> · <code>sudo emerge -av sys-process/mlxtop-bin</code></summary>
+
+The project provides a local overlay for Portage. Download it as a regular user
+with Git, then review the ebuild before installing. The overlay uses testing
+keywords (`~amd64` or `~arm64`).
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse -b gh-pages https://github.com/maximpri/mlxtop.git mlxtop-packages
+cd mlxtop-packages
+git sparse-checkout set linux/gentoo
+cat linux/gentoo/sys-process/mlxtop-bin/*.ebuild
+```
+
+After reviewing the ebuild, register the overlay and install mlxtop.
+
+```sh
+sudo mkdir -p /etc/portage/repos.conf /var/db/repos/mlxtop
+sudo cp -R linux/gentoo/. /var/db/repos/mlxtop/
+printf '[mlxtop]\nlocation = /var/db/repos/mlxtop\nauto-sync = no\n' | sudo tee /etc/portage/repos.conf/mlxtop.conf
+sudo emerge -av sys-process/mlxtop-bin
+```
+
+To refresh the overlay, run `git pull --ff-only`, review and copy the new
+files, then run `sudo emerge -avu sys-process/mlxtop-bin`.
+
+</details>
+
+<details>
+<summary><strong>AppImage · portable executable</strong></summary>
+
+No root access required. Use GnuPG to check the signature before running.
+
+```sh
+base=https://maximpri.github.io/mlxtop/linux
+image="mlxtop-$(uname -m).AppImage"
+curl -fsSLO "$base/mlxtop.asc" &&
+echo 'd68c1574b490c40d61f61d017e57b5895c9490ede9c7db59234b16ddedbf2de2  mlxtop.asc' | sha256sum -c - &&
+gpg --dearmor < mlxtop.asc > mlxtop.gpg &&
+curl -fsSLO "$base/appimage/$image" &&
+curl -fsSLO "$base/appimage/$image.sig" &&
+gpgv --keyring ./mlxtop.gpg "$image.sig" "$image" &&
+chmod +x "$image" && "./$image"
+```
+
+Without FUSE, run `"./$image" --appimage-extract-and-run`. Repeat the download
+and verification to update.
+
+</details>
+
+<details>
+<summary><strong>Nix · flakes</strong> · <code>nix run github:maximpri/mlxtop</code></summary>
+
+With flakes enabled, build from the project's main branch.
+
+```sh
+nix run github:maximpri/mlxtop
+```
+
+</details>
+
+[Linux installation guide](docs/linux-install.md) · [Check your installation](docs/linux-install.md#check-your-installation)
 
 ### Windows
 
